@@ -1,0 +1,49 @@
+name: RTL8125D macOS build
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'AnathemaRGE/**'
+      - 'shared/pci_quiet.h'
+      - '.github/workflows/rtl8125d.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check SDK and build the Intel extension
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          sdk=$(xcrun --sdk macosx --show-sdk-version)
+          echo "macOS SDK $sdk"
+          [[ "$sdk" == 27.* ]]
+          bash AnathemaRGE/build.sh
+          cd AnathemaRGE
+          k=AnathemaRGE.kext/Contents
+          bin="$k/MacOS/AnathemaRGE"
+          plutil -lint "$k/Info.plist"
+          grep -q 0x812510ec "$k/Info.plist"
+          lipo -verify_arch x86_64 "$bin"
+          file "$bin"
+          otool -hv "$bin" | grep KEXT_BUNDLE
+          cmp rge-license "$k/Resources/rge-license"
+          mkdir ../out
+          ditto -c -k --keepParent AnathemaRGE.kext ../out/AnathemaRGE.zip
+          cd ../out
+          cp ../LICENSE .
+          printf 'Driver commit %s\nmacOS SDK %s\n' "$GITHUB_SHA" "$sdk" > BUILD.txt
+          xcodebuild -version >> BUILD.txt
+          shasum -a 256 AnathemaRGE.zip > SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: AnathemaRGE-x86_64-${{ github.sha }}
+          path: out/
+          if-no-files-found: error
+          retention-days: 14
