@@ -4,6 +4,12 @@
 #define CEZ_REG_TABLE
 #include <stddef.h>
 #include "cez_int.h"
+#ifdef CEZ_MUTANTS
+#include "cez_dcn_mutants.h"
+#define M(x) (cez_mutant == MUT_##x)
+#else
+#define M(x) 0
+#endif
 
 #define HUB(p) { p##_MC_VM_FB_LOCATION_BASE, p##_MC_VM_FB_LOCATION_TOP, p##_MC_VM_FB_OFFSET, p##_MC_VM_SYSTEM_APERTURE_LOW_ADDR, \
 	p##_MC_VM_SYSTEM_APERTURE_HIGH_ADDR, p##_MC_VM_MX_L1_TLB_CNTL, p##_VM_CONTEXT0_CNTL, p##_VM_CONTEXT0_PAGE_TABLE_BASE_ADDR_LO32, \
@@ -12,17 +18,57 @@
 	p##_VM_L2_PROTECTION_FAULT_ADDR_LO32, p##_VM_L2_PROTECTION_FAULT_ADDR_HI32 }
 const struct hub cez_hubs[2] = { HUB(GC), HUB(MMHUB) };
 
+/* the text without its numbers; those inside names (OTG0_OTG_CONTROL) stay, so that each register is a kind of its own */
+static void
+kind_key(const char *s, char *key)
+{
+	int name = 0;
+
+	while (*s) {
+		if (!name && *s >= '0' && *s <= '9' && !M(KIND_BY_NUMBER)) {
+			s += s[0] == '0' && s[1] == 'x' ? 2 : 0;
+			s += strspn(s, "0123456789abcdef");
+			*key++ = '#';
+			continue;
+		}
+		name = (*s >= 'a' && *s <= 'z') || (*s >= 'A' && *s <= 'Z') || (*s >= '0' && *s <= '9') || *s == '_';
+		*key++ = *s++;
+	}
+	*key = 0;
+}
+
 void
 cez_err(struct cez *c, const char *fmt, ...)
 {
-	char s[300];
+	char s[300], key[300];
+	unsigned int i;
 	va_list ap;
 
-	c->st.errors++;
 	va_start(ap, fmt);
 	vsnprintf(s, sizeof(s), fmt, ap);
 	va_end(ap);
+	kind_key(s, key);
+	for (i = 0; i < c->st.kinds && strcmp(c->kind[i].key, key) != 0 && !M(ONE_KIND); i++)
+		;
+	if (i == KINDS)		/* the last one takes all that have no room */
+		i--;
+	if (i == c->st.kinds) {
+		c->st.kinds++;
+		snprintf(c->kind[i].key, sizeof(key), "%s", key);
+		snprintf(c->kind[i].first, sizeof(c->kind[i].first), "%s%s", i == KINDS - 1 ? "(and other kinds) " : "", s);
+	}
+	c->st.errors++;
+	c->st.same = ++c->kind[i].n;
 	c->op.error(c->ctx, s);
+}
+
+unsigned int
+cez_complaint(struct cez *c, unsigned int i, const char **first)
+{
+	if (i >= c->st.kinds)
+		return (0);
+	*first = c->kind[i].first;
+	return (c->kind[i].n);
 }
 
 const char *

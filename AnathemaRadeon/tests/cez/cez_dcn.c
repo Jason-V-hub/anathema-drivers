@@ -18,7 +18,7 @@ int cez_mutant;
 #define UF_STATUS 0x70000000u
 #define UF_CLEAR 0x80000000u
 
-static const char *const names[P_N] = { "noflip", "nocount", "gone", "goneflip", "gonehalf", "underflow", "nobl", "inuse", "s3", "s3bl", "wake", "dark",
+static const char *const names[P_N] = { "noflip", "nocount", "gone", "goneflip", "gonehalf", "underflow", "nobl", "inuse", "s3", "s3bl", "wake", "screens", "dark",
 	"hz", "vstartup", "fbbase", "count", "immediate", "blframe", "blaux", "blus", "pitch", "panel" };
 
 /* 0: a real laptop's, read from its chip on 2026-12-27; what else it held is in cez_dcn_real.h. 1: an invented one, so that nobody gets used to the first */
@@ -159,21 +159,33 @@ static int
 place_ok(struct cez *c, uint32_t off)
 {
 	struct dcn *d = &c->dcn;
-	uint32_t size = picture_size(c), k;
+	const struct range *g;
+	uint32_t size = picture_size(c), i, k;
 
 	if (off == (uint32_t)(d->fw - d->base) || M(ANYWHERE))
 		return (1);
-	for (k = 0; k < d->scr_n; k++)
-		if (off >= d->scr_first + k * d->scr_each && (uint64_t)off + size <= (uint64_t)d->scr_first + (uint64_t)(k + 1) * d->scr_each)
-			return (1);
+	for (i = 0; i < d->nrange; i++)
+		for (g = &d->range[i], k = 0; k < g->n; k++)
+			if (off >= g->first + k * g->each && (M(HALF_OUTSIDE) ? off < g->first + (k + 1) * g->each : (uint64_t)off + size <= g->first + (uint64_t)(k + 1) * g->each))
+				return (1);
 	return (0);
+}
+
+static uint32_t
+places(const struct dcn *d)
+{
+	uint32_t i, n = 0;
+
+	for (i = 0; i < d->nrange; i++)
+		n += d->range[i].n;
+	return (n);
 }
 
 static void
 check_place(struct cez *c, uint64_t a)
 {
 	struct dcn *d = &c->dcn;
-	uint32_t off;
+	uint32_t off, i;
 
 	if (a & 0xfff && !M(UNALIGNED))
 		cez_err(c, "flip to %#llx, which is not at a page", (unsigned long long)a);
@@ -186,31 +198,109 @@ check_place(struct cez *c, uint64_t a)
 	off = (uint32_t)(a - d->base);
 	if (place_ok(c, off))
 		return;
-	if (d->scr_n != 0)
-		cez_err(c, "flip to VRAM %#x: neither the firmware's picture nor one of the driver's %u screens", off, d->scr_n);
-	else if (d->ndoubt < 32)
-		d->doubt[d->ndoubt++] = off;
-	else
+	if (d->nrange != 0) {
+		cez_err(c, "flip to VRAM %#x: neither the firmware's picture nor one of the driver's %u screens", off, places(d));
+		return;
+	}
+	if (M(UNCHECKED_ERRORS))
 		cez_err(c, "flip to VRAM %#x, and nobody has said where the driver's screens are", off);
+	d->unchecked++;
+	if (!d->said && c->op.note != NULL) {
+		char s[120];
+
+		snprintf(s, sizeof(s), "not checked yet: nobody has said where the screens are (flip to VRAM %#x)", off);
+		c->op.note(c->ctx, s);
+	}
+	d->said = 1;
+	for (i = 0; i < d->ndoubt && d->doubt[i].off != off; i++)
+		;
+	if (i == DOUBTS) {
+		d->lost += !M(UNCHECKED_LOST);
+		return;
+	}
+	d->ndoubt += i == d->ndoubt;
+	d->doubt[i].off = off;
+	d->doubt[i].n++;
+}
+
+/* somebody has said where the screens are: the flips that waited for it */
+static void
+check_earlier(struct cez *c)
+{
+	struct dcn *d = &c->dcn;
+	uint32_t i;
+
+	if (d->nrange == 0)
+		return;
+	for (i = 0; i < d->ndoubt; i++)
+		if (!place_ok(c, d->doubt[i].off) && !M(LATE_NOT_CHECKED))
+			cez_err(c, "an earlier flip went to VRAM %#x, %u times: neither the firmware's picture nor one of the driver's screens", d->doubt[i].off, d->doubt[i].n);
+	memset(d->doubt, 0, sizeof(d->doubt));
+	d->ndoubt = 0;
+	d->unchecked = d->lost;
+	d->said = 0;
+}
+
+/* 0: they do not lie in the card's memory, are too small, or there are too many ranges. The same range again changes nothing */
+static int
+add_range(struct cez *c, struct range *r, uint32_t *n, uint64_t first, uint64_t each, uint64_t count)
+{
+	uint32_t i;
+
+	if (count == 0 || each < picture_size(c) || first >= CEZ_VRAM || each > CEZ_VRAM || count > (CEZ_VRAM - first) / each)
+		return (0);
+	for (i = 0; i < *n; i++)
+		if (r[i].first == first && r[i].each == each && r[i].n == count)
+			return (1);
+	if (M(ONE_RANGE))
+		*n = 0;
+	if (*n == RANGES)
+		return (0);
+	r[(*n)++] = (struct range){ (uint32_t)first, (uint32_t)each, (uint32_t)count };
+	return (1);
 }
 
 void
 cez_panel_surfaces(struct cez *c, uint32_t first, uint32_t each, unsigned int n)
 {
 	struct dcn *d = &c->dcn;
-	unsigned int i;
+	struct range r[1];
+	uint32_t one = 0;
 
-	if (n == 0 || n > 8 || each < picture_size(c) || first + (uint64_t)n * each > CEZ_VRAM) {
+	if (!add_range(c, r, &one, first, each, n)) {
 		cez_err(c, "the driver's %u screens of %#x bytes at VRAM %#x: do not lie in the card's memory or are too small", n, each, first);
 		return;
 	}
-	d->scr_n = n;
-	d->scr_each = each;
-	d->scr_first = first;
-	for (i = 0; i < d->ndoubt; i++)
-		if (!place_ok(c, d->doubt[i]))
-			cez_err(c, "an earlier flip went to VRAM %#x: neither the firmware's picture nor one of the driver's screens", d->doubt[i]);
-	d->ndoubt = 0;
+	d->range[0] = r[0];
+	d->nrange = 1;
+	check_earlier(c);
+}
+
+/* the value of screens=: 0, or FIRST:EACH[:COUNT]. The text behind it, or NULL */
+static const char *
+screens_value(struct cez *c, const char *s, struct range *r, uint32_t *n)
+{
+	unsigned long long v[3] = { 0, 0, 1 };
+	char *e;
+	int i;
+
+	for (i = 0; i < 3; i++, s = e + 1) {
+		if (*s < '0' || *s > '9')
+			return (NULL);
+		v[i] = strtoull(s, &e, 0);
+		if (*e != ':')
+			break;
+	}
+	if (i == 3 || (*e != 0 && strchr(", \n", *e) == NULL))
+		return (NULL);
+	if (i == 0) {
+		if (v[0] != 0)
+			return (NULL);
+		if (!M(NOT_FORGOTTEN))
+			*n = 0;
+	} else if (!add_range(c, r, n, v[0], v[1], v[2]))
+		return (NULL);
+	return (e);
 }
 
 int
@@ -231,9 +321,9 @@ cez_panel_end(struct cez *c)
 {
 	struct dcn *d = &c->dcn;
 
-	if (d->ndoubt != 0)
-		cez_err(c, "%u flips to VRAM %#x and others: nobody has said where the driver's screens are", d->ndoubt, d->doubt[0]);
-	d->ndoubt = 0;
+	if (d->unchecked != 0)
+		cez_err(c, "%u flips were never checked: nobody has said where the driver's screens are%s", d->unchecked,
+		    d->lost ? ", or they went to more places than the model remembers" : "");
 	if (!c->gone && (c->r[DCN_BL_PWM_GRP1_REG_LOCK] & 1))
 		cez_err(c, "the backlight's registers were left locked");
 }
@@ -777,7 +867,11 @@ cez_panel_set(struct cez *c, const char *text)
 	char *e;
 	int64_t v;
 	size_t n;
-	int i, light = 0;
+	struct range r[RANGES];
+	uint32_t nr = d->nrange;
+	int i, light = 0, named = 0;
+
+	memcpy(r, d->range, sizeof(r));
 
 	while (*s) {
 		n = strcspn(s, "=, \n");
@@ -785,6 +879,18 @@ cez_panel_set(struct cez *c, const char *text)
 			;
 		if (i == P_N || s[n] != '=')
 			return (-1);
+		if (i == P_SCREENS) {	/* all of one text count together, at its end */
+			if ((s = screens_value(c, s + n + 1, r, &nr)) == NULL)
+				return (-1);
+			s += strspn(s, ", \n");
+#ifdef CEZ_MUTANTS
+			if (cez_mutant == MUT_FAULTS + i)
+				continue;
+#endif
+			named = 1;
+			light |= M(SCREENS_RELIGHT);
+			continue;
+		}
 		v = strtoll(s + n + 1, &e, 0);
 		if (e == s + n + 1 || (*e != 0 && strchr(", \n", *e) == NULL))
 			return (-1);
@@ -823,6 +929,11 @@ cez_panel_set(struct cez *c, const char *text)
 	}
 	if (light)
 		cez_dcn_start(c, d->dark);
+	if (named) {
+		memcpy(d->range, r, sizeof(r));
+		d->nrange = nr;
+		check_earlier(c);
+	}
 	return (0);
 }
 
@@ -862,6 +973,7 @@ cez_panel(struct cez *c, struct cez_panel *o)
 	o->pending = d->pending;
 	o->gone = c->gone;
 	o->torn = d->torn;
+	o->unchecked = M(UNCHECKED_HIDDEN) ? 0 : d->unchecked;
 }
 
 void
@@ -870,6 +982,6 @@ cez_panel_text(struct cez *c, char *buf, unsigned int len)
 	struct cez_panel o;
 
 	cez_panel(c, &o);
-	snprintf(buf, len, "lit=%d vram=%#x frames=%u flips=%u latched=%u pending=%d level=%u.%u%% lamp=%d screens=%u gone=%d torn=%u errors=%u", o.lit, o.offset, o.frames,
-	    o.flips, o.latched, o.pending, o.level * 100 / 65536, o.level * 1000 / 65536 % 10, o.lamp, c->dcn.scr_n, o.gone, o.torn, c->st.errors);
+	snprintf(buf, len, "lit=%d vram=%#x frames=%u flips=%u latched=%u pending=%d level=%u.%u%% lamp=%d screens=%u gone=%d torn=%u unchecked=%u errors=%u kinds=%u", o.lit, o.offset, o.frames,
+	    o.flips, o.latched, o.pending, o.level * 100 / 65536, o.level * 1000 / 65536 % 10, o.lamp, places(&c->dcn), o.gone, o.torn, o.unchecked, c->st.errors, c->st.kinds);
 }

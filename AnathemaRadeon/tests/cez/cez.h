@@ -16,6 +16,7 @@ struct cez_ops {
 	void (*error)(void *ctx, const char *text);	/* the driver did what the chip would not accept */
 	void (*kick)(void *ctx);			/* a ring may have work: call cez_run soon */
 	uint64_t (*now_ns)(void *ctx);
+	void (*note)(void *ctx, const char *text);	/* worth a line in the log, but no error; may be NULL */
 };
 
 enum { CEZ_VRAM = 512 << 20, CEZ_BAR0 = 256 << 20, CEZ_DOORBELL = 2 << 20, CEZ_MMIO = 512 << 10 };
@@ -47,8 +48,12 @@ struct cez_stats {
 	struct cez_smu_msg smu[1024];
 	unsigned int fw_types;	/* images the PSP took */
 	int hung;		/* rings standing in an endless shader now */
+	unsigned int kinds;	/* of errors: the same words with other numbers are one kind */
+	unsigned int same;	/* inside ops.error: how many of this kind there have been, this one included */
 };
 const struct cez_stats *cez_stats(struct cez *c);
+/* the i-th kind of error, in the order they came first: how often, and its first text. 0: there are no more */
+unsigned int cez_complaint(struct cez *c, unsigned int i, const char **first);
 void cez_dump(struct cez *c, void (*print)(const char *));	/* the rings' state */
 
 /* ---- the panel (cez_dcn.c) ---- */
@@ -56,7 +61,8 @@ void cez_dump(struct cez *c, void (*print)(const char *));	/* the rings' state *
 int cez_panel_set(struct cez *c, const char *text);
 /* the driver's own line "guard: 3 screens of 0x... bytes for flips at VRAM 0x...": where it may flip to. 0: this line says nothing of it */
 int cez_panel_screens(struct cez *c, const char *line);
-/* the same said directly: n pictures' places of `each` bytes, one behind the other from `first` on (offsets in the card's memory) */
+/* the same said directly: n pictures' places of `each` bytes, one behind the other from `first` on (offsets in the card's memory). Both take the place of
+ * all that was said before; cez_panel_set("screens=FIRST:EACH:N") adds to it, "screens=0" forgets it */
 void cez_panel_surfaces(struct cez *c, uint32_t first, uint32_t each, unsigned int n);
 struct cez_panel {		/* what somebody in front of it sees */
 	int lit;		/* 0: black, whatever the memory holds */
@@ -66,6 +72,7 @@ struct cez_panel {		/* what somebody in front of it sees */
 	uint32_t frames, flips, latched;
 	int pending, lamp, gone;
 	uint32_t torn;		/* frames so far that began with one picture and ended with another: an immediate flip while they were drawn */
+	uint32_t unchecked;	/* flips that wait for somebody to say where the driver's screens are */
 };
 void cez_panel(struct cez *c, struct cez_panel *p);
 void cez_panel_text(struct cez *c, char *buf, unsigned int len);	/* the same in one line */

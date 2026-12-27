@@ -18,8 +18,11 @@ static void
 report(void)
 {
 	const struct cez_stats *s = cez_stats(cez_host_chip());
-	unsigned int i;
+	const char *first;
+	unsigned int i, n;
 
+	for (i = 0; (n = cez_complaint(cez_host_chip(), i, &first)) != 0; i++)
+		printf("%u times: %s\n", n, first);
 	printf("SMU messages:");
 	for (i = 0; i < s->nsmu; i++)
 		printf(" %02x%s", s->smu[i].msg, s->smu[i].way ? "(indirect)" : "");
@@ -33,7 +36,7 @@ int
 main(int argc, char **argv)
 {
 	int r, bad = 0;
-	char panel[300];
+	char panel[400];
 
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	if (argc < 2)

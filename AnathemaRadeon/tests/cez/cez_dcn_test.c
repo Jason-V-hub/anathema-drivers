@@ -22,12 +22,14 @@ static uint8_t *vram;
 static uint64_t now;
 static unsigned int errs, bad, checks;
 static int loud = 1;
-static char last[300];
+static char last[300], note[300];
+static unsigned int notes;
 
 static int t_dma(void *x, uint64_t pa, void *b, unsigned int n, int w) { return (-1); }
 static void t_nothing(void *x) { }
 static void t_error(void *x, const char *s) { errs++; snprintf(last, sizeof(last), "%s", s); }
 static uint64_t t_now(void *x) { return (now); }
+static void t_note(void *x, const char *s) { notes++; snprintf(note, sizeof(note), "%s", s); }
 
 static uint32_t rd(uint32_t reg) { return (cez_mmio_read(chip, reg * 4)); }
 static void wr(uint32_t reg, uint32_t v) { cez_mmio_write(chip, reg * 4, v); }
@@ -50,11 +52,11 @@ check_(int ok, const char *what, int line)
 static void
 lit(const char *how)
 {
-	static const struct cez_ops ops = { t_dma, t_nothing, t_error, t_nothing, t_now };
+	static const struct cez_ops ops = { t_dma, t_nothing, t_error, t_nothing, t_now, t_note };
 
 	free(chip);
 	now = 5000000000ull;
-	errs = 0;
+	errs = notes = 0;
 	chip = cez_new(&ops, NULL, vram, 0x80000000ull);
 	if (pan->how != NULL)
 		CHECK(cez_panel_set(chip, pan->how) == 0);
@@ -435,8 +437,125 @@ t_refusals(void)
 	to(1, 100);
 	flip(AT(1));
 	REFUSED("nobody has said", cez_panel_end(chip));
+	CHECK(seen().unchecked == 1);	/* and it still says so afterwards */
 	CHECK(cez_panel_screens(chip, "AnathemaRadeon: something else\n") == 0);
 	REFUSED("too small", cez_panel_screens(chip, "guard: 3 screens of 0x1000 bytes for flips at VRAM 0x7f0000"));
+}
+
+/* where the screens are, said while it runs; until then the flips are counted, not complained about */
+static void
+t_screens(void)
+{
+	const uint32_t far = 0x4000000, small = 1920 * 1200 * 4;
+	uint32_t frames, i;
+	char text[400];
+
+	lit(NULL);
+	for (i = 0; i < 300; i++) {
+		to(1 + 2 * i, 100);
+		flip(AT(1 + i % 3));
+	}
+	CHECK(errs == 0 && notes == 1 && strstr(note, "not checked yet: nobody has said where the screens are") && seen().unchecked == 300 && seen().flips == 300);
+	cez_panel_text(chip, text, sizeof(text));
+	CHECK(strstr(text, "screens=0 ") && strstr(text, " unchecked=300 errors=0 kinds=0"));
+	/* named late: all of them were right; and the picture goes on as it was */
+	to(601, 100);
+	frames = seen().frames;
+	CHECK(cez_panel_set(chip, "screens=0x8d0000:9240576:3") == 0);
+	CHECK(errs == 0 && seen().unchecked == 0 && seen().frames == frames && seen().offset == 3 * SCREEN && seen().flips == 300);
+	flip(AT(2));
+	to(603, 100);
+	CHECK(errs == 0 && seen().unchecked == 0 && inuse() == AT(2));
+	/* back to the firmware's own picture, as a driver does when a flip is stuck: always allowed */
+	flip(BASE);
+	to(604, 100);
+	CHECK(errs == 0 && seen().offset == 0 && seen().unchecked == 0);
+	/* outside, and half outside at either end */
+	REFUSED("neither", flip(BASE + far));
+	to(605, 100);
+	REFUSED("neither", flip(AT(3) + 0x7000));
+	to(607, 100);
+	REFUSED("neither", flip(AT(1) - 0x1000));
+	to(609, 100);
+	CHECK(seen().unchecked == 0 && notes == 1);
+	/* a second range beside the first, and the same one again */
+	CHECK(cez_panel_set(chip, "screens=0x4000000:0x8ca000") == 0 && cez_panel_set(chip, "screens=0x4000000:0x8ca000:1") == 0);
+	cez_panel_text(chip, text, sizeof(text));
+	CHECK(strstr(text, "screens=4 "));
+	flip(BASE + far);
+	to(611, 100);
+	flip(AT(1));
+	to(613, 100);
+	CHECK(errs == 3);
+	REFUSED("neither", flip(BASE + far + small));
+	to(615, 100);
+	/* forgotten: a place that was right counts as not checked again, with a line of its own */
+	CHECK(cez_panel_set(chip, "screens=0") == 0);
+	flip(AT(1));
+	to(617, 100);
+	flip(BASE + far + small);
+	to(619, 100);
+	flip(BASE + far + small);
+	to(621, 100);
+	CHECK(errs == 4 && seen().unchecked == 3 && notes == 2);
+	/* named late, and two of them were wrong: one error for the place */
+	REFUSED("2 times", cez_panel_set(chip, "screens=0x8d0000:0x8d0000:3"));
+	CHECK(seen().unchecked == 0);
+	/* others in their place, in one go */
+	CHECK(cez_panel_set(chip, "screens=0 screens=0x4000000:0x8ca000:2, screens=0x8000000:0x8ca000") == 0);
+	flip(BASE + 2 * far);
+	to(623, 100);
+	REFUSED("neither", flip(AT(1)));
+	to(625, 100);
+	/* what is refused changes nothing */
+	i = errs;
+	CHECK(cez_panel_set(chip, "screens=0x8d0000") == -1 && cez_panel_set(chip, "screens=") == -1 && cez_panel_set(chip, "screens=0x8d0000:0x8c9fff:1") == -1);
+	CHECK(cez_panel_set(chip, "screens=0x8d0000:0x8d0000:0") == -1 && cez_panel_set(chip, "screens=0x8d0000:0x8d0000:3:4") == -1 && cez_panel_set(chip, "screens=-1:0x8d0000") == -1);
+	CHECK(cez_panel_set(chip, "screens=0x1f800000:0x8d0000") == -1 && cez_panel_set(chip, "screens=0x8d0000:0x8d0000:0xffffffffffffffff") == -1);
+	CHECK(cez_panel_set(chip, "screens=0 screens=0x8d0000:1:1") == -1 && errs == i);
+	cez_panel_text(chip, text, sizeof(text));
+	CHECK(strstr(text, "screens=3 "));
+	/* a sleep changes nothing about them */
+	CHECK(cez_panel_set(chip, "wake=1") == 0);
+	flip(BASE + far);
+	CHECK(errs == i && seen().unchecked == 0);
+	cez_panel_end(chip);
+	CHECK(errs == i);
+	/* more places than it can remember: the rest stays unchecked for good */
+	lit(NULL);
+	for (i = 0; i < DOUBTS + 5; i++) {
+		to(1 + 2 * i, 100);
+		flip(AT(1) + 0x1000 * i);
+	}
+	CHECK(errs == 0 && seen().unchecked == DOUBTS + 5);
+	CHECK(cez_panel_set(chip, "screens=0x8d0000:0x1000000") == 0 && errs == 0 && seen().unchecked == 5);
+	REFUSED("5 flips were never checked", cez_panel_end(chip));
+}
+
+/* a flood of one complaint does not hide another */
+static void
+t_kinds(void)
+{
+	const char *s = "";
+	unsigned int i;
+
+	lit("screens=0x8d0000:0x8d0000:3");
+	CHECK(cez_complaint(chip, 0, &s) == 0 && cez_stats(chip)->kinds == 0);
+	for (i = 0; i < 500; i++) {
+		to(1 + 2 * i, 100);
+		flip(BASE + 0x4000000 + 0x1000 * i);
+		CHECK(cez_stats(chip)->same == i + 1);
+	}
+	wr(DCN_OTG0_OTG_CONTROL, 0);
+	CHECK(cez_stats(chip)->same == 1);
+	wr(DCN_OTG1_OTG_CONTROL, 1);	/* another register is another kind */
+	CHECK(cez_stats(chip)->same == 1);
+	wr(DCN_OTG1_OTG_CONTROL, 5);
+	CHECK(cez_stats(chip)->same == 2 && cez_stats(chip)->kinds == 3 && cez_stats(chip)->errors == 503 && errs == 503);
+	CHECK(cez_complaint(chip, 0, &s) == 500 && strstr(s, "flip to VRAM 0x4000000: neither"));
+	CHECK(cez_complaint(chip, 1, &s) == 1 && strstr(s, "OTG0_OTG_CONTROL"));
+	CHECK(cez_complaint(chip, 2, &s) == 2 && strstr(s, "OTG1_OTG_CONTROL"));
+	CHECK(cez_complaint(chip, 3, &s) == 0);
 }
 
 static void
@@ -777,6 +896,8 @@ again:
 	t_immediate();
 	t_whole_flip();
 	t_refusals();
+	t_screens();
+	t_kinds();
 	t_window();
 	t_crc();
 	t_faults();

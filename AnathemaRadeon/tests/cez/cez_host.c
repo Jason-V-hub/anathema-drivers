@@ -405,7 +405,8 @@ chip_irq(void *ctx)
 static void
 chip_error(void *ctx, const char *text)
 {
-	if (nerr++ < 60) {
+	nerr++;
+	if (chip == NULL || cez_stats(chip)->same <= 20) {	/* of each kind: a flood of one does not hide another */
 		printf("CHIP ERROR: %s\n", text);
 		if (at_pc != 0)
 			frames(at_pc, at_bp);
@@ -414,6 +415,7 @@ chip_error(void *ctx, const char *text)
 		abort();
 }
 
+static void chip_note(void *ctx, const char *text) { printf("chip: %s\n", text); }
 static void chip_kick(void *ctx) { kicked = 1; pthread_cond_signal(&chip_cv); }
 static uint64_t chip_now(void *ctx) { return (xb_uptime_ns()); }
 
@@ -605,7 +607,7 @@ fixed(uint64_t at, size_t len, int prot, int fd)
 void
 cez_host_start(void)
 {
-	static const struct cez_ops ops = { chip_dma, chip_irq, chip_error, chip_kick, chip_now };
+	static const struct cez_ops ops = { chip_dma, chip_irq, chip_error, chip_kick, chip_now, chip_note };
 	struct sigaction sa = { .sa_sigaction = trap, .sa_flags = SA_SIGINFO | SA_NODEFER };
 	pthread_t t;
 	uint8_t *cfg = xb_host_pci.cfg;

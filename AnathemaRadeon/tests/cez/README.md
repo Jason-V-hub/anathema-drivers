@@ -44,8 +44,11 @@ invalidation, a ring entry read before it was written, a write pointer inside a 
 
 `CEZ_PANEL="name=value,..."` sets faults from the start, `cez_panel_set` at run time: `noflip=N` (-1 for good), `nocount=1|2`, `gone=1`, `goneflip=N`, `gonehalf=1`, `underflow=BITS`,
 `dark=1|2|3`, `s3=0..3`, `s3bl=1`, `wake=1`, `nobl=1`, `inuse=0|1`; `panel=0|1`, `hz=`, `vstartup=`, `fbbase=`, `count=`, `immediate=`, `blframe=`, `blaux=`, `blus=`, `pitch=` light it anew. A name it doesn't know is refused.
-The last line of a run says what the panel did (`panel: lit=1 vram=... flips=... latched=... errors=0`). Flips may only go to the firmware's picture and to the screens the driver names in its
-log line `guard: N screens of ... bytes for flips at VRAM ...`; the model reads that line while it runs.
+The last line of a run says what the panel did (`panel: lit=1 vram=... flips=... latched=... errors=0`). Flips may only go to the firmware's picture and to the driver's screens. The model
+has to be told where those are: by the driver's log line `guard: N screens of ... bytes for flips at VRAM ...`, which the host test reads while it runs, or by the switch
+`screens=FIRST:STEP[:COUNT]` (offsets in the card's memory; STEP from one screen to the next; COUNT 1 if left out), at any time and without lighting the panel anew. Each `screens=` adds a range,
+`screens=0` forgets all, the log line takes the place of all. Until then flips are only counted (`unchecked=`), and they are checked once the screens are named; some left at the end are an error.
+Errors are counted by kind, the same words with other numbers: the first of every kind are printed, and the end lists each kind with its count.
 
 The picture's size, its address, the pitch (1920, with rows of 7680 bytes) and FB_LOCATION (0xf400/0xf41f) are as a real 1002:1638 showed them after its firmware: 1920x1200, format 8,
 at the start of the card's memory, only pipe 0 lit. `pitch=1919` is the value AMD's driver would write; rows are 7680 bytes either way.
@@ -78,6 +81,7 @@ void cez_panel_surfaces(struct cez *c, uint32_t first, uint32_t each, unsigned i
 int cez_panel_screens(struct cez *c, const char *line);           /* the same from the driver's log line; 0: the line doesn't say it */
 void cez_panel(struct cez *c, struct cez_panel *p);               /* what somebody in front of the panel sees */
 void cez_panel_text(struct cez *c, char *buf, unsigned int len);  /* the same in one line */
+unsigned int cez_complaint(struct cez *c, unsigned int i, const char **first);  /* the i-th kind of error: how often, and its first text; 0: no more */
 void cez_firmware_picture(struct cez *c);                         /* eight bars where the firmware's picture lies */
 void cez_reset(struct cez *c, int slept);                         /* no power for a moment; 1: S3, and s3= and s3bl= count */
 void cez_panel_end(struct cez *c);                                /* at the end: an error for flips never checked, or a backlight left locked */
