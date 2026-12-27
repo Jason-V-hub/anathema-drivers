@@ -25,8 +25,23 @@ static int loud = 1;
 static char last[300], note[300];
 static unsigned int notes;
 
-static int t_dma(void *x, uint64_t pa, void *b, unsigned int n, int w) { return (-1); }
-static void t_nothing(void *x) { }
+/* the machine has only the interrupt ring */
+#define RING 0x100000u
+#define RINGSIZE 4096u
+static uint32_t ring[RINGSIZE / 4];
+static unsigned int irqs, kicks;
+
+static int
+t_dma(void *x, uint64_t pa, void *b, unsigned int n, int w)
+{
+	if (!w || pa < RING || pa + n > RING + RINGSIZE)
+		return (-1);
+	memcpy((char *)ring + (pa - RING), b, n);
+	return (0);
+}
+
+static void t_irq(void *x) { irqs++; }
+static void t_kick(void *x) { kicks++; }
 static void t_error(void *x, const char *s) { errs++; snprintf(last, sizeof(last), "%s", s); }
 static uint64_t t_now(void *x) { return (now); }
 static void t_note(void *x, const char *s) { notes++; snprintf(note, sizeof(note), "%s", s); }
@@ -52,11 +67,11 @@ check_(int ok, const char *what, int line)
 static void
 lit(const char *how)
 {
-	static const struct cez_ops ops = { t_dma, t_nothing, t_error, t_nothing, t_now, t_note };
+	static const struct cez_ops ops = { t_dma, t_irq, t_error, t_kick, t_now, t_note };
 
 	free(chip);
 	now = 5000000000ull;
-	errs = notes = 0;
+	errs = notes = irqs = kicks = 0;
 	chip = cez_new(&ops, NULL, vram, 0x80000000ull);
 	if (pan->how != NULL)
 		CHECK(cez_panel_set(chip, pan->how) == 0);
@@ -880,8 +895,334 @@ t_start(void)
 	/* a switch to a panel brings its own rate and VSTARTUP */
 	CHECK(cez_panel_set(chip, "panel=0,hz=60,vstartup=71") == 0 && rd(DCN_OTG0_OTG_VSTARTUP_PARAM) == 71 && cez_panel_set(chip, "vstartup=72") == -1);
 	CHECK(cez_panel_set(chip, "panel=1") == 0 && rd(DCN_OTG0_OTG_VSTARTUP_PARAM) == 30 && rd(DCN_OTG0_OTG_H_TOTAL) == 2199 && rd(DCN_DP_DTO0_PHASE) == 164340000);
-	CHECK(cez_panel_set(chip, "vstartup=46") == -1 && cez_panel_set(chip, "panel=2") == -1 && cez_panel_set(chip, "inuse=2") == -1);
+	CHECK(cez_panel_set(chip, "vstartup=46") == -1 && cez_panel_set(chip, "inuse=2") == -1);
 	CHECK(cez_panel_set(chip, "panel=0") == 0 && rd(DCN_OTG0_OTG_VSTARTUP_PARAM) == 13 && rd(DCN_DP_DTO0_PHASE) == 317250000);
+}
+
+/* ---- odd answers ---- */
+
+#define ODD_REGS 13
+static const struct { uint32_t reg, group; } odd[ODD_REGS] = {
+	{ DCN_OTG0_OTG_STATUS_FRAME_COUNT, 1 }, { DCN_OTG0_OTG_STATUS_VF_COUNT, 1 }, { DCN_HUBPREQ0_DCSURF_FLIP_CONTROL, 2 }, { DCN_HUBPREQ0_DCSURF_SURFACE_INUSE, 4 },
+	{ DCN_HUBPREQ0_DCSURF_SURFACE_INUSE_HIGH, 4 }, { DCN_HUBPREQ0_DCSURF_SURFACE_EARLIEST_INUSE, 4 }, { DCN_HUBPREQ0_DCSURF_SURFACE_EARLIEST_INUSE_HIGH, 4 },
+	{ DCN_HUBP0_DCHUBP_CNTL, 8 }, { DCN_LVTMA_PWRSEQ_STATE, 16 }, { DCN_OTG0_OTG_STATUS, 32 }, { DCN_BL_PWM_GRP1_REG_LOCK, 64 },
+	{ DCN_OTG0_OTG_GLOBAL_SYNC_STATUS, 128 }, { DCN_HUBPREQ0_DCSURF_SURFACE_FLIP_INTERRUPT, 128 } };
+
+static void
+t_odd(void)
+{
+	uint32_t right[ODD_REGS], v, w, same = 0;
+	unsigned int i, g;
+	char s[60];
+
+	lit(NULL);
+	wr(DCN_BL_PWM_GRP1_REG_LOCK, 1);
+	flip(AT(1));
+	to(1, 500);
+	flip(AT(2));
+	for (i = 0; i < ODD_REGS; i++)
+		right[i] = rd(odd[i].reg);
+	/* all of them, then one group at a time: the others answer right */
+	for (g = 0; g <= 128; g = g ? g * 2 : 1) {
+		snprintf(s, sizeof(s), "odd=2,oddreg=%u", g);
+		CHECK(cez_panel_set(chip, s) == 0);
+		for (i = 0; i < ODD_REGS; i++)
+			CHECK(rd(odd[i].reg) == (g == 0 || g == odd[i].group ? 0xffffffff : right[i]));
+		CHECK(cez_panel_set(chip, "odd=1") == 0);
+		for (i = 0; i < ODD_REGS; i++)	/* odd= begins anew: all */
+			CHECK(rd(odd[i].reg) == 0);
+	}
+	CHECK(rd(DCN_OTG0_OTG_V_TOTAL) == VTOTAL - 1);	/* a setting, no state */
+	CHECK(cez_panel_set(chip, "odd=3") == 0);
+	for (i = 0, w = 0; i < 100; i++, w = v)
+		same += (v = rd(DCN_HUBPREQ0_DCSURF_SURFACE_INUSE)) == w;
+	CHECK(same == 0);
+	CHECK(cez_panel_set(chip, "odd=0") == 0);
+	for (i = 0; i < ODD_REGS; i++)		/* and all that reading changed nothing */
+		CHECK(rd(odd[i].reg) == right[i]);
+	CHECK(errs == 0 && seen().pending && seen().offset == SCREEN);
+	/* the count: back, far ahead; nothing else is odd then */
+	lit("count=5000,odd=4");
+	to(3, 500);
+	CHECK(count() == 4003 && (rd(DCN_OTG0_OTG_STATUS_VF_COUNT) == (500u << 16 | 4003)) && rd(DCN_LVTMA_PWRSEQ_STATE) == 0x41f);
+	cez_panel_set(chip, "odd=5");
+	CHECK(count() == 5003 + 0x407000 && rd(DCN_OTG0_OTG_STATUS_VF_COUNT) == (500u << 16 | ((5003 + 0x407000) & 0xffff)));
+	/* three reads of the count, others in between do not use them up */
+	cez_panel_set(chip, "odd=1,oddreg=1,oddn=3");
+	for (i = 0; i < 6; i++) {
+		CHECK(count() == (i < 3 ? 0 : 5003));
+		CHECK(pending() == 0 && rd(DCN_LVTMA_PWRSEQ_STATE) != 0);
+	}
+	/* writes count, and flips land */
+	lit("odd=2");
+	flip(AT(1));
+	to(1, 500);
+	CHECK(seen().offset == SCREEN && seen().latched == 1 && errs == 0);
+	/* one made from a wrong answer is judged like any other */
+	REFUSED("FLIP_CONTROL", wr(DCN_HUBPREQ0_DCSURF_FLIP_CONTROL, rd(DCN_HUBPREQ0_DCSURF_FLIP_CONTROL)));
+	cez_panel_set(chip, "gone=1,odd=1");
+	CHECK(count() == 0xffffffff);
+	CHECK(cez_panel_set(chip, "odd=6") == -1 && cez_panel_set(chip, "oddreg=256") == -1 && cez_panel_set(chip, "oddn=-2") == -1);
+}
+
+/* ---- interrupts ---- */
+
+#define SYNC DCN_OTG0_OTG_GLOBAL_SYNC_STATUS
+#define FLIPPED DCN_HUBPREQ0_DCSURF_SURFACE_FLIP_INTERRUPT
+#define S_VSTARTUP 0x3c
+#define S_FLIP 0x4f
+#define S_VUPDATE 0x57
+
+static uint32_t rptr;
+
+static void
+ring_on(const char *how)
+{
+	lit(how);
+	memset(ring, 0, sizeof(ring));
+	rptr = 0;
+	wr(OSSSYS_IH_RB_BASE, RING >> 8);
+	wr(OSSSYS_IH_RB_BASE_HI, 0);
+	wr(OSSSYS_IH_RB_CNTL, 1u << 28 | 1 << 17 | 10 << 1 | 1);
+}
+
+/* let the time go to a moment as a machine with a timer does; what came in the ring since the last look */
+static unsigned int
+until(uint64_t end)
+{
+	uint64_t next;
+	unsigned int n = 0;
+
+	while ((next = cez_panel_next(chip)) <= end && n++ < 100000) {
+		if (next > now)
+			now = next;
+		cez_panel_tick(chip);
+	}
+	CHECK(n < 100000);
+	if (now < end)
+		now = end;
+	return ((rd(OSSSYS_IH_RB_WPTR) - rptr) % RINGSIZE / 32);
+}
+
+static uint64_t
+when(uint64_t frame, uint64_t line)
+{
+	return (5000000000ull + (unsigned __int128)((frame * VTOTAL + line) * HTOTAL) * 1000000000 / pan->clock);
+}
+
+/* the driver takes one entry: its source, or 0; at: its time, to 10 ns */
+static unsigned int
+take(uint64_t *at)
+{
+	uint32_t *e = &ring[rptr / 4], src;
+
+	if (rptr == rd(OSSSYS_IH_RB_WPTR))
+		return (0);
+	src = (e[0] >> 8 & 0xff) * ((e[0] & 0xff) == 4);
+	if (at != NULL)
+		*at = (e[1] | (uint64_t)e[2] << 32) * 10;
+	rptr = (rptr + 32) % RINGSIZE;
+	wr(OSSSYS_IH_RB_RPTR, rptr);
+	return (src);
+}
+
+/* irq_service.c: read, clear, write; then the permission the same way */
+static void clear(uint32_t reg, uint32_t bit) { wr(reg, rd(reg) | bit); }
+static void
+allow(uint32_t reg, uint32_t bit, uint32_t clears, int on)
+{
+	clear(reg, clears);
+	wr(reg, on ? rd(reg) | bit : rd(reg) & ~bit);
+}
+static void vstartup_on(void) { allow(SYNC, 1, 1 << 4, 1); }
+
+static int near(uint64_t a, uint64_t b) { return (a + 10 > b && a < b + 3000);	/* the entry counts in 10 ns */ }
+
+static void
+t_irqs(void)
+{
+	uint64_t t = 0;
+	unsigned int k, n;
+	uint32_t v;
+
+	/* nobody asked: none, ever, and no timer is wanted */
+	ring_on(NULL);
+	flip(AT(1));
+	CHECK(until(when(5, 0)) == 0 && irqs == 0 && cez_panel_next(chip) == ~0ull && kicks == 0);
+	CHECK((rd(SYNC) & 0x400c) == 0x4004 && (rd(FLIPPED) & 0x30000) == 0x10000);	/* the marks stand all the same */
+	/* once a frame at VSTARTUP, if each is cleared */
+	vstartup_on();
+	CHECK(kicks > 0 && (rd(SYNC) & 0xf) == 1);
+	for (k = 5; k < 10; k++) {
+		CHECK(until(when(k, LINE_AFTER_VSYNC + 5)) == 1 && irqs == k - 4);
+		CHECK(take(&t) == S_VSTARTUP && near(t, when(k, LINE_AFTER_VSYNC)) && (rd(SYNC) & 0xf) == 0xd);
+		clear(SYNC, 1 << 4);
+		CHECK((rd(SYNC) & 0xf) == 1);
+	}
+	/* not cleared: one more, then none */
+	CHECK(until(when(14, 0)) == 1 && take(NULL) == S_VSTARTUP && until(when(18, 0)) == 0);
+	/* the permission given while an old mark stands: at once. AMD clears first */
+	wr(SYNC, rd(SYNC) & ~1u);
+	wr(SYNC, rd(SYNC) | 1u);
+	CHECK(until(now) == 1 && take(NULL) == S_VSTARTUP);
+	allow(SYNC, 1, 1 << 4, 0);
+	CHECK(until(when(22, 0)) == 0 && cez_panel_next(chip) == ~0ull);
+	/* a flip: when it lands, not when it is written; at the next line if immediate */
+	allow(FLIPPED, 1, 1 << 8, 1);
+	to(22, 400);
+	flip(AT(2));
+	CHECK(until(when(22, VBS)) == 0 && until(when(23, LINE_AFTER_VSYNC + 5)) == 1 && take(&t) == S_FLIP && near(t, when(23, LINE_AFTER_VSYNC)));
+	CHECK((rd(FLIPPED) & 0x30001) == 0x30001 && !pending());
+	clear(FLIPPED, 1 << 8);
+	to(23, 400);
+	flip_as(1, AT(1));
+	CHECK(until(when(23, 404)) == 1 && take(&t) == S_FLIP && near(t, when(23, 401)));
+	allow(FLIPPED, 1, 1 << 8, 0);
+	/* VUPDATE */
+	allow(SYNC, 1 << 12, 1 << 16, 1);
+	v = rd(DCN_OTG0_OTG_VUPDATE_PARAM) & 0xffff;
+	CHECK(until(when(24, LINE_AFTER_VSYNC + 5)) == 1 && take(&t) == S_VUPDATE && near(t, when(24, LINE_AFTER_VSYNC) + v * 1000000000ull / pan->clock));
+	CHECK(errs == 0);
+	REFUSED("write to the display", wr(SYNC, rd(SYNC) | 2));	/* the kind of the interrupt */
+	REFUSED("write to the display", wr(FLIPPED, rd(FLIPPED) | 4));	/* flipped away */
+	/* a pipe that hangs sends none */
+	ring_on(NULL);
+	vstartup_on();
+	cez_panel_set(chip, "nocount=2");
+	CHECK(until(when(9, 0)) == 0);
+	ring_on("noflip=1");
+	allow(FLIPPED, 1, 1 << 8, 1);
+	flip(AT(1));
+	CHECK(until(when(9, 0)) == 0);
+
+	/* lost: the mark stands, and without clearing no other comes */
+	ring_on("irqlost=2");
+	vstartup_on();
+	CHECK(until(when(4, 0)) == 0 && (rd(SYNC) & 0xf) == 0xd);
+	for (k = 4, n = 0; k < 9; k++) {
+		clear(SYNC, 1 << 4);
+		until(when(k + 1, 0));
+		n += take(NULL) == S_VSTARTUP;
+	}
+	CHECK(n == 4);
+	cez_panel_set(chip, "irqlost=-1,irqkind=2");	/* only flips */
+	allow(FLIPPED, 1, 1 << 8, 1);
+	flip(AT(1));
+	clear(SYNC, 1 << 4);
+	CHECK(until(when(11, 0)) == 1 && take(NULL) == S_VSTARTUP && !pending());
+	/* late: after the driver has forbidden it, too */
+	ring_on("irqlate=20000");
+	vstartup_on();
+	t = when(0, LINE_AFTER_VSYNC) + 20000000;
+	CHECK(until(t - 5000) == 0);
+	allow(SYNC, 1, 1 << 4, 0);
+	CHECK(until(t + 5000) == 1 && take(&t) == S_VSTARTUP && near(t, when(0, LINE_AFTER_VSYNC) + 20000000) && until(when(9, 0)) == 0);
+	/* twice */
+	ring_on("irqtwice=1");
+	vstartup_on();
+	CHECK(until(when(1, 0)) == 2 && irqs == 2 && take(NULL) == S_VSTARTUP && take(NULL) == S_VSTARTUP);
+	/* nobody asked: every frame, no clearing needed */
+	ring_on("irqunasked=1,irqkind=3");
+	flip(AT(1));
+	CHECK(kicks > 0 && until(when(4, 0)) == 5);
+	for (n = 0; (k = take(NULL)) != 0;)
+		n += k == S_FLIP ? 100 : k == S_VSTARTUP;
+	CHECK(n == 104 && errs == 0);
+	/* a flood: only of what is allowed, and forbidding it ends it */
+	ring_on("irqflood=10000");
+	CHECK(until(now + 5000000) == 0);
+	vstartup_on();
+	n = until(now + 5000000);
+	CHECK(n >= 50 && n <= 52);
+	n = until(now + 20000000);	/* nobody takes them: half of the ring stays free, and no error of the driver's */
+	CHECK(n >= RINGSIZE / 32 / 2 && n <= RINGSIZE / 32 / 2 + 1 && errs == 0);
+	while (take(NULL) != 0)
+		;
+	allow(SYNC, 1, 1 << 4, 0);
+	CHECK(until(now + 20000000) == 0);
+	/* with irqunasked it cannot be ended; a card that is gone is silent */
+	cez_panel_set(chip, "irqunasked=1");
+	CHECK(until(now + 5000000) >= 50);
+	while (take(NULL) != 0)
+		;
+	cez_panel_set(chip, "gone=1");
+	n = irqs;
+	now += 5000000;
+	cez_panel_tick(chip);
+	CHECK(irqs == n && cez_panel_next(chip) == ~0ull);
+	/* a restart forbids them */
+	ring_on(NULL);
+	vstartup_on();
+	cez_reset(chip, 1);
+	CHECK((rd(SYNC) & 1) == 0 && cez_panel_next(chip) == ~0ull);
+	CHECK(cez_panel_set(chip, "irqkind=8") == -1 && cez_panel_set(chip, "irqlate=-1") == -1 && cez_panel_set(chip, "irqflood=100001") == -1 && cez_panel_set(chip, "irqlost=-2") == -1);
+	CHECK(cez_panel_set(chip, "irqtwice=2") == -1 && cez_panel_set(chip, "irqunasked=2") == -1);
+}
+
+/* ---- other sizes: numbers of the DMT list, by hand ---- */
+
+static void
+t_sizes(void)
+{
+	static const struct { const char *how; uint32_t w, h, stride, ht, vt, vbs, vbe, latch, maxhz; uint64_t clock; } z[] = {
+		{ "panel=2", 2560, 1600, 10240, 2720, 1646, 1643, 43, 24, 133, 268500000 }, { "panel=2,hz=120", 2560, 1600, 10240, 2720, 1646, 1643, 43, 24, 133, 537254400 },
+		{ "panel=3", 1366, 768, 5632, 1792, 798, 795, 27, 13, 418, 85500000 }, { "panel=3,hz=120", 1366, 768, 5632, 1792, 798, 795, 27, 13, 418, 171601920 },
+		{ "panel=4", 2560, 1600, 10240, 2720, 1694, 1691, 91, 52, 129, 552750000 } };
+	uint32_t i, y, size, a[2], *p;
+	char s[60];
+
+	for (i = 0; i < sizeof(z) / sizeof(z[0]); i++) {
+#define GO(f, l) (now = 5000000000ull + (unsigned __int128)(((uint64_t)(f) * z[i].vt + (l)) * z[i].ht + 1100) * 1000000000 / z[i].clock)
+		lit(z[i].how);
+		size = z[i].stride * z[i].h;
+		CHECK(seen().width == z[i].w && seen().height == z[i].h && seen().stride == z[i].stride && seen().lit && seen().format == 8);
+		CHECK(rd(DCN_OTG0_OTG_H_TOTAL) == z[i].ht - 1 && rd(DCN_OTG0_OTG_V_TOTAL) == z[i].vt - 1 && rd(DCN_DP_DTO0_PHASE) == z[i].clock);
+		CHECK(rd(DCN_OTG0_OTG_V_BLANK_START_END) == (z[i].vbe << 16 | z[i].vbs) && z[i].vbs - z[i].vbe == z[i].h);
+		CHECK((rd(DCN_OTG0_OTG_H_BLANK_START_END) & 0x7fff) - (rd(DCN_OTG0_OTG_H_BLANK_START_END) >> 16) == z[i].w);
+		/* the bars reach the last pixel and leave the rest of a row alone */
+		p = (uint32_t *)(void *)vram;
+		memset(vram, 0x77, size + 4096);
+		cez_firmware_picture(chip);
+		for (y = 0; y < z[i].h; y += z[i].h - 1)
+			CHECK(p[y * z[i].stride / 4] == 0xffffffff && p[y * z[i].stride / 4 + z[i].w - 1] == 0xff202020 && (z[i].stride / 4 == z[i].w || p[y * z[i].stride / 4 + z[i].w] == 0x77777777));
+		CHECK(p[size / 4] == 0x77777777);
+		/* rate, flip */
+		GO(100, 5);
+		CHECK(count() == 700);
+		cez_panel_surfaces(chip, 0x1000000, 0x1000000, 2);
+		memset(vram + 0x1000000, 0x31, size);
+		flip(BASE + 0x1000000);
+		GO(100, z[i].latch - 1);
+		CHECK(pending());
+		GO(100, z[i].latch + 1);
+		CHECK(!pending() && seen().offset == 0x1000000 && errs == 0);
+		/* the checksum sees the last pixel of the last row, and not what lies behind a row */
+		wr(DCN_OTG0_OTG_CRC0_WINDOWA_X_CONTROL, z[i].w << 16);
+		wr(DCN_OTG0_OTG_CRC0_WINDOWA_Y_CONTROL, z[i].h << 16);
+		wr(DCN_OTG0_OTG_CRC_CNTL, 0x11);
+		GO(104, z[i].vbs + 1);
+		a[0] = rd(DCN_OTG0_OTG_CRC0_DATA_B);
+		if (z[i].stride > z[i].w * 4)
+			vram[0x1000000 + z[i].w * 4] ^= 1;
+		GO(105, z[i].vbs + 1);
+		CHECK(rd(DCN_OTG0_OTG_CRC0_DATA_B) == a[0]);
+		vram[0x1000000 + (z[i].h - 1) * z[i].stride + (z[i].w - 1) * 4] ^= 1;
+		GO(106, z[i].vbs + 1);
+		CHECK(rd(DCN_OTG0_OTG_CRC0_DATA_B) != a[0]);
+		/* a place a row too small for this panel */
+		cez_panel_surfaces(chip, 0x1000000, size - z[i].stride, 2);
+		CHECK(errs == 1);
+		snprintf(s, sizeof(s), "hz=%u", z[i].maxhz + 1);
+		CHECK(cez_panel_set(chip, s) == -1);
+		snprintf(s, sizeof(s), "hz=%u", z[i].maxhz);
+		CHECK(cez_panel_set(chip, s) == 0);
+		snprintf(s, sizeof(s), "pitch=%u", z[i].stride / 4 - 1);
+		CHECK(cez_panel_set(chip, s) == 0 && seen().stride == z[i].stride);
+		snprintf(s, sizeof(s), "pitch=%u", z[i].stride / 4 - 2);
+		CHECK(cez_panel_set(chip, s) == -1);
+		CHECK(cez_panel_set(chip, "panel=0") == 0 && seen().width == 1920 && seen().stride == 7680 && rd(DCN_DP_DTO0_PHASE) == 317250000);
+	}
+	CHECK(cez_panel_set(chip, "panel=5") == -1 && cez_panel_set(chip, "panel=-1") == -1);
 }
 
 static void
@@ -902,8 +1243,12 @@ again:
 	t_crc();
 	t_faults();
 	t_backlight();
+	t_odd();
+	t_irqs();
 	if (pan++ == panels)
 		goto again;
+	pan = panels;
+	t_sizes();
 }
 
 int

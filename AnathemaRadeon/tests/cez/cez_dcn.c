@@ -18,20 +18,26 @@ int cez_mutant;
 #define UF_STATUS 0x70000000u
 #define UF_CLEAR 0x80000000u
 
-static const char *const names[P_N] = { "noflip", "nocount", "gone", "goneflip", "gonehalf", "underflow", "nobl", "inuse", "s3", "s3bl", "wake", "screens", "dark",
+static const char *const names[P_N] = { "noflip", "nocount", "gone", "goneflip", "gonehalf", "underflow", "nobl", "inuse", "s3", "s3bl", "wake", "screens",
+	"odd", "oddreg", "oddn", "irqlost", "irqlate", "irqtwice", "irqflood", "irqunasked", "irqkind", "dark",
 	"hz", "vstartup", "fbbase", "count", "immediate", "blframe", "blaux", "blus", "pitch", "panel" };
 
-/* 0: a real laptop's, read from its chip on 2026-12-27; what else it held is in cez_dcn_real.h. 1: an invented one, so that nobody gets used to the first */
-static const struct mode { uint32_t ht, vt, hbs, hbe, vbs, vbe, hz, vstartup, phase; } modes[2] = {
-	{ 2080, 1271, 2032, 112, 1268, 68, 120, 13, 317250000 },
-	{ 2200, 1245, 2112, 192, 1241, 41, 60, 30, 0 } };
+/* 0: a real laptop's, read from its chip on 2026-12-27; what else it held is in cez_dcn_real.h. All others are invented, so that nobody gets used to the
+ * first; 2 to 4 have the times of VESA's DMT list (0x4c, 0x51, 0x50), read in the MIT-licensed drm_edid.c, and rows that are not all as wide as the picture */
+static const struct mode { uint32_t w, h, pitch, ht, vt, hbs, hbe, vbs, vbe, hsync, vsync, hz, vstartup, phase; } modes[] = {
+	{ 1920, 1200, 1920, 2080, 1271, 2032, 112, 1268, 68, 0, 0, 120, 13, 317250000 },
+	{ 1920, 1200, 1920, 2200, 1245, 2112, 192, 1241, 41, 44, 5, 60, 30, 0 },
+	{ 2560, 1600, 2560, 2720, 1646, 2672, 112, 1643, 43, 32, 6, 60, 20, 268500000 },
+	{ 1366, 768, 1408, 1792, 798, 1722, 356, 795, 27, 143, 3, 60, 15, 85500000 },
+	{ 2560, 1600, 2560, 2720, 1694, 2672, 112, 1691, 91, 32, 6, 120, 40, 552750000 } };
+enum { NMODE = sizeof(modes) / sizeof(modes[0]) };
 static const struct { uint32_t reg, v; } real[] = {
 #define R(n, v) { DCN_##n, v },
 #include "cez_dcn_real.h"
 #undef R
 };
 
-struct timing { uint64_t frame, upd0, upd; uint32_t ht, vt, hbs, hbe, vbs, vbe; };
+struct timing { uint64_t frame, vst, upd0, upd; uint32_t ht, vt, hbs, hbe, vbs, vbe; };
 
 static struct timing
 timing(struct cez *c)
@@ -52,6 +58,7 @@ timing(struct cez *c)
 		line += (int)t.vt;
 	if (M(LATCH_AT_VBLANK))
 		line = (int)t.vbs;
+	t.vst = (uint64_t)(M(VSTARTUP_AT_VBLANK) ? (int)t.vbs : line) * t.ht;
 	t.upd0 = (uint64_t)line * t.ht + (up & 0xffff);
 	t.upd = t.upd0 + (up >> 16 & 0x3ff);
 	return (t);
@@ -85,7 +92,7 @@ pixel_ns(struct cez *c, uint64_t p)
 	return (c->dcn.t0 + (uint64_t)((unsigned __int128)p * 1000000000 / clock_hz(c)) + 1);
 }
 
-enum { WIDTH = 1920, HEIGHT = 1200, MODULO_REAL = 598875000, MODULO_OLD = 600000000 };
+enum { MODULO_REAL = 598875000, MODULO_OLD = 600000000 };
 
 enum { DET = 164 * 1024 };	/* bytes the pipe reads ahead at most: det_buffer_size_kbytes, dcn20_fpu.c */
 
@@ -113,6 +120,76 @@ dark(struct cez *c)
 	return (!running(c) || (c->r[DCN_HUBP0_DCHUBP_CNTL] & 5) || (c->r[DCN_OTG0_OTG_BLANK_CONTROL] & 0x100));
 }
 
+/* ---- interrupts: irq_service_dcn21.c, dcn_2_1_0_sh_mask.h, irqsrcs_dcn_1_0.h ---- */
+
+enum { EV_VSTARTUP, EV_FLIP, EV_VUPDATE, EV_N, UNASKED = 0x100 };
+static const struct event { uint32_t reg, on, hit, status, clear; int src; } events[EV_N] = {
+	{ DCN_OTG0_OTG_GLOBAL_SYNC_STATUS, 1 << 0, 1 << 2, 1 << 3, 1 << 4, 0x3c },
+	{ DCN_HUBPREQ0_DCSURF_SURFACE_FLIP_INTERRUPT, 1 << 0, 1 << 16, 1 << 17, 1 << 8, 0x4f },
+	{ DCN_OTG0_OTG_GLOBAL_SYNC_STATUS, 1 << 12, 1 << 14, 1 << 15, 1 << 16, 0x57 } };
+
+static int asked(struct cez *c, int k) { return ((c->r[events[k].reg] & events[k].on) != 0); }
+static int ours(struct cez *c, int k) { return (c->dcn.set[P_IRQKIND] == 0 || (c->dcn.set[P_IRQKIND] >> k & 1)); }	/* the fault switches mean this one */
+static int unasked(struct cez *c, int k) { return (c->dcn.set[P_IRQUNASKED] && ours(c, k) && !asked(c, k)); }
+
+/* a message is on its way; ns: when its cause was */
+static void
+send(struct cez *c, int k, uint64_t ns)
+{
+	struct dcn *d = &c->dcn;
+	int fault = ours(c, k);
+
+	if (fault && d->set[P_IRQLOST] != 0) {
+		d->set[P_IRQLOST] -= d->set[P_IRQLOST] > 0;
+		d->irq_lost++;
+		return;
+	}
+	if (d->nq == QUEUE) {
+		d->irq_lost++;
+		return;
+	}
+	d->q[d->nq].due = ns + (fault ? 1000 * (uint64_t)d->set[P_IRQLATE] : 0);
+	d->q[d->nq].kind = (uint32_t)k | (asked(c, k) ? 0 : UNASKED);
+	d->q[d->nq++].n = fault && d->set[P_IRQTWICE] ? 2 : 1;
+}
+
+/* It has happened. The mark stands until the driver clears it, and a message goes out only when mark and permission come together: assumed */
+static void
+happened(struct cez *c, int k, uint64_t ns)
+{
+	const struct event *e = &events[k];
+	uint32_t stood = c->r[e->reg] & e->hit;
+
+	c->r[e->reg] |= e->hit;
+	if (asked(c, k) ? !stood || M(IRQ_UNCLEARED) : unasked(c, k) || M(IRQ_ALWAYS))
+		send(c, k, ns);
+}
+
+static int
+irq_write(struct cez *c, uint32_t reg, uint32_t v)
+{
+	uint32_t old = c->r[reg], ok = 0;
+	const struct event *e;
+	int k, stood;
+
+	for (k = 0; k < EV_N; k++)
+		if ((e = &events[k])->reg == reg)
+			ok |= e->on | e->hit | e->status | e->clear;
+	if (((v ^ old) & ~ok) != 0 && !M(IRQ_ANY_BIT))
+		return (-1);
+	for (k = 0; k < EV_N; k++) {
+		if ((e = &events[k])->reg != reg)
+			continue;
+		stood = asked(c, k) && (c->r[reg] & e->hit);
+		if ((v & e->clear) && !M(IRQ_CLEARS_NOT))
+			c->r[reg] &= ~e->hit;
+		c->r[reg] = (c->r[reg] & ~e->on) | (v & e->on);
+		if (!stood && asked(c, k) && (c->r[reg] & e->hit) && !M(IRQ_OLD_MARK))
+			send(c, k, c->op.now_ns(c->ctx));
+	}
+	return (1);
+}
+
 /* bring the pipe up to now; the time in pixels */
 static uint64_t
 advance(struct cez *c)
@@ -120,6 +197,7 @@ advance(struct cez *c)
 	struct dcn *d = &c->dcn;
 	struct timing t = timing(c);
 	uint64_t p = pixels(c), ns = c->op.now_ns(c->ctx);
+	int k;
 
 	if (d->pending && !d->stuck && d->latch != NEVER && p >= d->latch) {
 		struct shown *s = &d->shown[d->nshown++ % SHOWN];
@@ -138,6 +216,15 @@ advance(struct cez *c)
 		d->inuse = d->armed;
 		d->pending = 0;
 		d->latched++;
+		happened(c, EV_FLIP, pixel_ns(c, d->latch));
+	}
+	for (k = 0; k < EV_N && running(c); k++) {
+		uint64_t at = k == EV_VSTARTUP ? t.vst : t.upd0, n = p >= at ? (p - at) / t.frame + 1 : 0;
+
+		if (k == EV_FLIP || n <= d->nev[k])
+			continue;
+		d->nev[k] = n;
+		happened(c, k, pixel_ns(c, at + (n - 1) * t.frame));
 	}
 	while (d->nsettled < d->nshown && (p >= d->shown[(M(LETS_GO_NEWEST) ? d->nshown - 1 : d->nsettled) % SHOWN].settle || M(EARLIEST_AT_ONCE)))
 		d->earliest = d->shown[d->nsettled++ % SHOWN].addr;
@@ -151,6 +238,107 @@ advance(struct cez *c)
 		d->bl_period = c->r[DCN_BL_PWM_PERIOD_CNTL];
 	}
 	return (p);
+}
+
+/* the faults may not fill the ring: what does not fit in is the driver's mistake only if the chip itself sent it */
+static int
+room(struct cez *c)
+{
+	uint32_t size = 4u << (c->r[OSSSYS_IH_RB_CNTL] >> 1 & 31);
+
+	return ((c->ih_wptr - c->r[OSSSYS_IH_RB_RPTR]) % size < size / 2 || M(IRQ_FILLS_RING));
+}
+
+static void
+deliver(struct cez *c, uint32_t kind, int fault)
+{
+	if (!(c->r[OSSSYS_IH_RB_CNTL] & 1) || (fault && !room(c))) {
+		c->dcn.irq_lost++;
+		return;
+	}
+	c->dcn.irq_sent++;
+	cez_iv(c, 4, events[M(IRQ_WRONG_SOURCE) ? (kind + 1) % EV_N : kind].src, 0, 0, NULL);	/* client 4: the display, soc15_ih_clientid.h */
+}
+
+static int
+flood_of(struct cez *c)
+{
+	int k;
+
+	for (k = 0; k < EV_N; k++)
+		if (c->dcn.set[P_IRQFLOOD] && ours(c, k) && (asked(c, k) || unasked(c, k) || M(FLOOD_UNASKED)))
+			return (k);
+	return (-1);
+}
+
+void
+cez_panel_tick(struct cez *c)
+{
+	struct dcn *d = &c->dcn;
+	uint64_t now = c->op.now_ns(c->ctx);
+	uint32_t i, k, left = 0;
+	int f;
+
+	if (c->gone && !M(IRQ_FROM_GONE)) {
+		d->nq = 0;
+		return;
+	}
+	advance(c);
+	for (i = 0; i < d->nq; i++) {
+		if (d->q[i].due > now) {
+			d->q[left++] = d->q[i];
+			continue;
+		}
+		for (k = 0; k < d->q[i].n && !(M(LATE_TAKEN_BACK) && !asked(c, d->q[i].kind & 0xff)); k++)
+			deliver(c, d->q[i].kind & 0xff, k > 0 || (d->q[i].kind & UNASKED));
+	}
+	d->nq = left;
+	if ((f = flood_of(c)) < 0) {
+		d->flood_at = 0;
+		return;
+	}
+	if (d->flood_at == 0)
+		d->flood_at = now;
+	for (i = 0; i < 64 && d->flood_at <= now; i++, d->flood_at += 1000000000 / (uint64_t)d->set[P_IRQFLOOD])
+		deliver(c, (uint32_t)f, 1);
+	if (d->flood_at <= now)		/* nobody asked for so long: the rest is not made up for */
+		d->flood_at = now + 1000000000 / (uint64_t)d->set[P_IRQFLOOD];
+}
+
+uint64_t
+cez_panel_next(struct cez *c)
+{
+	struct dcn *d = &c->dcn;
+	uint64_t next = NEVER, at;
+	struct timing t = timing(c);
+	uint32_t i;
+	int k;
+
+	if (c->gone)
+		return (NEVER);
+	advance(c);
+	for (i = 0; i < d->nq; i++)
+		next = d->q[i].due < next ? d->q[i].due : next;
+	if (flood_of(c) >= 0 && d->flood_at < next)
+		next = d->flood_at;
+	for (k = 0; k < EV_N && running(c) && d->set[P_NOCOUNT] != 2; k++) {
+		if (asked(c, k) ? (c->r[events[k].reg] & events[k].hit) != 0 : !unasked(c, k))
+			continue;
+		if (k == EV_FLIP && (!d->pending || d->stuck || d->latch == NEVER))
+			continue;
+		at = pixel_ns(c, k == EV_FLIP ? d->latch : (k == EV_VSTARTUP ? t.vst : t.upd0) + d->nev[k] * t.frame);
+		if (at < next && !(k == EV_FLIP && M(NEXT_WITHOUT_FLIP)))
+			next = at;
+	}
+	return (next);
+}
+
+/* whoever runs the model has a new time to wait for */
+static void
+wake_up(struct cez *c)
+{
+	if (cez_panel_next(c) != NEVER && !M(NO_KICK))
+		c->op.kick(c->ctx);
 }
 
 /* ---- where a flip may go ---- */
@@ -361,6 +549,8 @@ flip(struct cez *c, uint32_t low)
 	d->armed_now = now_type;
 	d->armed = a;
 	d->armed_at = now;
+	if (M(FLIP_IRQ_AT_WRITE))
+		happened(c, EV_FLIP, now);
 	d->stuck = d->set[P_NOFLIP] != 0;
 	if (d->set[P_NOFLIP] > 0)
 		d->set[P_NOFLIP]--;
@@ -543,14 +733,14 @@ bl_write(struct cez *c, uint32_t reg, uint32_t v)
 
 /* ---- the registers ---- */
 
-uint32_t
-cez_dcn_read(struct cez *c, uint32_t reg)
+static uint32_t
+dcn_read(struct cez *c, uint32_t reg)
 {
 	struct dcn *d = &c->dcn;
 	struct timing t = timing(c);
 	uint64_t p = advance(c);
 	uint32_t v = c->r[reg], line = (uint32_t)(p % t.frame / t.ht), x = (uint32_t)(p % t.ht), sync;
-	int vblank = line >= t.vbs || line < t.vbe, hblank = x >= t.hbs || x < t.hbe, quiet;
+	int vblank = line >= t.vbs || line < t.vbe, hblank = x >= t.hbs || x < t.hbe, quiet, k;
 
 	switch (reg) {
 	case DCN_OTG0_OTG_STATUS_FRAME_COUNT:	/* one more at each vsync: amdgpu_kms.c */
@@ -571,7 +761,7 @@ cez_dcn_read(struct cez *c, uint32_t reg)
 	case DCN_OTG0_OTG_STATUS_HV_COUNT:	/* the places of the numbers: deduced from four values of the real chip */
 		return (running(c) ? line | x << 16 : 0);
 	case DCN_OTG0_OTG_STATUS_VF_COUNT:
-		return (running(c) ? (cez_dcn_read(c, DCN_OTG0_OTG_STATUS_FRAME_COUNT) & 0xffff) | line << 16 : 0);
+		return (running(c) ? (dcn_read(c, DCN_OTG0_OTG_STATUS_FRAME_COUNT) & 0xffff) | line << 16 : 0);
 	case DCN_OTG0_OTG_NOM_VERT_POSITION:
 		cez_err(c, "read of %s: the model does not know what it holds", cez_reg_name(reg));
 		return (0);
@@ -613,12 +803,83 @@ cez_dcn_read(struct cez *c, uint32_t reg)
 		return (crc_read(c, 0));
 	case DCN_OTG0_OTG_CRC0_DATA_B:
 		return (crc_read(c, 1));
+	case DCN_OTG0_OTG_GLOBAL_SYNC_STATUS:
+	case DCN_HUBPREQ0_DCSURF_SURFACE_FLIP_INTERRUPT:
+		for (k = 0; k < EV_N; k++)
+			if (events[k].reg == reg && asked(c, k) && (v & events[k].hit))
+				v |= events[k].status;
+		return (v);
 	case DCN_BL_PWM_GRP1_REG_LOCK:
 		return ((v & ~0x100u) | (d->bl_due != 0 && !M(BL_NEVER_PENDING) ? 0x100 : 0));
 	case DCN_LVTMA_PWRSEQ_STATE:
 		return (c->r[DCN_LVTMA_PWRSEQ_CNTL] & 0x10 ? 0x417u | (uint32_t)lamp(c) << 3 : 0x10);
 	}
 	return (v);
+}
+
+/* the bit of oddreg= a register belongs to; 0: none, it always answers right */
+static uint32_t
+odd_group(uint32_t reg)
+{
+	switch (reg) {
+	case DCN_OTG0_OTG_STATUS_FRAME_COUNT:
+	case DCN_OTG0_OTG_STATUS_VF_COUNT:
+		return (1);
+	case DCN_HUBPREQ0_DCSURF_FLIP_CONTROL:
+		return (2);
+	case DCN_HUBPREQ0_DCSURF_SURFACE_INUSE:
+	case DCN_HUBPREQ0_DCSURF_SURFACE_INUSE_HIGH:
+	case DCN_HUBPREQ0_DCSURF_SURFACE_EARLIEST_INUSE:
+	case DCN_HUBPREQ0_DCSURF_SURFACE_EARLIEST_INUSE_HIGH:
+		return (4);
+	case DCN_HUBP0_DCHUBP_CNTL:
+		return (8);
+	case DCN_LVTMA_PWRSEQ_STATE:
+		return (16);
+	case DCN_OTG0_OTG_STATUS:
+	case DCN_OTG0_OTG_STATUS_POSITION:
+	case DCN_OTG0_OTG_STATUS_HV_COUNT:
+		return (32);
+	case DCN_BL_PWM_GRP1_REG_LOCK:
+		return (64);
+	case DCN_OTG0_OTG_GLOBAL_SYNC_STATUS:
+	case DCN_HUBPREQ0_DCSURF_SURFACE_FLIP_INTERRUPT:
+		return (128);
+	}
+	return (0);
+}
+
+/* The switch odd=: the answer is nonsense, the chip goes on as if the register had been read. Only the answer: writes still count, and one made from
+ * a wrong answer is judged like any other */
+uint32_t
+cez_dcn_read(struct cez *c, uint32_t reg)
+{
+	struct dcn *d = &c->dcn;
+	uint32_t v = dcn_read(c, reg), group = odd_group(reg), n;
+	int64_t kind = d->set[P_ODD];
+
+	if (M(ODD_COUNTS_ALL) && d->set[P_ODDN] > 0)
+		d->set[P_ODDN]--;
+	if (kind == 0 || d->set[P_ODDN] == 0 || group == 0 || (d->set[P_ODDREG] != 0 && !(d->set[P_ODDREG] & group)) || (kind >= 4 && group != 1))
+		return (v);
+	d->set[P_ODDN] -= d->set[P_ODDN] > 0;
+	if (M(ODD_TOUCHES))
+		d->pending = 0;
+	switch (kind) {
+	case 1:
+		return (0);
+	case 2:
+		return (M(ODD_ONES_24) ? 0xffffff : 0xffffffff);
+	case 3:
+		d->rnd = M(ODD_NOT_RANDOM) ? d->rnd : d->rnd * 6364136223846793005ull + 1;
+		return ((uint32_t)(d->rnd >> 32));
+	}
+	n = dcn_read(c, DCN_OTG0_OTG_STATUS_FRAME_COUNT);
+	if (kind == 4 && !M(ODD_NOT_BACK))
+		n = n > 1000 ? n - 1000 : 0;
+	else
+		n = (n + 0x407000) & 0xffffff;
+	return (reg == DCN_OTG0_OTG_STATUS_VF_COUNT ? (v & 0xffff0000) | (n & 0xffff) : n);
 }
 
 /* dcn21_hubp.c writes these too before every address: for a plain RGB picture all 0, and nothing starts by it. 1: taken, 0: refused, -1: none of these */
@@ -680,8 +941,8 @@ flip_rest(struct cez *c, uint32_t reg, uint32_t v)
 	return (1);
 }
 
-int
-cez_dcn_write(struct cez *c, uint32_t reg, uint32_t v)
+static int
+dcn_write(struct cez *c, uint32_t reg, uint32_t v)
 {
 	struct dcn *d = &c->dcn;
 	uint64_t p = advance(c);
@@ -690,7 +951,14 @@ cez_dcn_write(struct cez *c, uint32_t reg, uint32_t v)
 
 	if (rest >= 0)
 		return (rest);
+	if (M(ODD_WRITES_LOST) && d->set[P_ODD])
+		return (1);
 	switch (reg) {
+	case DCN_OTG0_OTG_GLOBAL_SYNC_STATUS:
+	case DCN_HUBPREQ0_DCSURF_SURFACE_FLIP_INTERRUPT:
+		if (irq_write(c, reg, v) < 0)
+			break;
+		return (1);
 	case DCN_HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH:
 		c->r[reg] = v & 0xffff;
 		d->high_fresh = 1;
@@ -760,6 +1028,15 @@ cez_dcn_write(struct cez *c, uint32_t reg, uint32_t v)
 	return (0);
 }
 
+int
+cez_dcn_write(struct cez *c, uint32_t reg, uint32_t v)
+{
+	int ok = dcn_write(c, reg, v);
+
+	wake_up(c);
+	return (ok);
+}
+
 /* ---- how the firmware leaves it ---- */
 
 void
@@ -768,14 +1045,14 @@ cez_dcn_start(struct cez *c, int darkness)
 	struct dcn *d = &c->dcn;
 	uint32_t *r = c->r;
 	int64_t *s = d->set;
-	const struct mode *m = &modes[s[P_PANEL] != 0];
+	const struct mode *m = &modes[s[P_PANEL]];
 	uint32_t i;
 
 	if (s[P_PITCH] == 0) {
 		s[P_FBBASE] = 0xf400;
 		s[P_COUNT] = 600;
 		s[P_BLUS] = 2000;
-		s[P_PITCH] = WIDTH;
+		s[P_PITCH] = m->pitch;
 	}
 	for (i = 0; i < NREG; i++)
 		if (c->blk[i] == B_DCN + 1)
@@ -788,12 +1065,12 @@ cez_dcn_start(struct cez *c, int darkness)
 		r[DCN_DCN_VM_LOCAL_HBM_ADDRESS_START] = (uint32_t)(c->fb_pa >> 24);
 		r[DCN_DCN_VM_LOCAL_HBM_ADDRESS_END] = (uint32_t)((c->fb_pa + CEZ_VRAM - 1) >> 24);
 		r[DCN_DP_DTO0_MODULO] = MODULO_REAL;
-	} else {	/* the picture's size, its place and the pitch are the real one's; the times, the backlight and all other registers are made up */
-		r[DCN_OTG0_OTG_H_SYNC_A] = 44 << 16;
-		r[DCN_OTG0_OTG_V_SYNC_A] = 5 << 16;
+	} else {	/* invented; panel 1 has the real one's size and pitch */
+		r[DCN_OTG0_OTG_H_SYNC_A] = m->hsync << 16;
+		r[DCN_OTG0_OTG_V_SYNC_A] = m->vsync << 16;
 		r[DCN_OTG0_OTG_VUPDATE_PARAM] = 200 << 16 | 100;
 		r[DCN_OTG0_PIXEL_RATE_CNTL] = 1 << 4;
-		r[DCN_DP_DTO0_MODULO] = MODULO_OLD;
+		r[DCN_DP_DTO0_MODULO] = s[P_PANEL] == 1 ? MODULO_OLD : MODULO_REAL;
 		r[DCN_OTG0_OTG_CONTROL] = 1 << 12 | 1;
 		r[DCN_HUBP1_DCHUBP_CNTL] = r[DCN_HUBP2_DCHUBP_CNTL] = r[DCN_HUBP3_DCHUBP_CNTL] = BLANK_EN;
 		/* the backlight at 80 percent of a period of 0xfa0 in 12 bits, the period dce_panel_cntl.c falls back to */
@@ -813,7 +1090,7 @@ cez_dcn_start(struct cez *c, int darkness)
 	r[DCN_OTG0_OTG_BLANK_CONTROL] = darkness == 3 ? 0x100 : 0;
 	r[DCN_HUBP0_DCHUBP_CNTL] = darkness == 2 ? BLANK_EN : 0;
 	r[DCN_HUBP0_DCSURF_SURFACE_CONFIG] = 8;
-	r[DCN_HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION] = HEIGHT << 16 | WIDTH;
+	r[DCN_HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION] = M(SIZE_FIXED) ? 1200 << 16 | 1920 : m->h << 16 | m->w;
 	r[DCN_HUBPREQ0_DCSURF_SURFACE_PITCH] = (uint32_t)s[P_PITCH];
 	r[DCN_HUBPREQ0_DCSURF_FLIP_CONTROL] |= s[P_IMMEDIATE] ? 2 : 0;
 	/* the memory in 16 MiB steps, dcn21_hubbub.c */
@@ -847,6 +1124,8 @@ cez_dcn_start(struct cez *c, int darkness)
 	d->crc[0] = d->crc[1] = 0;
 	d->uf_frame = NEVER;
 	d->dark = darkness;
+	d->nev[EV_VSTARTUP] = d->nev[EV_VUPDATE] = d->flood_at = 0;
+	d->nq = 0;
 }
 
 void
@@ -895,9 +1174,11 @@ cez_panel_set(struct cez *c, const char *text)
 		if (e == s + n + 1 || (*e != 0 && strchr(", \n", *e) == NULL))
 			return (-1);
 		s = e + strspn(e, ", \n");
-		m = &modes[d->set[P_PANEL] != 0];
-		if ((i == P_HZ && (v < 1 || v > MODULO_REAL / (m->ht * m->vt))) || (i == P_VSTARTUP && (v < 1 || v > m->vt - m->vbs + m->vbe)) ||
-		    ((i == P_PANEL || i == P_INUSE) && (v < 0 || v > 1)) || (i == P_PITCH && (v < WIDTH - 1 || v > 0x3fff)) || (i == P_FBBASE && (v < 0 || v > 0xffffff - (CEZ_VRAM >> 24))))
+		m = &modes[d->set[P_PANEL]];
+		if ((i == P_HZ && (v < 1 || v > (M(HZ_ANY) ? 1000 : MODULO_REAL / (m->ht * m->vt)))) || (i == P_VSTARTUP && (v < 1 || v > m->vt - m->vbs + m->vbe)) ||
+		    ((i == P_IRQTWICE || i == P_IRQUNASKED || i == P_INUSE) && (v < 0 || v > 1)) || (i == P_PANEL && (v < 0 || v >= NMODE)) ||
+		    (i == P_PITCH && (v < 0 || ((v + 1) & ~63) < (M(PITCH_TOO_SMALL) ? 1280 : (int64_t)m->w) || v > 0x3fff)) || (i == P_ODD && (v < 0 || v > 5)) || (i == P_ODDREG && (v < 0 || v > 255)) ||
+		    ((i == P_ODDN || i == P_IRQLOST) && v < -1) || (i == P_IRQLATE && (v < 0 || v > 5000000)) || (i == P_IRQFLOOD && (v < 0 || v > 100000)) || (i == P_IRQKIND && (v < 0 || v > 7)) || (i == P_FBBASE && (v < 0 || v > 0xffffff - (CEZ_VRAM >> 24))))
 			return (-1);
 		advance(c);
 #ifdef CEZ_MUTANTS
@@ -915,8 +1196,16 @@ cez_panel_set(struct cez *c, const char *text)
 			}
 		}
 		d->set[i] = v;
-		if (i == P_PANEL)	/* each has its own */
+		if (i == P_PANEL) {	/* each has its own */
 			d->set[P_HZ] = d->set[P_VSTARTUP] = 0;
+			if (modes[v].w != m->w && !M(PITCH_KEPT))
+				d->set[P_PITCH] = modes[v].pitch;
+		}
+		if (i == P_ODD) {	/* begins anew: all of them, for good */
+			d->set[P_ODDREG] = 0;
+			d->set[P_ODDN] = -1;
+			d->rnd = 1227;
+		}
 		if (i == P_GONE)
 			c->gone = v != 0;
 		else if (i == P_UNDERFLOW)
@@ -934,6 +1223,7 @@ cez_panel_set(struct cez *c, const char *text)
 		d->nrange = nr;
 		check_earlier(c);
 	}
+	wake_up(c);
 	return (0);
 }
 
@@ -946,10 +1236,11 @@ cez_firmware_picture(struct cez *c)
 {
 	static const uint32_t bar[8] = { 0xffffff, 0xffff00, 0x00ffff, 0x00ff00, 0xff00ff, 0xff0000, 0x0000ff, 0x202020 };
 	uint32_t x, y, *p = (uint32_t *)(void *)(c->vram + (uint32_t)(c->dcn.fw - c->dcn.base));
+	const struct mode *m = &modes[c->dcn.set[P_PANEL]];
 
-	for (y = 0; y < HEIGHT; y++, p += row(c) / 4)
-		for (x = 0; x < WIDTH; x++)
-			p[x] = 0xff000000 | bar[x / (WIDTH / 8)];
+	for (y = 0; y < m->h; y++, p += M(BARS_PACKED) ? m->w : row(c) / 4)
+		for (x = 0; x < m->w; x++)
+			p[x] = 0xff000000 | bar[x * 8 / m->w];
 }
 
 void
@@ -982,6 +1273,6 @@ cez_panel_text(struct cez *c, char *buf, unsigned int len)
 	struct cez_panel o;
 
 	cez_panel(c, &o);
-	snprintf(buf, len, "lit=%d vram=%#x frames=%u flips=%u latched=%u pending=%d level=%u.%u%% lamp=%d screens=%u gone=%d torn=%u unchecked=%u errors=%u kinds=%u", o.lit, o.offset, o.frames,
-	    o.flips, o.latched, o.pending, o.level * 100 / 65536, o.level * 1000 / 65536 % 10, o.lamp, places(&c->dcn), o.gone, o.torn, o.unchecked, c->st.errors, c->st.kinds);
+	snprintf(buf, len, "lit=%d vram=%#x frames=%u flips=%u latched=%u pending=%d level=%u.%u%% lamp=%d screens=%u gone=%d torn=%u unchecked=%u errors=%u kinds=%u irqs=%u noirq=%u", o.lit, o.offset, o.frames,
+	    o.flips, o.latched, o.pending, o.level * 100 / 65536, o.level * 1000 / 65536 % 10, o.lamp, places(&c->dcn), o.gone, o.torn, o.unchecked, c->st.errors, c->st.kinds, c->dcn.irq_sent, c->dcn.irq_lost);
 }

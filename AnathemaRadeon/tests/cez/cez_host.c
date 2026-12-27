@@ -426,9 +426,19 @@ chip_thread(void *arg)
 
 	pthread_mutex_lock(&chip_lock);
 	for (;;) {
-		if (r == 0 && !kicked)
+		uint64_t next = r == 0 && !kicked ? cez_panel_next(chip) : 0, now = chip_now(NULL);
+
+		if (r == 0 && !kicked && next == ~0ull)
 			pthread_cond_wait(&chip_cv, &chip_lock);
+		else if (r == 0 && !kicked && next > now) {	/* the display's next interrupt, but a ring may want us before */
+			pthread_mutex_unlock(&chip_lock);
+			usleep(next - now > 50000 ? 50 : (next - now) / 1000 + 1);
+			pthread_mutex_lock(&chip_lock);
+			if (!kicked)
+				continue;
+		}
 		kicked = 0;
+		cez_panel_tick(chip);
 		r = cez_run(chip);
 		if (r != 0) {		/* let the processor at the registers in between */
 			pthread_mutex_unlock(&chip_lock);
@@ -679,12 +689,17 @@ void xb_irq_free(void *irq) { irq_on = 0; irq_fn = NULL; }
 int
 xb_boot_fb(uint64_t *phys, uint64_t *size, uint32_t *w, uint32_t *h, uint32_t *row, uint32_t *depth)
 {
+	struct cez_panel p;
+
+	pthread_mutex_lock(&chip_lock);
+	cez_panel(chip, &p);
+	pthread_mutex_unlock(&chip_lock);
 	*phys = BAR0;
-	*w = 1920;
-	*h = 1200;
-	*row = 1920 * 4;
+	*w = p.width;
+	*h = p.height;
+	*row = p.stride;
 	*depth = 32;
-	*size = 1920 * 1200 * 4;
+	*size = (uint64_t)p.stride * p.height;
 	return (0);
 }
 

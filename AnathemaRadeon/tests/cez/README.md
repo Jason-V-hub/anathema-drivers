@@ -43,7 +43,7 @@ invalidation, a ring entry read before it was written, a write pointer inside a 
 ## The panel
 
 `CEZ_PANEL="name=value,..."` sets faults from the start, `cez_panel_set` at run time: `noflip=N` (-1 for good), `nocount=1|2`, `gone=1`, `goneflip=N`, `gonehalf=1`, `underflow=BITS`,
-`dark=1|2|3`, `s3=0..3`, `s3bl=1`, `wake=1`, `nobl=1`, `inuse=0|1`; `panel=0|1`, `hz=`, `vstartup=`, `fbbase=`, `count=`, `immediate=`, `blframe=`, `blaux=`, `blus=`, `pitch=` light it anew. A name it doesn't know is refused.
+`dark=1|2|3`, `s3=0..3`, `s3bl=1`, `wake=1`, `nobl=1`, `inuse=0|1`, the odd answers and interrupt faults below; `panel=0..4`, `hz=`, `vstartup=`, `fbbase=`, `count=`, `immediate=`, `blframe=`, `blaux=`, `blus=`, `pitch=` light it anew. A name it doesn't know is refused.
 The last line of a run says what the panel did (`panel: lit=1 vram=... flips=... latched=... errors=0`). Flips may only go to the firmware's picture and to the driver's screens. The model
 has to be told where those are: by the driver's log line `guard: N screens of ... bytes for flips at VRAM ...`, which the host test reads while it runs, or by the switch
 `screens=FIRST:STEP[:COUNT]` (offsets in the card's memory; STEP from one screen to the next; COUNT 1 if left out), at any time and without lighting the panel anew. Each `screens=` adds a range,
@@ -53,8 +53,11 @@ Errors are counted by kind, the same words with other numbers: the first of ever
 The picture's size, its address, the pitch (1920, with rows of 7680 bytes) and FB_LOCATION (0xf400/0xf41f) are as a real 1002:1638 showed them after its firmware: 1920x1200, format 8,
 at the start of the card's memory, only pipe 0 lit. `pitch=1919` is the value AMD's driver would write; rows are 7680 bytes either way.
 
-There are two panels, and a driver should be run on both. `panel=0`, the default, starts with the registers of that real laptop: 2080x1271 in all, 120 Hz, VSTARTUP 13, the CRC windows empty,
-FLIP_CONTROL 0x04100000, the backlight at 34.8 %. `panel=1` is an invented one: 2200x1245, 60 Hz, VSTARTUP 30, FLIP_CONTROL 0, 80 %. `panel=` brings its own rate and VSTARTUP, so it goes before `hz=` and
+A driver should be run on all five panels, at least 0, 1 and 3. `panel=0`, the default, starts with the registers of that real laptop: 2080x1271 in all, 120 Hz, VSTARTUP 13, the CRC windows empty,
+FLIP_CONTROL 0x04100000, the backlight at 34.8 %. `panel=1` is an invented one: 2200x1245, 60 Hz, VSTARTUP 30, FLIP_CONTROL 0, 80 %.
+`panel=2`: 2560x1600 at 60 Hz, rows of 10240 bytes. `panel=3`: 1366x768 at 60 Hz, rows of 5632 bytes, so 42 pixels at the end of each row are not shown (`panel=3,hz=120` for a faster one).
+`panel=4`: 2560x1600 at 120 Hz. These three are invented, too; their times are those of the DMT list. The picture's size is then in the registers, `cez_panel` and the boot framebuffer.
+`panel=` brings its own rate and VSTARTUP, so it goes before `hz=` and
 `vstartup=`. `inuse=0`, the default: SURFACE_INUSE and its high half always read 0, as they did on the real chip while the firmware's picture was shown. Whether they work after a flip isn't
 known, so `inuse=1` makes them do so from the first flip on; a driver should bear both. EARLIEST_INUSE works in either case.
 
@@ -67,6 +70,20 @@ that of neither picture, and `torn=` counts it. Changing the type while a flip i
 
 All that AMD's function writes with a flip may be written: VMID_SETTINGS_0, SURFACE_CONTROL and the meta, secondary and chroma addresses, with the values of a plain RGB picture, which are 0.
 Anything else there (DCC, protected memory, stereo, another VMID) is an error that says which.
+
+### Odd answers
+
+`odd=1` all zero, `2` all ones, `3` random (the same row in every run), `4` a frame count that jumps 1000 back, `5` one far ahead; `odd=0` ends it. Only what is read is wrong: the panel goes on, and writes count.
+`oddreg=MASK` says which: 1 frame count, 2 FLIP_CONTROL, 4 SURFACE_INUSE and EARLIEST_INUSE, 8 DCHUBP_CNTL (underflow), 16 PWRSEQ_STATE, 32 OTG_STATUS and the line counters, 64 the backlight's lock,
+128 the two interrupt registers; 0 all of them. `oddn=N`: only the next N reads, -1 for good. `odd=` begins anew with all registers for good, so it goes first: `odd=2,oddreg=1,oddn=3`.
+A driver that writes back what it read (FLIP_CONTROL = all ones) makes an error, as with a chip that would take it.
+
+### Interrupts of the display
+
+Three, all off until the driver sets their enable bit: VSTARTUP (what AMD uses as vblank), VUPDATE without lock, and flip done, in OTG_GLOBAL_SYNC_STATUS and DCSURF_SURFACE_FLIP_INTERRUPT. They come through
+the interrupt ring like those of the engines, client 4, sources 0x3c, 0x57, 0x4f. Each has a mark that stands until the driver clears it, and while it stands no other comes.
+Faults: `irqlost=N` (the next N never come, -1 all), `irqlate=US`, `irqtwice=1`, `irqflood=N` a second (of the first enabled kind), `irqunasked=1` (they come though nobody enabled them), `irqkind=MASK` for which (1 VSTARTUP, 2 flip,
+4 VUPDATE, 0 all). A flood, seconds and unasked ones never fill more than half of the ring; `noirq=` counts what was lost or left out, `irqs=` what was sent.
 
 ### Only the panel, in a program of your own
 
@@ -83,14 +100,16 @@ void cez_panel(struct cez *c, struct cez_panel *p);               /* what somebo
 void cez_panel_text(struct cez *c, char *buf, unsigned int len);  /* the same in one line */
 unsigned int cez_complaint(struct cez *c, unsigned int i, const char **first);  /* the i-th kind of error: how often, and its first text; 0: no more */
 void cez_firmware_picture(struct cez *c);                         /* eight bars where the firmware's picture lies */
+uint64_t cez_panel_next(struct cez *c);                           /* when (now_ns) the display's next interrupt is due, ~0: none. Ask again after a kick */
+void cez_panel_tick(struct cez *c);                               /* sends those that are due */
 void cez_reset(struct cez *c, int slept);                         /* no power for a moment; 1: S3, and s3= and s3bl= count */
 void cez_panel_end(struct cez *c);                                /* at the end: an error for flips never checked, or a backlight left locked */
 const struct cez_stats *cez_stats(struct cez *c);                 /* ->errors: what the chip would not have forgiven */
 ```
 
-`struct cez_ops` is yours: `dma` (memory of the machine: the display never calls it, return -1), `irq`, `kick` (may do nothing), `error` (one text per error), `now_ns`.
+`struct cez_ops` is yours: `dma` (memory of the machine: the display uses it for the interrupt ring only; without interrupts return -1), `irq`, `kick` (may do nothing; with the display's interrupts on: ask `cez_panel_next` anew), `error` (one text per error), `now_ns`.
 Registers go by absolute dword number: a display register's number in the headers + 0x34c0 (all that are lit here lie in that segment). `struct cez` is given back with `free`.
-Time never runs backwards. One thread at a time. There is no interrupt from the display.
+Time never runs backwards. One thread at a time. Interrupts of the display come only from `cez_panel_tick`.
 
 `example.c`, complete:
 

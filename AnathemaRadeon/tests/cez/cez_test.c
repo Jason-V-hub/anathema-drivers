@@ -45,7 +45,9 @@ main(int argc, char **argv)
 	cez_host_start();
 	if (getenv("CEZ_BREAK") != NULL)	/* what the chip shall not do (cez.h), from the start on */
 		cez_break(cez_host_chip(), (unsigned)atoi(getenv("CEZ_BREAK")));
-	if (getenv("CEZ_PANEL") != NULL && cez_panel_set(cez_host_chip(), getenv("CEZ_PANEL")) != 0) {	/* how the panel starts and fails */
+	if (getenv("CEZ_PANEL") != NULL && cez_panel_set(cez_host_chip(), getenv("CEZ_PANEL")) == 0)
+		cez_firmware_picture(cez_host_chip());	/* its size may be another one now */
+	else if (getenv("CEZ_PANEL") != NULL) {	/* how the panel starts and fails */
 		printf("CEZ_PANEL=%s: no such switch\n", getenv("CEZ_PANEL"));
 		return (2);
 	}

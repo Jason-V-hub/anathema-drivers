@@ -76,6 +76,9 @@ struct cez_panel {		/* what somebody in front of it sees */
 };
 void cez_panel(struct cez *c, struct cez_panel *p);
 void cez_panel_text(struct cez *c, char *buf, unsigned int len);	/* the same in one line */
+/* The display's interrupts, only for who wants them: _next says at what now_ns the next message is due (~0: none; ask again after a kick), _tick sends what is due */
+uint64_t cez_panel_next(struct cez *c);
+void cez_panel_tick(struct cez *c);
 /* the chip had no power: everything the driver set is lost, the firmware has set it up again. slept: S3, and the switches s3 and s3bl count */
 void cez_reset(struct cez *c, int slept);
 int cez_gone(struct cez *c);
