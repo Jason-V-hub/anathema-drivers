@@ -50,4 +50,25 @@ struct cez_stats {
 };
 const struct cez_stats *cez_stats(struct cez *c);
 void cez_dump(struct cez *c, void (*print)(const char *));	/* the rings' state */
+
+/* ---- the panel (cez_dcn.c) ---- */
+/* faults and the way the firmware left the panel, "name=value,name=value", at any time; README.md lists them. -1: a name that is not known */
+int cez_panel_set(struct cez *c, const char *text);
+/* the driver's own line "guard: 3 screens of 0x... bytes for flips at VRAM 0x...": where it may flip to. 0: this line says nothing of it */
+int cez_panel_screens(struct cez *c, const char *line);
+struct cez_panel {		/* what somebody in front of it sees */
+	int lit;		/* 0: black, whatever the memory holds */
+	uint32_t offset;	/* of the picture in the carve-out */
+	uint32_t width, height, stride, format;	/* stride in bytes; format 8: ARGB8888 */
+	uint32_t level;		/* of the backlight, 0 to 65536; 0 if the lamp is off */
+	uint32_t frames, flips, latched;
+	int pending, lamp, gone;
+};
+void cez_panel(struct cez *c, struct cez_panel *p);
+void cez_panel_text(struct cez *c, char *buf, unsigned int len);	/* the same in one line */
+/* the chip had no power: everything the driver set is lost, the firmware has set it up again. slept: S3, and the switches s3 and s3bl count */
+void cez_reset(struct cez *c, int slept);
+int cez_gone(struct cez *c);
+void cez_firmware_picture(struct cez *c);	/* eight coloured bars where the firmware's picture lies */
+void cez_panel_end(struct cez *c);	/* at the end of a test: an error if flips could not be checked */
 #endif

@@ -33,6 +33,7 @@ int
 main(int argc, char **argv)
 {
 	int r, bad = 0;
+	char panel[300];
 
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	if (argc < 2)
@@ -41,6 +42,10 @@ main(int argc, char **argv)
 	cez_host_start();
 	if (getenv("CEZ_BREAK") != NULL)	/* what the chip shall not do (cez.h), from the start on */
 		cez_break(cez_host_chip(), (unsigned)atoi(getenv("CEZ_BREAK")));
+	if (getenv("CEZ_PANEL") != NULL && cez_panel_set(cez_host_chip(), getenv("CEZ_PANEL")) != 0) {	/* how the panel starts and fails */
+		printf("CEZ_PANEL=%s: no such switch\n", getenv("CEZ_PANEL"));
+		return (2);
+	}
 	r = xkpi_main(cez_host_pci(), argv[1]);
 	printf("xkpi_main: %d\n", r);
 	if (strcmp(argv[1], "discovery") == 0) {	/* it has to stop by itself, and only look */
@@ -52,6 +57,11 @@ main(int argc, char **argv)
 	}
 	if (argc > 2)
 		bad = cez_test(argv[2]);
+	cez_host_lock();
+	cez_panel_end(cez_host_chip());
+	cez_panel_text(cez_host_chip(), panel, sizeof(panel));
+	cez_host_unlock();
+	printf("panel: %s\n", panel);
 	report();
 	bad += cez_host_errors() != 0;
 	if (cez_host_software() != xkpi_gpu_is_lost()) {	/* software drawing exactly when the card is lost, and said once */

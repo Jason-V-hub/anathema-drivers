@@ -1,0 +1,692 @@
+/* SPDX-License-Identifier: MIT */
+/* The pretend Cezanne's display, DCN 2.1: the one pipe the firmware left lit, its flips, checksums, backlight, and the faults.
+ * Rules and their sources, file and line, are in MODEL.md; the short names here are files of amdgpu/ and display/dc/, all MIT-licensed.
+ * No timers: at each access the state is worked out from the time. */
+#include "cez_int.h"
+
+/* the test breaks one rule at a time here, to see that it notices (cez_dcn_test.c) */
+#ifdef CEZ_MUTANTS
+#include "cez_dcn_mutants.h"
+int cez_mutant;
+#define M(x) (cez_mutant == MUT_##x)
+#else
+#define M(x) 0
+#endif
+
+#define NEVER (~0ull)
+#define BLANK_EN 1u
+#define UF_STATUS 0x70000000u
+#define UF_CLEAR 0x80000000u
+
+static const char *const names[P_N] = { "noflip", "nocount", "gone", "goneflip", "gonehalf", "underflow", "nobl", "s3", "s3bl", "wake", "dark",
+	"hz", "vstartup", "fbbase", "count", "immediate", "blframe", "blaux", "blus" };
+
+struct timing { uint64_t frame, upd0, upd; uint32_t ht, vt, hbs, hbe, vbs, vbe; };
+
+static struct timing
+timing(struct cez *c)
+{
+	struct timing t;
+	uint32_t up = c->r[DCN_OTG0_OTG_VUPDATE_PARAM];
+	int line;
+
+	t.ht = c->r[DCN_OTG0_OTG_H_TOTAL] + 1;
+	t.vt = c->r[DCN_OTG0_OTG_V_TOTAL] + 1;
+	t.hbs = c->r[DCN_OTG0_OTG_H_BLANK_START_END] & 0x7fff;
+	t.hbe = c->r[DCN_OTG0_OTG_H_BLANK_START_END] >> 16 & 0x7fff;
+	t.vbs = c->r[DCN_OTG0_OTG_V_BLANK_START_END] & 0x7fff;
+	t.vbe = c->r[DCN_OTG0_OTG_V_BLANK_START_END] >> 16 & 0x7fff;
+	t.frame = (uint64_t)t.ht * t.vt;
+	line = (int)t.vbe - (int)(c->r[DCN_OTG0_OTG_VSTARTUP_PARAM] & 0x3ff) + 1;	/* dcn10_hwseq.c: before vsync if negative */
+	if (line < 0)
+		line += (int)t.vt;
+	if (M(LATCH_AT_VBLANK))
+		line = (int)t.vbs;
+	t.upd0 = (uint64_t)line * t.ht + (up & 0xffff);
+	t.upd = t.upd0 + (up >> 16 & 0x3ff);
+	return (t);
+}
+
+static uint64_t
+clock_hz(struct cez *c)
+{
+	return (600000000ull * c->r[DCN_DP_DTO0_PHASE] / c->r[DCN_DP_DTO0_MODULO]);	/* the reference is 600 MHz: rn_clk_mgr.c */
+}
+
+static int running(struct cez *c) { return (c->r[DCN_OTG0_OTG_CONTROL] & 1); }
+
+static uint64_t
+pixels(struct cez *c)
+{
+	struct dcn *d = &c->dcn;
+
+	if (!running(c))
+		return (0);
+	if (d->set[P_NOCOUNT] == 2)
+		return (d->froze);
+	return ((uint64_t)((unsigned __int128)(c->op.now_ns(c->ctx) - d->t0) * clock_hz(c) / 1000000000));
+}
+
+static uint64_t
+pixel_ns(struct cez *c, uint64_t p)
+{
+	return (c->dcn.t0 + (uint64_t)((unsigned __int128)p * 1000000000 / clock_hz(c)) + 1);
+}
+
+/* the frame whose picture comes from an address taken over at p */
+static uint64_t
+first_frame(const struct timing *t, uint64_t p)
+{
+	return (p / t->frame + (p % t->frame >= (uint64_t)t->vbe * t->ht));
+}
+
+static uint32_t
+picture_size(struct cez *c)
+{
+	return (((c->r[DCN_HUBPREQ0_DCSURF_SURFACE_PITCH] & 0x3fff) + 1) * 4 * (c->r[DCN_HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION] >> 16 & 0x3fff));
+}
+
+static int
+dark(struct cez *c)
+{
+	if (M(BLANK_SHOWS))
+		return (0);
+	return (!running(c) || (c->r[DCN_HUBP0_DCHUBP_CNTL] & 5) || (c->r[DCN_OTG0_OTG_BLANK_CONTROL] & 0x100));
+}
+
+/* bring the pipe up to now; the time in pixels */
+static uint64_t
+advance(struct cez *c)
+{
+	struct dcn *d = &c->dcn;
+	struct timing t = timing(c);
+	uint64_t p = pixels(c), ns = c->op.now_ns(c->ctx);
+
+	if (d->pending && !d->stuck && d->latch != NEVER && p >= d->latch) {
+		d->before = d->inuse;
+		d->since = first_frame(&t, d->latch);
+		d->inuse = d->armed;
+		d->pending = 0;
+		d->latched++;
+		/* the old picture's last requests are out at the latest when the new one is drawn */
+		d->settle = d->since * t.frame + (uint64_t)t.vbe * t.ht;
+		if (d->settle < d->latch)
+			d->settle = d->latch;
+	}
+	if (d->earliest != d->inuse && (p >= d->settle || M(EARLIEST_AT_ONCE)))
+		d->earliest = d->inuse;
+	if ((d->set[P_UNDERFLOW] & 8) && p / t.frame != d->uf_frame) {
+		d->uf_frame = p / t.frame;
+		c->r[DCN_HUBP0_DCHUBP_CNTL] |= (uint32_t)(d->set[P_UNDERFLOW] & 7) << 28;
+	}
+	if (d->bl_due != 0 && d->bl_due != NEVER && ns >= d->bl_due) {
+		d->bl_due = 0;
+		d->bl_cntl = c->r[DCN_BL_PWM_CNTL];
+		d->bl_period = c->r[DCN_BL_PWM_PERIOD_CNTL];
+	}
+	return (p);
+}
+
+/* ---- where a flip may go ---- */
+
+static int
+place_ok(struct cez *c, uint32_t off)
+{
+	struct dcn *d = &c->dcn;
+	uint32_t size = picture_size(c), k;
+
+	if (off == (uint32_t)(d->fw - d->base) || M(ANYWHERE))
+		return (1);
+	for (k = 0; k < d->scr_n; k++)
+		if (off >= d->scr_first + k * d->scr_each && (uint64_t)off + size <= (uint64_t)d->scr_first + (uint64_t)(k + 1) * d->scr_each)
+			return (1);
+	return (0);
+}
+
+static void
+check_place(struct cez *c, uint64_t a)
+{
+	struct dcn *d = &c->dcn;
+	uint32_t off;
+
+	if (a & 0xfff && !M(UNALIGNED))
+		cez_err(c, "flip to %#llx, which is not at a page", (unsigned long long)a);
+	if (a < d->base || a + picture_size(c) > d->base + CEZ_VRAM) {
+		if (!M(OUTSIDE_CARD))
+			cez_err(c, "flip to %#llx: the picture does not lie in the card's memory, %#llx to %#llx", (unsigned long long)a,
+			    (unsigned long long)d->base, (unsigned long long)d->base + CEZ_VRAM - 1);
+		return;
+	}
+	off = (uint32_t)(a - d->base);
+	if (place_ok(c, off))
+		return;
+	if (d->scr_n != 0)
+		cez_err(c, "flip to VRAM %#x: neither the firmware's picture nor one of the driver's %u screens", off, d->scr_n);
+	else if (d->ndoubt < 32)
+		d->doubt[d->ndoubt++] = off;
+	else
+		cez_err(c, "flip to VRAM %#x, and nobody has said where the driver's screens are", off);
+}
+
+int
+cez_panel_screens(struct cez *c, const char *line)
+{
+	struct dcn *d = &c->dcn;
+	const char *p = strstr(line, "guard: ");
+	unsigned long long each, first;
+	unsigned int n, i;
+
+	if (p == NULL || sscanf(p, "guard: %u screens of %llx bytes for flips at VRAM %llx", &n, &each, &first) != 3)
+		return (0);
+	if (n == 0 || n > 8 || each < picture_size(c) || first + n * each > CEZ_VRAM) {
+		cez_err(c, "the driver's %u screens of %#llx bytes at VRAM %#llx: do not lie in the card's memory or are too small", n, each, first);
+		return (1);
+	}
+	d->scr_n = n;
+	d->scr_each = (uint32_t)each;
+	d->scr_first = (uint32_t)first;
+	for (i = 0; i < d->ndoubt; i++)
+		if (!place_ok(c, d->doubt[i]))
+			cez_err(c, "an earlier flip went to VRAM %#x: neither the firmware's picture nor one of the driver's screens", d->doubt[i]);
+	d->ndoubt = 0;
+	return (1);
+}
+
+void
+cez_panel_end(struct cez *c)
+{
+	struct dcn *d = &c->dcn;
+
+	if (d->ndoubt != 0)
+		cez_err(c, "%u flips to VRAM %#x and others: nobody has said where the driver's screens are", d->ndoubt, d->doubt[0]);
+	d->ndoubt = 0;
+	if (!c->gone && (c->r[DCN_BL_PWM_GRP1_REG_LOCK] & 1))
+		cez_err(c, "the backlight's registers were left locked");
+}
+
+/* dcn20_hubp.c: high half first; the low one takes the rest along */
+static void
+flip(struct cez *c, uint32_t low)
+{
+	struct dcn *d = &c->dcn;
+	struct timing t = timing(c);
+	uint64_t p = advance(c), now = c->op.now_ns(c->ctx), a = (uint64_t)(c->r[DCN_HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH] & 0xffff) << 32 | low;
+
+	c->r[DCN_HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS] = low;
+	d->flips++;
+	if (!d->high_fresh && !M(LOW_ALONE))
+		cez_err(c, "flip to %#llx: the low half was written without the high one before it", (unsigned long long)a);
+	d->high_fresh = 0;
+	/* one that has not been taken over for two whole frames may be given up */
+	if (d->pending && !(running(c) && now - d->armed_at >= 2000000000ull * t.frame / clock_hz(c)) && !M(OVERWRITE))
+		cez_err(c, "flip to %#llx while the one to %#llx is still pending", (unsigned long long)a, (unsigned long long)d->armed);
+	if (!running(c) && !M(FLIP_WHILE_OFF))
+		cez_err(c, "flip to %#llx on a pipe without timing: it will never be taken over", (unsigned long long)a);
+	check_place(c, a);
+	d->pending = 1;
+	d->armed = a;
+	d->armed_at = now;
+	d->stuck = d->set[P_NOFLIP] != 0;
+	if (d->set[P_NOFLIP] > 0)
+		d->set[P_NOFLIP]--;
+	if (!running(c))
+		d->latch = NEVER;
+	else if (c->r[DCN_HUBPREQ0_DCSURF_FLIP_CONTROL] & 2)
+		d->latch = (p / t.ht + 1) * t.ht;	/* immediate: at the next line */
+	else {
+		d->latch = p / t.frame * t.frame + t.upd;
+		if (d->latch <= p)
+			d->latch += t.frame;
+	}
+	if (d->set[P_GONEFLIP] > 0 && --d->set[P_GONEFLIP] == 0)
+		c->gone = 1;
+}
+
+/* ---- the checksum of the picture ---- */
+
+static uint32_t
+window(uint32_t w, uint32_t max)	/* start and end, cut to the picture */
+{
+	uint32_t a = w & 0x7fff, b = w >> 16 & 0x7fff;
+
+	return ((a > max ? max : a) | (b > max ? max : b) << 16);
+}
+
+static void
+crc_picture(struct cez *c, uint64_t addr, uint32_t *out)
+{
+	uint32_t w = c->r[DCN_HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION] & 0x3fff, h = c->r[DCN_HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION] >> 16 & 0x3fff;
+	uint32_t stride = ((c->r[DCN_HUBPREQ0_DCSURF_SURFACE_PITCH] & 0x3fff) + 1) * 4, x, y, px, wx[2], wy[2];
+	uint64_t s[3] = { 1, 1, 1 };
+	const uint8_t *q = c->vram + (uint32_t)(addr - c->dcn.base);
+	int i, black = dark(c) || addr < c->dcn.base || addr + picture_size(c) > c->dcn.base + CEZ_VRAM;
+
+	wx[0] = window(c->r[DCN_OTG0_OTG_CRC0_WINDOWA_X_CONTROL], w), wy[0] = window(c->r[DCN_OTG0_OTG_CRC0_WINDOWA_Y_CONTROL], h);
+	wx[1] = window(c->r[DCN_OTG0_OTG_CRC0_WINDOWB_X_CONTROL], w), wy[1] = window(c->r[DCN_OTG0_OTG_CRC0_WINDOWB_Y_CONTROL], h);
+	if (M(CRC_NO_WINDOW))
+		wx[0] = w << 16, wy[0] = h << 16;
+	for (y = 0; y < h; y++, q += stride) {
+		uint32_t lo[2] = { 0, 0 }, hi[2] = { 0, 0 };
+
+		for (i = 0; i < 2; i++)
+			if (y >= (wy[i] & 0xffff) && y < wy[i] >> 16)
+				lo[i] = wx[i] & 0xffff, hi[i] = wx[i] >> 16;
+		for (x = lo[0] < lo[1] || hi[1] <= lo[1] ? lo[0] : lo[1]; x < (hi[0] > hi[1] ? hi[0] : hi[1]); x++) {
+			if (!(x >= lo[0] && x < hi[0]) && !(x >= lo[1] && x < hi[1]))
+				continue;
+			px = 0;
+			if (!black)
+				memcpy(&px, q + 4 * x, 4);
+			s[0] = s[0] * 0x9e3779b97f4a7c15ull + (px >> 16 & 255) + 1;
+			s[1] = s[1] * 0x9e3779b97f4a7c15ull + (px >> 8 & 255) + 1;
+			s[2] = s[2] * 0x9e3779b97f4a7c15ull + (px & 255) + 1;
+		}
+	}
+	for (i = 0; i < 3; i++)
+		s[i] = (s[i] ^ s[i] >> 16 ^ s[i] >> 32 ^ s[i] >> 48) & 0xffff;
+	out[0] = (uint32_t)(s[0] | s[1] << 16);
+	out[1] = (uint32_t)s[2];
+}
+
+static uint32_t
+crc_read(struct cez *c, int which)
+{
+	struct dcn *d = &c->dcn;
+	struct timing t = timing(c);
+	uint64_t p = advance(c), last;
+
+	if (!(c->r[DCN_OTG0_OTG_CRC_CNTL] & 1) || !running(c) || p < (uint64_t)t.vbs * t.ht)
+		return (d->crc[which]);
+	last = (p - (uint64_t)t.vbs * t.ht) / t.frame;	/* the last frame drawn to its end */
+	if (last < d->crc_from)
+		return (d->crc[which]);
+	if (last != d->crc_frame) {
+		d->crc_frame = last;
+		if (last < d->crc_from + 2 && !M(CRC_FROM_START))	/* amdgpu_dm_crc.c throws the first two away */
+			d->crc[0] = 0xbad0bad1u * (uint32_t)(last + 1), d->crc[1] = 0xbad2 ^ (uint32_t)last;
+		else
+			crc_picture(c, M(CRC_OF_ARMED) && d->pending ? d->armed : last >= d->since ? d->inuse : d->before, d->crc);
+	}
+	return (d->crc[which]);
+}
+
+/* ---- the backlight: dce_panel_cntl.c ---- */
+
+static int
+lamp(struct cez *c)
+{
+	uint32_t s = c->r[DCN_LVTMA_PWRSEQ_CNTL];
+
+	return (s & 1u << 25 && !M(LAMP_NO_OVERRIDE) ? s >> 24 & 1 : s >> 4 & 1);
+}
+
+static uint32_t
+level(struct cez *c)
+{
+	struct dcn *d = &c->dcn;
+	uint32_t bits = d->bl_period >> 16 & 15, period = d->bl_period & 0xffff, pwm = d->bl_cntl & 0xffff, mask;
+	uint64_t l;
+
+	if (bits == 0)
+		bits = 16;
+	mask = (1u << bits) - 1;
+	period &= mask;
+	if (!(d->bl_cntl & 1u << 30))
+		pwm &= mask << (16 - bits);
+	if (period == 0)
+		period = 0xffff;
+	l = (((uint64_t)pwm << (1 + bits)) / period + 1) >> 1;
+	return (l > 65536 ? 65536 : (uint32_t)l);
+}
+
+static void
+bl_take(struct cez *c)
+{
+	struct dcn *d = &c->dcn;
+	struct timing t = timing(c);
+	uint32_t lock = c->r[DCN_BL_PWM_GRP1_REG_LOCK];
+
+	if (d->set[P_NOBL])
+		d->bl_due = NEVER;
+	else if (lock & 1u << 16)	/* at the start of a frame */
+		d->bl_due = running(c) ? pixel_ns(c, (pixels(c) / t.frame + 1) * t.frame) : NEVER;
+	else
+		d->bl_due = c->op.now_ns(c->ctx) + 1000 * (uint64_t)d->set[P_BLUS];
+}
+
+static int
+bl_write(struct cez *c, uint32_t reg, uint32_t v)
+{
+	struct dcn *d = &c->dcn;
+	uint32_t old = c->r[reg], ok;
+	int boot = -1;
+
+	switch (reg) {
+	case DCN_BL_PWM_CNTL: ok = 0x8000ffff; boot = 0; break;
+	case DCN_BL_PWM_CNTL2: ok = 0; boot = 1; break;
+	case DCN_BL_PWM_PERIOD_CNTL: ok = 0; boot = 2; break;
+	case DCN_LVTMA_PWRSEQ_REF_DIV: ok = 0; boot = 3; break;
+	case DCN_BL_PWM_GRP1_REG_LOCK: ok = 0x80000101; break;	/* a read-modify-write brings the pending bit along */
+	default: ok = 3u << 24; break;			/* PWRSEQ_CNTL: the lamp only; the panel's power needs its waits and the link anew */
+	}
+	if (((v ^ old) & ~ok) != 0 && !(boot >= 0 && v == d->bl_boot[boot]) && !M(BL_ANY_BIT)) {
+		cez_err(c, "%s = %#x, was %#x: may only change in the bits %#x%s", cez_reg_name(reg), v, old, ok, boot >= 0 ? " or go back to the firmware's value" : "");
+		return (0);
+	}
+	if (reg == DCN_BL_PWM_GRP1_REG_LOCK) {
+		c->r[reg] = v & ~0x100u;
+		if ((old & 1) && !(v & 1))
+			bl_take(c);
+		return (1);
+	}
+	c->r[reg] = v;
+	if ((reg == DCN_BL_PWM_CNTL || reg == DCN_BL_PWM_PERIOD_CNTL) && (!(c->r[DCN_BL_PWM_GRP1_REG_LOCK] & 1) || M(BL_NO_LOCK)))
+		bl_take(c);
+	return (1);
+}
+
+/* ---- the registers ---- */
+
+uint32_t
+cez_dcn_read(struct cez *c, uint32_t reg)
+{
+	struct dcn *d = &c->dcn;
+	struct timing t = timing(c);
+	uint64_t p = advance(c);
+	uint32_t v = c->r[reg], line = (uint32_t)(p % t.frame / t.ht), x = (uint32_t)(p % t.ht), sync;
+	int vblank = line >= t.vbs || line < t.vbe, hblank = x >= t.hbs || x < t.hbe;
+
+	switch (reg) {
+	case DCN_OTG0_OTG_STATUS_FRAME_COUNT:	/* one more at each vsync: amdgpu_kms.c */
+		if (d->set[P_NOCOUNT])
+			return (d->froze_count);
+		if (M(COUNT_AT_VBLANK))
+			p += (uint64_t)(t.vt - t.vbs) * t.ht;
+		return ((d->count0 + (uint32_t)(p / t.frame)) & (M(COUNT_32_BITS) ? 0xffffffff : 0xffffff));
+	case DCN_OTG0_OTG_CONTROL:
+		return ((v & ~0x10000u) | (v & 1) << 16);
+	case DCN_OTG0_OTG_STATUS:
+		if (!running(c))
+			return (0);
+		sync = c->r[DCN_OTG0_OTG_V_SYNC_A] >> 16 & 0x7fff;
+		return ((vblank ? 1 : 2) | (line < sync ? 4 : 0) | (p % t.frame >= t.upd0 && p % t.frame < t.upd ? 8 : 0) | (hblank ? 0x10000 : 0x20000));
+	case DCN_OTG0_OTG_STATUS_POSITION:
+		return (running(c) ? line | x << 16 : 0);
+	case DCN_OTG0_OTG_NOM_VERT_POSITION:
+	case DCN_OTG0_OTG_STATUS_HV_COUNT:
+		cez_err(c, "read of %s: the model does not know what it holds", cez_reg_name(reg));
+		return (0);
+	case DCN_OTG0_OTG_BLANK_CONTROL:
+		return ((v & ~1u) | (v >> 8 & 1));
+	case DCN_HUBP0_DCHUBP_CNTL:
+		return ((v & ~0xau) | ((v & 5) ? 2 : 0) | (vblank ? 8 : 0));
+	case DCN_HUBPREQ0_DCSURF_FLIP_CONTROL:
+		return ((v & ~0x100u) | (d->pending && !M(NEVER_PENDING) ? 0x100 : 0));
+	case DCN_HUBPREQ0_DCSURF_SURFACE_INUSE:
+		d->hi[0] = (uint16_t)(d->inuse >> 32);
+		return ((uint32_t)d->inuse);
+	case DCN_HUBPREQ0_DCSURF_SURFACE_INUSE_HIGH:
+		return (M(HIGH_NOT_KEPT) ? (uint32_t)(d->inuse >> 32) : d->hi[0]);
+	case DCN_HUBPREQ0_DCSURF_SURFACE_EARLIEST_INUSE:
+		d->hi[1] = (uint16_t)(d->earliest >> 32);
+		return ((uint32_t)d->earliest);
+	case DCN_HUBPREQ0_DCSURF_SURFACE_EARLIEST_INUSE_HIGH:
+		return (d->hi[1]);
+	case DCN_OTG0_OTG_CRC0_DATA_RG:
+		return (crc_read(c, 0));
+	case DCN_OTG0_OTG_CRC0_DATA_B:
+		return (crc_read(c, 1));
+	case DCN_BL_PWM_GRP1_REG_LOCK:
+		return ((v & ~0x100u) | (d->bl_due != 0 && !M(BL_NEVER_PENDING) ? 0x100 : 0));
+	case DCN_LVTMA_PWRSEQ_STATE:
+		return (c->r[DCN_LVTMA_PWRSEQ_CNTL] & 0x10 ? 0x17u | (uint32_t)lamp(c) << 3 : 0x10);
+	}
+	return (v);
+}
+
+int
+cez_dcn_write(struct cez *c, uint32_t reg, uint32_t v)
+{
+	struct dcn *d = &c->dcn;
+	uint64_t p = advance(c);
+	uint32_t old = c->r[reg];
+
+	switch (reg) {
+	case DCN_HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH:
+		c->r[reg] = v & 0xffff;
+		d->high_fresh = 1;
+		if (d->set[P_GONEHALF]) {
+			d->set[P_GONEHALF] = 0;
+			c->gone = 1;
+		}
+		return (1);
+	case DCN_HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS:
+		flip(c, v);
+		return (1);
+	case DCN_HUBP0_DCHUBP_CNTL:	/* the clear bit; status bits a read-modify-write brings along do nothing */
+		if (((v ^ old) & ~(UF_CLEAR | UF_STATUS | 0xau)) != 0)
+			break;
+		if ((v & UF_CLEAR) && !M(UNDERFLOW_STAYS)) {
+			c->r[reg] &= ~UF_STATUS;
+			d->uf_frame = p / timing(c).frame;
+		}
+		return (1);
+	case DCN_OTG0_OTG_CRC_CNTL:
+		if (((v ^ old) & ~0x11u) != 0)
+			break;
+		if (v & 1 && !running(c) && !M(CRC_WHILE_OFF)) {	/* dcn10_optc.c refuses it */
+			cez_err(c, "checksum on a pipe without timing");
+			return (0);
+		}
+		if ((v & 0x11) == 1) {
+			cez_err(c, "a single checksum (CRC_EN without CRC_CONT_EN): the model does not know how the chip ends it");
+			return (0);
+		}
+		if (v & 1 && !(old & 1)) {
+			d->crc_from = p / timing(c).frame + 1;
+			d->crc_frame = NEVER;
+		}
+		c->r[reg] = v;
+		return (1);
+	case DCN_OTG0_OTG_CRC0_WINDOWA_X_CONTROL:	/* dcn10_optc.c sets them before it switches the checksum on */
+	case DCN_OTG0_OTG_CRC0_WINDOWA_Y_CONTROL:
+	case DCN_OTG0_OTG_CRC0_WINDOWB_X_CONTROL:
+	case DCN_OTG0_OTG_CRC0_WINDOWB_Y_CONTROL:
+		if (c->r[DCN_OTG0_OTG_CRC_CNTL] & 1) {
+			cez_err(c, "%s = %#x while the checksum runs", cez_reg_name(reg), v);
+			return (0);
+		}
+		c->r[reg] = v & 0x7fff7fff;
+		return (1);
+	case DCN_BL_PWM_CNTL:
+	case DCN_BL_PWM_CNTL2:
+	case DCN_BL_PWM_PERIOD_CNTL:
+	case DCN_BL_PWM_GRP1_REG_LOCK:
+	case DCN_LVTMA_PWRSEQ_REF_DIV:
+	case DCN_LVTMA_PWRSEQ_CNTL:
+		return (bl_write(c, reg, v));
+	}
+	if (!M(ANY_WRITE))
+		cez_err(c, "write to the display: %s = %#x, was %#x", cez_reg_name(reg), v, old);
+	return (0);
+}
+
+/* ---- how the firmware leaves it ---- */
+
+void
+cez_dcn_start(struct cez *c, int darkness)
+{
+	struct dcn *d = &c->dcn;
+	uint32_t *r = c->r;
+	int64_t *s = d->set;
+	uint32_t i;
+
+	if (s[P_HZ] == 0) {
+		s[P_HZ] = 60;
+		s[P_VSTARTUP] = 30;
+		s[P_FBBASE] = 0xf400;
+		s[P_COUNT] = 600;
+		s[P_BLUS] = 2000;
+	}
+	for (i = 0; i < NREG; i++)
+		if (c->blk[i] == B_DCN + 1)
+			r[i] = 0;
+	/* 1920x1080, 2200 x 1125 with everything around it; line and pixel 0 are the start of the sync pulses (dcn10_optc.c) */
+	r[DCN_OTG0_OTG_H_TOTAL] = 2200 - 1;
+	r[DCN_OTG0_OTG_V_TOTAL] = 1125 - 1;
+	r[DCN_OTG0_OTG_H_SYNC_A] = 44 << 16;
+	r[DCN_OTG0_OTG_V_SYNC_A] = 5 << 16;
+	r[DCN_OTG0_OTG_H_BLANK_START_END] = 192 << 16 | 2112;
+	r[DCN_OTG0_OTG_V_BLANK_START_END] = 41 << 16 | 1121;
+	r[DCN_OTG0_OTG_VSTARTUP_PARAM] = (uint32_t)s[P_VSTARTUP];
+	r[DCN_OTG0_OTG_VUPDATE_PARAM] = 200 << 16 | 100;
+	r[DCN_OTG0_PIXEL_RATE_CNTL] = 1 << 4;
+	r[DCN_DP_DTO0_PHASE] = (uint32_t)s[P_HZ] * 2200 * 1125;
+	r[DCN_DP_DTO0_MODULO] = 600000000;
+	r[DCN_OTG0_OTG_CONTROL] = darkness == 1 ? 0 : 1 << 12 | 1;
+	r[DCN_OTG0_OTG_BLANK_CONTROL] = darkness == 3 ? 0x100 : 0;
+	r[DCN_HUBP0_DCHUBP_CNTL] = darkness == 2 ? BLANK_EN : 0;
+	r[DCN_HUBP1_DCHUBP_CNTL] = r[DCN_HUBP2_DCHUBP_CNTL] = r[DCN_HUBP3_DCHUBP_CNTL] = BLANK_EN;
+	r[DCN_HUBP0_DCSURF_SURFACE_CONFIG] = 8;
+	r[DCN_HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION] = 1080 << 16 | 1920;
+	r[DCN_HUBPREQ0_DCSURF_SURFACE_PITCH] = 1919;
+	r[DCN_HUBPREQ0_DCSURF_FLIP_CONTROL] = s[P_IMMEDIATE] ? 2 : 0;
+	/* the memory in 16 MiB steps, dcn21_hubbub.c */
+	r[DCN_DCN_VM_FB_LOCATION_BASE] = (uint32_t)s[P_FBBASE];
+	r[DCN_DCN_VM_FB_LOCATION_TOP] = (uint32_t)s[P_FBBASE] + (CEZ_VRAM >> 24) - (M(FB_TOP) ? 0 : 1);
+	r[DCN_DCN_VM_FB_OFFSET] = (uint32_t)(c->fb_pa >> 24);
+	d->base = d->fw = (uint64_t)s[P_FBBASE] << 24;
+	r[DCN_HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH] = (uint32_t)(d->fw >> 32);
+	r[DCN_HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS] = (uint32_t)d->fw;
+	/* the backlight at 80 percent of a period of 0xfa0 in 12 bits, the period dce_panel_cntl.c falls back to */
+	r[DCN_BL_PWM_CNTL] = d->bl_boot[0] = 0xc000c800;
+	r[DCN_BL_PWM_CNTL2] = d->bl_boot[1] = 0;
+	r[DCN_BL_PWM_PERIOD_CNTL] = d->bl_boot[2] = 0x000c0fa0;
+	r[DCN_LVTMA_PWRSEQ_REF_DIV] = d->bl_boot[3] = 1 << 16 | 0x5db;
+	r[DCN_BL_PWM_GRP1_REG_LOCK] = s[P_BLFRAME] ? 1 << 16 : 0;
+	r[DCN_LVTMA_PWRSEQ_CNTL] = 0x11;
+	d->bl_cntl = r[DCN_BL_PWM_CNTL];
+	d->bl_period = r[DCN_BL_PWM_PERIOD_CNTL];
+	d->bl_due = 0;
+	d->t0 = c->op.now_ns(c->ctx);
+	d->froze = 0;
+	d->count0 = d->froze_count = (uint32_t)s[P_COUNT] & 0xffffff;
+	d->inuse = d->earliest = d->before = d->armed = d->fw;
+	d->since = d->armed_at = d->latch = d->settle = 0;
+	d->pending = d->stuck = d->high_fresh = 0;
+	d->hi[0] = d->hi[1] = (uint16_t)(d->fw >> 32);
+	d->crc_from = 0;
+	d->crc_frame = NEVER;
+	d->crc[0] = d->crc[1] = 0;
+	d->uf_frame = NEVER;
+	d->dark = darkness;
+}
+
+void
+cez_dcn_woke(struct cez *c)
+{
+	if (c->dcn.set[P_S3BL]) {	/* dce_panel_cntl.c: "Bios bug w/a - period resets to zero" */
+		c->r[DCN_BL_PWM_CNTL] = c->r[DCN_BL_PWM_PERIOD_CNTL] = 0;
+		c->dcn.bl_cntl = c->dcn.bl_period = 0;
+	}
+}
+
+int
+cez_panel_set(struct cez *c, const char *text)
+{
+	struct dcn *d = &c->dcn;
+	const char *s = text;
+	char *e;
+	int64_t v;
+	size_t n;
+	int i, light = 0;
+
+	while (*s) {
+		n = strcspn(s, "=, \n");
+		for (i = 0; i < P_N && !(strlen(names[i]) == n && memcmp(names[i], s, n) == 0); i++)
+			;
+		if (i == P_N || s[n] != '=')
+			return (-1);
+		v = strtoll(s + n + 1, &e, 0);
+		if (e == s + n + 1 || (*e != 0 && strchr(", \n", *e) == NULL))
+			return (-1);
+		s = e + strspn(e, ", \n");
+		if ((i == P_HZ && (v < 1 || v > 480)) || (i == P_VSTARTUP && (v < 1 || v > 45)) || (i == P_FBBASE && (v < 0 || v > 0xffffff - (CEZ_VRAM >> 24))))
+			return (-1);
+		advance(c);
+#ifdef CEZ_MUTANTS
+		if (cez_mutant == MUT_FAULTS + i)
+			continue;
+#endif
+		if (i == P_NOCOUNT) {
+			uint64_t p = pixels(c);
+
+			if (d->set[i] == 2 && running(c))	/* goes on where it stood */
+				d->t0 = c->op.now_ns(c->ctx) - (uint64_t)((unsigned __int128)d->froze * 1000000000 / clock_hz(c));
+			if (v == 1 || v == 2) {
+				d->froze_count = (d->count0 + (uint32_t)(p / timing(c).frame)) & 0xffffff;
+				d->froze = p;
+			}
+		}
+		d->set[i] = v;
+		if (i == P_GONE)
+			c->gone = v != 0;
+		else if (i == P_UNDERFLOW)
+			c->r[DCN_HUBP0_DCHUBP_CNTL] = (c->r[DCN_HUBP0_DCHUBP_CNTL] & ~UF_STATUS) | (uint32_t)(v & 7) << 28;
+		else if (i == P_WAKE)
+			cez_reset(c, 1);
+		else if (i == P_DARK)
+			cez_dcn_start(c, (int)v);
+		light |= i > P_DARK;
+	}
+	if (light)
+		cez_dcn_start(c, d->dark);
+	return (0);
+}
+
+/* ---- what somebody in front of the panel sees ---- */
+
+int cez_gone(struct cez *c) { return (c->gone); }
+
+void
+cez_firmware_picture(struct cez *c)
+{
+	static const uint32_t bar[8] = { 0xffffff, 0xffff00, 0x00ffff, 0x00ff00, 0xff00ff, 0xff0000, 0x0000ff, 0x202020 };
+	uint32_t x, y, *p = (uint32_t *)(void *)(c->vram + (uint32_t)(c->dcn.fw - c->dcn.base));
+
+	for (y = 0; y < 1080; y++)
+		for (x = 0; x < 1920; x++)
+			*p++ = 0xff000000 | bar[x / 240];
+}
+
+void
+cez_panel(struct cez *c, struct cez_panel *o)
+{
+	struct dcn *d = &c->dcn;
+	uint64_t p = advance(c);
+
+	memset(o, 0, sizeof(*o));
+	o->width = c->r[DCN_HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION] & 0x3fff;
+	o->height = c->r[DCN_HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION] >> 16 & 0x3fff;
+	o->stride = ((c->r[DCN_HUBPREQ0_DCSURF_SURFACE_PITCH] & 0x3fff) + 1) * 4;
+	o->format = c->r[DCN_HUBP0_DCSURF_SURFACE_CONFIG] & 0x7f;
+	o->lit = !dark(c) && d->inuse >= d->base && d->inuse + picture_size(c) <= d->base + CEZ_VRAM;
+	o->offset = o->lit ? (uint32_t)(d->inuse - d->base) : 0;
+	o->lamp = lamp(c);
+	o->level = !o->lamp ? 0 : d->set[P_BLAUX] ? 65536 : d->bl_cntl & 1u << 31 ? level(c) : 0;
+	o->frames = (uint32_t)(p / timing(c).frame);
+	o->flips = d->flips;
+	o->latched = d->latched;
+	o->pending = d->pending;
+	o->gone = c->gone;
+}
+
+void
+cez_panel_text(struct cez *c, char *buf, unsigned int len)
+{
+	struct cez_panel o;
+
+	cez_panel(c, &o);
+	snprintf(buf, len, "lit=%d vram=%#x frames=%u flips=%u latched=%u pending=%d level=%u.%u%% lamp=%d screens=%u gone=%d errors=%u", o.lit, o.offset, o.frames,
+	    o.flips, o.latched, o.pending, o.level * 100 / 65536, o.level * 1000 / 65536 % 10, o.lamp, c->dcn.scr_n, o.gone, c->st.errors);
+}

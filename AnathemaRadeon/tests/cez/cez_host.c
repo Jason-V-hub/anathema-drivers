@@ -26,7 +26,9 @@
 #define xb_copyin	theirs_copyin
 #define xb_copyout	theirs_copyout
 #define xb_backtrace	theirs_backtrace
+#define xb_log xb_host_log
 #include "../../xb/xb_host.c"
+#undef xb_log
 #undef xb_pages_alloc
 #undef xb_pages_free
 #undef xb_vtophys
@@ -557,6 +559,30 @@ where(int sig, siginfo_t *si, void *uc)
 		_exit(4);
 }
 
+/* the driver's log; the line that names its screens tells the model where flips may go */
+void
+xb_log(const char *text, size_t len)
+{
+	static __thread char line[400];
+	static __thread size_t n;
+	size_t i;
+
+	xb_host_log(text, len);
+	for (i = 0; i < len; i++) {
+		if (n < sizeof(line) - 1)
+			line[n++] = text[i];
+		if (text[i] != '\n')
+			continue;
+		line[n] = 0;
+		n = 0;
+		if (chip != NULL && strstr(line, "guard: ") != NULL) {
+			pthread_mutex_lock(&chip_lock);
+			cez_panel_screens(chip, line);
+			pthread_mutex_unlock(&chip_lock);
+		}
+	}
+}
+
 void cez_host_lock(void) { pthread_mutex_lock(&chip_lock); }
 void cez_host_unlock(void) { pthread_mutex_unlock(&chip_lock); }
 struct cez *cez_host_chip(void) { return (chip); }
@@ -594,6 +620,7 @@ cez_host_start(void)
 	fixed(BAR2, CEZ_DOORBELL, PROT_NONE, -1);
 	fixed(BAR5, CEZ_MMIO, PROT_NONE, -1);
 	chip = cez_new(&ops, NULL, (uint8_t *)(uintptr_t)VRAM, VRAM);
+	cez_firmware_picture(chip);
 	sigaction(SIGSEGV, &sa, NULL);
 	sa.sa_sigaction = where;
 	sigaction(SIGUSR1, &sa, NULL);

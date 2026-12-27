@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: MIT */
 /* The pretend Cezanne's registers, memory and page tables, interrupt ring, security processor (PSP) and power controller (SMU).
- * The command processors are in cez_cp.c. File names in comments are amdgpu's, all MIT-licensed. */
+ * The command processors are in cez_cp.c, the display in cez_dcn.c. File names in comments are amdgpu's, all MIT-licensed. */
 #define CEZ_REG_TABLE
+#include <stddef.h>
 #include "cez_int.h"
 
 #define HUB(p) { p##_MC_VM_FB_LOCATION_BASE, p##_MC_VM_FB_LOCATION_TOP, p##_MC_VM_FB_OFFSET, p##_MC_VM_SYSTEM_APERTURE_LOW_ADDR, \
@@ -446,6 +447,8 @@ cez_rreg(struct cez *c, uint32_t reg)
 
 	if (!usable(c, reg, "read"))
 		return (0xffffffff);
+	if (c->blk[reg] == B_DCN + 1)
+		return (cez_dcn_read(c, reg));
 	if ((b = banked(c, reg)) != NULL)
 		return (*b);
 	switch (reg) {
@@ -543,7 +546,7 @@ cez_wreg(struct cez *c, uint32_t reg, uint32_t v)
 	if (!c->blk[reg])
 		return;
 	if (c->blk[reg] == B_DCN + 1) {
-		cez_err(c, "write to the display: %s = %#x", cez_reg_name(reg), v);
+		c->st.writes += (unsigned int)cez_dcn_write(c, reg, v);
 		return;
 	}
 	if (reg != NBIO_MM_INDEX && reg != NBIO_MM_INDEX_HI && reg != NBIO_PCIE_INDEX2)
@@ -614,13 +617,14 @@ cez_wreg(struct cez *c, uint32_t reg, uint32_t v)
 uint32_t
 cez_mmio_read(struct cez *c, uint32_t off)
 {
-	return (cez_rreg(c, off / 4));
+	return (c->gone ? 0xffffffff : cez_rreg(c, off / 4));
 }
 
 void
 cez_mmio_write(struct cez *c, uint32_t off, uint32_t v)
 {
-	cez_wreg(c, off / 4, v);
+	if (!c->gone)
+		cez_wreg(c, off / 4, v);
 }
 
 void
@@ -628,6 +632,8 @@ cez_doorbell(struct cez *c, uint32_t off, uint64_t v, int size)
 {
 	uint32_t ih = c->r[OSSSYS_IH_DOORBELL_RPTR];
 
+	if (c->gone)
+		return;
 	if (!(c->r[NBIO_RCC_DOORBELL_APER_EN] & 1))
 		cez_err(c, "doorbell %#x while the aperture is shut", off);
 	if ((ih & 1 << 28) && (ih & 0x3ffffff) * 4 == off) {
@@ -719,16 +725,12 @@ discovery(struct cez *c)
 	P16(t + 8, sum);
 }
 
-struct cez *
-cez_new(const struct cez_ops *ops, void *ctx, uint8_t *vram, uint64_t fb_pa)
+static void
+power_on(struct cez *c)
 {
-	struct cez *c = calloc(1, sizeof(*c));
+	uint64_t fb_pa = c->fb_pa;
 	unsigned int i;
 
-	c->op = *ops;
-	c->ctx = ctx;
-	c->vram = vram;
-	c->fb_pa = fb_pa;
 	for (i = 0; i < sizeof(cez_regdefs) / sizeof(cez_regdefs[0]); i++)
 		c->blk[cez_regdefs[i].reg] = cez_regdefs[i].block + 1;
 	c->blk[0x16a25] = c->blk[0x16a26] = B_SMUIO + 1;	/* GOLDEN_TSC_COUNT_*_Renoir: named in gfx_v9_0.c only */
@@ -748,13 +750,30 @@ cez_new(const struct cez_ops *ops, void *ctx, uint8_t *vram, uint64_t fb_pa)
 	c->r[GC_GB_ADDR_CONFIG] = 0x24000042;
 	for (i = 0; i < 18; i++)
 		c->r[cez_hubs[0].sem + i] = c->r[cez_hubs[1].sem + i] = 1;
-	/* the firmware's picture: pipe 0 shows 1920x1080 from the start of the carve-out, the others are blank */
-	c->r[DCN_OTG0_OTG_CONTROL] = 1;
-	c->r[DCN_HUBP1_DCHUBP_CNTL] = c->r[DCN_HUBP2_DCHUBP_CNTL] = c->r[DCN_HUBP3_DCHUBP_CNTL] = 1;
-	c->r[DCN_HUBP0_DCSURF_SURFACE_CONFIG] = 8;
-	c->r[DCN_HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION] = 1080 << 16 | 1920;
-	c->r[DCN_HUBPREQ0_DCSURF_SURFACE_PITCH] = 1919;
-	c->r[DCN_HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH] = 0xf4;
 	discovery(c);
+}
+
+struct cez *
+cez_new(const struct cez_ops *ops, void *ctx, uint8_t *vram, uint64_t fb_pa)
+{
+	struct cez *c = calloc(1, sizeof(*c));
+
+	c->op = *ops;
+	c->ctx = ctx;
+	c->vram = vram;
+	c->fb_pa = fb_pa;
+	power_on(c);
+	cez_dcn_start(c, 0);
 	return (c);
+}
+
+void
+cez_reset(struct cez *c, int slept)
+{
+	memset(c->r, 0, offsetof(struct cez, how) - offsetof(struct cez, r));	/* registers, rings, page table cache, processors */
+	c->st.hung = 0;
+	power_on(c);
+	cez_dcn_start(c, (int)c->dcn.set[slept ? P_S3 : P_DARK]);
+	if (slept)
+		cez_dcn_woke(c);
 }

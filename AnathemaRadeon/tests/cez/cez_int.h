@@ -44,6 +44,28 @@ struct tlb { uint64_t vpn, pte; uint8_t hub, vmid, valid; };
 
 enum { NRING = 11 };		/* graphics, the kernel's own queue, eight compute, the copy engine */
 
+/* the display (cez_dcn.c): pipe 0. Times are in pixels since the timing generator started, line 0 of a frame is the start of its vsync */
+enum { P_NOFLIP, P_NOCOUNT, P_GONE, P_GONEFLIP, P_GONEHALF, P_UNDERFLOW, P_NOBL, P_S3, P_S3BL, P_WAKE, P_DARK,
+	/* from here on: how the firmware left it; setting one lights the panel anew */
+	P_HZ, P_VSTARTUP, P_FBBASE, P_COUNT, P_IMMEDIATE, P_BLFRAME, P_BLAUX, P_BLUS, P_N };
+
+struct dcn {
+	uint64_t t0, froze;		/* ns it started; pixels at which it hung */
+	uint32_t count0, froze_count;
+	uint64_t base, fw;		/* the carve-out and the firmware's picture, as the display addresses them */
+	uint64_t inuse, earliest, before;	/* scanned now; the oldest still held; what frames before `since` showed */
+	uint64_t since, armed, latch, settle, armed_at;	/* armed_at: ns */
+	int pending, stuck, high_fresh, dark;
+	uint16_t hi[2];			/* high halves kept by the last read of the low ones: INUSE, EARLIEST_INUSE */
+	uint64_t crc_from, crc_frame;
+	uint32_t crc[2];
+	uint32_t scr_first, scr_each, scr_n, flips, latched, ndoubt;
+	uint32_t doubt[32];		/* flips to places nobody has named yet */
+	uint64_t uf_frame, bl_due;	/* bl_due: ns the lamp takes the written level over; 0: it has */
+	uint32_t bl_cntl, bl_period, bl_boot[4];	/* what the lamp gets; the firmware's CNTL, CNTL2, PERIOD_CNTL, REF_DIV */
+	int64_t set[P_N];
+};
+
 struct cez {
 	struct cez_ops op;
 	void *ctx;
@@ -69,6 +91,8 @@ struct cez {
 	unsigned int how;
 	struct cez_stats st;
 	int quiet;		/* inside a fault's own report */
+	int gone;		/* the card has left the bus */
+	struct dcn dcn;
 };
 
 extern const struct hub cez_hubs[2];
@@ -81,6 +105,11 @@ void cez_wreg(struct cez *c, uint32_t reg, uint32_t v);
 int cez_vm(struct cez *c, int hub, int vmid, uint64_t va, void *buf, uint32_t len, int write, const char *who);
 void cez_flush(struct cez *c, int hub, int vmid);
 void cez_iv(struct cez *c, int client, int src, int ringid, int vmid, const uint32_t *data);
+/* cez_dcn.c */
+void cez_dcn_start(struct cez *c, int dark);	/* the firmware lights the panel; dark: 1 no timing, 2 the plane blank, 3 the output blank */
+void cez_dcn_woke(struct cez *c);
+uint32_t cez_dcn_read(struct cez *c, uint32_t reg);
+int cez_dcn_write(struct cez *c, uint32_t reg, uint32_t v);	/* 0: refused */
 /* cez_cp.c */
 void cez_ring_doorbell(struct cez *c, uint32_t off, uint64_t v);
 void cez_queue_map(struct cez *c, int me, int pipe, int q, int on);
