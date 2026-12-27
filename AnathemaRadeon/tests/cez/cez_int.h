@@ -49,13 +49,21 @@ enum { P_NOFLIP, P_NOCOUNT, P_GONE, P_GONEFLIP, P_GONEHALF, P_UNDERFLOW, P_NOBL,
 	/* from here on: how the firmware left it; setting one lights the panel anew */
 	P_HZ, P_VSTARTUP, P_FBBASE, P_COUNT, P_IMMEDIATE, P_BLFRAME, P_BLAUX, P_BLUS, P_PITCH, P_N };
 
+/* at most one flip lands per line, and the checksum looks back two frames at most */
+enum { SHOWN = 4096 };
+
 struct dcn {
 	uint64_t t0, froze;		/* ns it started; pixels at which it hung */
 	uint32_t count0, froze_count;
 	uint64_t base, fw;		/* the carve-out and the firmware's picture, as the display addresses them */
-	uint64_t inuse, earliest, before;	/* scanned now; the oldest still held; what frames before `since` showed */
-	uint64_t since, armed, latch, settle, armed_at;	/* armed_at: ns */
-	int pending, stuck, high_fresh, dark;
+	uint64_t inuse, earliest;	/* scanned now; the oldest still held */
+	uint64_t armed, latch, armed_at;	/* armed_at: ns */
+	int pending, stuck, high_fresh, dark, armed_now;	/* armed_now: the pending flip is an immediate one */
+	struct shown {			/* what was taken over: address, when, and when the one before it is let go */
+		uint64_t addr, from, settle;
+	} shown[SHOWN];
+	uint32_t nshown, nsettled, torn;	/* entries ever; of these the ones let go of; frames with two pictures in them */
+	uint64_t torn_frame;
 	uint16_t hi[2];			/* high halves kept by the last read of the low ones: INUSE, EARLIEST_INUSE */
 	uint64_t crc_from, crc_frame;
 	uint32_t crc[2];

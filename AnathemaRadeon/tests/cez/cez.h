@@ -65,6 +65,7 @@ struct cez_panel {		/* what somebody in front of it sees */
 	uint32_t level;		/* of the backlight, 0 to 65536; 0 if the lamp is off */
 	uint32_t frames, flips, latched;
 	int pending, lamp, gone;
+	uint32_t torn;		/* frames so far that began with one picture and ended with another: an immediate flip while they were drawn */
 };
 void cez_panel(struct cez *c, struct cez_panel *p);
 void cez_panel_text(struct cez *c, char *buf, unsigned int len);	/* the same in one line */

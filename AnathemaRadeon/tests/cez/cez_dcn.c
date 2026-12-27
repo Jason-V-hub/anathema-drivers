@@ -75,12 +75,7 @@ pixel_ns(struct cez *c, uint64_t p)
 
 enum { WIDTH = 1920, HEIGHT = 1200, HTOTAL = WIDTH + 280, VTOTAL = HEIGHT + 45, REFCLK = 600000000 };
 
-/* the frame whose picture comes from an address taken over at p */
-static uint64_t
-first_frame(const struct timing *t, uint64_t p)
-{
-	return (p / t->frame + (p % t->frame >= (uint64_t)t->vbe * t->ht));
-}
+enum { DET = 164 * 1024 };	/* bytes the pipe reads ahead at most: det_buffer_size_kbytes, dcn20_fpu.c */
 
 /* The bytes from one row to the next. dcn10_hubp.c writes the pixels minus 1; the firmware of a real 1002:1638 leaves 1920 for a picture 1920 pixels
  * wide with rows of 7680 bytes, and it is shown straight. Both are true if the chip counts in steps of 64 pixels: deduced, no source. */
@@ -115,18 +110,25 @@ advance(struct cez *c)
 	uint64_t p = pixels(c), ns = c->op.now_ns(c->ctx);
 
 	if (d->pending && !d->stuck && d->latch != NEVER && p >= d->latch) {
-		d->before = d->inuse;
-		d->since = first_frame(&t, d->latch);
+		struct shown *s = &d->shown[d->nshown++ % SHOWN];
+		uint64_t f = d->latch / t.frame, first = (uint64_t)t.vbe * t.ht, at = d->latch % t.frame;
+
+		s->addr = d->armed;
+		s->from = d->latch;
+		if (d->armed_now && !M(IMM_LETS_GO_LATE))	/* what was read ahead of the old one is still drawn */
+			s->settle = d->latch + (M(IMM_LETS_GO_EARLY) ? 0 : (uint64_t)((DET + row(c) - 1) / row(c)) * t.ht);
+		else		/* the old picture's last requests are out at the latest when the new one is drawn */
+			s->settle = at < first ? f * t.frame + first : (f + 1) * t.frame + first;
+		if (d->armed != d->inuse && ((at > first && at < (uint64_t)t.vbs * t.ht) || M(TEAR_IN_BLANK)) && f != d->torn_frame && !dark(c) && !M(TEAR_UNCOUNTED)) {
+			d->torn_frame = f;
+			d->torn++;
+		}
 		d->inuse = d->armed;
 		d->pending = 0;
 		d->latched++;
-		/* the old picture's last requests are out at the latest when the new one is drawn */
-		d->settle = d->since * t.frame + (uint64_t)t.vbe * t.ht;
-		if (d->settle < d->latch)
-			d->settle = d->latch;
 	}
-	if (d->earliest != d->inuse && (p >= d->settle || M(EARLIEST_AT_ONCE)))
-		d->earliest = d->inuse;
+	while (d->nsettled < d->nshown && (p >= d->shown[(M(LETS_GO_NEWEST) ? d->nshown - 1 : d->nsettled) % SHOWN].settle || M(EARLIEST_AT_ONCE)))
+		d->earliest = d->shown[d->nsettled++ % SHOWN].addr;
 	if ((d->set[P_UNDERFLOW] & 8) && p / t.frame != d->uf_frame) {
 		d->uf_frame = p / t.frame;
 		c->r[DCN_HUBP0_DCHUBP_CNTL] |= (uint32_t)(d->set[P_UNDERFLOW] & 7) << 28;
@@ -224,12 +226,20 @@ cez_panel_end(struct cez *c)
 		cez_err(c, "the backlight's registers were left locked");
 }
 
-/* dcn20_hubp.c: high half first; the low one takes the rest along */
+/* one that has not been taken over for two whole frames may be given up */
+static int
+given_up(struct cez *c)
+{
+	return (running(c) && c->op.now_ns(c->ctx) - c->dcn.armed_at >= 2000000000ull * timing(c).frame / clock_hz(c));
+}
+
+/* dcn21_hubp.c: the type of the flip, high half, then the low one, which takes the rest along */
 static void
 flip(struct cez *c, uint32_t low)
 {
 	struct dcn *d = &c->dcn;
 	struct timing t = timing(c);
+	int now_type = c->r[DCN_HUBPREQ0_DCSURF_FLIP_CONTROL] >> 1 & 1;
 	uint64_t p = advance(c), now = c->op.now_ns(c->ctx), a = (uint64_t)(c->r[DCN_HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH] & 0xffff) << 32 | low;
 
 	c->r[DCN_HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS] = low;
@@ -237,13 +247,16 @@ flip(struct cez *c, uint32_t low)
 	if (!d->high_fresh && !M(LOW_ALONE))
 		cez_err(c, "flip to %#llx: the low half was written without the high one before it", (unsigned long long)a);
 	d->high_fresh = 0;
-	/* one that has not been taken over for two whole frames may be given up */
-	if (d->pending && !(running(c) && now - d->armed_at >= 2000000000ull * t.frame / clock_hz(c)) && !M(OVERWRITE))
+	if (d->pending && !given_up(c) && !M(OVERWRITE))
 		cez_err(c, "flip to %#llx while the one to %#llx is still pending", (unsigned long long)a, (unsigned long long)d->armed);
 	if (!running(c) && !M(FLIP_WHILE_OFF))
 		cez_err(c, "flip to %#llx on a pipe without timing: it will never be taken over", (unsigned long long)a);
+	/* dcn20_hwseq.c: that would be an "immediate enable", which the chip does not have */
+	if (now_type && (c->r[DCN_HUBP0_DCHUBP_CNTL] & 5) && !M(IMM_WHILE_BLANK))
+		cez_err(c, "immediate flip to %#llx on a blanked pipe", (unsigned long long)a);
 	check_place(c, a);
 	d->pending = 1;
+	d->armed_now = now_type;
 	d->armed = a;
 	d->armed_at = now;
 	d->stuck = d->set[P_NOFLIP] != 0;
@@ -251,8 +264,8 @@ flip(struct cez *c, uint32_t low)
 		d->set[P_NOFLIP]--;
 	if (!running(c))
 		d->latch = NEVER;
-	else if (c->r[DCN_HUBPREQ0_DCSURF_FLIP_CONTROL] & 2)
-		d->latch = (p / t.ht + 1) * t.ht;	/* immediate: at the next line */
+	else if (now_type && !M(IMM_AT_VUPDATE))
+		d->latch = M(IMM_AT_ONCE) ? p : (p / t.ht + 1) * t.ht;	/* at the next line, wherever the picture is */
 	else {
 		d->latch = p / t.frame * t.frame + t.upd;
 		if (d->latch <= p)
@@ -272,22 +285,41 @@ window(uint32_t w, uint32_t max)	/* start and end, cut to the picture */
 	return ((a > max ? max : a) | (b > max ? max : b) << 16);
 }
 
-static void
-crc_picture(struct cez *c, uint64_t addr, uint32_t *out)
+/* the address the pipe read from at a time */
+static uint64_t
+shown_at(struct cez *c, uint64_t p)
 {
+	struct dcn *d = &c->dcn;
+	uint32_t i = d->nshown - 1;
+
+	while (i > 0 && d->nshown - i < SHOWN && d->shown[i % SHOWN].from > p)
+		i--;
+	return (d->shown[i % SHOWN].addr);
+}
+
+/* one frame as it went to the panel: each row from the address in use when it was drawn */
+static void
+crc_picture(struct cez *c, uint64_t frame, uint32_t *out)
+{
+	struct dcn *d = &c->dcn;
+	struct timing t = timing(c);
 	uint32_t w = c->r[DCN_HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION] & 0x3fff, h = c->r[DCN_HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION] >> 16 & 0x3fff;
 	uint32_t stride = row(c), x, y, px, wx[2], wy[2];
 	uint64_t s[3] = { 1, 1, 1 };
-	const uint8_t *q = c->vram + (uint32_t)(addr - c->dcn.base);
-	int i, black = dark(c) || addr < c->dcn.base || addr + picture_size(c) > c->dcn.base + CEZ_VRAM;
+	const uint8_t *q;
+	uint64_t addr;
+	int i, black;
 
 	wx[0] = window(c->r[DCN_OTG0_OTG_CRC0_WINDOWA_X_CONTROL], w), wy[0] = window(c->r[DCN_OTG0_OTG_CRC0_WINDOWA_Y_CONTROL], h);
 	wx[1] = window(c->r[DCN_OTG0_OTG_CRC0_WINDOWB_X_CONTROL], w), wy[1] = window(c->r[DCN_OTG0_OTG_CRC0_WINDOWB_Y_CONTROL], h);
 	if (M(CRC_NO_WINDOW))
 		wx[0] = w << 16, wy[0] = h << 16;
-	for (y = 0; y < h; y++, q += stride) {
+	for (y = 0; y < h; y++) {
 		uint32_t lo[2] = { 0, 0 }, hi[2] = { 0, 0 };
 
+		addr = M(CRC_OF_ARMED) && d->pending ? d->armed : shown_at(c, frame * t.frame + (uint64_t)(t.vbe + (M(NO_TEAR) ? 0 : y)) * t.ht);
+		black = dark(c) || addr < d->base || addr + picture_size(c) > d->base + CEZ_VRAM;
+		q = c->vram + (uint32_t)(addr - d->base) + (uint64_t)y * stride;
 		for (i = 0; i < 2; i++)
 			if (y >= (wy[i] & 0xffff) && y < wy[i] >> 16)
 				lo[i] = wx[i] & 0xffff, hi[i] = wx[i] >> 16;
@@ -325,7 +357,7 @@ crc_read(struct cez *c, int which)
 		if (last < d->crc_from + 2 && !M(CRC_FROM_START))	/* amdgpu_dm_crc.c throws the first two away */
 			d->crc[0] = 0xbad0bad1u * (uint32_t)(last + 1), d->crc[1] = 0xbad2 ^ (uint32_t)last;
 		else
-			crc_picture(c, M(CRC_OF_ARMED) && d->pending ? d->armed : last >= d->since ? d->inuse : d->before, d->crc);
+			crc_picture(c, last, d->crc);
 	}
 	return (d->crc[which]);
 }
@@ -483,6 +515,16 @@ cez_dcn_write(struct cez *c, uint32_t reg, uint32_t v)
 	case DCN_HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS:
 		flip(c, v);
 		return (1);
+	case DCN_HUBPREQ0_DCSURF_FLIP_CONTROL:	/* dcn21_hubp.c writes the type before every flip; the status bits come along with its read-modify-write */
+		if ((((v ^ old) & ~0x302u) != 0 && !M(TYPE_ANY_BIT)) || M(TYPE_REFUSED))
+			break;
+		if (((v ^ old) & 2) && d->pending && !given_up(c) && !M(TYPE_WHILE_PENDING)) {
+			cez_err(c, "%s = %#x: another flip type while the flip to %#llx is still pending", cez_reg_name(reg), v, (unsigned long long)d->armed);
+			return (0);
+		}
+		if (!M(TYPE_DROPPED))
+			c->r[reg] = v & ~0x300u;
+		return (1);
 	case DCN_HUBP0_DCHUBP_CNTL:	/* the clear bit; status bits a read-modify-write brings along do nothing */
 		if (((v ^ old) & ~(UF_CLEAR | UF_STATUS | 0xau)) != 0)
 			break;
@@ -593,9 +635,12 @@ cez_dcn_start(struct cez *c, int darkness)
 	d->t0 = c->op.now_ns(c->ctx);
 	d->froze = 0;
 	d->count0 = d->froze_count = (uint32_t)s[P_COUNT] & 0xffffff;
-	d->inuse = d->earliest = d->before = d->armed = d->fw;
-	d->since = d->armed_at = d->latch = d->settle = 0;
-	d->pending = d->stuck = d->high_fresh = 0;
+	d->inuse = d->earliest = d->armed = d->fw;
+	d->armed_at = d->latch = 0;
+	d->pending = d->stuck = d->high_fresh = d->armed_now = 0;
+	d->shown[0] = (struct shown){ d->fw, 0, 0 };
+	d->nshown = d->nsettled = 1;
+	d->torn_frame = NEVER;
 	d->hi[0] = d->hi[1] = (uint16_t)(d->fw >> 32);
 	d->crc_from = 0;
 	d->crc_frame = NEVER;
@@ -701,6 +746,7 @@ cez_panel(struct cez *c, struct cez_panel *o)
 	o->latched = d->latched;
 	o->pending = d->pending;
 	o->gone = c->gone;
+	o->torn = d->torn;
 }
 
 void
@@ -709,6 +755,6 @@ cez_panel_text(struct cez *c, char *buf, unsigned int len)
 	struct cez_panel o;
 
 	cez_panel(c, &o);
-	snprintf(buf, len, "lit=%d vram=%#x frames=%u flips=%u latched=%u pending=%d level=%u.%u%% lamp=%d screens=%u gone=%d errors=%u", o.lit, o.offset, o.frames,
-	    o.flips, o.latched, o.pending, o.level * 100 / 65536, o.level * 1000 / 65536 % 10, o.lamp, c->dcn.scr_n, o.gone, c->st.errors);
+	snprintf(buf, len, "lit=%d vram=%#x frames=%u flips=%u latched=%u pending=%d level=%u.%u%% lamp=%d screens=%u gone=%d torn=%u errors=%u", o.lit, o.offset, o.frames,
+	    o.flips, o.latched, o.pending, o.level * 100 / 65536, o.level * 1000 / 65536 % 10, o.lamp, c->dcn.scr_n, o.gone, o.torn, c->st.errors);
 }

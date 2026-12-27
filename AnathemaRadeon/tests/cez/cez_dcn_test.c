@@ -70,6 +70,14 @@ flip(uint64_t addr)
 static int pending(void) { return (rd(DCN_HUBPREQ0_DCSURF_FLIP_CONTROL) >> 8 & 1); }
 static uint32_t count(void) { return (rd(DCN_OTG0_OTG_STATUS_FRAME_COUNT)); }
 
+/* dcn21_hubp.c's order: the type (read, change, write), high half, low half */
+static void
+flip_as(int immediate, uint64_t addr)
+{
+	wr(DCN_HUBPREQ0_DCSURF_FLIP_CONTROL, (rd(DCN_HUBPREQ0_DCSURF_FLIP_CONTROL) & ~2u) | (uint32_t)immediate << 1);
+	flip(addr);
+}
+
 static uint64_t
 inuse(void)
 {
@@ -167,6 +175,132 @@ t_flip(void)
 	CHECK(errs == 0);
 }
 
+#define BUFFER 22	/* lines of 7680 bytes in 164 KB */
+
+static void
+t_immediate(void)
+{
+	int k;
+
+	/* the type is written before each flip, and written again unchanged */
+	lit(NULL);
+	cez_panel_screens(chip, LINES);
+	to(3, 200);
+	flip_as(0, AT(1));
+	CHECK(pending());
+	to(4, 100);
+	CHECK(!pending() && inuse() == AT(1));
+	/* in the middle of a picture: the next line, no wait for VUPDATE, no new count */
+	to(4, 500);
+	flip_as(1, AT(2));
+	CHECK((rd(DCN_HUBPREQ0_DCSURF_FLIP_CONTROL) & 2) && pending() && inuse() == AT(1));
+	to(4, 501);
+	CHECK(!pending() && inuse() == AT(2) && count() == 604 && seen().torn == 1);
+	/* the old picture is let go of only when nothing read ahead of it is left */
+	CHECK(earliest() == AT(1));
+	to(4, 500 + BUFFER);
+	CHECK(earliest() == AT(1));
+	to(4, 501 + BUFFER);
+	CHECK(earliest() == AT(2));
+	/* the type stays until it is written again; in the blank nothing tears, and it does not wait there either */
+	to(4, 1242);
+	flip(AT(1));
+	to(4, 1243);
+	CHECK(!pending() && inuse() == AT(1) && count() == 604 && seen().torn == 1);
+	to(5, LINE_AFTER_VSYNC + 5);
+	flip(AT(3));
+	to(5, LINE_AFTER_VSYNC + 6);
+	CHECK(!pending() && inuse() == AT(3) && seen().torn == 1);
+	/* the same picture again is no tear; two in one frame are one torn frame */
+	to(5, 300);
+	flip(AT(3));
+	to(5, 400);
+	CHECK(!pending() && seen().torn == 1);
+	flip(AT(1));
+	to(5, 600);
+	flip(AT(2));
+	to(5, 700);
+	CHECK(inuse() == AT(2) && seen().torn == 2);
+	/* back to flips with the frame */
+	flip_as(0, AT(1));
+	to(5, 1000);
+	CHECK(pending() && inuse() == AT(2));
+	to(6, 100);
+	CHECK(!pending() && inuse() == AT(1) && seen().torn == 2);
+	/* one after the other: each old one is let go of in its turn, though the newest never rests */
+	to(7, 100);
+	for (k = 0; k < 40; k++) {
+		flip_as(1, AT(1 + k % 3));
+		to(7, 102 + 2 * (uint64_t)k);
+		CHECK(!pending() && inuse() == AT(1 + k % 3));
+	}
+	CHECK(earliest() == AT(1 + (39 - BUFFER / 2) % 3));
+	CHECK(errs == 0);
+	/* what stays forbidden */
+	flip(AT(1));
+	REFUSED("still pending", flip(AT(2)));
+	to(9, 100);
+	flip_as(0, AT(1));
+	REFUSED("another flip type", wr(DCN_HUBPREQ0_DCSURF_FLIP_CONTROL, 2));
+	CHECK(!(rd(DCN_HUBPREQ0_DCSURF_FLIP_CONTROL) & 2) && pending());
+	wr(DCN_HUBPREQ0_DCSURF_FLIP_CONTROL, rd(DCN_HUBPREQ0_DCSURF_FLIP_CONTROL));
+	to(11, 100);
+	wr(DCN_HUBPREQ0_DCSURF_FLIP_CONTROL, 2);
+	REFUSED("not at a page", flip(AT(1) + 0x200));
+	to(13, 100);
+	REFUSED("neither", flip(BASE + 0x10000000));
+	/* one that never lands may be given up, with its type */
+	lit("noflip=1");
+	cez_panel_screens(chip, LINES);
+	to(1, 100);
+	flip_as(1, AT(1));
+	to(4, 100);
+	CHECK(pending() && inuse() == BASE && earliest() == BASE);
+	flip_as(0, AT(2));
+	to(6, 100);
+	CHECK(!pending() && inuse() == AT(2) && errs == 0);
+	/* blank or without timing */
+	lit("dark=2");
+	cez_panel_screens(chip, LINES);
+	to(1, 100);
+	REFUSED("blanked pipe", flip_as(1, AT(1)));
+	lit("dark=1");
+	cez_panel_screens(chip, LINES);
+	REFUSED("without timing", flip_as(1, AT(1)));
+	now += 1000000000;
+	CHECK(pending());
+	/* a torn frame's checksum is that of neither picture; the frame after it is whole again */
+	memset(vram + SCREEN, 0x20, SCREEN);
+	memset(vram + 2 * SCREEN, 0x30, SCREEN);
+	memcpy(vram + 3 * SCREEN, vram + SCREEN, 460 * 7680);		/* by hand what a tear above row 460 shows */
+	memset(vram + 3 * SCREEN + 460 * 7680, 0x30, SCREEN - 460 * 7680);
+	{
+		uint32_t one, two, both;
+
+		lit(NULL);
+		cez_panel_screens(chip, LINES);
+		wr(DCN_OTG0_OTG_CRC0_WINDOWA_X_CONTROL, 1920 << 16);
+		wr(DCN_OTG0_OTG_CRC0_WINDOWA_Y_CONTROL, 1200 << 16);
+		wr(DCN_OTG0_OTG_CRC_CNTL, 0x11);
+		flip(AT(1));
+		to(6, 1242);
+		one = rd(DCN_OTG0_OTG_CRC0_DATA_RG);
+		flip(AT(3));
+		to(8, 1242);
+		both = rd(DCN_OTG0_OTG_CRC0_DATA_RG);
+		flip(AT(1));
+		to(10, 41 + 459);	/* row 459 is drawn, 460 comes from the new address */
+		flip_as(1, AT(2));
+		to(10, 1240);
+		CHECK(rd(DCN_OTG0_OTG_CRC0_DATA_RG) == one);
+		to(10, 1242);
+		CHECK(rd(DCN_OTG0_OTG_CRC0_DATA_RG) == both);
+		to(11, 1242);
+		two = rd(DCN_OTG0_OTG_CRC0_DATA_RG);
+		CHECK(one != two && one != both && two != both && seen().torn == 1 && errs == 0);
+	}
+}
+
 static void
 t_refusals(void)
 {
@@ -195,7 +329,9 @@ t_refusals(void)
 	REFUSED("write to the display", wr(DCN_OTG0_OTG_CONTROL, 0));
 	REFUSED("write to the display", wr(DCN_HUBP0_DCHUBP_CNTL, 1));
 	REFUSED("write to the display", wr(DCN_OTG0_OTG_CRC_CNTL, 0x100011));
-	REFUSED("write to the display", wr(DCN_HUBPREQ0_DCSURF_FLIP_CONTROL, 2));
+	REFUSED("write to the display", wr(DCN_HUBPREQ0_DCSURF_FLIP_CONTROL, 1));		/* the lock: AMD's driver has no use for it */
+	REFUSED("write to the display", wr(DCN_HUBPREQ0_DCSURF_FLIP_CONTROL, 0x12));
+	CHECK((rd(DCN_HUBPREQ0_DCSURF_FLIP_CONTROL) & 0xff) == 0);
 	REFUSED("write to the display", wr(DCN_OTG1_OTG_CONTROL, 1));
 	CHECK(rd(DCN_OTG0_OTG_CONTROL) == 0x11001 && seen().lit);
 	/* the screens are named after the flip */
@@ -478,6 +614,7 @@ all(void)
 	bad = 0;
 	t_count();
 	t_flip();
+	t_immediate();
 	t_refusals();
 	t_window();
 	t_crc();
