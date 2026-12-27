@@ -32,6 +32,7 @@ invalidation, a ring entry read before it was written, a write pointer inside a 
 |---|---|
 | `cez.c`, `cez_cp.c` | the chip: registers, page tables, interrupts, PSP, SMU; the command processors. No dependency on the test: a QEMU device uses the same files |
 | `cez_dcn.c` | the display: one lit pipe with its frame count, flips, CRC, backlight and faults. Every rule names its place in AMD's code |
+| `cez_dcn_real.h` | what a real chip's display registers held after its firmware (2026-12-27): the panel's start values |
 | `cez_dcn_test.c`, `cez_dcn_mutants.h` | its own test, without a driver, on a clock set by hand; then every rule broken on purpose and every switch dead: each must be noticed |
 | `gen_regs.py` | the list of registers, from AMD's MIT-licensed headers, at build time |
 | `cez_host.c` | the machine: memory, BARs, interrupt, programs' mappings. Pages the kernel or a program still maps make it panic as macOS does |
@@ -42,13 +43,19 @@ invalidation, a ring entry read before it was written, a write pointer inside a 
 ## The panel
 
 `CEZ_PANEL="name=value,..."` sets faults from the start, `cez_panel_set` at run time: `noflip=N` (-1 for good), `nocount=1|2`, `gone=1`, `goneflip=N`, `gonehalf=1`, `underflow=BITS`,
-`dark=1|2|3`, `s3=0..3`, `s3bl=1`, `wake=1`, `nobl=1`; `hz=`, `vstartup=`, `fbbase=`, `count=`, `immediate=`, `blframe=`, `blaux=`, `blus=`, `pitch=` light it anew. A name it doesn't know is refused.
+`dark=1|2|3`, `s3=0..3`, `s3bl=1`, `wake=1`, `nobl=1`, `inuse=0|1`; `panel=0|1`, `hz=`, `vstartup=`, `fbbase=`, `count=`, `immediate=`, `blframe=`, `blaux=`, `blus=`, `pitch=` light it anew. A name it doesn't know is refused.
 The last line of a run says what the panel did (`panel: lit=1 vram=... flips=... latched=... errors=0`). Flips may only go to the firmware's picture and to the screens the driver names in its
 log line `guard: N screens of ... bytes for flips at VRAM ...`; the model reads that line while it runs.
 
 The picture's size, its address, the pitch (1920, with rows of 7680 bytes) and FB_LOCATION (0xf400/0xf41f) are as a real 1002:1638 showed them after its firmware: 1920x1200, format 8,
-at the start of the card's memory, only pipe 0 lit. `pitch=1919` is the value AMD's driver would write; rows are 7680 bytes either way. The line timing, the frame rate and the backlight's
-level are made up.
+at the start of the card's memory, only pipe 0 lit. `pitch=1919` is the value AMD's driver would write; rows are 7680 bytes either way.
+
+There are two panels, and a driver should be run on both. `panel=0`, the default, starts with the registers of that real laptop: 2080x1271 in all, 120 Hz, VSTARTUP 13, the CRC windows empty,
+FLIP_CONTROL 0x04100000, the backlight at 34.8 %. `panel=1` is an invented one: 2200x1245, 60 Hz, VSTARTUP 30, FLIP_CONTROL 0, 80 %. `panel=` brings its own rate and VSTARTUP, so it goes before `hz=` and
+`vstartup=`. `inuse=0`, the default: SURFACE_INUSE and its high half always read 0, as they did on the real chip while the firmware's picture was shown. Whether they work after a flip isn't
+known, so `inuse=1` makes them do so from the first flip on; a driver should bear both. EARLIEST_INUSE works in either case.
+
+Some registers move by themselves, as on the real chip: DCHUBP_CNTL bits 1, 3 and 16, OTG_STATUS and the line counters. A driver that compares them with an earlier value will fail here.
 
 A flip lands at VUPDATE, the frame count rises at the start of vsync: a count that went up doesn't say that the flip has landed.
 

@@ -4,10 +4,17 @@
 #include "cez_int.h"
 #include "cez_dcn_mutants.h"
 
-#define HTOTAL 2200ull
-#define VTOTAL 1245ull
-#define LINE_AFTER_VSYNC 12	/* V_BLANK_END 41 - VSTARTUP 30 + 1 */
+/* the two panels, by numbers of their own: the real one, and the invented one. All checks run on both */
+static const struct { const char *how; uint64_t ht, vt, clock; unsigned int vbs, vbe, latch, hz, longest, bl, bl_level, otg, flip; } panels[2] = {
+	{ NULL, 2080, 1271, 317250000, 1268, 68, 56, 120, 71, 0xc00056ea, 22784, 0x80011301, 0x04100000 },
+	{ "panel=1,inuse=1", 2200, 1245, 164340000, 1241, 41, 12, 60, 45, 0xc000c800, 52429, 0x11001, 0 } }, *pan = panels;
+#define HTOTAL pan->ht
+#define VTOTAL pan->vt
+#define VBS pan->vbs		/* the first line of the vertical blank */
+#define VBE pan->vbe		/* the first line drawn */
+#define LINE_AFTER_VSYNC pan->latch	/* V_BLANK_END - VSTARTUP + 1 */
 #define SCREEN 0x8d0000u
+#define UF 0x80000000u		/* clears the underflow bits */
 #define LINES "AnathemaRadeon: guard: 3 screens of 0x8d0000 bytes for flips at VRAM 0x8d0000\n"
 
 static struct cez *chip;
@@ -49,15 +56,17 @@ lit(const char *how)
 	now = 5000000000ull;
 	errs = 0;
 	chip = cez_new(&ops, NULL, vram, 0x80000000ull);
+	if (pan->how != NULL)
+		CHECK(cez_panel_set(chip, pan->how) == 0);
 	if (how != NULL)
 		CHECK(cez_panel_set(chip, how) == 0);
 }
 
-/* to a line of a frame, in a 60 Hz mode, counted from the lighting */
+/* to a line of a frame, at the panel's own rate, counted from the lighting */
 static void
 to(uint64_t frame, uint64_t line)
 {
-	now = 5000000000ull + (unsigned __int128)((frame * VTOTAL + line) * HTOTAL + 1100) * 1000000000 / 164340000;
+	now = 5000000000ull + (unsigned __int128)((frame * VTOTAL + line) * HTOTAL + 1100) * 1000000000 / pan->clock;
 }
 
 static void
@@ -78,12 +87,18 @@ flip_as(int immediate, uint64_t addr)
 	flip(addr);
 }
 
+static struct cez_panel seen(void) { struct cez_panel p; cez_panel(chip, &p); return (p); }
+
+/* the picture being shown, as the display addresses it; and the register must say so, or 0 where it says nothing */
 static uint64_t
 inuse(void)
 {
+	uint64_t a = ((uint64_t)rd(DCN_DCN_VM_FB_LOCATION_BASE) << 24) + seen().offset;
 	uint32_t lo = rd(DCN_HUBPREQ0_DCSURF_SURFACE_INUSE);
+	uint64_t v = (uint64_t)rd(DCN_HUBPREQ0_DCSURF_SURFACE_INUSE_HIGH) << 32 | lo;
 
-	return ((uint64_t)rd(DCN_HUBPREQ0_DCSURF_SURFACE_INUSE_HIGH) << 32 | lo);
+	CHECK(v == (pan->how != NULL && seen().latched ? a : 0));
+	return (a);
 }
 
 static uint64_t
@@ -93,8 +108,6 @@ earliest(void)
 
 	return ((uint64_t)rd(DCN_HUBPREQ0_DCSURF_SURFACE_EARLIEST_INUSE_HIGH) << 32 | lo);
 }
-
-static struct cez_panel seen(void) { struct cez_panel p; cez_panel(chip, &p); return (p); }
 
 #define BASE 0xf400000000ull
 #define AT(k) (BASE + (uint64_t)SCREEN * (k))
@@ -107,7 +120,7 @@ t_count(void)
 	lit(NULL);
 	to(0, 1);
 	CHECK(count() == 600);
-	to(0, 1243);	/* the vertical blank has begun, the sync has not */
+	to(0, VBS + 2);	/* the vertical blank has begun, the sync has not */
 	CHECK((rd(DCN_OTG0_OTG_STATUS) & 7) == 1 && count() == 600);
 	to(1, 0);
 	CHECK((rd(DCN_OTG0_OTG_STATUS) & 7) == 5 && count() == 601);
@@ -125,19 +138,21 @@ t_count(void)
 	now += 1000000000ull + 1000;
 	CHECK(count() == 744);
 	CHECK(errs == 0);
-	REFUSED("does not know", rd(DCN_OTG0_OTG_STATUS_HV_COUNT));
+	REFUSED("does not know", rd(DCN_OTG0_OTG_NOM_VERT_POSITION));
 }
 
 static void
 t_flip(void)
 {
+	char text[32];
+
 	lit(NULL);
 	CHECK(cez_panel_screens(chip, LINES) == 1);
 	to(3, 200);
 	CHECK(inuse() == BASE && !pending() && seen().offset == 0 && seen().lit);
 	flip(AT(1));
 	CHECK(pending() && inuse() == BASE && seen().offset == 0);
-	to(3, 1243);			/* in the vertical blank, and still the old one */
+	to(3, VBS + 2);			/* in the vertical blank, and still the old one */
 	CHECK(pending() && inuse() == BASE);
 	to(4, 2);			/* counted, and still the old one */
 	CHECK(count() == 604 && pending());
@@ -146,7 +161,7 @@ t_flip(void)
 	to(4, LINE_AFTER_VSYNC + 1);
 	CHECK(!pending() && inuse() == AT(1) && seen().offset == SCREEN && seen().latched == 1);
 	CHECK(earliest() == BASE);	/* AMD's driver waits for this one too */
-	to(4, 42);
+	to(4, VBE + 1);
 	CHECK(earliest() == AT(1));
 	/* one written after the point of this frame waits for the next */
 	to(5, LINE_AFTER_VSYNC + 1);
@@ -156,13 +171,14 @@ t_flip(void)
 	to(6, LINE_AFTER_VSYNC + 1);
 	CHECK(!pending() && inuse() == AT(2));
 	/* taken over before the sync: the count follows later */
-	lit("vstartup=44");
+	snprintf(text, sizeof(text), "vstartup=%u", pan->longest - (pan->how ? 1 : 0));
+	lit(text);
 	cez_panel_screens(chip, LINES);
 	to(3, 200);
 	flip(AT(3));
-	to(3, 1242);
+	to(3, VBS);
 	CHECK(pending());
-	to(3, 1244);
+	to(3, VBS + 2);
 	CHECK(!pending() && count() == 603 && inuse() == AT(3));
 	/* immediate */
 	lit("immediate=1");
@@ -203,9 +219,9 @@ t_immediate(void)
 	to(4, 501 + BUFFER);
 	CHECK(earliest() == AT(2));
 	/* the type stays until it is written again; in the blank nothing tears, and it does not wait there either */
-	to(4, 1242);
+	to(4, VBS + 1);
 	flip(AT(1));
-	to(4, 1243);
+	to(4, VBS + 2);
 	CHECK(!pending() && inuse() == AT(1) && count() == 604 && seen().torn == 1);
 	to(5, LINE_AFTER_VSYNC + 5);
 	flip(AT(3));
@@ -241,11 +257,11 @@ t_immediate(void)
 	REFUSED("still pending", flip(AT(2)));
 	to(9, 100);
 	flip_as(0, AT(1));
-	REFUSED("another flip type", wr(DCN_HUBPREQ0_DCSURF_FLIP_CONTROL, 2));
+	REFUSED("another flip type", wr(DCN_HUBPREQ0_DCSURF_FLIP_CONTROL, pan->flip | 2));
 	CHECK(!(rd(DCN_HUBPREQ0_DCSURF_FLIP_CONTROL) & 2) && pending());
 	wr(DCN_HUBPREQ0_DCSURF_FLIP_CONTROL, rd(DCN_HUBPREQ0_DCSURF_FLIP_CONTROL));
 	to(11, 100);
-	wr(DCN_HUBPREQ0_DCSURF_FLIP_CONTROL, 2);
+	wr(DCN_HUBPREQ0_DCSURF_FLIP_CONTROL, pan->flip | 2);
 	REFUSED("not at a page", flip(AT(1) + 0x200));
 	to(13, 100);
 	REFUSED("neither", flip(BASE + 0x10000000));
@@ -283,19 +299,19 @@ t_immediate(void)
 		wr(DCN_OTG0_OTG_CRC0_WINDOWA_Y_CONTROL, 1200 << 16);
 		wr(DCN_OTG0_OTG_CRC_CNTL, 0x11);
 		flip(AT(1));
-		to(6, 1242);
+		to(6, VBS + 1);
 		one = rd(DCN_OTG0_OTG_CRC0_DATA_RG);
 		flip(AT(3));
-		to(8, 1242);
+		to(8, VBS + 1);
 		both = rd(DCN_OTG0_OTG_CRC0_DATA_RG);
 		flip(AT(1));
-		to(10, 41 + 459);	/* row 459 is drawn, 460 comes from the new address */
+		to(10, VBE + 459);	/* row 459 is drawn, 460 comes from the new address */
 		flip_as(1, AT(2));
-		to(10, 1240);
+		to(10, VBS - 1);
 		CHECK(rd(DCN_OTG0_OTG_CRC0_DATA_RG) == one);
-		to(10, 1242);
+		to(10, VBS + 1);
 		CHECK(rd(DCN_OTG0_OTG_CRC0_DATA_RG) == both);
-		to(11, 1242);
+		to(11, VBS + 1);
 		two = rd(DCN_OTG0_OTG_CRC0_DATA_RG);
 		CHECK(one != two && one != both && two != both && seen().torn == 1 && errs == 0);
 	}
@@ -361,7 +377,7 @@ t_whole_flip(void)
 		REFUSED("DCC for a picture", wr(DCN_HUBPREQ0_DCSURF_SURFACE_CONTROL, dcc[i]));
 	REFUSED("write to the display", wr(DCN_HUBPREQ0_DCSURF_SURFACE_CONTROL, 8));
 	for (i = 0; i < sizeof(rest) / sizeof(rest[0]); i++) {
-		REFUSED(i < 6 ? "meta address without DCC" : i < 8 ? "without stereo" : "chroma address", wr(rest[i], i & 1 ? 0x1000 : 0xf4));
+		REFUSED(i < 6 ? "meta address without DCC" : i < 8 ? "without stereo" : "chroma address", wr(rest[i], i & 1 ? 0x1000 : 0xf5));
 		CHECK(rd(rest[i]) == 0);
 	}
 	CHECK(rd(DCN_HUBPREQ0_VMID_SETTINGS_0) == 0 && rd(DCN_HUBPREQ0_DCSURF_SURFACE_CONTROL) == 0);
@@ -399,11 +415,12 @@ t_refusals(void)
 	REFUSED("write to the display", wr(DCN_OTG0_OTG_CONTROL, 0));
 	REFUSED("write to the display", wr(DCN_HUBP0_DCHUBP_CNTL, 1));
 	REFUSED("write to the display", wr(DCN_OTG0_OTG_CRC_CNTL, 0x100011));
-	REFUSED("write to the display", wr(DCN_HUBPREQ0_DCSURF_FLIP_CONTROL, 1));		/* the lock: AMD's driver has no use for it */
-	REFUSED("write to the display", wr(DCN_HUBPREQ0_DCSURF_FLIP_CONTROL, 0x12));
+	REFUSED("write to the display", wr(DCN_HUBPREQ0_DCSURF_FLIP_CONTROL, pan->flip | 1));		/* the lock: AMD's driver has no use for it */
+	REFUSED("write to the display", wr(DCN_HUBPREQ0_DCSURF_FLIP_CONTROL, pan->flip | 0x12));
+	REFUSED("write to the display", wr(DCN_HUBPREQ0_DCSURF_FLIP_CONTROL, pan->flip ^ 0x04100000));	/* the firmware's delay stays */
 	CHECK((rd(DCN_HUBPREQ0_DCSURF_FLIP_CONTROL) & 0xff) == 0);
 	REFUSED("write to the display", wr(DCN_OTG1_OTG_CONTROL, 1));
-	CHECK(rd(DCN_OTG0_OTG_CONTROL) == 0x11001 && seen().lit);
+	CHECK(rd(DCN_OTG0_OTG_CONTROL) == pan->otg && seen().lit);
 	/* the screens are named after the flip */
 	lit(NULL);
 	to(1, 100);
@@ -443,17 +460,17 @@ t_window(void)
 	lit(NULL);
 	CHECK(rd(DCN_DCN_VM_FB_LOCATION_BASE) == 0xf400 && rd(DCN_DCN_VM_FB_LOCATION_TOP) == 0xf41f && rd(DCN_DCN_VM_FB_OFFSET) == 0x80);
 	/* the display's own window: the screens on both sides of a 4 GB line */
-	lit("fbbase=0xf3ff");
+	lit("fbbase=0xf3ff,inuse=1");
 	cez_panel_screens(chip, LINES);
 	to(1, 100);
 	flip(0xf3ff000000ull + 1 * SCREEN);
 	to(3, 100);
-	CHECK(inuse() == 0xf3ff000000ull + 1 * SCREEN && errs == 0);
+	CHECK(rd(DCN_HUBPREQ0_DCSURF_SURFACE_INUSE) == (uint32_t)(0xf3ff000000ull + 1 * SCREEN) && errs == 0);
 	flip(0xf3ff000000ull + 2 * SCREEN);
 	(void)rd(DCN_HUBPREQ0_DCSURF_SURFACE_INUSE);
 	to(5, 100);
 	CHECK(rd(DCN_HUBPREQ0_DCSURF_SURFACE_INUSE_HIGH) == 0xf3);	/* kept since the low half was read */
-	CHECK(inuse() == 0xf3ff000000ull + 2 * SCREEN && seen().offset == 2 * SCREEN && errs == 0);
+	CHECK(rd(DCN_HUBPREQ0_DCSURF_SURFACE_INUSE) == (uint32_t)(0xf3ff000000ull + 2 * SCREEN) && rd(DCN_HUBPREQ0_DCSURF_SURFACE_INUSE_HIGH) == 0xf4 && seen().offset == 2 * SCREEN && errs == 0);
 	REFUSED("card's memory", flip(AT(0) + 0x20000000));
 }
 
@@ -476,6 +493,17 @@ t_crc(void)
 	flip(AT(2));
 	to(9, 100);
 	CHECK(rd(DCN_OTG0_OTG_CRC0_DATA_B) == a);
+	/* nor does a window with a width and no height */
+	wr(DCN_OTG0_OTG_CRC_CNTL, 0);
+	wr(DCN_OTG0_OTG_CRC0_WINDOWA_X_CONTROL, 1920 << 16);
+	wr(DCN_OTG0_OTG_CRC_CNTL, 0x11);
+	to(9, 200);
+	flip(BASE);
+	to(13, 100);
+	CHECK(rd(DCN_OTG0_OTG_CRC0_DATA_B) == a);
+	flip(AT(2));
+	to(16, 100);
+	CHECK(rd(DCN_OTG0_OTG_CRC0_DATA_B) == a);
 	flip(AT(1));
 	REFUSED("checksum runs", wr(DCN_OTG0_OTG_CRC0_WINDOWA_X_CONTROL, 1920 << 16));
 	wr(DCN_OTG0_OTG_CRC_CNTL, 0);
@@ -483,22 +511,22 @@ t_crc(void)
 		wr(k ? DCN_OTG0_OTG_CRC0_WINDOWB_X_CONTROL : DCN_OTG0_OTG_CRC0_WINDOWA_X_CONTROL, 1920 << 16);
 		wr(k ? DCN_OTG0_OTG_CRC0_WINDOWB_Y_CONTROL : DCN_OTG0_OTG_CRC0_WINDOWA_Y_CONTROL, 1200 << 16);
 	}
-	to(12, 100);
-	wr(DCN_OTG0_OTG_CRC_CNTL, 0x11);
-	to(14, 100);
-	e = rd(DCN_OTG0_OTG_CRC0_DATA_B);		/* the first two are none */
 	to(20, 100);
+	wr(DCN_OTG0_OTG_CRC_CNTL, 0x11);
+	to(22, 100);
+	e = rd(DCN_OTG0_OTG_CRC0_DATA_B);		/* the first two are none */
+	to(28, 100);
 	a = rd(DCN_OTG0_OTG_CRC0_DATA_RG), b = rd(DCN_OTG0_OTG_CRC0_DATA_B);
 	CHECK(e != b);
 	flip(AT(2));
-	to(20, 1242);					/* armed, not shown */
+	to(28, VBS + 1);					/* armed, not shown */
 	CHECK(rd(DCN_OTG0_OTG_CRC0_DATA_B) == b);
-	to(21, 1000);					/* being drawn */
+	to(29, 1000);					/* being drawn */
 	CHECK(rd(DCN_OTG0_OTG_CRC0_DATA_B) == b);
-	to(21, 1242);
+	to(29, VBS + 1);
 	CHECK(rd(DCN_OTG0_OTG_CRC0_DATA_B) != b && rd(DCN_OTG0_OTG_CRC0_DATA_RG) == a);
 	flip(BASE);
-	to(23, 1242);
+	to(31, VBS + 1);
 	CHECK(rd(DCN_OTG0_OTG_CRC0_DATA_B) == b && rd(DCN_OTG0_OTG_CRC0_DATA_RG) == a);
 	CHECK(errs == 1);
 	lit("dark=1");
@@ -584,7 +612,7 @@ t_faults(void)
 		snprintf(s, sizeof(s), "dark=%d", k);
 		lit(s);
 		now += 100000000;
-		CHECK(!seen().lit && (rd(DCN_OTG0_OTG_CONTROL) & 1) == (k != 1) && (count() == 606) == (k != 1));
+		CHECK(!seen().lit && (rd(DCN_OTG0_OTG_CONTROL) & 1) == (k != 1) && (count() == 600 + pan->hz / 10) == (k != 1));
 		CHECK((rd(DCN_HUBP0_DCHUBP_CNTL) & 1) == (k == 2) && (rd(DCN_OTG0_OTG_BLANK_CONTROL) & 1) == (k == 3));
 		cez_panel_screens(chip, LINES);
 		if (k == 1) {
@@ -621,14 +649,14 @@ static void
 t_backlight(void)
 {
 	lit(NULL);
-	CHECK(seen().lamp && seen().level == 52429);	/* 80 % */
+	CHECK(seen().lamp && seen().level == pan->bl_level);	/* 80 % on the invented one, 34.8 % on the real one */
 	wr(DCN_BL_PWM_GRP1_REG_LOCK, 1);
 	wr(DCN_BL_PWM_CNTL, 0xc0006400);
 	now += 100000000;
-	CHECK(seen().level == 52429);			/* locked */
+	CHECK(seen().level == pan->bl_level);			/* locked */
 	REFUSED("left locked", cez_panel_end(chip));
 	wr(DCN_BL_PWM_GRP1_REG_LOCK, 0);
-	CHECK((rd(DCN_BL_PWM_GRP1_REG_LOCK) >> 8 & 1) == 1 && seen().level == 52429);
+	CHECK((rd(DCN_BL_PWM_GRP1_REG_LOCK) >> 8 & 1) == 1 && seen().level == pan->bl_level);
 	now += 2000001;
 	CHECK((rd(DCN_BL_PWM_GRP1_REG_LOCK) >> 8 & 1) == 0 && seen().level == 26214);
 	bl_set(0xfa00);
@@ -648,12 +676,12 @@ t_backlight(void)
 	REFUSED("may only change", wr(DCN_LVTMA_PWRSEQ_CNTL, rd(DCN_LVTMA_PWRSEQ_CNTL) & ~0x10u));	/* the panel's power */
 	REFUSED("may only change", wr(DCN_BL_PWM_PERIOD_CNTL, 0xc0100));
 	REFUSED("may only change", wr(DCN_BL_PWM_CNTL, rd(DCN_BL_PWM_CNTL) & ~(1u << 30)));
-	/* at the start of a frame; longer than the 10 ms AMD's driver waits */
+	/* at the start of a frame; at 60 Hz that can be longer than the 10 ms AMD's driver waits */
 	lit("blframe=1");
 	to(1, 100);
 	bl_set(0x6400);
-	now += 10000000;
-	CHECK((rd(DCN_BL_PWM_GRP1_REG_LOCK) >> 8 & 1) == 1 && seen().level == 52429);
+	now += 600000000 / pan->hz;
+	CHECK((rd(DCN_BL_PWM_GRP1_REG_LOCK) >> 8 & 1) == 1 && seen().level == pan->bl_level);
 	to(2, 1);
 	CHECK((rd(DCN_BL_PWM_GRP1_REG_LOCK) >> 8 & 1) == 0 && seen().level == 26214);
 	lit("blus=9000");
@@ -665,23 +693,85 @@ t_backlight(void)
 	lit("nobl=1");
 	bl_set(0x6400);
 	now += 10000000000ull;
-	CHECK((rd(DCN_BL_PWM_GRP1_REG_LOCK) >> 8 & 1) == 1 && seen().level == 52429);
+	CHECK((rd(DCN_BL_PWM_GRP1_REG_LOCK) >> 8 & 1) == 1 && seen().level == pan->bl_level);
 	lit("blaux=1");
 	bl_set(0x6400);
 	now += 10000000;
 	CHECK(seen().level == 65536);
 	/* the values lost in a sleep may be put back */
 	lit("s3bl=1,wake=1");
-	wr(DCN_BL_PWM_CNTL, 0xc000c800);
+	wr(DCN_BL_PWM_CNTL, pan->bl);
 	wr(DCN_BL_PWM_PERIOD_CNTL, 0x000c0fa0);
 	now += 10000000;
-	CHECK(seen().level == 52429 && errs == 0);
+	CHECK(seen().level == pan->bl_level && errs == 0);
+}
+
+/* what REAL-VALUES.md says, only on the real panel; the switches between the panels on both */
+static void
+t_start(void)
+{
+	static const struct { uint32_t reg, v; } is[] = {
+		{ DCN_OTG0_OTG_H_TOTAL, 0x81f }, { DCN_OTG0_OTG_H_BLANK_START_END, 0x007007f0 }, { DCN_OTG0_OTG_V_TOTAL, 0x4f6 }, { DCN_OTG0_OTG_V_BLANK_START_END, 0x004404f4 },
+		{ DCN_OTG0_OTG_H_SYNC_A, 0x00200000 }, { DCN_OTG0_OTG_V_SYNC_A, 0x00060000 }, { DCN_OTG0_OTG_VSTARTUP_PARAM, 13 }, { DCN_OTG0_OTG_VUPDATE_PARAM, 0x01400208 },
+		{ DCN_DP_DTO0_PHASE, 0x12e8d9d0 }, { DCN_DP_DTO0_MODULO, 0x23b21b78 }, { DCN_HUBPREQ0_DCSURF_FLIP_CONTROL, 0x04100000 }, { DCN_HUBPREQ0_DCSURF_FLIP_CONTROL2, 0x40 },
+		{ DCN_HUBPREQ0_DCSURF_SECONDARY_SURFACE_ADDRESS_HIGH, 0xf4 }, { DCN_HUBPREQ0_DCSURF_SECONDARY_SURFACE_ADDRESS, 0 }, { DCN_HUBPREQ0_DCSURF_SURFACE_INUSE, 0 },
+		{ DCN_HUBPREQ0_DCSURF_SURFACE_INUSE_HIGH, 0 }, { DCN_HUBPREQ0_DCSURF_SURFACE_EARLIEST_INUSE, 0 }, { DCN_HUBPREQ0_DCSURF_SURFACE_EARLIEST_INUSE_HIGH, 0xf4 },
+		{ DCN_OTG0_OTG_CRC_CNTL, 0 }, { DCN_OTG0_OTG_CRC0_WINDOWA_X_CONTROL, 0 }, { DCN_OTG0_OTG_CRC0_WINDOWA_Y_CONTROL, 0 }, { DCN_OTG0_OTG_CRC0_WINDOWB_X_CONTROL, 0 },
+		{ DCN_OTG0_OTG_CRC0_WINDOWB_Y_CONTROL, 0 }, { DCN_BL_PWM_CNTL, 0xc00056ea }, { DCN_BL_PWM_CNTL2, 0 }, { DCN_BL_PWM_PERIOD_CNTL, 0x000c0fa0 },
+		{ DCN_BL_PWM_GRP1_REG_LOCK, 0 }, { DCN_LVTMA_PWRSEQ_CNTL, 0x00030011 }, { DCN_LVTMA_PWRSEQ_STATE, 0x41f }, { DCN_LVTMA_PWRSEQ_REF_DIV, 0x001e0f9f },
+		{ DCN_LVTMA_PWRSEQ_DELAY2, 0x0100007d }, { DCN_OTG0_OTG_CONTROL, 0x80011301 }, { DCN_OTG1_OTG_CONTROL, 0x80000300 }, { DCN_HUBP1_DCHUBP_CNTL, 0xf001b },
+		{ DCN_HUBP3_DCHUBP_CNTL, 0xf003b }, { DCN_DP0_DP_VID_N, 0x8000 }, { DCN_DCN_VM_LOCAL_HBM_ADDRESS_START, 0x80 }, { DCN_DCN_VM_LOCAL_HBM_ADDRESS_END, 0x9f } };
+	unsigned int i, line, draws = 0, rests = 0, blank = 0, other = 0, moved = 0;
+	uint32_t v, w;
+
+	lit(NULL);
+	to(1, 600);
+	for (i = 0; i < sizeof(is) / sizeof(is[0]) && pan->how == NULL; i++)
+		CHECK(rd(is[i].reg) == is[i].v);
+	/* the frames of ten seconds: 120.003 a second */
+	now += 10000000000ull;
+	CHECK(pan->how != NULL || count() == 601 + 1200);
+	/* bits that move by themselves */
+	lit(NULL);
+	to(1, 600);
+	w = rd(DCN_DSCL0_LB_V_COUNTER);
+	for (line = 0; line < VTOTAL; line += 5)
+		for (i = 0; i < 8; i++) {
+			to(3, line);
+			now += 1000 * i;
+			v = rd(DCN_HUBP0_DCHUBP_CNTL);
+			draws += v == 0xe0000, rests += v == 0xf0002, blank += v == 0xf000a;
+			other += v != 0xe0000 && v != 0xf0002 && v != 0xf000a;
+			moved += rd(DCN_DSCL0_LB_V_COUNTER) != w;
+		}
+	CHECK(draws > 100 && rests > 100 && blank > 50 && blank < draws && other == 0 && moved > 1000);
+	to(3, 500);
+	CHECK(rd(DCN_OTG0_OTG_STATUS_VF_COUNT) == (500u << 16 | 603));
+	CHECK((rd(DCN_OTG0_OTG_STATUS_HV_COUNT) & 0xffff) == 500 && (rd(DCN_OTG0_OTG_STATUS_HV_COUNT) >> 16) - 1099 < 4);
+	/* they may come along in a write, in any state */
+	for (i = 0; i < 16; i++)
+		wr(DCN_HUBP0_DCHUBP_CNTL, (i & 1 ? 0xe0000 : 0xf0000) | (i & 2) | (i & 4) << 1 | (i & 8 ? UF : 0));
+	CHECK(errs == 0 && seen().lit);
+	/* the firmware's own second address: 0 as AMD writes it, and back */
+	v = rd(DCN_HUBPREQ0_DCSURF_SECONDARY_SURFACE_ADDRESS_HIGH);
+	wr(DCN_HUBPREQ0_DCSURF_SECONDARY_SURFACE_ADDRESS_HIGH, 0);
+	wr(DCN_HUBPREQ0_DCSURF_SECONDARY_SURFACE_ADDRESS_HIGH, v);
+	CHECK(errs == 0 && rd(DCN_HUBPREQ0_DCSURF_SECONDARY_SURFACE_ADDRESS_HIGH) == v);
+	REFUSED("without stereo", wr(DCN_HUBPREQ0_DCSURF_SECONDARY_SURFACE_ADDRESS_HIGH, 0xf6));
+	/* a switch to a panel brings its own rate and VSTARTUP */
+	CHECK(cez_panel_set(chip, "panel=0,hz=60,vstartup=71") == 0 && rd(DCN_OTG0_OTG_VSTARTUP_PARAM) == 71 && cez_panel_set(chip, "vstartup=72") == -1);
+	CHECK(cez_panel_set(chip, "panel=1") == 0 && rd(DCN_OTG0_OTG_VSTARTUP_PARAM) == 30 && rd(DCN_OTG0_OTG_H_TOTAL) == 2199 && rd(DCN_DP_DTO0_PHASE) == 164340000);
+	CHECK(cez_panel_set(chip, "vstartup=46") == -1 && cez_panel_set(chip, "panel=2") == -1 && cez_panel_set(chip, "inuse=2") == -1);
+	CHECK(cez_panel_set(chip, "panel=0") == 0 && rd(DCN_OTG0_OTG_VSTARTUP_PARAM) == 13 && rd(DCN_DP_DTO0_PHASE) == 317250000);
 }
 
 static void
 all(void)
 {
 	bad = 0;
+	pan = panels;
+again:
+	t_start();
 	t_count();
 	t_flip();
 	t_immediate();
@@ -691,6 +781,8 @@ all(void)
 	t_crc();
 	t_faults();
 	t_backlight();
+	if (pan++ == panels)
+		goto again;
 }
 
 int

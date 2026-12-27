@@ -45,9 +45,9 @@ struct tlb { uint64_t vpn, pte; uint8_t hub, vmid, valid; };
 enum { NRING = 11 };		/* graphics, the kernel's own queue, eight compute, the copy engine */
 
 /* the display (cez_dcn.c): pipe 0. Times are in pixels since the timing generator started, line 0 of a frame is the start of its vsync */
-enum { P_NOFLIP, P_NOCOUNT, P_GONE, P_GONEFLIP, P_GONEHALF, P_UNDERFLOW, P_NOBL, P_S3, P_S3BL, P_WAKE, P_DARK,
+enum { P_NOFLIP, P_NOCOUNT, P_GONE, P_GONEFLIP, P_GONEHALF, P_UNDERFLOW, P_NOBL, P_INUSE, P_S3, P_S3BL, P_WAKE, P_DARK,
 	/* from here on: how the firmware left it; setting one lights the panel anew */
-	P_HZ, P_VSTARTUP, P_FBBASE, P_COUNT, P_IMMEDIATE, P_BLFRAME, P_BLAUX, P_BLUS, P_PITCH, P_N };
+	P_HZ, P_VSTARTUP, P_FBBASE, P_COUNT, P_IMMEDIATE, P_BLFRAME, P_BLAUX, P_BLUS, P_PITCH, P_PANEL, P_N };
 
 /* at most one flip lands per line, and the checksum looks back two frames at most */
 enum { SHOWN = 4096 };
@@ -70,6 +70,7 @@ struct dcn {
 	uint32_t scr_first, scr_each, scr_n, flips, latched, ndoubt;
 	uint32_t doubt[32];		/* flips to places nobody has named yet */
 	uint64_t uf_frame, bl_due;	/* bl_due: ns the lamp takes the written level over; 0: it has */
+	uint32_t second;		/* the high half of the secondary address the firmware left */
 	uint32_t bl_cntl, bl_period, bl_boot[4];	/* what the lamp gets; the firmware's CNTL, CNTL2, PERIOD_CNTL, REF_DIV */
 	int64_t set[P_N];
 };

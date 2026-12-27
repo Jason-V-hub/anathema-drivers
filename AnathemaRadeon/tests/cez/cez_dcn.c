@@ -18,8 +18,18 @@ int cez_mutant;
 #define UF_STATUS 0x70000000u
 #define UF_CLEAR 0x80000000u
 
-static const char *const names[P_N] = { "noflip", "nocount", "gone", "goneflip", "gonehalf", "underflow", "nobl", "s3", "s3bl", "wake", "dark",
-	"hz", "vstartup", "fbbase", "count", "immediate", "blframe", "blaux", "blus", "pitch" };
+static const char *const names[P_N] = { "noflip", "nocount", "gone", "goneflip", "gonehalf", "underflow", "nobl", "inuse", "s3", "s3bl", "wake", "dark",
+	"hz", "vstartup", "fbbase", "count", "immediate", "blframe", "blaux", "blus", "pitch", "panel" };
+
+/* 0: a real laptop's, read from its chip on 2026-12-27; what else it held is in cez_dcn_real.h. 1: an invented one, so that nobody gets used to the first */
+static const struct mode { uint32_t ht, vt, hbs, hbe, vbs, vbe, hz, vstartup, phase; } modes[2] = {
+	{ 2080, 1271, 2032, 112, 1268, 68, 120, 13, 317250000 },
+	{ 2200, 1245, 2112, 192, 1241, 41, 60, 30, 0 } };
+static const struct { uint32_t reg, v; } real[] = {
+#define R(n, v) { DCN_##n, v },
+#include "cez_dcn_real.h"
+#undef R
+};
 
 struct timing { uint64_t frame, upd0, upd; uint32_t ht, vt, hbs, hbe, vbs, vbe; };
 
@@ -47,10 +57,12 @@ timing(struct cez *c)
 	return (t);
 }
 
+/* The pixel clock is reference * PHASE / MODULO. AMD's nominal reference is 600 MHz (rn_clk_mgr.c), and the real chip has 598.875 in MODULO: with the
+ * reference spread by that little on average, PHASE is the clock in Hz, which fits the measured rate; with 600 MHz it would be 120.23 Hz. Deduced. */
 static uint64_t
 clock_hz(struct cez *c)
 {
-	return (600000000ull * c->r[DCN_DP_DTO0_PHASE] / c->r[DCN_DP_DTO0_MODULO]);	/* the reference is 600 MHz: rn_clk_mgr.c */
+	return (M(CLOCK_600) ? 600000000ull * c->r[DCN_DP_DTO0_PHASE] / c->r[DCN_DP_DTO0_MODULO] : c->r[DCN_DP_DTO0_PHASE]);
 }
 
 static int running(struct cez *c) { return (c->r[DCN_OTG0_OTG_CONTROL] & 1); }
@@ -73,7 +85,7 @@ pixel_ns(struct cez *c, uint64_t p)
 	return (c->dcn.t0 + (uint64_t)((unsigned __int128)p * 1000000000 / clock_hz(c)) + 1);
 }
 
-enum { WIDTH = 1920, HEIGHT = 1200, HTOTAL = WIDTH + 280, VTOTAL = HEIGHT + 45, REFCLK = 600000000 };
+enum { WIDTH = 1920, HEIGHT = 1200, MODULO_REAL = 598875000, MODULO_OLD = 600000000 };
 
 enum { DET = 164 * 1024 };	/* bytes the pipe reads ahead at most: det_buffer_size_kbytes, dcn20_fpu.c */
 
@@ -314,6 +326,8 @@ crc_picture(struct cez *c, uint64_t frame, uint32_t *out)
 	wx[1] = window(c->r[DCN_OTG0_OTG_CRC0_WINDOWB_X_CONTROL], w), wy[1] = window(c->r[DCN_OTG0_OTG_CRC0_WINDOWB_Y_CONTROL], h);
 	if (M(CRC_NO_WINDOW))
 		wx[0] = w << 16, wy[0] = h << 16;
+	if (M(CRC_ONE_WAY) && wx[0] != 0 && wy[0] == 0)
+		wy[0] = h << 16;
 	for (y = 0; y < h; y++) {
 		uint32_t lo[2] = { 0, 0 }, hi[2] = { 0, 0 };
 
@@ -446,7 +460,7 @@ cez_dcn_read(struct cez *c, uint32_t reg)
 	struct timing t = timing(c);
 	uint64_t p = advance(c);
 	uint32_t v = c->r[reg], line = (uint32_t)(p % t.frame / t.ht), x = (uint32_t)(p % t.ht), sync;
-	int vblank = line >= t.vbs || line < t.vbe, hblank = x >= t.hbs || x < t.hbe;
+	int vblank = line >= t.vbs || line < t.vbe, hblank = x >= t.hbs || x < t.hbe, quiet;
 
 	switch (reg) {
 	case DCN_OTG0_OTG_STATUS_FRAME_COUNT:	/* one more at each vsync: amdgpu_kms.c */
@@ -461,20 +475,41 @@ cez_dcn_read(struct cez *c, uint32_t reg)
 		if (!running(c))
 			return (0);
 		sync = c->r[DCN_OTG0_OTG_V_SYNC_A] >> 16 & 0x7fff;
-		return ((vblank ? 1 : 2) | (line < sync ? 4 : 0) | (p % t.frame >= t.upd0 && p % t.frame < t.upd ? 8 : 0) | (hblank ? 0x10000 : 0x20000));
+		return ((vblank ? 0x21 : 2) | (line < sync ? 4 : 0) | (p % t.frame >= t.upd0 && p % t.frame < t.upd ? 8 : 0) | (hblank ? 0x10000 : 0x20000));
 	case DCN_OTG0_OTG_STATUS_POSITION:
 		return (running(c) ? line | x << 16 : 0);
+	case DCN_OTG0_OTG_STATUS_HV_COUNT:	/* the places of the numbers: deduced from four values of the real chip */
+		return (running(c) ? line | x << 16 : 0);
+	case DCN_OTG0_OTG_STATUS_VF_COUNT:
+		return (running(c) ? (cez_dcn_read(c, DCN_OTG0_OTG_STATUS_FRAME_COUNT) & 0xffff) | line << 16 : 0);
 	case DCN_OTG0_OTG_NOM_VERT_POSITION:
-	case DCN_OTG0_OTG_STATUS_HV_COUNT:
 		cez_err(c, "read of %s: the model does not know what it holds", cez_reg_name(reg));
 		return (0);
 	case DCN_OTG0_OTG_BLANK_CONTROL:
 		return ((v & ~1u) | (v >> 8 & 1));
 	case DCN_HUBP0_DCHUBP_CNTL:
-		return ((v & ~0xau) | ((v & 5) ? 2 : 0) | (vblank ? 8 : 0));
+		/* The real chip: 0xf0002 and 0xe0000 while it draws, 0xf000a in the blank, pipes switched off 0xf001b. When requests are under way is assumed. */
+		quiet = (v & 5) || vblank || x % 512 >= 96 || M(BITS_STAND);
+		return ((v & ~0x1000au) | 0xe0000 | (quiet ? 0x10002 : 0) | ((v & 5) || (vblank && !M(BITS_STAND)) ? 8 : 0));
+	/* these move on the real chip too; how, beyond the values seen, is assumed */
+	case DCN_HUBPRET0_HUBPRET_READ_LINE_VALUE:
+		return (dark(c) || vblank ? 0x3818 : line - t.vbe);
+	case DCN_DSCL0_LB_V_COUNTER:
+		return (dark(c) || vblank ? 0 : (line - t.vbe) * 0x10001);
+	case DCN_HUBPRET0_HUBPRET_MEM_PWR_STATUS:
+		return (dark(c) || vblank ? 0x11 : 0);
+	case DCN_DSCL0_OBUF_MEM_PWR_CTRL:
+		return (x % 256 >= 192 ? 0x10000 : 0);
+	case DCN_DCCG_CAC_STATUS:
+		return (0x01018100 | (x % 256 >= 64));
+	case DCN_DP0_DP_VID_M:
+		return (0x4b56 + (uint32_t)(p / t.ht / 97 % 3));
 	case DCN_HUBPREQ0_DCSURF_FLIP_CONTROL:
 		return ((v & ~0x100u) | (d->pending && !M(NEVER_PENDING) ? 0x100 : 0));
 	case DCN_HUBPREQ0_DCSURF_SURFACE_INUSE:
+		/* 0 on the real chip while the firmware's picture was shown; what a flip changes in that is not known: the switch */
+		if (!d->set[P_INUSE] || (d->nshown == 1 && !M(INUSE_FROM_START)))
+			return (d->hi[0] = 0);
 		d->hi[0] = (uint16_t)(d->inuse >> 32);
 		return ((uint32_t)d->inuse);
 	case DCN_HUBPREQ0_DCSURF_SURFACE_INUSE_HIGH:
@@ -491,7 +526,7 @@ cez_dcn_read(struct cez *c, uint32_t reg)
 	case DCN_BL_PWM_GRP1_REG_LOCK:
 		return ((v & ~0x100u) | (d->bl_due != 0 && !M(BL_NEVER_PENDING) ? 0x100 : 0));
 	case DCN_LVTMA_PWRSEQ_STATE:
-		return (c->r[DCN_LVTMA_PWRSEQ_CNTL] & 0x10 ? 0x17u | (uint32_t)lamp(c) << 3 : 0x10);
+		return (c->r[DCN_LVTMA_PWRSEQ_CNTL] & 0x10 ? 0x417u | (uint32_t)lamp(c) << 3 : 0x10);
 	}
 	return (v);
 }
@@ -529,7 +564,8 @@ flip_rest(struct cez *c, uint32_t reg, uint32_t v)
 		break;
 	case DCN_HUBPREQ0_DCSURF_SECONDARY_SURFACE_ADDRESS_HIGH:
 	case DCN_HUBPREQ0_DCSURF_SECONDARY_SURFACE_ADDRESS:
-		if (v != 0 && !M(SECOND_ANY))
+		/* AMD writes 0; the firmware's own value may be put back */
+		if (v != 0 && !(reg == DCN_HUBPREQ0_DCSURF_SECONDARY_SURFACE_ADDRESS_HIGH && v == c->dcn.second && !M(SECOND_NOT_BACK)) && !M(SECOND_ANY))
 			what = "a secondary address without stereo";
 		break;
 	case DCN_HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH_C:
@@ -587,7 +623,7 @@ cez_dcn_write(struct cez *c, uint32_t reg, uint32_t v)
 			c->r[reg] = v & ~0x300u;
 		return (1);
 	case DCN_HUBP0_DCHUBP_CNTL:	/* the clear bit; status bits a read-modify-write brings along do nothing */
-		if (((v ^ old) & ~(UF_CLEAR | UF_STATUS | 0xau)) != 0)
+		if (((v ^ old) & ~(UF_CLEAR | UF_STATUS | (M(BITS_REFUSED) ? 0 : 0xf000au))) != 0)
 			break;
 		if ((v & UF_CLEAR) && !M(UNDERFLOW_STAYS)) {
 			c->r[reg] &= ~UF_STATUS;
@@ -642,11 +678,10 @@ cez_dcn_start(struct cez *c, int darkness)
 	struct dcn *d = &c->dcn;
 	uint32_t *r = c->r;
 	int64_t *s = d->set;
+	const struct mode *m = &modes[s[P_PANEL] != 0];
 	uint32_t i;
 
-	if (s[P_HZ] == 0) {
-		s[P_HZ] = 60;
-		s[P_VSTARTUP] = 30;
+	if (s[P_PITCH] == 0) {
 		s[P_FBBASE] = 0xf400;
 		s[P_COUNT] = 600;
 		s[P_BLUS] = 2000;
@@ -655,27 +690,42 @@ cez_dcn_start(struct cez *c, int darkness)
 	for (i = 0; i < NREG; i++)
 		if (c->blk[i] == B_DCN + 1)
 			r[i] = 0;
-	/* The picture's size, its place and the pitch are what a real 1002:1638 showed after its firmware (a laptop, 2026-12-27); the times are not:
-	 * 2200 x 1245 with everything around it; line and pixel 0 are the start of the sync pulses (dcn10_optc.c) */
-	r[DCN_OTG0_OTG_H_TOTAL] = HTOTAL - 1;
-	r[DCN_OTG0_OTG_V_TOTAL] = VTOTAL - 1;
-	r[DCN_OTG0_OTG_H_SYNC_A] = 44 << 16;
-	r[DCN_OTG0_OTG_V_SYNC_A] = 5 << 16;
-	r[DCN_OTG0_OTG_H_BLANK_START_END] = 192 << 16 | (192 + WIDTH);
-	r[DCN_OTG0_OTG_V_BLANK_START_END] = 41 << 16 | (41 + HEIGHT);
-	r[DCN_OTG0_OTG_VSTARTUP_PARAM] = (uint32_t)s[P_VSTARTUP];
-	r[DCN_OTG0_OTG_VUPDATE_PARAM] = 200 << 16 | 100;
-	r[DCN_OTG0_PIXEL_RATE_CNTL] = 1 << 4;
-	r[DCN_DP_DTO0_PHASE] = (uint32_t)s[P_HZ] * HTOTAL * VTOTAL;
-	r[DCN_DP_DTO0_MODULO] = REFCLK;
-	r[DCN_OTG0_OTG_CONTROL] = darkness == 1 ? 0 : 1 << 12 | 1;
+	d->bl_boot[1] = 0;
+	r[DCN_LVTMA_PWRSEQ_CNTL] = 0x11;
+	if (s[P_PANEL] == 0) {
+		for (i = 0; i < sizeof(real) / sizeof(real[0]) && !M(NOT_REAL); i++)
+			r[real[i].reg] = real[i].v;
+		r[DCN_DCN_VM_LOCAL_HBM_ADDRESS_START] = (uint32_t)(c->fb_pa >> 24);
+		r[DCN_DCN_VM_LOCAL_HBM_ADDRESS_END] = (uint32_t)((c->fb_pa + CEZ_VRAM - 1) >> 24);
+		r[DCN_DP_DTO0_MODULO] = MODULO_REAL;
+	} else {	/* the picture's size, its place and the pitch are the real one's; the times, the backlight and all other registers are made up */
+		r[DCN_OTG0_OTG_H_SYNC_A] = 44 << 16;
+		r[DCN_OTG0_OTG_V_SYNC_A] = 5 << 16;
+		r[DCN_OTG0_OTG_VUPDATE_PARAM] = 200 << 16 | 100;
+		r[DCN_OTG0_PIXEL_RATE_CNTL] = 1 << 4;
+		r[DCN_DP_DTO0_MODULO] = MODULO_OLD;
+		r[DCN_OTG0_OTG_CONTROL] = 1 << 12 | 1;
+		r[DCN_HUBP1_DCHUBP_CNTL] = r[DCN_HUBP2_DCHUBP_CNTL] = r[DCN_HUBP3_DCHUBP_CNTL] = BLANK_EN;
+		/* the backlight at 80 percent of a period of 0xfa0 in 12 bits, the period dce_panel_cntl.c falls back to */
+		r[DCN_BL_PWM_CNTL] = 0xc000c800;
+		r[DCN_BL_PWM_PERIOD_CNTL] = 0x000c0fa0;
+		r[DCN_LVTMA_PWRSEQ_REF_DIV] = 1 << 16 | 0x5db;
+	}
+	/* line and pixel 0 are the start of the sync pulses (dcn10_optc.c) */
+	r[DCN_OTG0_OTG_H_TOTAL] = m->ht - 1;
+	r[DCN_OTG0_OTG_V_TOTAL] = m->vt - 1;
+	r[DCN_OTG0_OTG_H_BLANK_START_END] = m->hbe << 16 | m->hbs;
+	r[DCN_OTG0_OTG_V_BLANK_START_END] = m->vbe << 16 | m->vbs;
+	r[DCN_OTG0_OTG_VSTARTUP_PARAM] = s[P_VSTARTUP] ? (uint32_t)s[P_VSTARTUP] : m->vstartup;
+	r[DCN_DP_DTO0_PHASE] = s[P_HZ] == 0 && m->phase ? m->phase : (s[P_HZ] ? (uint32_t)s[P_HZ] : m->hz) * m->ht * m->vt;
+	if (darkness == 1)
+		r[DCN_OTG0_OTG_CONTROL] = s[P_PANEL] ? 0 : r[DCN_OTG1_OTG_CONTROL];
 	r[DCN_OTG0_OTG_BLANK_CONTROL] = darkness == 3 ? 0x100 : 0;
 	r[DCN_HUBP0_DCHUBP_CNTL] = darkness == 2 ? BLANK_EN : 0;
-	r[DCN_HUBP1_DCHUBP_CNTL] = r[DCN_HUBP2_DCHUBP_CNTL] = r[DCN_HUBP3_DCHUBP_CNTL] = BLANK_EN;
 	r[DCN_HUBP0_DCSURF_SURFACE_CONFIG] = 8;
 	r[DCN_HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION] = HEIGHT << 16 | WIDTH;
 	r[DCN_HUBPREQ0_DCSURF_SURFACE_PITCH] = (uint32_t)s[P_PITCH];
-	r[DCN_HUBPREQ0_DCSURF_FLIP_CONTROL] = s[P_IMMEDIATE] ? 2 : 0;
+	r[DCN_HUBPREQ0_DCSURF_FLIP_CONTROL] |= s[P_IMMEDIATE] ? 2 : 0;
 	/* the memory in 16 MiB steps, dcn21_hubbub.c */
 	r[DCN_DCN_VM_FB_LOCATION_BASE] = (uint32_t)s[P_FBBASE];
 	r[DCN_DCN_VM_FB_LOCATION_TOP] = (uint32_t)s[P_FBBASE] + (CEZ_VRAM >> 24) - (M(FB_TOP) ? 0 : 1);
@@ -683,13 +733,11 @@ cez_dcn_start(struct cez *c, int darkness)
 	d->base = d->fw = (uint64_t)s[P_FBBASE] << 24;
 	r[DCN_HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH] = (uint32_t)(d->fw >> 32);
 	r[DCN_HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS] = (uint32_t)d->fw;
-	/* the backlight at 80 percent of a period of 0xfa0 in 12 bits, the period dce_panel_cntl.c falls back to */
-	r[DCN_BL_PWM_CNTL] = d->bl_boot[0] = 0xc000c800;
-	r[DCN_BL_PWM_CNTL2] = d->bl_boot[1] = 0;
-	r[DCN_BL_PWM_PERIOD_CNTL] = d->bl_boot[2] = 0x000c0fa0;
-	r[DCN_LVTMA_PWRSEQ_REF_DIV] = d->bl_boot[3] = 1 << 16 | 0x5db;
+	d->second = r[DCN_HUBPREQ0_DCSURF_SECONDARY_SURFACE_ADDRESS_HIGH] = s[P_PANEL] || M(NOT_REAL) ? 0 : (uint32_t)(d->fw >> 32);
+	d->bl_boot[0] = r[DCN_BL_PWM_CNTL];
+	d->bl_boot[2] = r[DCN_BL_PWM_PERIOD_CNTL];
+	d->bl_boot[3] = r[DCN_LVTMA_PWRSEQ_REF_DIV];
 	r[DCN_BL_PWM_GRP1_REG_LOCK] = s[P_BLFRAME] ? 1 << 16 : 0;
-	r[DCN_LVTMA_PWRSEQ_CNTL] = 0x11;
 	d->bl_cntl = r[DCN_BL_PWM_CNTL];
 	d->bl_period = r[DCN_BL_PWM_PERIOD_CNTL];
 	d->bl_due = 0;
@@ -702,7 +750,8 @@ cez_dcn_start(struct cez *c, int darkness)
 	d->shown[0] = (struct shown){ d->fw, 0, 0 };
 	d->nshown = d->nsettled = 1;
 	d->torn_frame = NEVER;
-	d->hi[0] = d->hi[1] = (uint16_t)(d->fw >> 32);
+	d->hi[0] = 0;
+	d->hi[1] = (uint16_t)(d->fw >> 32);
 	d->crc_from = 0;
 	d->crc_frame = NEVER;
 	d->crc[0] = d->crc[1] = 0;
@@ -723,6 +772,7 @@ int
 cez_panel_set(struct cez *c, const char *text)
 {
 	struct dcn *d = &c->dcn;
+	const struct mode *m;
 	const char *s = text;
 	char *e;
 	int64_t v;
@@ -739,7 +789,9 @@ cez_panel_set(struct cez *c, const char *text)
 		if (e == s + n + 1 || (*e != 0 && strchr(", \n", *e) == NULL))
 			return (-1);
 		s = e + strspn(e, ", \n");
-		if ((i == P_HZ && (v < 1 || v > REFCLK / (HTOTAL * VTOTAL))) || (i == P_VSTARTUP && (v < 1 || v > 45)) || (i == P_PITCH && (v < WIDTH - 1 || v > 0x3fff)) || (i == P_FBBASE && (v < 0 || v > 0xffffff - (CEZ_VRAM >> 24))))
+		m = &modes[d->set[P_PANEL] != 0];
+		if ((i == P_HZ && (v < 1 || v > MODULO_REAL / (m->ht * m->vt))) || (i == P_VSTARTUP && (v < 1 || v > m->vt - m->vbs + m->vbe)) ||
+		    ((i == P_PANEL || i == P_INUSE) && (v < 0 || v > 1)) || (i == P_PITCH && (v < WIDTH - 1 || v > 0x3fff)) || (i == P_FBBASE && (v < 0 || v > 0xffffff - (CEZ_VRAM >> 24))))
 			return (-1);
 		advance(c);
 #ifdef CEZ_MUTANTS
@@ -757,6 +809,8 @@ cez_panel_set(struct cez *c, const char *text)
 			}
 		}
 		d->set[i] = v;
+		if (i == P_PANEL)	/* each has its own */
+			d->set[P_HZ] = d->set[P_VSTARTUP] = 0;
 		if (i == P_GONE)
 			c->gone = v != 0;
 		else if (i == P_UNDERFLOW)
