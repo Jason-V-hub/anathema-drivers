@@ -55,6 +55,9 @@ A flip lands at VUPDATE, the frame count rises at the start of vsync: a count th
 The flip type (FLIP_CONTROL bit 1) may be written before each flip, as AMD's code does. An immediate flip lands at the next line, in the middle of the picture too; that frame's checksum is then
 that of neither picture, and `torn=` counts it. Changing the type while a flip is pending, and an immediate flip on a blanked pipe, are errors.
 
+All that AMD's function writes with a flip may be written: VMID_SETTINGS_0, SURFACE_CONTROL and the meta, secondary and chroma addresses, with the values of a plain RGB picture, which are 0.
+Anything else there (DCC, protected memory, stereo, another VMID) is an error that says which.
+
 ### Only the panel, in a program of your own
 
 No amdgpu, no firmware files, no threads, no timers: time is what your `now_ns` says, and the model catches up whenever it is asked something. All of it is in `cez.h`:

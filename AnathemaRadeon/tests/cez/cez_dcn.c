@@ -496,13 +496,74 @@ cez_dcn_read(struct cez *c, uint32_t reg)
 	return (v);
 }
 
+/* dcn21_hubp.c writes these too before every address: for a plain RGB picture all 0, and nothing starts by it. 1: taken, 0: refused, -1: none of these */
+static int
+flip_rest(struct cez *c, uint32_t reg, uint32_t v)
+{
+	uint32_t diff = v ^ c->r[reg];
+	const char *what = NULL;
+
+	switch (reg) {
+	case DCN_HUBPREQ0_VMID_SETTINGS_0:
+		if (diff & ~0xfu)
+			return (-1);
+		if (v & 0xf && !M(VMID_ANY))	/* dcn21_hubbub.c sets up the tables of VMID 0 only */
+			what = "the display has page tables for VMID 0 only";
+		break;
+	case DCN_HUBPREQ0_DCSURF_SURFACE_CONTROL:
+		if (diff & ~0xf3737u)
+			return (-1);
+		if (v & 0x2626 && !M(DCC_ANY))
+			what = "DCC for a picture that is not compressed";
+		else if (v & 0xf1111 && !M(TMZ_ANY))
+			what = "protected memory (TMZ) for a picture that is not in it";
+		break;
+	case DCN_HUBPREQ0_DCSURF_PRIMARY_META_SURFACE_ADDRESS_HIGH_C:
+	case DCN_HUBPREQ0_DCSURF_PRIMARY_META_SURFACE_ADDRESS_C:
+	case DCN_HUBPREQ0_DCSURF_PRIMARY_META_SURFACE_ADDRESS_HIGH:
+	case DCN_HUBPREQ0_DCSURF_PRIMARY_META_SURFACE_ADDRESS:
+	case DCN_HUBPREQ0_DCSURF_SECONDARY_META_SURFACE_ADDRESS_HIGH:
+	case DCN_HUBPREQ0_DCSURF_SECONDARY_META_SURFACE_ADDRESS:
+		if (v != 0 && !M(META_ANY))
+			what = "a meta address without DCC";
+		break;
+	case DCN_HUBPREQ0_DCSURF_SECONDARY_SURFACE_ADDRESS_HIGH:
+	case DCN_HUBPREQ0_DCSURF_SECONDARY_SURFACE_ADDRESS:
+		if (v != 0 && !M(SECOND_ANY))
+			what = "a secondary address without stereo";
+		break;
+	case DCN_HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH_C:
+	case DCN_HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS_C:
+		if (v != 0 && !M(CHROMA_ANY))
+			what = "a chroma address for an RGB picture";
+		break;
+	default:
+		return (-1);
+	}
+	if (M(REST_REFUSED))
+		return (-1);
+	if (what != NULL) {
+		cez_err(c, "%s = %#x: %s", cez_reg_name(reg), v, what);
+		return (0);
+	}
+	if (M(REST_IS_HIGH))
+		c->dcn.high_fresh = 1;
+	if (M(REST_ARMS))
+		c->dcn.pending = 1;
+	c->r[reg] = v;
+	return (1);
+}
+
 int
 cez_dcn_write(struct cez *c, uint32_t reg, uint32_t v)
 {
 	struct dcn *d = &c->dcn;
 	uint64_t p = advance(c);
 	uint32_t old = c->r[reg];
+	int rest = flip_rest(c, reg, v);
 
+	if (rest >= 0)
+		return (rest);
 	switch (reg) {
 	case DCN_HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH:
 		c->r[reg] = v & 0xffff;

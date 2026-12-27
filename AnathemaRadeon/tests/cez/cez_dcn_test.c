@@ -301,6 +301,76 @@ t_immediate(void)
 	}
 }
 
+/* all that dcn21_hubp.c writes before the picture's own address, in its order; amdgpu_dm_plane.c leaves all of it 0 for a plain RGB picture */
+static const uint32_t rest[] = {
+	DCN_HUBPREQ0_DCSURF_PRIMARY_META_SURFACE_ADDRESS_HIGH_C, DCN_HUBPREQ0_DCSURF_PRIMARY_META_SURFACE_ADDRESS_C,
+	DCN_HUBPREQ0_DCSURF_PRIMARY_META_SURFACE_ADDRESS_HIGH, DCN_HUBPREQ0_DCSURF_PRIMARY_META_SURFACE_ADDRESS,
+	DCN_HUBPREQ0_DCSURF_SECONDARY_META_SURFACE_ADDRESS_HIGH, DCN_HUBPREQ0_DCSURF_SECONDARY_META_SURFACE_ADDRESS,
+	DCN_HUBPREQ0_DCSURF_SECONDARY_SURFACE_ADDRESS_HIGH, DCN_HUBPREQ0_DCSURF_SECONDARY_SURFACE_ADDRESS,
+	DCN_HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH_C, DCN_HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS_C };
+
+static void
+before_flip(int immediate)
+{
+	unsigned int i;
+
+	wr(DCN_HUBPREQ0_DCSURF_FLIP_CONTROL, (rd(DCN_HUBPREQ0_DCSURF_FLIP_CONTROL) & ~0x30002u) | (uint32_t)immediate << 1);
+	wr(DCN_HUBPREQ0_VMID_SETTINGS_0, rd(DCN_HUBPREQ0_VMID_SETTINGS_0) & ~0xfu);
+	wr(DCN_HUBPREQ0_DCSURF_SURFACE_CONTROL, rd(DCN_HUBPREQ0_DCSURF_SURFACE_CONTROL) & ~0xf1111u);
+	for (i = 0; i < sizeof(rest) / sizeof(rest[0]); i++)
+		wr(rest[i], 0);
+}
+
+static void
+t_whole_flip(void)
+{
+	static const uint32_t tmz[] = { 1, 0x10, 0x100, 0x1000, 0x10000, 0x20000, 0x40000, 0x80000, 0xf1111 };
+	static const uint32_t dcc[] = { 2, 4, 0x20, 0x200, 0x400, 0x2000, 0x606 };
+	unsigned int i;
+
+	lit(NULL);
+	cez_panel_screens(chip, LINES);
+	to(3, 200);
+	before_flip(0);
+	CHECK(!pending() && inuse() == BASE && seen().flips == 0);	/* nothing starts by it */
+	flip(AT(1));
+	CHECK(pending());
+	to(4, 100);
+	CHECK(!pending() && inuse() == AT(1));
+	to(4, 500);
+	before_flip(1);
+	flip(AT(2));
+	to(4, 501);
+	CHECK(!pending() && inuse() == AT(2) && seen().torn == 1);
+	to(5, 100);
+	before_flip(0);
+	flip(AT(3));
+	to(6, 100);
+	CHECK(!pending() && inuse() == AT(3) && seen().flips == 3 && seen().latched == 3 && errs == 0);
+	/* it does not stand in for the picture's own high half */
+	before_flip(0);
+	REFUSED("without the high", wr(DCN_HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS, (uint32_t)AT(1)));
+	to(8, 100);
+	/* anything but a plain picture, each with its own words, and not kept */
+	for (i = 1; i < 16; i++)
+		REFUSED("VMID 0 only", wr(DCN_HUBPREQ0_VMID_SETTINGS_0, i));
+	REFUSED("write to the display", wr(DCN_HUBPREQ0_VMID_SETTINGS_0, 0x10));
+	for (i = 0; i < sizeof(tmz) / sizeof(tmz[0]); i++)
+		REFUSED("protected memory", wr(DCN_HUBPREQ0_DCSURF_SURFACE_CONTROL, tmz[i]));
+	for (i = 0; i < sizeof(dcc) / sizeof(dcc[0]); i++)
+		REFUSED("DCC for a picture", wr(DCN_HUBPREQ0_DCSURF_SURFACE_CONTROL, dcc[i]));
+	REFUSED("write to the display", wr(DCN_HUBPREQ0_DCSURF_SURFACE_CONTROL, 8));
+	for (i = 0; i < sizeof(rest) / sizeof(rest[0]); i++) {
+		REFUSED(i < 6 ? "meta address without DCC" : i < 8 ? "without stereo" : "chroma address", wr(rest[i], i & 1 ? 0x1000 : 0xf4));
+		CHECK(rd(rest[i]) == 0);
+	}
+	CHECK(rd(DCN_HUBPREQ0_VMID_SETTINGS_0) == 0 && rd(DCN_HUBPREQ0_DCSURF_SURFACE_CONTROL) == 0);
+	/* AMD's function does not write these two pairs */
+	REFUSED("write to the display", wr(DCN_HUBPREQ0_DCSURF_SECONDARY_SURFACE_ADDRESS_C, 0x1000));
+	REFUSED("write to the display", wr(DCN_HUBPREQ0_DCSURF_SECONDARY_META_SURFACE_ADDRESS_C, 0x1000));
+	CHECK(!pending() && inuse() == AT(1));
+}
+
 static void
 t_refusals(void)
 {
@@ -615,6 +685,7 @@ all(void)
 	t_count();
 	t_flip();
 	t_immediate();
+	t_whole_flip();
 	t_refusals();
 	t_window();
 	t_crc();
