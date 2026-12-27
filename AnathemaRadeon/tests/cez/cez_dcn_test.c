@@ -5,10 +5,10 @@
 #include "cez_dcn_mutants.h"
 
 #define HTOTAL 2200ull
-#define VTOTAL 1125ull
+#define VTOTAL 1245ull
 #define LINE_AFTER_VSYNC 12	/* V_BLANK_END 41 - VSTARTUP 30 + 1 */
-#define SCREEN 0x7f0000u
-#define LINES "AnathemaRadeon: guard: 3 screens of 0x7f0000 bytes for flips at VRAM 0x7f0000\n"
+#define SCREEN 0x8d0000u
+#define LINES "AnathemaRadeon: guard: 3 screens of 0x8d0000 bytes for flips at VRAM 0x8d0000\n"
 
 static struct cez *chip;
 static uint8_t *vram;
@@ -57,7 +57,7 @@ lit(const char *how)
 static void
 to(uint64_t frame, uint64_t line)
 {
-	now = 5000000000ull + (unsigned __int128)((frame * VTOTAL + line) * HTOTAL + 1100) * 1000000000 / 148500000;
+	now = 5000000000ull + (unsigned __int128)((frame * VTOTAL + line) * HTOTAL + 1100) * 1000000000 / 164340000;
 }
 
 static void
@@ -99,7 +99,7 @@ t_count(void)
 	lit(NULL);
 	to(0, 1);
 	CHECK(count() == 600);
-	to(0, 1123);	/* the vertical blank has begun, the sync has not */
+	to(0, 1243);	/* the vertical blank has begun, the sync has not */
 	CHECK((rd(DCN_OTG0_OTG_STATUS) & 7) == 1 && count() == 600);
 	to(1, 0);
 	CHECK((rd(DCN_OTG0_OTG_STATUS) & 7) == 5 && count() == 601);
@@ -129,7 +129,7 @@ t_flip(void)
 	CHECK(inuse() == BASE && !pending() && seen().offset == 0 && seen().lit);
 	flip(AT(1));
 	CHECK(pending() && inuse() == BASE && seen().offset == 0);
-	to(3, 1123);			/* in the vertical blank, and still the old one */
+	to(3, 1243);			/* in the vertical blank, and still the old one */
 	CHECK(pending() && inuse() == BASE);
 	to(4, 2);			/* counted, and still the old one */
 	CHECK(count() == 604 && pending());
@@ -152,9 +152,9 @@ t_flip(void)
 	cez_panel_screens(chip, LINES);
 	to(3, 200);
 	flip(AT(3));
-	to(3, 1122);
+	to(3, 1242);
 	CHECK(pending());
-	to(3, 1124);
+	to(3, 1244);
 	CHECK(!pending() && count() == 603 && inuse() == AT(3));
 	/* immediate */
 	lit("immediate=1");
@@ -220,19 +220,34 @@ static void
 t_window(void)
 {
 	lit(NULL);
+	/* what the real chip's firmware leaves: 1920 in the pitch, and rows of 7680 bytes all the same */
+	CHECK(rd(DCN_HUBPREQ0_DCSURF_SURFACE_PITCH) == 1920 && seen().stride == 7680 && seen().width == 1920 && seen().height == 1200);
+	lit("pitch=1919");		/* what AMD's driver would write */
+	CHECK(rd(DCN_HUBPREQ0_DCSURF_SURFACE_PITCH) == 1919 && seen().stride == 7680);
+	lit("pitch=2047");
+	CHECK(seen().stride == 8192);
+	CHECK(cez_panel_set(chip, "pitch=1000") == -1);
+	lit(NULL);
+	cez_panel_surfaces(chip, 0x2000000, SCREEN, 2);
+	to(1, 100);
+	flip(BASE + 0x2000000 + SCREEN);
+	to(3, 100);
+	CHECK(errs == 0 && seen().offset == 0x2000000 + SCREEN);
+	REFUSED("neither", flip(BASE + 0x2000000 + 2 * SCREEN));
+	lit(NULL);
 	CHECK(rd(DCN_DCN_VM_FB_LOCATION_BASE) == 0xf400 && rd(DCN_DCN_VM_FB_LOCATION_TOP) == 0xf41f && rd(DCN_DCN_VM_FB_OFFSET) == 0x80);
 	/* the display's own window: the screens on both sides of a 4 GB line */
 	lit("fbbase=0xf3ff");
 	cez_panel_screens(chip, LINES);
 	to(1, 100);
-	flip(0xf3ff000000ull + 2 * SCREEN);
+	flip(0xf3ff000000ull + 1 * SCREEN);
 	to(3, 100);
-	CHECK(inuse() == 0xf3ff000000ull + 2 * SCREEN && errs == 0);
-	flip(0xf3ff000000ull + 3 * SCREEN);
+	CHECK(inuse() == 0xf3ff000000ull + 1 * SCREEN && errs == 0);
+	flip(0xf3ff000000ull + 2 * SCREEN);
 	(void)rd(DCN_HUBPREQ0_DCSURF_SURFACE_INUSE);
 	to(5, 100);
 	CHECK(rd(DCN_HUBPREQ0_DCSURF_SURFACE_INUSE_HIGH) == 0xf3);	/* kept since the low half was read */
-	CHECK(inuse() == 0xf3ff000000ull + 3 * SCREEN && seen().offset == 3 * SCREEN && errs == 0);
+	CHECK(inuse() == 0xf3ff000000ull + 2 * SCREEN && seen().offset == 2 * SCREEN && errs == 0);
 	REFUSED("card's memory", flip(AT(0) + 0x20000000));
 }
 
@@ -260,7 +275,7 @@ t_crc(void)
 	wr(DCN_OTG0_OTG_CRC_CNTL, 0);
 	for (k = 0; k < 2; k++) {
 		wr(k ? DCN_OTG0_OTG_CRC0_WINDOWB_X_CONTROL : DCN_OTG0_OTG_CRC0_WINDOWA_X_CONTROL, 1920 << 16);
-		wr(k ? DCN_OTG0_OTG_CRC0_WINDOWB_Y_CONTROL : DCN_OTG0_OTG_CRC0_WINDOWA_Y_CONTROL, 1080 << 16);
+		wr(k ? DCN_OTG0_OTG_CRC0_WINDOWB_Y_CONTROL : DCN_OTG0_OTG_CRC0_WINDOWA_Y_CONTROL, 1200 << 16);
 	}
 	to(12, 100);
 	wr(DCN_OTG0_OTG_CRC_CNTL, 0x11);
@@ -270,14 +285,14 @@ t_crc(void)
 	a = rd(DCN_OTG0_OTG_CRC0_DATA_RG), b = rd(DCN_OTG0_OTG_CRC0_DATA_B);
 	CHECK(e != b);
 	flip(AT(2));
-	to(20, 1122);					/* armed, not shown */
+	to(20, 1242);					/* armed, not shown */
 	CHECK(rd(DCN_OTG0_OTG_CRC0_DATA_B) == b);
 	to(21, 1000);					/* being drawn */
 	CHECK(rd(DCN_OTG0_OTG_CRC0_DATA_B) == b);
-	to(21, 1122);
+	to(21, 1242);
 	CHECK(rd(DCN_OTG0_OTG_CRC0_DATA_B) != b && rd(DCN_OTG0_OTG_CRC0_DATA_RG) == a);
 	flip(BASE);
-	to(23, 1122);
+	to(23, 1242);
 	CHECK(rd(DCN_OTG0_OTG_CRC0_DATA_B) == b && rd(DCN_OTG0_OTG_CRC0_DATA_RG) == a);
 	CHECK(errs == 1);
 	lit("dark=1");

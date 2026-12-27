@@ -679,10 +679,10 @@ xb_boot_fb(uint64_t *phys, uint64_t *size, uint32_t *w, uint32_t *h, uint32_t *r
 {
 	*phys = BAR0;
 	*w = 1920;
-	*h = 1080;
+	*h = 1200;
 	*row = 1920 * 4;
 	*depth = 32;
-	*size = 1920 * 1080 * 4;
+	*size = 1920 * 1200 * 4;
 	return (0);
 }
 

@@ -56,6 +56,8 @@ void cez_dump(struct cez *c, void (*print)(const char *));	/* the rings' state *
 int cez_panel_set(struct cez *c, const char *text);
 /* the driver's own line "guard: 3 screens of 0x... bytes for flips at VRAM 0x...": where it may flip to. 0: this line says nothing of it */
 int cez_panel_screens(struct cez *c, const char *line);
+/* the same said directly: n pictures' places of `each` bytes, one behind the other from `first` on (offsets in the card's memory) */
+void cez_panel_surfaces(struct cez *c, uint32_t first, uint32_t each, unsigned int n);
 struct cez_panel {		/* what somebody in front of it sees */
 	int lit;		/* 0: black, whatever the memory holds */
 	uint32_t offset;	/* of the picture in the carve-out */

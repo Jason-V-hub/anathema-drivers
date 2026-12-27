@@ -47,7 +47,7 @@ enum { NRING = 11 };		/* graphics, the kernel's own queue, eight compute, the co
 /* the display (cez_dcn.c): pipe 0. Times are in pixels since the timing generator started, line 0 of a frame is the start of its vsync */
 enum { P_NOFLIP, P_NOCOUNT, P_GONE, P_GONEFLIP, P_GONEHALF, P_UNDERFLOW, P_NOBL, P_S3, P_S3BL, P_WAKE, P_DARK,
 	/* from here on: how the firmware left it; setting one lights the panel anew */
-	P_HZ, P_VSTARTUP, P_FBBASE, P_COUNT, P_IMMEDIATE, P_BLFRAME, P_BLAUX, P_BLUS, P_N };
+	P_HZ, P_VSTARTUP, P_FBBASE, P_COUNT, P_IMMEDIATE, P_BLFRAME, P_BLAUX, P_BLUS, P_PITCH, P_N };
 
 struct dcn {
 	uint64_t t0, froze;		/* ns it started; pixels at which it hung */

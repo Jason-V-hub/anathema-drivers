@@ -19,7 +19,7 @@ int cez_mutant;
 #define UF_CLEAR 0x80000000u
 
 static const char *const names[P_N] = { "noflip", "nocount", "gone", "goneflip", "gonehalf", "underflow", "nobl", "s3", "s3bl", "wake", "dark",
-	"hz", "vstartup", "fbbase", "count", "immediate", "blframe", "blaux", "blus" };
+	"hz", "vstartup", "fbbase", "count", "immediate", "blframe", "blaux", "blus", "pitch" };
 
 struct timing { uint64_t frame, upd0, upd; uint32_t ht, vt, hbs, hbe, vbs, vbe; };
 
@@ -73,6 +73,8 @@ pixel_ns(struct cez *c, uint64_t p)
 	return (c->dcn.t0 + (uint64_t)((unsigned __int128)p * 1000000000 / clock_hz(c)) + 1);
 }
 
+enum { WIDTH = 1920, HEIGHT = 1200, HTOTAL = WIDTH + 280, VTOTAL = HEIGHT + 45, REFCLK = 600000000 };
+
 /* the frame whose picture comes from an address taken over at p */
 static uint64_t
 first_frame(const struct timing *t, uint64_t p)
@@ -80,10 +82,20 @@ first_frame(const struct timing *t, uint64_t p)
 	return (p / t->frame + (p % t->frame >= (uint64_t)t->vbe * t->ht));
 }
 
+/* The bytes from one row to the next. dcn10_hubp.c writes the pixels minus 1; the firmware of a real 1002:1638 leaves 1920 for a picture 1920 pixels
+ * wide with rows of 7680 bytes, and it is shown straight. Both are true if the chip counts in steps of 64 pixels: deduced, no source. */
+static uint32_t
+row(struct cez *c)
+{
+	uint32_t px = (c->r[DCN_HUBPREQ0_DCSURF_SURFACE_PITCH] & 0x3fff) + 1;
+
+	return ((M(PITCH_EXACT) ? px : px & ~63u) * 4);
+}
+
 static uint32_t
 picture_size(struct cez *c)
 {
-	return (((c->r[DCN_HUBPREQ0_DCSURF_SURFACE_PITCH] & 0x3fff) + 1) * 4 * (c->r[DCN_HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION] >> 16 & 0x3fff));
+	return (row(c) * (c->r[DCN_HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION] >> 16 & 0x3fff));
 }
 
 static int
@@ -168,27 +180,35 @@ check_place(struct cez *c, uint64_t a)
 		cez_err(c, "flip to VRAM %#x, and nobody has said where the driver's screens are", off);
 }
 
-int
-cez_panel_screens(struct cez *c, const char *line)
+void
+cez_panel_surfaces(struct cez *c, uint32_t first, uint32_t each, unsigned int n)
 {
 	struct dcn *d = &c->dcn;
-	const char *p = strstr(line, "guard: ");
-	unsigned long long each, first;
-	unsigned int n, i;
+	unsigned int i;
 
-	if (p == NULL || sscanf(p, "guard: %u screens of %llx bytes for flips at VRAM %llx", &n, &each, &first) != 3)
-		return (0);
-	if (n == 0 || n > 8 || each < picture_size(c) || first + n * each > CEZ_VRAM) {
-		cez_err(c, "the driver's %u screens of %#llx bytes at VRAM %#llx: do not lie in the card's memory or are too small", n, each, first);
-		return (1);
+	if (n == 0 || n > 8 || each < picture_size(c) || first + (uint64_t)n * each > CEZ_VRAM) {
+		cez_err(c, "the driver's %u screens of %#x bytes at VRAM %#x: do not lie in the card's memory or are too small", n, each, first);
+		return;
 	}
 	d->scr_n = n;
-	d->scr_each = (uint32_t)each;
-	d->scr_first = (uint32_t)first;
+	d->scr_each = each;
+	d->scr_first = first;
 	for (i = 0; i < d->ndoubt; i++)
 		if (!place_ok(c, d->doubt[i]))
 			cez_err(c, "an earlier flip went to VRAM %#x: neither the firmware's picture nor one of the driver's screens", d->doubt[i]);
 	d->ndoubt = 0;
+}
+
+int
+cez_panel_screens(struct cez *c, const char *line)
+{
+	const char *p = strstr(line, "guard: ");
+	unsigned long long each, first;
+	unsigned int n;
+
+	if (p == NULL || sscanf(p, "guard: %u screens of %llx bytes for flips at VRAM %llx", &n, &each, &first) != 3)
+		return (0);
+	cez_panel_surfaces(c, first > UINT32_MAX ? UINT32_MAX : (uint32_t)first, each > UINT32_MAX ? UINT32_MAX : (uint32_t)each, n);
 	return (1);
 }
 
@@ -256,7 +276,7 @@ static void
 crc_picture(struct cez *c, uint64_t addr, uint32_t *out)
 {
 	uint32_t w = c->r[DCN_HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION] & 0x3fff, h = c->r[DCN_HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION] >> 16 & 0x3fff;
-	uint32_t stride = ((c->r[DCN_HUBPREQ0_DCSURF_SURFACE_PITCH] & 0x3fff) + 1) * 4, x, y, px, wx[2], wy[2];
+	uint32_t stride = row(c), x, y, px, wx[2], wy[2];
 	uint64_t s[3] = { 1, 1, 1 };
 	const uint8_t *q = c->vram + (uint32_t)(addr - c->dcn.base);
 	int i, black = dark(c) || addr < c->dcn.base || addr + picture_size(c) > c->dcn.base + CEZ_VRAM;
@@ -527,29 +547,31 @@ cez_dcn_start(struct cez *c, int darkness)
 		s[P_FBBASE] = 0xf400;
 		s[P_COUNT] = 600;
 		s[P_BLUS] = 2000;
+		s[P_PITCH] = WIDTH;
 	}
 	for (i = 0; i < NREG; i++)
 		if (c->blk[i] == B_DCN + 1)
 			r[i] = 0;
-	/* 1920x1080, 2200 x 1125 with everything around it; line and pixel 0 are the start of the sync pulses (dcn10_optc.c) */
-	r[DCN_OTG0_OTG_H_TOTAL] = 2200 - 1;
-	r[DCN_OTG0_OTG_V_TOTAL] = 1125 - 1;
+	/* The picture's size, its place and the pitch are what a real 1002:1638 showed after its firmware (a laptop, 2026-12-27); the times are not:
+	 * 2200 x 1245 with everything around it; line and pixel 0 are the start of the sync pulses (dcn10_optc.c) */
+	r[DCN_OTG0_OTG_H_TOTAL] = HTOTAL - 1;
+	r[DCN_OTG0_OTG_V_TOTAL] = VTOTAL - 1;
 	r[DCN_OTG0_OTG_H_SYNC_A] = 44 << 16;
 	r[DCN_OTG0_OTG_V_SYNC_A] = 5 << 16;
-	r[DCN_OTG0_OTG_H_BLANK_START_END] = 192 << 16 | 2112;
-	r[DCN_OTG0_OTG_V_BLANK_START_END] = 41 << 16 | 1121;
+	r[DCN_OTG0_OTG_H_BLANK_START_END] = 192 << 16 | (192 + WIDTH);
+	r[DCN_OTG0_OTG_V_BLANK_START_END] = 41 << 16 | (41 + HEIGHT);
 	r[DCN_OTG0_OTG_VSTARTUP_PARAM] = (uint32_t)s[P_VSTARTUP];
 	r[DCN_OTG0_OTG_VUPDATE_PARAM] = 200 << 16 | 100;
 	r[DCN_OTG0_PIXEL_RATE_CNTL] = 1 << 4;
-	r[DCN_DP_DTO0_PHASE] = (uint32_t)s[P_HZ] * 2200 * 1125;
-	r[DCN_DP_DTO0_MODULO] = 600000000;
+	r[DCN_DP_DTO0_PHASE] = (uint32_t)s[P_HZ] * HTOTAL * VTOTAL;
+	r[DCN_DP_DTO0_MODULO] = REFCLK;
 	r[DCN_OTG0_OTG_CONTROL] = darkness == 1 ? 0 : 1 << 12 | 1;
 	r[DCN_OTG0_OTG_BLANK_CONTROL] = darkness == 3 ? 0x100 : 0;
 	r[DCN_HUBP0_DCHUBP_CNTL] = darkness == 2 ? BLANK_EN : 0;
 	r[DCN_HUBP1_DCHUBP_CNTL] = r[DCN_HUBP2_DCHUBP_CNTL] = r[DCN_HUBP3_DCHUBP_CNTL] = BLANK_EN;
 	r[DCN_HUBP0_DCSURF_SURFACE_CONFIG] = 8;
-	r[DCN_HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION] = 1080 << 16 | 1920;
-	r[DCN_HUBPREQ0_DCSURF_SURFACE_PITCH] = 1919;
+	r[DCN_HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION] = HEIGHT << 16 | WIDTH;
+	r[DCN_HUBPREQ0_DCSURF_SURFACE_PITCH] = (uint32_t)s[P_PITCH];
 	r[DCN_HUBPREQ0_DCSURF_FLIP_CONTROL] = s[P_IMMEDIATE] ? 2 : 0;
 	/* the memory in 16 MiB steps, dcn21_hubbub.c */
 	r[DCN_DCN_VM_FB_LOCATION_BASE] = (uint32_t)s[P_FBBASE];
@@ -611,7 +633,7 @@ cez_panel_set(struct cez *c, const char *text)
 		if (e == s + n + 1 || (*e != 0 && strchr(", \n", *e) == NULL))
 			return (-1);
 		s = e + strspn(e, ", \n");
-		if ((i == P_HZ && (v < 1 || v > 480)) || (i == P_VSTARTUP && (v < 1 || v > 45)) || (i == P_FBBASE && (v < 0 || v > 0xffffff - (CEZ_VRAM >> 24))))
+		if ((i == P_HZ && (v < 1 || v > REFCLK / (HTOTAL * VTOTAL))) || (i == P_VSTARTUP && (v < 1 || v > 45)) || (i == P_PITCH && (v < WIDTH - 1 || v > 0x3fff)) || (i == P_FBBASE && (v < 0 || v > 0xffffff - (CEZ_VRAM >> 24))))
 			return (-1);
 		advance(c);
 #ifdef CEZ_MUTANTS
@@ -654,9 +676,9 @@ cez_firmware_picture(struct cez *c)
 	static const uint32_t bar[8] = { 0xffffff, 0xffff00, 0x00ffff, 0x00ff00, 0xff00ff, 0xff0000, 0x0000ff, 0x202020 };
 	uint32_t x, y, *p = (uint32_t *)(void *)(c->vram + (uint32_t)(c->dcn.fw - c->dcn.base));
 
-	for (y = 0; y < 1080; y++)
-		for (x = 0; x < 1920; x++)
-			*p++ = 0xff000000 | bar[x / 240];
+	for (y = 0; y < HEIGHT; y++, p += row(c) / 4)
+		for (x = 0; x < WIDTH; x++)
+			p[x] = 0xff000000 | bar[x / (WIDTH / 8)];
 }
 
 void
@@ -668,7 +690,7 @@ cez_panel(struct cez *c, struct cez_panel *o)
 	memset(o, 0, sizeof(*o));
 	o->width = c->r[DCN_HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION] & 0x3fff;
 	o->height = c->r[DCN_HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION] >> 16 & 0x3fff;
-	o->stride = ((c->r[DCN_HUBPREQ0_DCSURF_SURFACE_PITCH] & 0x3fff) + 1) * 4;
+	o->stride = row(c);
 	o->format = c->r[DCN_HUBP0_DCSURF_SURFACE_CONFIG] & 0x7f;
 	o->lit = !dark(c) && d->inuse >= d->base && d->inuse + picture_size(c) <= d->base + CEZ_VRAM;
 	o->offset = o->lit ? (uint32_t)(d->inuse - d->base) : 0;

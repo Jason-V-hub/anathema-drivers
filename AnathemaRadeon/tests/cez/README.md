@@ -42,15 +42,115 @@ invalidation, a ring entry read before it was written, a write pointer inside a 
 ## The panel
 
 `CEZ_PANEL="name=value,..."` sets faults from the start, `cez_panel_set` at run time: `noflip=N` (-1 for good), `nocount=1|2`, `gone=1`, `goneflip=N`, `gonehalf=1`, `underflow=BITS`,
-`dark=1|2|3`, `s3=0..3`, `s3bl=1`, `wake=1`, `nobl=1`; `hz=`, `vstartup=`, `fbbase=`, `count=`, `immediate=`, `blframe=`, `blaux=`, `blus=` light it anew. A name it doesn't know is refused.
+`dark=1|2|3`, `s3=0..3`, `s3bl=1`, `wake=1`, `nobl=1`; `hz=`, `vstartup=`, `fbbase=`, `count=`, `immediate=`, `blframe=`, `blaux=`, `blus=`, `pitch=` light it anew. A name it doesn't know is refused.
 The last line of a run says what the panel did (`panel: lit=1 vram=... flips=... latched=... errors=0`). Flips may only go to the firmware's picture and to the screens the driver names in its
 log line `guard: N screens of ... bytes for flips at VRAM ...`; the model reads that line while it runs.
 
-The display's own test, seconds, no firmware and no kernel sources needed (`regs` = what gen_regs.py writes):
-
-    clang -fsanitize=address,undefined -DCEZ_MUTANTS -I. -Iregs -o dcntest cez.c cez_cp.c cez_dcn.c cez_dcn_test.c && ./dcntest
+The picture's size, its address, the pitch (1920, with rows of 7680 bytes) and FB_LOCATION (0xf400/0xf41f) are as a real 1002:1638 showed them after its firmware: 1920x1200, format 8,
+at the start of the card's memory, only pipe 0 lit. `pitch=1919` is the value AMD's driver would write; rows are 7680 bytes either way. The line timing, the frame rate and the backlight's
+level are made up.
 
 A flip lands at VUPDATE, the frame count rises at the start of vsync: a count that went up doesn't say that the flip has landed.
+
+### Only the panel, in a program of your own
+
+No amdgpu, no firmware files, no threads, no timers: time is what your `now_ns` says, and the model catches up whenever it is asked something. All of it is in `cez.h`:
+
+```c
+struct cez *cez_new(const struct cez_ops *ops, void *ctx, uint8_t *vram, uint64_t fb_pa);  /* a lit chip. vram: your CEZ_VRAM (512 MB) bytes; fb_pa: only what FB_OFFSET shows (>> 24) */
+uint32_t cez_mmio_read(struct cez *c, uint32_t off);              /* off in BYTES: the register's dword number * 4 */
+void cez_mmio_write(struct cez *c, uint32_t off, uint32_t v);
+int cez_panel_set(struct cez *c, const char *text);               /* the switches; -1: a name or a value it doesn't take */
+void cez_panel_surfaces(struct cez *c, uint32_t first, uint32_t each, unsigned int n);  /* where flips may go: n places of `each` bytes from `first` on */
+int cez_panel_screens(struct cez *c, const char *line);           /* the same from the driver's log line; 0: the line doesn't say it */
+void cez_panel(struct cez *c, struct cez_panel *p);               /* what somebody in front of the panel sees */
+void cez_panel_text(struct cez *c, char *buf, unsigned int len);  /* the same in one line */
+void cez_firmware_picture(struct cez *c);                         /* eight bars where the firmware's picture lies */
+void cez_reset(struct cez *c, int slept);                         /* no power for a moment; 1: S3, and s3= and s3bl= count */
+void cez_panel_end(struct cez *c);                                /* at the end: an error for flips never checked, or a backlight left locked */
+const struct cez_stats *cez_stats(struct cez *c);                 /* ->errors: what the chip would not have forgiven */
+```
+
+`struct cez_ops` is yours: `dma` (memory of the machine: the display never calls it, return -1), `irq`, `kick` (may do nothing), `error` (one text per error), `now_ns`.
+Registers go by absolute dword number: a display register's number in the headers + 0x34c0 (all that are lit here lie in that segment). `struct cez` is given back with `free`.
+Time never runs backwards. One thread at a time. There is no interrupt from the display.
+
+`example.c`, complete:
+
+```c
+#include "cez.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+enum { SEG = 0x34c0, FRAME_COUNT = SEG + 0x1b4c, ADDR_LOW = SEG + 0x60a, ADDR_HIGH = SEG + 0x60b, FLIP_CONTROL = SEG + 0x61b };
+#define CARD 0xf400000000ull		/* the card's memory as the display names it */
+
+static uint64_t now = 1000000000;
+
+static int no_dma(void *ctx, uint64_t pa, void *buf, unsigned int len, int write) { return -1; }
+static void nothing(void *ctx) { }
+static void error(void *ctx, const char *text) { printf("CHIP ERROR %s\n", text); }
+static uint64_t now_ns(void *ctx) { return now; }
+
+static struct cez *chip;
+static uint32_t rd(uint32_t dword) { return cez_mmio_read(chip, dword * 4); }
+static void wr(uint32_t dword, uint32_t v) { cez_mmio_write(chip, dword * 4, v); }
+static void wait_us(uint64_t us) { now += us * 1000; }
+
+static void show(const char *when)
+{
+	struct cez_panel p;
+
+	cez_panel(chip, &p);
+	printf("%-10s lit %d, picture at %#x, %ux%u, rows of %u bytes, pending %d, count %u, errors %u\n", when, p.lit, p.offset, p.width, p.height, p.stride,
+	    p.pending, rd(FRAME_COUNT), cez_stats(chip)->errors);
+}
+
+int main(void)
+{
+	static const struct cez_ops ops = { no_dma, nothing, error, nothing, now_ns };
+	uint32_t size = 0x8d0000, first = size;		/* three surfaces behind the firmware's picture, 1920 * 1200 * 4 bytes rounded up */
+	uint8_t *vram = calloc(1, CEZ_VRAM);
+	int i;
+
+	chip = cez_new(&ops, NULL, vram, 0x3f0000000ull);
+	cez_firmware_picture(chip);
+	cez_panel_surfaces(chip, first, size, 3);
+	show("start");
+
+	memset(vram + first, 0x55, size);		/* draw, then flip: high half, low half */
+	wr(ADDR_HIGH, (uint32_t)((CARD + first) >> 32));
+	wr(ADDR_LOW, (uint32_t)(CARD + first));
+	show("armed");
+	for (i = 0; (rd(FLIP_CONTROL) & 0x100) && i < 100; i++)
+		wait_us(500);
+	printf("landed after %d us\n", i * 500);
+	show("landed");
+
+	cez_panel_set(chip, "noflip=1");		/* the next one never lands */
+	wr(ADDR_HIGH, (uint32_t)((CARD + first + size) >> 32));
+	wr(ADDR_LOW, (uint32_t)(CARD + first + size));
+	wait_us(100000);
+	show("stuck");
+
+	cez_panel_set(chip, "gone=1");
+	printf("gone: %#x\n", rd(FRAME_COUNT));
+	cez_panel_set(chip, "gone=0");
+	cez_panel_end(chip);
+	i = cez_stats(chip)->errors != 0;
+	free(chip);
+	free(vram);
+	return i;
+}
+```
+
+Built from four files and one generated header (`INC` = drm-kmod's `drivers/gpu/drm/amd/include`):
+
+    mkdir regs && python3 -I gen_regs.py INC regs/cez_regs.h
+    cc -O2 -I. -Iregs -o example example.c cez.c cez_cp.c cez_dcn.c && ./example
+
+The display's own test is built the same way, with `cez_dcn_test.c` in place of the example and `-DCEZ_MUTANTS`.
 
 Block versions and register bases are those Linux shows for a real Ryzen 9 5900HX. Two things are deduced from what amdgpu expects, and not from a document: WAIT_REG_MEM
 with a write compares under its mask, and WRITE_DATA to destination 8 (the save area) is ignored.
