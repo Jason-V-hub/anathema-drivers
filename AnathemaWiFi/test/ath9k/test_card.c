@@ -194,6 +194,8 @@ static void card_tx(void)							/* one chain of the highest queue that has any *
 			before = sn;
 		}
 		last = !more; parts++;
+		for (int i = 0; i < 4 && aggr && !n; i++)
+			if ((d[13] >> (16 + 4 * i) & 15) && !(d[14] >> 8 * i & 0x80)) FAULT("an aggregate at the old rate %x", d[14] >> 8 * i & 0xff);
 		if (weak && !n)
 			for (series = 0; series < 4 && !((d[13] >> (16 + 4 * series) & 15) && (d[14] >> 8 * series & 0xf8) == 0x18); ) series++;
 		if (weak && !n && !series) weak_first++;
@@ -519,6 +521,21 @@ static void test_weak_link(void)
 	for (int i = 0; i < 10; i++) { OK(send_many(200, 5)); card_time(120000); }
 	OK(drained(8000)); OK(net.aggrs - a > 20);
 	printf("  weak link: %u of %u frames came, %u given up; %u aggregates once it was better\n", frames, slowly, holes, net.aggrs - a);
+}
+/* the same with a queue of frames, on a network whose lowest rate is 11 Mbit/s: there an aggregate would have room for several of them, and card_tx() objects to one at an old rate */
+static void test_weak_queue(void)
+{
+	u32 holes, frames;
+	fresh(); OK(send_many(200, 5)); card_time(400000); OK(drained(8000));
+	holes = net.holes; frames = net.frames; OK(net.aggrs);
+	rtw_os_lock(); weak = true; rtw_os_unlock();
+	for (int i = 0; i < 40; i++) { OK(send_many(5, 5)); card_time(60000); }		/* until the old rate is the best */
+	for (int i = 0; i < 10; i++) { OK(send_many(60, 5)); card_time(60000); }
+	OK(drained(8000));
+	holes = net.holes - holes; frames = net.frames - frames;
+	OK(holes <= 5); OK(frames >= 795);
+	rtw_os_lock(); weak = false; rtw_os_unlock();
+	printf("  weak link with a queue, 11 Mbit/s the lowest: %u of 800 frames came, %u given up\n", frames, holes);
 }
 /* the first frames take longer on the air than the driver waits before it asks for a session: none of them may get lost through it */
 static void test_session_late(void)
@@ -907,6 +924,12 @@ int main(void)			/* CARDS=n: only the first n cards. STARVED=1: its thread gets 
 			static const u8 all[8] = { 0x82, 0x84, 0x8b, 0x96, 0x0c, 0x18, 0x30, 0x6c };
 			memcpy(beacon_ht + 44, all, 8);
 			test_join(true); if (joined) test_weak_link();
+			end(); memcpy(beacon_ht + 44, beacon + 44, 8);
+		}
+		if (begin()) {						/* and one that has switched off the slower three */
+			static const u8 most[8] = { 0x96, 0x0c, 0x12, 0x18, 0x24, 0x30, 0x48, 0x6c };
+			memcpy(beacon_ht + 44, most, 8);
+			test_join(true); if (joined) test_weak_queue();
 			end(); memcpy(beacon_ht + 44, beacon + 44, 8);
 		}
 		if (begin()) { test_join(true); if (joined) test_session_late(); end(); }
