@@ -286,6 +286,7 @@ static void card_command(void)
 }
 
 /* ---- receiving ---- */
+static bool say_so; static u32 say;	/* the report under the next frames, instead of the right one */
 static void card_rx_as(const u8 *f, u32 len, u32 rate, u32 word, u32 state, bool high)	/* f without its checksum, two bytes behind a header of 26; WORD: the key it was encrypted with */
 {
 	struct iwn_rx_stat s = { .cfg_phy_len = 20, .phy_len = 32 }; u8 m[2400]; const u32 hl = (f[0] & 0x8c) == 0x88 ? 26 : 24, pad = hl & 3; u32 end = state ? 2 : 3;
@@ -295,6 +296,7 @@ static void card_rx_as(const u8 *f, u32 len, u32 rate, u32 word, u32 state, bool
 	s.flags = rxon_five ? 0 : 1; s.chan = scan.on && !scan.home ? (u16)scan.active : rxon_chan; s.phybuf[8] = 60; s.phybuf[10] = 60;
 	s.rate = rate & 0x80 ? rate & 7 : 0xd; s.rflags = rate & 0x80 ? 1 | 1 << 6 : 1 << 6;
 	if (f[1] & 0x40 && (f[0] & 0x0c) == 8) end |= IWN_RX_CIPHER_CCMP | (!(f[4] & 1) && nodes[0].on && nodes[0].has_key && !memcmp(f + 10, nodes[0].mac, 6) ? get_unaligned_le32(nodes[0].key) == word ? IWN_RX_DECRYPT_OK | IWN_RX_MPDU_MIC_OK : IWN_RX_MPDU_DEC : 0);
+	if (say_so) end = say;
 	struct iwn_rx_mpdu h = { .len = (u16)(len - pad) };
 	memcpy(m, &h, 4); memcpy(m + 4, f, hl); memcpy(m + 4 + hl, f + hl + pad, len - hl - pad); memcpy(m + 4 + len - pad, &end, 4);
 	received++;

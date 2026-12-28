@@ -421,6 +421,19 @@ static void test_receive(u32 frames)
 	for (int k = 0; k < 3000 && rx_got < frames + 20; k++) card_time(100);
 	if (rx_got != frames + 20) printf("  frames to us under the group key: %u of 20 of our own came afterwards\n", rx_got - frames);
 	OK(rx_got == frames + 20 && !rx_wrong);
+	/* the card says a frame wasn't opened, or that opening or receiving it went wrong: it isn't handed on, whatever else the report says */
+	const u32 opened = IWN_RX_NOERROR | IWN_RX_CIPHER_CCMP | IWN_RX_DECRYPT_OK | IWN_RX_MPDU_MIC_OK;
+	u32 not[16] = { 0, ~0u, IWN_RX_NOERROR, opened & ~IWN_RX_NO_CRC_ERR, opened & ~IWN_RX_NO_OVFL_ERR, opened & ~IWN_RX_MPDU_MIC_OK, opened & ~IWN_RX_MPDU_DEC, opened & ~(IWN_RX_MPDU_DEC | IWN_RX_MPDU_MIC_OK) }, m = 8;
+	for (u32 c = 0; c < 8; c++) if (c << 8 != IWN_RX_CIPHER_CCMP) not[m++] = (opened & ~IWN_RX_CIPHER_MASK) | c << 8;
+	OK(m == 15);
+	for (u32 k = 0; k < 2 * m; k++) {			/* a bad one, then a good one with the same packet number */
+		const u32 had = rx_got; const bool good = k & 1;
+		rtw_os_lock(); say = good ? opened : not[k / 2]; say_so = true; card_rx_as(f, data_in(f, had, in_sn, in_pn + 1, false), 0x80, key_word(ptk), 0, false); say_so = false; rtw_os_unlock();
+		for (int w = 0; w < (good ? 3000 : 50) && rx_got == had; w++) card_time(100);
+		if (rx_got != had + good) { bad++; printf("FAIL: report %08x: %s\n", say, good ? "a good frame was lost" : "handed on as decrypted"); }
+		if (rx_got != had) { in_pn++; in_sn = (in_sn + 1) & 0xfff; }
+	}
+	OK(!rx_wrong);
 }
 static void test_index_wrong(void)						/* the card's index is read wrong once, 40 places ahead: nothing old may come a second time, nothing new be lost */
 {

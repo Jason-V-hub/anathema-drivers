@@ -33,6 +33,9 @@ try 'only the first packet of a receive buffer is read' 'at += (4 + len + DVM_RX
 try 'only the first head of a receive buffer is cleared' 'at < IWN_RBUF_SIZE; at += DVM_RX_ALIGN' 'at < 4; at += DVM_RX_ALIGN'
 wait
 S=src/dvm/dvm_drv.c
+try 'opened under any cipher' ' && (flags & IWN_RX_CIPHER_MASK) == IWN_RX_CIPHER_CCMP' ''
+try 'the check value of an opened frame may be wrong' '(flags & (IWN_RX_MPDU_DEC | IWN_RX_MPDU_MIC_OK)) == (IWN_RX_MPDU_DEC | IWN_RX_MPDU_MIC_OK)' 'flags & IWN_RX_MPDU_DEC'
+try 'a right check value of a frame that was not opened' '(flags & (IWN_RX_MPDU_DEC | IWN_RX_MPDU_MIC_OK)) == (IWN_RX_MPDU_DEC | IWN_RX_MPDU_MIC_OK)' 'flags & IWN_RX_MPDU_MIC_OK'
 try 'a session starts before older frames are out' 'i < DRAIN_MS && A->up && (t->out ||' 'false && (t->out ||'
 try 'a hole is never told to the access point' "A->t[qid - sc->first_agg_txq].bar = true;	/*" ';	/*'
 try 'a damaged frame is handed on' '(flags & IWN_RX_NOERROR) != IWN_RX_NOERROR || ' ''
