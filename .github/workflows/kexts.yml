@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 name: Anathema's own drivers
 
 # The drivers Anathema ships with are built and tested by scripts in the main repository (they need its loader, its
@@ -19,10 +20,11 @@ jobs:
     name: Host tests
     runs-on: ubuntu-24.04
     steps:
-      - &main
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Match the host test manifest to this fork. The upstream tip expects newer drivers.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: summythq/anathema
+          ref: ca6fd015590cb97f153e9c61343389019cc42e32
           path: main
           persist-credentials: false
       - &here
@@ -30,6 +32,11 @@ jobs:
         with:
           path: main/tools/m27/kext
           persist-credentials: false
+      - name: GPU diagnostics and copy packets
+        run: bash main/tools/m27/kext/tests/gpu/run.sh
+        env:
+          CC: clang
+          CXX: clang++
       - run: main/tools/ci/kext-host-tests.sh
       - name: Scripts parse
         working-directory: main/tools/m27/kext
@@ -43,7 +50,12 @@ jobs:
     name: NVClean and the Metal nub
     runs-on: ubuntu-24.04
     steps:
-      - *main
+      - &main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: summythq/anathema
+          path: main
+          persist-credentials: false
       - *here
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
