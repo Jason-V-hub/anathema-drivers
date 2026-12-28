@@ -44,14 +44,16 @@ int main(void)
 	srand48(7);
 	/* the table: numbers from the standard, 802.11-2016 tables 19-27 to 19-32 and 17-4 */
 	a9k_rates_init(&t, 0xfff, 0x00f, one, false, false);
-	CHECK(t.n == 8 && t.r[0].kbps100 == 65 && t.r[7].kbps100 == 650 && t.r[7].code == 0x87);
+	CHECK(t.n == 8 && t.r[0].kbps100 == 65);
+	a9k_rates_old(&t, 0xfff);
+	CHECK(t.n == 12 && t.r[0].code == 0x1b && t.r[3].kbps100 == 65 && t.r[4].code == 0x18 && t.r[11].kbps100 == 650 && t.r[11].code == 0x87);
 	CHECK(t.basic.code == 0x1b && t.rts_code == 0x18);
-	a9k_rates_init(&t, 0xfff, 0x15f, two, true, true);
-	CHECK(t.n == 16 && t.r[15].kbps100 == 3000 && t.r[0].kbps100 == 150 && t.r[15].code == 0x8f && t.rts_code == 0x09);
+	a9k_rates_init(&t, 0xfff, 0x15f, two, true, true); a9k_rates_old(&t, 0xfff);
+	CHECK(t.n == 20 && t.r[19].kbps100 == 3000 && t.r[4].kbps100 == 150 && t.r[19].code == 0x8f && t.rts_code == 0x09);
 	for (int i = 1; i < t.n; i++) CHECK(t.r[i].kbps100 >= t.r[i - 1].kbps100);
 	a9k_rates_init(&t, 0xff0, 0x150, three, true, false);
 	CHECK(t.n == 24 && t.r[23].kbps100 == 4050 && t.r[23].code == 0x97 && t.basic.code == 0x0b);
-	a9k_rates_init(&t, 0xfff, 0, NULL, false, false);
+	a9k_rates_init(&t, 0xfff, 0, NULL, false, false); a9k_rates_old(&t, 0xfff);
 	CHECK(t.n == 12 && t.r[11].code == 0x0c && t.r[0].code == 0x1b && t.r[3].code == 0x0b && t.r[5].code == 0x18);
 	a9k_rates_init(&t, 0, 0, NULL, false, false);
 	CHECK(t.n == 1 && t.basic.code == 0x0b);
@@ -63,29 +65,34 @@ int main(void)
 	CHECK(a9k_rate_us(&(struct a9k_rate){ 0x87, .ht = true, .kbps100 = 650 }, 1500) == 36 + 47 * 4);
 	CHECK(a9k_rate_us(&(struct a9k_rate){ 0x0b, .kbps100 = 60 }, 14) == 44);
 	/* links: good to the top; good to the middle; a cliff that moves; nothing at all */
-	a9k_rates_init(&t, 0xfff, 0x00f, one, true, true);
+	a9k_rates_init(&t, 0xfff, 0x00f, one, true, true); a9k_rates_old(&t, 0xfff);
 	for (int i = 0; i < 32; i++) p[i] = 0.98;
 	run(&t, p, 16, 2000, &now); v = run(&t, p, 16, 2000, &now);
-	CHECK(t.best == 7); CHECK(v > 125);
+	CHECK(t.best == 11); CHECK(v > 125);
 	printf("top: %.0f Mbit/s at %u\n", v, t.best);
-	for (int i = 0; i < 32; i++) p[i] = i <= 4 ? 0.97 : i == 5 ? 0.5 : 0;
+	for (int i = 0; i < 32; i++) p[i] = i <= 8 ? 0.97 : i == 9 ? 0.5 : 0;
 	run(&t, p, 16, 1000, &now); v = run(&t, p, 16, 2000, &now);
-	CHECK(t.best == 4); CHECK(v > 70);
+	CHECK(t.best == 8); CHECK(v > 70);
 	printf("middle: %.0f Mbit/s at %u\n", v, t.best);
-	for (int i = 0; i < 32; i++) p[i] = i == 0 ? 0.9 : 0;
+	/* a weak link: nothing but the four old rates arrives. Aggregates stop, single frames go at 11; once it is good again both come back */
+	for (int i = 0; i < 32; i++) p[i] = t.r[i].cck ? 0.9 : 0;
+	run(&t, p, 16, 300, &now); CHECK(!a9k_rates_aggr(&t));
 	run(&t, p, 1, 300, &now); v = run(&t, p, 1, 1000, &now);
-	CHECK(t.best == 0); CHECK(v > 7);
+	CHECK(t.r[t.best].code == 0x18 && !a9k_rates_aggr(&t)); CHECK(v > 5);
 	if (getenv("V")) for (int i = 0; i < 8; i++) printf("part %d %u\n", i, t.part[i]);
 	printf("low: %.1f Mbit/s at %u\n", v, t.best);
 	for (int i = 0; i < 32; i++) p[i] = 0;
 	run(&t, p, 1, 300, &now); CHECK(t.best == 0);
 	for (int i = 0; i < 32; i++) p[i] = 0.99;
-	run(&t, p, 1, 3000, &now); CHECK(t.best == 7);
+	run(&t, p, 1, 3000, &now); CHECK(t.best == 11 && a9k_rates_aggr(&t));
+	/* an aggregate that came to one frame only: the last resort is there again */
+	a9k_rates_pick(&t, true, &c); CHECK(!c.tries[3]);
+	a9k_rates_alone(&c); CHECK(c.rate[3] == A9K_BASIC && c.tries[3]);
 	/* aggregates: never longer on the air than allowed, at any rate they may be sent at; HT rates only */
 	for (int k = 0; k < 20000; k++) {
 		uint32_t most;
-		a9k_rates_init(&t, 0xfff, 0x00f, k % 3 ? k % 3 > 1 ? three : two : one, k >> 2 & 1, k >> 3 & 1);
-		t.best = (uint8_t)(lrand48() % t.n); t.second = (uint8_t)(lrand48() % t.n); t.safe = (uint8_t)(lrand48() % t.n);
+		a9k_rates_init(&t, 0xfff, 0x00f, k % 3 ? k % 3 > 1 ? three : two : one, k >> 2 & 1, k >> 3 & 1); if (k & 16) a9k_rates_old(&t, 0xfff);
+		t.best = (uint8_t)(lrand48() % t.n); if (!a9k_rates_aggr(&t)) t.best = t.n - 1; t.second = (uint8_t)(lrand48() % t.n); t.safe = (uint8_t)(lrand48() % t.n);
 		a9k_rates_pick(&t, true, &c);
 		most = a9k_aggr_most(&t, &c, (uint8_t)(k & 3));
 		CHECK(most < 8192u << (k & 3));
@@ -96,8 +103,8 @@ int main(void)
 		uint16_t air = (uint16_t)(30 + lrand48() % 1600);
 		uint8_t dens = (uint8_t)(lrand48() & 7), d;
 		static const double us[8] = { 0, .25, .5, 1, 2, 4, 8, 16 };
-		a9k_rates_init(&t, 0xfff, 0x00f, three, true, true);
-		t.best = (uint8_t)(lrand48() % t.n);
+		a9k_rates_init(&t, 0xfff, 0x00f, three, true, true); if (k & 4) a9k_rates_old(&t, 0xfff);
+		do t.best = (uint8_t)(lrand48() % t.n); while (!a9k_rates_aggr(&t));
 		a9k_rates_pick(&t, true, &c);
 		d = a9k_delims(&t, &c, air, dens, k & 1, k & 2);
 		if (d < 255) CHECK(a9k_aggr_part(air, d, false) * 8 / (a9k_rate_at(&t, c.rate[0])->kbps100 / 10.0) >= us[dens] - 0.01);

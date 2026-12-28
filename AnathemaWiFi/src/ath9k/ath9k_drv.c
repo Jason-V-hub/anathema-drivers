@@ -356,7 +356,7 @@ static bool send_tid(u8 tid)
 	b->next = NULL;
 	if (tid < NO_TID && !t->on && A->sta && A->sta->deflink.ht_cap.ht_supported && t->ac != A9K_AC_VO && ms_since(t->late_ns) >= 1000)
 		ieee80211_start_tx_ba_session(A->sta, tid, 0);
-	if (!t->on || !b->counted) {
+	if (!t->on || !b->counted || !a9k_rates_aggr(&A->rates)) {
 		a9k_rates_pick(&A->rates, false, &c);
 		if (b->noack)
 			basic_code(&c);
@@ -386,6 +386,7 @@ static bool send_tid(u8 tid)
 		end = x;
 	}
 	if (n == 1) {
+		a9k_rates_alone(&c);
 		send_ppdu(t->ac, b, 1, &c, NULL, 0);
 		return true;
 	}
@@ -1125,6 +1126,7 @@ static void rates(struct ieee80211_sta *sta)
 	if (!basic)
 		basic = shift ? 0x150 : 0x00f;
 	a9k_rates_init(&A->rates, (u16)legacy, (u16)basic, mcs, wide, wide ? h->cap & IEEE80211_HT_CAP_SGI_40 : (h->cap & IEEE80211_HT_CAP_SGI_20) && A->info.ht20_sgi);
+	a9k_rates_old(&A->rates, (u16)legacy);
 }
 static int op_sta_state(struct ieee80211_hw *hw, struct ieee80211_vif *vif, struct ieee80211_sta *sta, enum ieee80211_sta_state from, enum ieee80211_sta_state to)
 {

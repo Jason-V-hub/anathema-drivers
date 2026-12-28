@@ -25,6 +25,14 @@ static void put(struct a9k_rates *t, struct a9k_rate r)
 	t->n++;
 }
 
+static void start_at(struct a9k_rates *t)
+{
+	/* a third of the way up until there is something to go by; trying the neighbours leads away from there in tenths of a second */
+	t->best = (uint8_t)(t->n / 3);
+	t->second = t->best ? (uint8_t)(t->best - 1) : 0;
+	t->safe = 0;
+}
+
 void a9k_rates_init(struct a9k_rates *t, uint16_t legacy, uint16_t basic, const uint8_t mcs[3], bool ht40, bool sgi)
 {
 	*t = (struct a9k_rates){ 0 };
@@ -52,10 +60,15 @@ void a9k_rates_init(struct a9k_rates *t, uint16_t legacy, uint16_t basic, const 
 				put(t, legacy_rates[i]);
 	for (int i = 0; i < A9K_RATES; i++)
 		t->part[i] = UNKNOWN;
-	/* a third of the way up until there is something to go by; trying the neighbours leads away from there in tenths of a second */
-	t->best = (uint8_t)(t->n / 3);
-	t->second = t->best ? (uint8_t)(t->best - 1) : 0;
-	t->safe = 0;
+	start_at(t);
+}
+
+void a9k_rates_old(struct a9k_rates *t, uint16_t legacy)
+{
+	for (int i = 0; i < 4 && t->n && t->r[t->n - 1].ht; i++)
+		if (legacy >> i & 1)
+			put(t, legacy_rates[i]);
+	start_at(t);
 }
 
 const struct a9k_rate *a9k_rate_at(const struct a9k_rates *t, uint8_t place) { return place < t->n ? &t->r[place] : &t->basic; }
@@ -102,6 +115,14 @@ bool a9k_rates_update(struct a9k_rates *t, uint64_t now_ms)
 	return true;
 }
 
+bool a9k_rates_aggr(const struct a9k_rates *t) { return t->n && t->r[t->best].ht; }
+
+void a9k_rates_alone(struct a9k_choice *c)
+{
+	c->tries[2] = c->tries[3] = 3;
+	c->rate[3] = A9K_BASIC;
+}
+
 void a9k_rates_pick(struct a9k_rates *t, bool aggr, struct a9k_choice *c)
 {
 	uint8_t first = t->best, next = t->second;
@@ -118,7 +139,13 @@ void a9k_rates_pick(struct a9k_rates *t, bool aggr, struct a9k_choice *c)
 	*c = (struct a9k_choice){ { first, next, t->safe, A9K_BASIC }, { 3, 3, 3, 3 } };
 	if (first != t->best)
 		c->tries[0] = 1;
-	if (aggr && t->r[0].ht) {				/* an aggregate has HT rates only */
+	if (aggr && a9k_rates_aggr(t)) {			/* an aggregate has HT rates only */
+		int low = 0;
+		while (!t->r[low].ht)
+			low++;
+		for (int i = 0; i < 3; i++)
+			if (!t->r[c->rate[i]].ht)
+				c->rate[i] = (uint8_t)low;
 		c->tries[2] = 4;
 		c->tries[3] = 0;
 	}

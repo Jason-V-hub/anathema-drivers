@@ -30,8 +30,13 @@ struct a9k_choice { uint8_t rate[4], tries[4]; };		/* rate: a place in r[], or A
 
 /* LEGACY: a mask of 1 2 5.5 11 6 9 12 18 24 36 48 54, the 5 GHz band has only the last eight (bits 4 to 11) */
 void a9k_rates_init(struct a9k_rates *t, uint16_t legacy, uint16_t basic, const uint8_t mcs[3], bool ht40, bool sgi);
+/* right after it, with an 802.11n peer on 2.4 GHz: the four oldest rates beside the MCS. On a weak link they are what still arrives when no
+ * OFDM frame does (seen with an AR9485, whose Linux driver lives on them there). Only for a driver that asks a9k_rates_aggr() */
+void a9k_rates_old(struct a9k_rates *t, uint16_t legacy);
 bool a9k_rates_update(struct a9k_rates *t, uint64_t now_ms);
+bool a9k_rates_aggr(const struct a9k_rates *t);			/* false: the best is one of the old rates, frames go out one by one */
 void a9k_rates_pick(struct a9k_rates *t, bool aggr, struct a9k_choice *c);
+void a9k_rates_alone(struct a9k_choice *c);			/* what was to be an aggregate is a single frame: the last resort counts again */
 void a9k_rates_report(struct a9k_rates *t, const struct a9k_choice *c, int series, int failed_there, bool arrived, unsigned frames, unsigned acked);
 const struct a9k_rate *a9k_rate_at(const struct a9k_rates *t, uint8_t place);
 

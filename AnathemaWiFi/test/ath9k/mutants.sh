@@ -49,6 +49,8 @@ try 'a session is asked for with frames still under way' 'if (under_way(p->tid &
 try 'a used receive buffer never goes back to the card' 'while (g->in < g->depth) {' 'while (false) {'
 try 'the header says a wrong key number' '0x20 | key->keyidx << 6' '0x20 | 1 << 6'
 try 'a chip that reports faults without an end is set up for ever' 'if (++A->faults > 5)' 'if (false)'
+try 'an 802.11n network gets none of the old rates' 'a9k_rates_old(&A->rates, (u16)legacy);' ''
+try 'aggregates although only the old rates arrive' '|| !a9k_rates_aggr(&A->rates)) {' ') {'
 H="-O1 -g -std=gnu11 -w -fno-strict-aliasing -fsanitize=address,undefined -fno-sanitize=alignment,shift,shift-base,function -I src/ath9k/hal -I src/ath9k/hal/ar9300 -I src/ath9k"
 S=src/ath9k/ath9k_hal_glue.c
 try 'a card without calibration is taken' 'if (AH9300(h->ah)->calibration_data_source == calibration_data_none) {' 'if (false) {'

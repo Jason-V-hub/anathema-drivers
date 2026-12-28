@@ -149,6 +149,8 @@ static void tx_report(int q, u32 id, u32 t2, u32 t3, u32 t8, u64 map)
 	ts_at = ts_at + 36 >= R(0x834) ? R(0x830) : ts_at + 36;
 	raise(0x40 | 0x80000 | 0x40000000);
 }
+static u32 weak_first;							/* arrived at the first rate tried */
+static bool weak;							/* a weak link: only the four old rates arrive, and the acknowledgement of them */
 static void card_tx(void)							/* one chain of the highest queue that has any */
 {
 	int q = 9;
@@ -157,6 +159,7 @@ static void card_tx(void)							/* one chain of the highest queue that has any *
 	tx_wait = pace ? pace : rnd(slow);
 	if (!host_master) { FAULT("sends without the bus"); txn[q] = 0; return; }
 	away = net.lose && rnd(12) == 0;
+	int series = 0;
 	u32 id = 0, claimed = 0, bytes = 0, parts = 0, taken = 0, tid = 0; u16 first = 0, before = 0; bool aggr = false, last = false;
 	for (u32 at = get(txq[q], &txn[q]), n = 0; at; n++) {
 		const u32 *d = host_dma(at, 96);
@@ -191,7 +194,10 @@ static void card_tx(void)							/* one chain of the highest queue that has any *
 			before = sn;
 		}
 		last = !more; parts++;
-		taken += ap_takes(f, len, word);
+		if (weak && !n)
+			for (series = 0; series < 4 && !((d[13] >> (16 + 4 * series) & 15) && (d[14] >> 8 * series & 0xf8) == 0x18); ) series++;
+		if (weak && !n && !series) weak_first++;
+		if (series < 4) taken += ap_takes(f, len, word);
 		{ u32 next = d[1]; if (next) sentLookOver(d, 96); at = next; }		/* the last one's link is still to be written */
 	}
 	if (aggr) {
@@ -200,7 +206,7 @@ static void card_tx(void)							/* one chain of the highest queue that has any *
 		struct session *t = &net.t[tid & 7];
 		if (!taken && net.lose && rnd(2)) tx_report(q, id, 1u << 30, 1, (u32)t->sb_start << 1 | (tid ^ 1) << 28, ~0ull);	/* a block ack for others */
 		else if (taken) tx_report(q, id, 1u << 30, 1, (u32)t->sb_start << 1 | tid << 28, t->sb_map); else tx_report(q, id, 0, 2 | 3 << 8, 0, 0);
-	} else tx_report(q, id, 0, taken ? 1 : 2 | 3 << 8, 0, 0);
+	} else tx_report(q, id, 0, taken ? 1 : 2 | 3 << 8, (u32)(series & 3) << 21, 0);
 }
 static void card_rx_as(const u8 *f, u32 len, u32 rate, u32 word, u32 state, bool high)	/* f without its checksum; WORD: the key it was encrypted with */
 {
@@ -495,6 +501,24 @@ static void test_aggregates(u32 frames, u32 lose, u32 reports)
 	OK(net.holes <= (reports ? frames / 20 : frames / 500));
 	printf("  aggregates, one frame in %u lost, one report in %u: %u frames in %u aggregates (%u at most), %u given up, %u twice, %u block ack requests, %u reports lost\n",
 	       lose, reports, in, a, net.most, net.holes, net.dups - dups, net.bars - bars, lost_reports - was);
+}
+/* a link so weak that no OFDM frame arrives, with sessions that stand: single frames at the old rates bring everything across; aggregates again when it gets better */
+static void test_weak_link(void)
+{
+	u32 holes, frames, a = 0, slowly = 0;
+	fresh(); OK(send_many(200, 5)); card_time(400000); OK(drained(8000));
+	holes = net.holes; frames = net.frames; OK(net.aggrs);
+	rtw_os_lock(); weak = true; rtw_os_unlock();
+	for (int i = 0; i < 40; i++) { if (i == 20) { a = net.aggrs; weak_first = 0; } OK(send_many(5, 5)); card_time(60000); slowly += 5; }
+	OK(drained(8000)); OK(net.aggrs - a <= 2); OK(weak_first >= 20);	/* (no aggregate would arrive; and the rate that works is tried first) */
+	printf("  weak link: %u aggregates in its second half, %u of 100 frames came at the first rate\n", net.aggrs - a, weak_first);
+	holes = net.holes - holes; frames = net.frames - frames;
+	OK(holes <= 5); OK(frames >= slowly - 5);
+	rtw_os_lock(); weak = false; rtw_os_unlock();
+	a = net.aggrs;
+	for (int i = 0; i < 10; i++) { OK(send_many(200, 5)); card_time(120000); }
+	OK(drained(8000)); OK(net.aggrs - a > 20);
+	printf("  weak link: %u of %u frames came, %u given up; %u aggregates once it was better\n", frames, slowly, holes, net.aggrs - a);
 }
 /* the first frames take longer on the air than the driver waits before it asks for a session: none of them may get lost through it */
 static void test_session_late(void)
@@ -878,6 +902,12 @@ int main(void)			/* CARDS=n: only the first n cards. STARVED=1: its thread gets 
 				for (int i = 0; i < 300; i++) send_one(0);		/* stopped with all of them under way */
 			}
 			end();
+		}
+		if (begin()) {						/* a network that takes the four old rates too */
+			static const u8 all[8] = { 0x82, 0x84, 0x8b, 0x96, 0x0c, 0x18, 0x30, 0x6c };
+			memcpy(beacon_ht + 44, all, 8);
+			test_join(true); if (joined) test_weak_link();
+			end(); memcpy(beacon_ht + 44, beacon + 44, 8);
 		}
 		if (begin()) { test_join(true); if (joined) test_session_late(); end(); }
 		if (begin()) { test_join(true); if (joined) test_sessions_refused(); end(); }
