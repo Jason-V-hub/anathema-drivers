@@ -219,6 +219,26 @@ int main(int argc, char **argv)
     IS(nvc_head_flip(0, 1), 0); IS(nvc_head_flip(1, 1), 0);
     plugit(1, 0); rounds(6000); IS(shows(0), 0); IS(lit(), 2); IS(shows(1), 2); down();
 
+    /* nvc_lower: the third has what is left, at a lower rate, and macOS hears that one; those that are lit aren't touched */
+    for (arg_lower = 0; arg_lower < 2; arg_lower++) {
+        clean(); budget = 2ull * (2080ull * 1120 * 60) + 2080ull * 1120 * 30;
+        for (i = 0; i < 3; i++) { sock[i].there = 1; sock[i].more[0] = 50000; sock[i].more[1] = 30000; sock[i].more[2] = 1; }
+        refusals = 0; IS(up(), 0); SHOWS(0, 1, arg_lower ? 2 : -1, -1); IS(refusals, !arg_lower); IS(card[0].sets, 1); IS(card[1].sets, 1);
+        if (arg_lower) { IS(card[heads[2].khead].sets, 3); IS(screen[2].mode.refresh_mhz, 30000); IS(screen[0].mode.refresh_mhz, 60000); }
+        down(); memset(card, 0, sizeof(card));
+        /* not even the lowest one fits: dark, as without it; the first one's refusal ends the start only then */
+        budget = 2080ull * 1120 * 20; IS(up() != 0, 1); down(); budget = 2080ull * 1120 * 50; IS(!up(), arg_lower); if (arg_lower) IS(screen[0].mode.refresh_mhz, 50000); down();
+        /* one that comes later: macOS knows its rate before it is lit, so it isn't lit at another */
+        budget = 2ull * (2080ull * 1120 * 60) + 2080ull * 1120 * 30; sock[2].there = 0; IS(up(), 0); SHOWS(0, 1, -1, -1); plugit(2, 1); rounds(6000); SHOWS(0, 1, -1, -1); down();
+        for (i = 0; i < 3; i++) sock[i].more[0] = sock[i].more[1] = sock[i].more[2] = 0;
+    }
+    arg_lower = 0;
+
+    /* the start before this one died: one monitor, and four again after one that went well */
+    clean(); sock[0].there = sock[1].there = 1; boot_died = 1;
+    IS(up(), 0); IS(heads_n, 1); IS(shows(0), 0); IS(on_card(), 1); IS(has_memory(), 1); IS(nvc_head_start(1, &screen[1]), -1); down();
+    boot_died = 0; IS(up(), 0); SHOWS(0, 1, -1, -1); down();
+
     /* four 4K monitors in a BAR1 of 256 MB, 16 of them for others: all fit, each with a second surface, the first one's in the processor's reach */
     clean(); window = 240ull << 20;
     for (i = 0; i < 4; i++) { sock[i].w = 3840; sock[i].h = 2160; sock[i].there = 1; }
