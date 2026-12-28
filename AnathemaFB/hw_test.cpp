@@ -1325,6 +1325,22 @@ static void testThree()
 }
 
 // Haswell: beside the firmware's picture, three screens, three cursors and the display pipe's in one aperture
+// What macOS gets as screen memory (getVRAMRange, getApertureRange, the pipe's screens) must have memory behind every page. On the real chip a CPU read
+// of an entry nobody filled goes to the page the firmware or another system left there: a DMA fault on a PC with an IOMMU, for a screenshot too (12-28)
+static const uint32_t FILLER = 0xffa31001;
+static void nobodysTable() { for (uint32_t i = 0; i < 65536; i++) reg(0x200000 + i * 4) = FILLER; }
+static bool mapped(uint64_t from, uint64_t len)
+{
+	for (uint64_t p = from >> 12; p < (from + len + 4095) >> 12; p++) { const uint32_t e = reg(0x200000 + (uint32_t)p * 4); if (p >= 65536 || !(e & 1) || e == FILLER) return false; }
+	return len != 0;
+}
+static bool screensMapped(FBHW *h)
+{
+	bool ok = mapped(h->surfOffset, h->surfMax) && (uint64_t)h->stride * h->modes[h->curMode].srcH <= h->surfMax;
+	for (int i = 0; i < I(h)->flip.n; i++) ok = ok && mapped(I(h)->flip.addr[i], I(h)->flipBytes);
+	return ok;
+}
+
 static void testHaswellThree()
 {
 	FBHW h[3], x = {};
@@ -1356,9 +1372,12 @@ static void testHaswellThree()
 	pci.mem.len = 256u << 20;
 
 	firmware(&h[0], 1024, 768, 4096);
+	nobodysTable();
+	for (uint32_t i = 0; i < 768; i++) reg(0x200000 + i * 4) = 0x40000001 + i * 4096;       // the firmware's own picture
 	sets = 0;
 	for (uint32_t i = 0; i < 512; i++) was[i] = reg(0x200000 + (65536 - 512 + i) * 4) = 0x1000 + i;
 	CHECK(intelProbe(&h[0]) && intelStart(&h[0]) && !sets && I(&h[0])->d.on && !I(&h[0])->ours);         // the picture still stands
+	CHECK(screensMapped(&h[0]));
 	for (uint32_t i = 1; i < 3; i++) { h[i] = FBHW{}; CHECK(intelAttachHead(&h[i], &h[0], i) && intelStart(&h[i]) && I(&h[i])->d.on && h[i].hwCursor && h[i].ddi == (int)i + 1); }
 	CHECK(!intelAttachHead(&x, &h[0], 3) && intelSetMode(&h[0], 1) && I(&h[0])->ours);
 	{	// Metal: every output has memory for its pipe, with a monitor or without. Only the first flips, the others' frames are copied into what they show
@@ -1371,6 +1390,19 @@ static void testHaswellThree()
 		for (int i = 1; i < 3; i++) CHECK(intelFlipMemory(&h[i]) == I(&h[i])->fb && h[i].surfOffset == I(&h[i])->fbGGTT && !I(&h[i])->flip.n && intelFlipShow(&h[i], &f) != kIOReturnSuccess);
 	}
 	CHECK(h[0].surfOffset == 128u << 20 && h[0].curGGTT == (256u << 20) - 64 * 4096);
+	for (auto &o : h) CHECK(screensMapped(&o));
+	{	// a sleep that forgets the table: all of it is there again before macOS draws or reads
+		for (int i : {2, 1, 0}) intelPower(&h[i], false);
+		uint32_t fw[768], top[512];
+		for (uint32_t i = 0; i < 768; i++) fw[i] = reg(0x200000 + i * 4);
+		for (uint32_t i = 0; i < 512; i++) top[i] = reg(0x200000 + (65536 - 512 + i) * 4);
+		nobodysTable();
+		for (uint32_t i = 0; i < 768; i++) reg(0x200000 + i * 4) = fw[i];
+		for (uint32_t i = 0; i < 512; i++) reg(0x200000 + (65536 - 512 + i) * 4) = top[i];
+		CHECK(!screensMapped(&h[0]));
+		for (auto &o : h) intelPower(&o, true);
+		for (auto &o : h) CHECK(screensMapped(&o));
+	}
 	// nobody's place reaches into another's, with what the display engine reads ahead
 	CHECK(intelFlipMemory(&h[0]) == I(&h[0])->flipMem[0]);
 	struct { uint64_t from, to; } at[16];
