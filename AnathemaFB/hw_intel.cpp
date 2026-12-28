@@ -1153,6 +1153,7 @@ int intelReplug(FBHW *h, bool probe)
 	if (!now) return in->none || in->gone || !here ? 4 : 2;
 	*now = *d;
 	bool found = idFindMonitor(now, here ? here : plugged);
+	idChip(d)->mute = idChip(now)->mute;           // the first output's copy is a chip of its own
 	// another output's monitor in another socket: macOS knows it there, with its place and its windows
 	for (uint32_t i = 0; found && !here && i < kIDOuts; i++) {
 		const Intel *o = nthHead(in, i);

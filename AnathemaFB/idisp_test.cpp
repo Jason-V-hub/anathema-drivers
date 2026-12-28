@@ -476,6 +476,25 @@ static void testFind()
 	CHECK(!idPlugged(&d), "sockets of a chip that is gone");
 }
 
+// seen on an XPS 8700: port D's socket reports a monitor for ever and nothing is there. It is asked again and again, and the
+// log may not fill up with that. The next cable is news again
+static void testPhantom()
+{
+	Sim s;
+	IDisp d;
+	setup(&d, &s, false);
+	auto told = [&] { int n = 0; for (size_t i = 0; (i = s.log.find("no answer from the monitor", i)) != std::string::npos; i++) n++; return n; };
+	s.live = 1u << 23;                             // nobody answers there, neither AUX nor GMBUS
+	s.edidPin = 0;
+	for (int i = 0; i < 40; i++) CHECK(idPlugged(&d) == 1u << 3 && !idFindMonitor(&d, 1u << 3), "found one");
+	CHECK(told() == 1, "said %d times", told());
+	s.live = 0;
+	CHECK(!idPlugged(&d), "empty");
+	s.live = 1u << 23;
+	for (int i = 0; i < 3; i++) CHECK(idPlugged(&d) && !idFindMonitor(&d, 1u << 3), "found one");
+	CHECK(told() == 2, "after a new cable: said %d times", told());
+}
+
 // a driver died in the middle of a mode set: the pipe runs, its plane doesn't. Nothing of that may be left on when the
 // cold start begins, and no clock may go away under something that still runs
 static void testHalfDead(const FBMode *m, uint32_t n)
@@ -693,6 +712,7 @@ int main()
 	testDP(m, n);
 	testCold(m, n);
 	testFind();
+	testPhantom();
 	testHalfDead(m, n);
 	testDeadClock(m, n);
 	testKeepFirmware();
