@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "sdma.h"
+#include "AnathemaFB/amd/sdma.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>

@@ -50,3 +50,22 @@ establish GPU mappings and keep them resident. No display callback is installed.
 The x86_64 host test also exercises NVClean's actual fallback copy function
 with simulated memory descriptors. It checks the visible surface, the borders
 of partial frames, untouched pitch padding and the hidden surface after flips.
+
+## AMD mappings and DisplayPort docks
+
+The reusable AMD headers live in AnathemaFB/amd. planMapped splits a linear
+copy across GPU virtual ranges in descriptor order, skipping pitch padding.
+It checks the active VM generation, adapter, residency, access, backing IDs,
+address limits and output capacity. It relies on a trusted mapping owner to
+supply canonical IDs, pin the pages, and synchronize with the display engine.
+The fixtures exercise both packet formats without inferring IP from PCI IDs.
+
+AnathemaFB/mst_link.h reads DisplayPort receiver capabilities, configuration
+and lane status through a caller-supplied AUX reader. The synthetic MST dock
+tests cover two and four lanes, short reads and failed training. Enabled means
+the MST control bit is set on a trained link. Downstream enumeration, stream
+allocation and physical display output remain untested. There is no live AUX
+backend. A USB hub appearing on the host cannot confirm a DisplayPort route.
+
+See [AMD DisplayPort transmitter MST sequence](https://docs.amd.com/r/en-US/pg299-v-dp-txss1/Enabling-MST).
+All new code is original MIT source. No third-party headers are bundled.
