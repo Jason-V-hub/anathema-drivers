@@ -38,3 +38,15 @@ The Linux NVClean build also runs its existing user-client checks with
 RTX 5070 PCI and chipset values. It checks both device info and the chipset
 query. A matching identity cannot establish that the physical card works.
 The driver still requires its own boot display for the framebuffer path.
+
+## Scanout layout checks
+
+The offline AMD adapter consumes the same AnaScanoutFrame declaration used by
+AnathemaFB and AnathemaAccel. It accepts only exact-size linear, uncompressed
+BGRA or BGRX copies with matching destination format. It takes separate GPU
+mappings and deliberately ignores the physical address field. The caller must
+establish GPU mappings and keep them resident. No display callback is installed.
+
+The x86_64 host test also exercises NVClean's actual fallback copy function
+with simulated memory descriptors. It checks the visible surface, the borders
+of partial frames, untouched pitch padding and the hidden surface after flips.

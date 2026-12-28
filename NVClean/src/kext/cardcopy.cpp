@@ -8,6 +8,7 @@
 #include "../accel.h"
 #include "../mk.h"
 #include "cardcopy.h"
+#include "scanq.h"
 
 // the connection's address space: the push, the lit surface, the surfaces' slots, then the channel's own range
 static const uint64_t kPushVA = 0x10000000ULL, kLitVA = 0x40000000ULL, kSlotVA = 0x80000000ULL, kSlotSize = 0x8000000ULL,
@@ -108,7 +109,7 @@ static void twinDrop(CardCopy *c, uint32_t i)
 
 int card_twin_set(CardCopy *c, const void *owner, uint32_t sid, nvc_accel_conn *from, uint64_t va, uint64_t size, uint32_t pitch)
 {
-    if (!sid || va & 3 || pitch & 3 || pitch < c->w * 4 || size > kSlotSize - 65536 || size < (uint64_t)pitch * (c->h - 1) + c->w * 4)
+    if (!sid || va & 3 || pitch & 3 || size > kSlotSize - 65536 || !scan_fits(c->w, c->h, pitch, 0, size))
         return AGPU_EINVAL;
     IOLockLock(c->lock);
     int e = c->dead ? AGPU_ENODEV : AGPU_OK;
@@ -224,12 +225,13 @@ static bool copyLocked(CardCopy *c, uint32_t sid, IOMemoryDescriptor *md, uint64
 {
     const uint64_t now = mk_now_ns();
     const uint32_t line = c->w * 4;
+    if (!scan_fits(c->w, c->h, c->pitch, lit, c->litSize)) return false;
     const uint64_t to = kLitVA + lit;
     uint64_t from = 0;
     for (uint32_t i = 0; i < kTwins && !from; i++)
         if (sid && c->twin[i].sid == sid) { from = c->twin[i].va; stride = c->twin[i].pitch; *twin = true; }
     if (!from) {
-        if (off + (uint64_t)(c->h - 1) * stride + line > md->getLength()) return false;
+        if (!scan_fits(c->w, c->h, stride, off, md->getLength())) return false;
         const int at = slotOf(c, md, now);
         if (at < 0) { c->dead = true; return false; }
         from = kSlotVA + (uint32_t)at * kSlotSize + off;
