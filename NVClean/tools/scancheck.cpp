@@ -39,6 +39,10 @@ int main()
     CHECK(scan_rows(4, 3, 15, 999) == 0 && scan_rows(0, 3, 16, 999) == 0 && scan_rows(4, 0, 16, 999) == 0);
     CHECK(scan_rows(0xffffffffu, 2, 0xffffffffu, ~0ULL) == 0);
 
+    CHECK(scan_fits(4, 3, 20, 64, 120) && !scan_fits(4, 3, 20, 64, 119));
+    CHECK(!scan_fits(4, 3, 20, ~0ULL - 3, 120) && !scan_fits(4, 0, 20, 0, 120));
+    CHECK(!scan_fits(4, 1, 15, 0, 64) && scan_fits(4, 1, 16, 48, 64));
+
     // windows: every row once, in order, inside its window, and none larger than allowed unless one row is
     for (uint32_t stride : { 7680u, 10240u, 7684u, 4096u, 2000000u })
         for (uint64_t base : { 0ULL, 64ULL, 4095ULL, 70000ULL }) {

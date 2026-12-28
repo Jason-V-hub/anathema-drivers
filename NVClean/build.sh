@@ -50,6 +50,7 @@ make -s -f "$HERE/build/nvos.mk" NV="$W/ogkm" OUT="$W/out/nvos" "$W/out/nvos/gpu
 "$HERE/tools/clientcheck/run.sh" "$W"
 FAMILY=turing "$W/out/clientcheck/clientcheck"
 FAMILY=ampere "$W/out/clientcheck/clientcheck"
+FAMILY=gb205 "$W/out/clientcheck/clientcheck"
 [ -x "$KEXTLD" ] || { echo "anathema-kextld not found at $KEXTLD (set ANATHEMA_KEXTLD)" >&2; exit 1; }
 
 # ---- NVIDIA's code and the OS layer under it (NVIDIA headers) ----------------------------------------------------

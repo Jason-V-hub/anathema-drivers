@@ -17,6 +17,7 @@
 #include <pexpert/pexpert.h>
 #include "../mk.h"
 #include "kext.h"
+#include "bootfit.h"
 
 extern "C" int vsnprintf(char *, size_t, const char *, va_list);
 extern "C" boolean_t lck_mtx_try_lock(lck_mtx_t *);   // what IOLockTryLock uses
@@ -854,10 +855,9 @@ void mk_boot_screen_rebase(uint64_t bar1, uint64_t size)
     if (!mk_boot_screen(&sc)) return;
     mk_trace_pin("boot screen from the platform: 0x%llx %ux%u %u bpp pitch %u", sc.base, sc.width, sc.height, sc.depth,
                  sc.pitch);
-    if (sc.base >= bar1 && sc.base < bar1 + size) return;
-    uint64_t lo = bar1 & 0xffffffffULL;
-    if (bar1 >> 32 && sc.base >> 32 == 0 && sc.base >= lo && sc.base < lo + size) {
-        bootScreen.base = bar1 + (sc.base - lo);
+    const uint64_t candidate = nvcRebaseBoot(bar1, size, sc.base, sc.width, sc.height, sc.pitch, sc.depth);
+    if (candidate) {
+        bootScreen.base = candidate;
         mk_trace_pin_error("boot screen 0x%llx is the low half of 0x%llx in BAR1: using the full address", sc.base,
                        bootScreen.base);
     }

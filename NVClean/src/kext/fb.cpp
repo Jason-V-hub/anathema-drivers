@@ -18,6 +18,7 @@
 #include <libkern/version.h>
 #include <pexpert/pexpert.h>
 #include "kext.h"
+#include "bootfit.h"
 #include "scanpipe.h"
 #include "surffence.h"
 #include "../accel.h"
@@ -161,8 +162,8 @@ IOService *NVCleanFB::probe(IOService *provider, SInt32 *score)
         mk_log("no usable boot screen (no linear framebuffer from the firmware): not taking the card");
         return nullptr;
     }
-    if (sc.base < d.bar[1].phys || sc.base >= d.bar[1].phys + d.bar[1].size || sc.depth != 32) {
-        mk_log("the boot screen (0x%llx, %u bpp) is not in this card's BAR1: not taking it", sc.base, sc.depth);
+    if (!nvcBootFits(d.bar[1].phys, d.bar[1].size, sc.base, sc.width, sc.height, sc.pitch, sc.depth)) {
+        mk_log("the boot screen (0x%llx, %u bpp) does not fit BAR1: not taking it", sc.base, sc.depth);
         return nullptr;
     }
     if (!IOFramebuffer::probe(provider, score)) return nullptr;
@@ -199,7 +200,11 @@ bool NVCleanFB::start(IOService *provider)
     mk_console("nvclean: framebuffer starting; GPU start %s", s->desc.bars_ok ? "follows" : "skipped (BARs not usable)");
 
     mk_screen sc;
-    mk_boot_screen(&sc);
+    if (!mk_boot_screen(&sc) ||
+        !nvcBootFits(s->desc.bar[1].phys, s->desc.bar[1].size, sc.base, sc.width, sc.height, sc.pitch, sc.depth)) {
+        mk_log("boot surface unavailable or outside BAR1 at start");
+        return false;
+    }
     Mode &b = s->boot;
     b.w = sc.width; b.h = sc.height; b.pitch = sc.pitch; b.phys = sc.base;
     // the firmware does not say its timing: a plausible 60 Hz one for the boot mode
