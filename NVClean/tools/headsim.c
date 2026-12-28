@@ -89,6 +89,11 @@ int main(int argc, char **argv)
     (void)plugsim_main; (void)within; (void)unhang; (void)storm; (void)watch;
     set_hook = hook_set; map_hook = hook_map; the_dev.desc.bar[1].size = 256ull << 20;
 
+    /* the console is on the first screen only, though the pictures of all lie in the one window; not while the firmware's display has it */
+    IS(screen_is_console(0, 0xc1000000, 0xc0000000, 256u << 20), 1); IS(screen_is_console(1, 0xc1000000, 0xc0000000, 256u << 20), 0);
+    IS(screen_is_console(3, 0xc1000000, 0xc0000000, 256u << 20), 0); IS(screen_is_console(0, 0xd0000000, 0xc0000000, 256u << 20), 0);
+    IS(screen_is_console(0, 0xbfffffff, 0xc0000000, 256u << 20), 0);
+
     /* without the switch: one screen, whatever is plugged in, and nothing for the others */
     clean(); arg_heads = 0; sock[1].there = sock[2].there = 1;
     IS(up(), 0); IS(heads_n, 1); IS(shows(0), 1); rounds(3000); IS(on_card(), 1); IS(has_memory(), 1); n = sets;

@@ -1,4 +1,4 @@
-/* heads.h: which of the card's heads shows which monitor (kms.c, tools/headscheck.c). A monitor's mask says which heads can drive its socket.
+/* heads.h: which of the card's heads shows which monitor (kms.c, fb.cpp, tools/headsim.c). A monitor's mask says which heads can drive its socket.
  * SPDX-License-Identifier: MIT */
 #ifndef NVC_HEADS_H
 #define NVC_HEADS_H
@@ -26,6 +26,13 @@ static inline int heads_pick(unsigned mask, unsigned free, int now, const unsign
         if (v > most || (v == most && b == now)) { most = v; at = b; }
     }
     return at;
+}
+
+/* Is macOS's nth screen of the card the kernel's console, which is at base? The card's memory window holds the pictures of all screens, but
+ * the console is only ever on the first (displayUp): IOFramebuffer takes the last one that says yes for the console's. */
+static inline int screen_is_console(int n, unsigned long long base, unsigned long long window, unsigned long long size)
+{
+    return !n && base >= window && base < window + size;
 }
 
 #endif
