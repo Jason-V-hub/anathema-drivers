@@ -68,6 +68,14 @@ try $B 'the key for all is not installed at the join' '		if (w3.protect && (ev &
 			installIgtk();' ''
 try $B 'nor at a new group key' '	if (w3.protect && (ev & (ANX_WPA_EV_INSTALL_IGTK | ANX_WPA_EV_INSTALL_GTK)))
 		installIgtk();' ''
+# a key the card has is not given to it again
+try $B 'the management key again at every handshake' 'const bool has = !r && igtkIn == wpa.igtk_id;' 'const bool has = false;'
+try $B 'the management key: its number does not count' 'const bool has = !r && igtkIn == wpa.igtk_id;' 'const bool has = !r;'
+try $B 'the management key went with the group key, unnoticed' '	igtkIn = 0;                     /* all keys' '	                        /* all keys'
+try $B 'the management key: a refusal counts as taken' '		if (!card)
+			igtkIn = (uint8_t)wpa.igtk_id;' '		igtkIn = (uint8_t)wpa.igtk_id;'
+try $B 'the management key: the old one still counts after a refusal' '	if (r >= 0 && !has)
+		igtkIn = 0;' ''
 # what is offered and said
 # (a whole start shows these)
 T=test_start_mt76

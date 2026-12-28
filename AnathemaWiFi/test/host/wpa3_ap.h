@@ -50,7 +50,8 @@ struct Ap {
 	bool cardOpens = true;                                                          /* protected management frames come decrypted by the card */
 	unsigned refuse = 0, refuseSt = 30; Bytes refuseIes;
 	std::function<void(Bytes &)> odd;
-	bool withIgtk = true; int igtkLen = 16;
+	bool withIgtk = true; int igtkLen = 16; uint8_t gtkMore = 0;                    /* GTKMORE: another group key under the same number */
+	bool oneIgtk = false; unsigned ik() const { return oneIgtk ? 0 : kid; }         /* it never changes its key for management frames */
 	/* what happened */
 	std::vector<Sent> sent;
 	std::vector<std::pair<uint64_t, std::function<void()>>> later;
@@ -58,6 +59,7 @@ struct Ap {
 	unsigned sae = 0, lost = 0, tokens = 0, forgedPn = 0;
 	uint8_t pmk[32], ptk[48], igtk[2][16];
 	uint64_t pn = 0, ipn[2] = { 6, 0 }, theirs = 0;
+	unsigned times = 0;                                                             /* new pairwise keys: another nonce each time, or it is the old key */
 	uint8_t replay = 0; unsigned kid = 0; uint16_t seq = 0;
 	struct anx_sae s;
 
@@ -162,8 +164,8 @@ struct Ap {
 	static Bytes kde(int type, const Bytes &d) { return B({ 0xdd, (int)d.size() + 4, 0, 0x0f, 0xac, type }) + d; }
 	Bytes groupKeys()
 	{
-		return kde(1, B({ 1 + (int)kid, 0 }) + Bytes(16, (char)(0x61 + kid))) + (pmf && withIgtk ?
-		    kde(9, B({ 4 + (int)kid, 0, (int)ipn[kid], 0, 0, 0, 0, 0 }) + Bytes((char *)igtk[kid], (size_t)igtkLen)) : Bytes());
+		return kde(1, B({ 1 + (int)kid, 0 }) + Bytes(16, (char)(0x61 + kid + gtkMore))) + (pmf && withIgtk ?
+		    kde(9, B({ 4 + (int)ik(), 0, (int)ipn[ik()], 0, 0, 0, 0, 0 }) + Bytes((char *)igtk[ik()], (size_t)igtkLen)) : Bytes());
 	}
 	bool pmf = false;                               /* the station's association asked for it, and so do we */
 	void eapol(uint16_t info, bool nonce, Bytes kd)
@@ -181,7 +183,7 @@ struct Ap {
 		}
 		if (three) info &= ~7;
 		p[3] = (uint8_t)(95 + n); p[4] = 2; p[5] = (uint8_t)(info >> 8); p[6] = (uint8_t)info; p[8] = 16; p[16] = ++replay;
-		if (nonce) memset(p + 17, 0x33 + kid, 32);
+		if (nonce) memset(p + 17, 0x33 + kid + 2 * times, 32);
 		p[98] = (uint8_t)n;
 		if ((info & 0x100) && three) {
 			AES_CMAC_CTX h; AES_CMAC_Init(&h); AES_CMAC_SetKey(&h, ptk); AES_CMAC_Update(&h, p, (unsigned)(99 + n)); AES_CMAC_Final(p + 81, &h);
@@ -196,7 +198,7 @@ struct Ap {
 	}
 	bool keyedUp = false; int akmNow = 2;
 	void rekeyGroup() { kid ^= 1; eapol(0x1382, false, groupKeys()); }
-	void rekeyPair() { up = false; eapol(0x008a, true, {}); }
+	void rekeyPair(bool fresh = true) { up = false; times += fresh; eapol(0x008a, true, {}); }
 
 	/* ---- a frame of the station. ENC: the card puts the pairwise key on it, and it is seen here before that ---- */
 	void heard(const Bytes &whole, bool enc)
@@ -250,7 +252,7 @@ struct Ap {
 		if (n <= 8 + 99 || q[6] != 0x88 || q[7] != 0x8e || up) return;
 		if (!q[8 + 98]) return;                                                 /* message 2 has data */
 		uint8_t an[32], ctx[76];
-		memset(an, 0x33 + kid, 32);
+		memset(an, 0x33 + kid + 2 * times, 32);
 		const uint8_t *sn = q + 8 + 17;
 		const bool low = memcmp(us, mac, 6) < 0, less = memcmp(sn, an, 32) < 0;
 		memcpy(ctx, low ? us : mac, 6); memcpy(ctx + 6, low ? mac : us, 6);

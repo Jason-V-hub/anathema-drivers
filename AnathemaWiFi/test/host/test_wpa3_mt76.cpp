@@ -25,8 +25,8 @@ struct Mt76Rig : Mt76Backend { using Mt76Backend::Mt76Backend; bool startAnew = 
 alignas(4096) static uint8_t regs[0x200000];
 static uint32_t &reg(uint32_t a) { return *(uint32_t *)(regs + B0->fixedOffset(a)); }
 static uint32_t rd, mcuRd;
-static uint8_t key[16], cardGtk[16], cardIgtk[16]; static bool keyed; static int gtkId, igtkId;
-static uint64_t pn, onChannel; static int refuseAt; static unsigned away, unkeyed;
+static uint8_t key[16], cardGtk[16], cardIgtk[16]; static bool keyed; static int gtkId, igtkId; static unsigned ptkCmds, gtkCmds, igtkCmds, noKeys;
+static uint64_t pn, onChannel; static bool refuseIgtk; static int refuseAt; static unsigned away, unkeyed;
 
 static void event(const void *body, uint32_t n, uint8_t eid, uint8_t seq, uint8_t option)
 {
@@ -50,6 +50,10 @@ static void command(const uint8_t *b, uint32_t len)
 	}
 	uint32_t st[2] = { cid, 0 };
 	if (uni && refuseAt && !--refuseAt) st[1] = 1;
+	if (refuseIgtk && cid == MCU_UNI_CMD_STA_REC_UPDATE) {
+		const auto *s = (const struct mt76_sta_rec_sec *)(d + sizeof(struct mt76_sta_req_hdr));
+		if (s->tag == STA_REC_KEY_V2 && !s->add && s->n_cipher == 2) st[1] = 1;
+	}
 	if (uni && !st[1] && cid == MCU_UNI_CMD_ROC) {
 		const auto *q = (const struct mt7921_roc_acquire *)d;
 		onChannel = 0;
@@ -68,10 +72,10 @@ static void command(const uint8_t *b, uint32_t len)
 			const auto *s = (const struct mt76_sta_rec_sec *)t;
 			if (t->tag == STA_REC_KEY_V2 && !s->add) {
 				T(t->len == 8 + s->n_cipher * sizeof(struct mt76_sec_key), "a key command of %u bytes for %u keys", t->len, s->n_cipher);
-				if (h->wlan_idx_lo == kApWcid) { memcpy(key, s->key[0].key, 16); keyed = true; pn = 0; }
-				else { memcpy(cardGtk, s->key[0].key, 16); gtkId = s->key[0].key_id; if (s->n_cipher == 2) {
-					T(s->key[1].cipher_id == 10 && s->key[1].key_len == 16, "cipher %u for management frames", s->key[1].cipher_id); memcpy(cardIgtk, s->key[1].key, 16); igtkId = 1; } else igtkId = 0; }
-			}
+				if (h->wlan_idx_lo == kApWcid) { memcpy(key, s->key[0].key, 16); keyed = true; pn = 0; ptkCmds++; }
+				else { gtkCmds += s->n_cipher == 1; memcpy(cardGtk, s->key[0].key, 16); gtkId = s->key[0].key_id; if (s->n_cipher == 2) {
+					T(s->key[1].cipher_id == 10 && s->key[1].key_len == 16, "cipher %u for management frames", s->key[1].cipher_id); memcpy(cardIgtk, s->key[1].key, 16); igtkId = 1; igtkCmds++; } }
+			} else if (t->tag == STA_REC_KEY_V2 && h->wlan_idx_lo != kApWcid) { gtkId = -1; igtkId = 0; noKeys++; }
 			if (!t->len) break;
 			o += t->len;
 		}
@@ -202,10 +206,70 @@ static void own()
 	T(AP.count(0xb0) == n + 1 && !AP.last(0xb0)->marked, "an authentication is sealed"); leave(); clean();
 }
 
+/* the card holds the access point's keys of now, and got them in that many commands since the last look */
+static void keysAre(const char *when, unsigned ptk, unsigned gtk, unsigned igtk)
+{
+	T(joined(), "%s: the link is gone (%s)", when, kitLastLog);
+	T(ptkCmds == ptk && gtkCmds == gtk && igtkCmds == igtk, "%s: %u pairwise, %u group, %u management keys went to the card, not %u, %u, %u", when,
+	    ptkCmds, gtkCmds, igtkCmds, ptk, gtk, igtk);
+	T(!memcmp(key, AP.ptk + 32, 16) && gtkId == (int)AP.kid + 1 && cardGtk[0] == (uint8_t)(0x61 + AP.kid + AP.gtkMore), "%s: not the keys of now", when);
+	T(igtkId && !memcmp(cardIgtk, AP.igtk[AP.ik()], 16), "%s: the card lacks the key for management frames", when);
+	ptkCmds = gtkCmds = igtkCmds = noKeys = 0;
+}
+/* a data frame to all under the newest group key, whose number the chip names: the next key goes in beside it */
+static void groupData()
+{
+	static uint64_t n;
+	uint8_t d[24 + 16 + 24 + 16] = {}, *f = d + 40; n++;
+	const uint32_t d1 = MT_RXD1_NORMAL_GROUP_1 | MT_PREP(MT_RXD1_NORMAL_WLAN_IDX, kBmcWcid) | MT_PREP(MT_RXD1_NORMAL_SEC_MODE, 4) | MT_PREP(MT_RXD1_NORMAL_KEY_ID, AP.kid + 1);
+	memcpy(d + 4, &d1, 4); for (int i = 0; i < 6; i++) d[24 + i] = (uint8_t)(n >> 8 * i);
+	f[0] = 8; f[1] = 0x42; memset(f + 4, 0xff, 6); memcpy(f + 10, AP.mac, 6); memcpy(f + 16, AP.mac, 6);
+	memcpy(f + 24, "\xaa\xaa\3\0\0\0\x08\0", 8);
+	B0->handleFrame(d, sizeof d);
+	T(B0->gtkSays == Mt76Rig::kGtkNamed, "the frame under the group key did not count");
+}
+/* a key the card has is not given to it again: its packet numbers go on */
+static void once()
+{
+	begin("keys once", false); ptkCmds = gtkCmds = igtkCmds = noKeys = 0;
+	T(go() == kWiFiOK, "%s", kitLastLog); run(10); keysAre("joined", 1, 1, 1);
+	AP.to(AP.signedGroup(0xd0, B({ 8, 0, 1, 2 }), 4, 20), false); run(20);
+	T(B0->pmf.igtk[0].ipn == 20, "number %llu, not 20", (unsigned long long)B0->pmf.igtk[0].ipn);
+	for (int i = 0; i < 3; i++) { AP.rekeyPair(); run(300); T(!noKeys, "the group keys were taken out"); keysAre("a new pairwise key", 1, 0, 0); }
+	T(B0->pmf.igtk[0].ipn == 20, "its numbers went back to %llu", (unsigned long long)B0->pmf.igtk[0].ipn);
+	AP.to(AP.signedGroup(0xc0, kBye7, 4, 19), false); run(100); T(joined(), "an old farewell was believed after new keys");
+	AP.igtk[0][0] ^= 1; AP.rekeyPair(); run(300); keysAre("another management key", 1, 0, 1);
+	AP.rekeyPair(); run(300); keysAre("the same again", 1, 0, 0);
+	/* another group key alone, management key as before: the chip has not named the old one, so that goes, and all with it */
+	AP.gtkMore = 9; AP.rekeyPair(); run(300); T(noKeys == 1, "taken out %u times", noKeys); keysAre("the group key was taken out", 1, 1, 1);
+	AP.rekeyGroup(); run(300); keysAre("the second number", 0, 1, 1);
+	/* the first key again after the second: the card's is another one now */
+	AP.gtkMore = 20; AP.rekeyGroup(); run(300); keysAre("back to the first number", 0, 1, 1);
+	/* a chip that names its keys gets the group key beside the old one: the management key stays where it is */
+	AP.oneIgtk = true; groupData(); AP.rekeyGroup(); run(300); T(!noKeys, "taken out"); keysAre("beside the old one", 0, 1, 0);
+	AP.rekeyPair(); run(300); keysAre("pairwise after that", 1, 0, 0);
+	/* the card refuses it: the next handshake tries again */
+	AP.igtk[0][0] ^= 1; AP.rekeyPair(); refuseIgtk = true; run(300); T(joined() && !igtkCmds, "refused, but %u", igtkCmds);
+	refuseIgtk = false; ptkCmds = gtkCmds = 0; AP.rekeyPair(); run(300); keysAre("after a refusal", 1, 0, 1);
+	/* it starts at nothing after a leave, a firmware that died and a sleep */
+	for (int k = 0; k < 3; k++) {
+		static const char *const n[] = { "after leaving", "after the firmware died", "after sleep" };
+		if (k == 0) leave();
+		else if (k == 1) { B0->post(EV_FW_ERROR); run(50); }
+		else { B0->up = false; B0->doDisconnect(1, false); }
+		T(!joined(), "%s: still joined", n[k]);
+		if (k) { B0->resetRings(); rd = mcuRd = 0; keyed = false; gtkId = -1; igtkId = 0; }     /* the card forgets all */
+		B0->up = B0->dmaOn = true; B0->txOff = false; B0->events = 0; ptkCmds = gtkCmds = igtkCmds = 0;
+		T(go() == kWiFiOK, "%s: %s", n[k], kitLastLog); run(10); keysAre(n[k], 1, 1, 1);
+	}
+	leave(); clean();
+}
+
 int main()
 {
 	kitQuiet = !getenv("LOUD");
 	own();
+	once();
 	allWpa3();
 	T(!away && !unkeyed, "%u frames after the channel was gone, %u to be protected without a key", away, unkeyed);
 	printf(bad ? "test_wpa3_mt76: %d FAILED\n" : "test_wpa3_mt76: ok\n", bad);

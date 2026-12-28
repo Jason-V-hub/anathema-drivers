@@ -361,7 +361,7 @@ static void refused()
 		begin("memory refused on the link", false); T(go() == kWiFiOK, "%s", kitLastLog); run(20);
 		rigRefuse(i < 4 ? -1 : i - 3); AP.clear(0xc0, kBye7); AP.ours(0xd0, B({ 8, 0, 1, 2 })); run(100); rigRefuse(0);
 		T(joined(), "gone"); for (auto &x : AP.sent) T(x.sub != 0xd0 || x.open, "an answer in clear");
-		rigRefuse(i < 4 ? -1 : i - 3); AP.rekeyPair(); run(200); rigRefuse(0); run(100); for (auto &x : AP.sent) T(x.sub != 0xd0 || x.open, "an answer in clear");
+		rigRefuse(i < 4 ? -1 : i - 3); AP.rekeyPair(false); run(200); rigRefuse(0); run(100); for (auto &x : AP.sent) T(x.sub != 0xd0 || x.open, "an answer in clear");
 		leave(); run(20); T(!AP.last(0xc0) || AP.last(0xc0)->open, "our farewell in clear"); clean();
 	}
 }
