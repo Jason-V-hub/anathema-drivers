@@ -9,7 +9,7 @@ printf "%s\n" "// SPDX-License-Identifier: MIT" "typedef int IOReturn;" > "$tmp/
 # Build the same diagnostic branch against a minimal IOService stand-in.
 sed -n '/const DiagGPU gpu = diagGPU/,/^	}$/p' AnathemaFB/AnathemaFB.cpp > "$tmp/diag_branch.inc"
 sed -n '/^static bool copy(ScanPipe \*p, const AnaScanoutFrame /,/^}$/p' NVClean/src/kext/scanpipe.cpp > "$tmp/scan_copy.inc"
-for src in AnathemaFB/navi31_test.cpp tests/gpu/{gpu,probe,sdma,discovery,scan_copy,scanout}_test.cpp; do
+for src in AnathemaFB/navi31_test.cpp tests/gpu/{gpu,probe,sdma,discovery,scan_copy,scanout,mapped,mst}_test.cpp; do
     "${CXX:-c++}" -std=gnu++17 -Wall -Wextra -Werror -I. -I"$tmp" "$src" -o "$tmp/test"
     "$tmp/test"
 done

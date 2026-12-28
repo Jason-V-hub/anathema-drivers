@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "discovery.h"
+#include "AnathemaFB/amd/discovery.h"
 #include <assert.h>
 #include <stdio.h>
 using namespace AnaSDMA;

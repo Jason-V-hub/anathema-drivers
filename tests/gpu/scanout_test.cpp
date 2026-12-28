@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "scanout.h"
+#include "AnathemaFB/amd/scanout.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
