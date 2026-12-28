@@ -8,13 +8,12 @@
 #include <atomic>
 #include <stdio.h>
 #include <thread>
-#include <time.h>
 #include <unistd.h>
 using namespace anxwifi;
 
 struct Gate : WiFiBackend {
 	std::atomic<bool> changing{false}, stop{false}, napped{false};
-	std::atomic<unsigned long> sent{0}, wrong{0}, busy{0}, late{0};
+	std::atomic<unsigned long> sent{0}, wrong{0}, busy{0}, late{0}, turns[3] = {};
 	int tx(const void *, size_t) override
 	{
 		for (int i = 0; i < 40; i++) {
@@ -25,25 +24,29 @@ struct Gate : WiFiBackend {
 		sent++;
 		return 0;
 	}
-	void sender()
+	void sender(int k)
 	{
 		uint8_t f[64] = {};
 		while (!stop) {
 			if (send(f, sizeof f) == kWiFiErrBusy) busy++;
+			turns[k]++;
 		}
+	}
+	/* The time of this test: every sender has come out of send() once more. Not the PC's: there a sender may get no processor for any time */
+	void round()
+	{
+		unsigned long was[3];
+		for (int k = 0; k < 3; k++) was[k] = turns[k];
+		for (int k = 0; k < 3; k++) while (turns[k] == was[k]) usleep(20);
 	}
 	void changer(int n)
 	{
 		for (int i = 0; i < n; i++) {
 			txOpen(kGateKeyed);
-			time_t t = time(NULL);
-			for (unsigned long s = sent; sent < s + 20;) {
-				if (time(NULL) - t > 60) { printf("an open gate lets nothing through\n"); late++; return; }
-				sched_yield();
-			}
-			/* it ends as soon as the last sender is out. A sender may get no processor for long: half a minute in all, not txStop()'s thousand short sleeps */
-			int k = 0;
-			if (!txStop(kGateHeld, [&k] { usleep(k++ < 500 ? 50 : 60000); })) { late++; return; }
+			int n = 0;
+			for (unsigned long s = sent; sent < s + 20; round())
+				if (++n > 1000) { printf("an open gate lets nothing through\n"); late++; return; }
+			if (!txStop(kGateHeld, [this] { round(); })) { late++; return; }
 			changing = true;
 			for (int j = 0; j < 200; j++) __builtin_ia32_pause();
 			changing = false;
@@ -67,7 +70,7 @@ int main()
 	Gate g;
 	uint8_t f[64] = {};
 	if (g.send(f, sizeof f) != kWiFiErrNotUp) { printf("a gate nobody opened lets frames through\n"); return 1; }
-	std::thread a([&] { g.sender(); }), b([&] { g.sender(); }), c([&] { g.sender(); });
+	std::thread a([&] { g.sender(0); }), b([&] { g.sender(1); }), c([&] { g.sender(2); });
 	g.changer(5000);
 	g.stop = true;
 	a.join(); b.join(); c.join();
