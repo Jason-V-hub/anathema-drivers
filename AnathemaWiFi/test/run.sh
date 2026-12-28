@@ -214,7 +214,7 @@ for m in "INTEL iwl $OI" "MEDIATEK mt76 $OM" "QUALCOMM qwx $OQ" "REALTEK rtw89";
 	clang++ -std=gnu++17 $CF -O1 -w -fno-access-control -D$def -I"$t/rekey" -Isrc/crypto -Isrc/iwl -Isrc/$dir test/host/test_keynum.cpp "$@" -o "$t/test_keynum"
 	ASAN_OPTIONS=detect_leaks=0 "$t/test_keynum"
 	# and what the card says of a frame: opened, with an error, both
-	case $def in MEDIATEK)
+	case $def in INTEL|MEDIATEK)
 		clang++ -std=gnu++17 $CF -O1 -w -fno-access-control -D$def -I"$t/rekey" -Isrc/crypto -Isrc/iwl -Isrc/$dir test/host/test_report.cpp "$@" -o "$t/test_report"
 		ASAN_OPTIONS=detect_leaks=0 "$t/test_report"
 		bash test/mutants_report.sh $def $dir "$@" ;;

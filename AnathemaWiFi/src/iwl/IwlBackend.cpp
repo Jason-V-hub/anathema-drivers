@@ -1849,6 +1849,10 @@ void IwlBackend::handleRxMpdu(const uint8_t *p, uint32_t len)
 		f = rxPad;
 		mpduLen -= 2;
 	}
+	/* the card has CCMP keys only (installKey): "done" with any other cipher, none or 7 (could not be opened) is not a frame it opened
+	 * (iwx_rx_hwdecrypt). The padding above goes by the bit alone */
+	if ((status & IWL_RX_MPDU_STATUS_SEC_MASK) != IWL_RX_MPDU_STATUS_SEC_CCM)
+		status &= ~(uint32_t)(IWL_RX_MPDU_STATUS_DECRYPTED | IWL_RX_MPDU_STATUS_MIC_OK);
 	deliverMpdu(f, mpduLen, status, rssi, chan);
 }
 

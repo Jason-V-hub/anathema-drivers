@@ -26,5 +26,12 @@ if [ $def = MEDIATEK ]; then
 	try 'an Ethernet frame that was not opened' '(fc4 & 0x4000) || ' ''
 	try 'an Ethernet frame, key mismatch' ' || (d1 & MT_RXD1_NORMAL_CM)' ''
 fi
+if [ $def = INTEL ]; then
+	try same '!= IWL_RX_MPDU_STATUS_SEC_CCM)' '!= IWL_RX_MPDU_STATUS_SEC_CCM)'
+	try 'any cipher' '!= IWL_RX_MPDU_STATUS_SEC_CCM)' '== 0x900)'
+	try 'only none refused' '!= IWL_RX_MPDU_STATUS_SEC_CCM)' '== 0)'
+	try 'only 7 refused' '!= IWL_RX_MPDU_STATUS_SEC_CCM)' '== IWL_RX_MPDU_STATUS_SEC_MASK)'
+	try 'neither bit taken away' 'status &= ~(uint32_t)(IWL_RX_MPDU_STATUS_DECRYPTED | IWL_RX_MPDU_STATUS_MIC_OK);' 'status &= ~0u;'
+fi
 echo "mutants_report, $def: $n tried"
 exit $bad
