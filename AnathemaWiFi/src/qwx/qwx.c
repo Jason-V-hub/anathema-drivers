@@ -16583,6 +16583,11 @@ qwx_dp_rx_h_attn_msdu_len_err(struct qwx_softc *sc, struct hal_rx_desc *desc)
 int
 qwx_dp_rx_h_attn_is_decrypted(struct rx_attention *attn)
 {
+	/* "not decrypted as Crypto is busy with TX", "an unencrypted frame" where
+	 * all shall be encrypted (ath11k rx_desc.h): whatever the code says */
+	if (le32toh(attn->info1) & (RX_ATTENTION_INFO1_RX_IN_TX_DECRYPT_BYP |
+	    RX_ATTENTION_INFO1_UNDECRYPT_FRAME_ERR))
+		return 0;
 	return (FIELD_GET(RX_ATTENTION_INFO2_DCRYPT_STATUS_CODE,
 	    le32toh(attn->info2)) == RX_DESC_DECRYPT_STATUS_CODE_OK);
 }
