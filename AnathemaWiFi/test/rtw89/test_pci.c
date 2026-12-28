@@ -861,6 +861,23 @@ static void test_scan_joined(void)
 	}
 }
 
+/* the card says a frame wasn't opened, or that opening or receiving it went wrong: it isn't handed on, whatever else the report says */
+static void not_opened(u8 *f, u32 i)
+{
+	const u32 ours = 1, left = 1u << 1, opened = ours | 1u << 2, crc = 1u << 9, icv = 1u << 10;
+	const u32 bad_word[] = { 0, ours, ours | left, ours | crc, ours | icv, opened | left, opened | crc, opened | icv, opened | left | crc, opened | left | icv, opened | crc | icv, ~0u };
+	for (u32 k = 0; k <= 2 * ARRAY_SIZE(bad_word); k++) {	/* a bad one, then a good one with the same packet number */
+		u32 word = k & 1 || k == 2 * ARRAY_SIZE(bad_word) ? opened : bad_word[k / 2], len = 4 + i % 1500, had = rx_got; bool good = word == opened;
+		put_unaligned_le16((u16)(i << 4), f + 22); f[26] = (u8)(i + 1); f[27] = (u8)((i + 1) >> 8); f[29] = 0x20; put_unaligned_le32(0, f + 30);
+		put_unaligned_le32(i, f + 42); for (u32 b = 4; b < len; b++) f[42 + b] = (u8)(i * 7 + b);
+		rtw_os_lock(); OK(card_rx(0, 0, 4u << 16, word, f, 42 + len + 8 + 4)); rtw_os_unlock();
+		for (int w = 0; w < (good ? 3000 : 50) && rx_got == had; w++) card_time(100);
+		if (rx_got != had + good) { bad++; printf("FAIL: report %08x: %s\n", word, good ? "a good frame was lost" : "handed on as decrypted"); if (!good) i++; }
+		i += good;
+	}
+	OK(rx_wrong == 0);
+}
+
 static void test_receive(void)
 {
 	u8 f[1640] = { 0x88, 0x42, 0, 0, 0x00, 0xe0, 0x4c, 0x12, 0x34, 0x56, 2, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 9 };
@@ -884,6 +901,7 @@ static void test_receive(void)
 	}
 	OK(wait_until(&rx_got, 5000)); OK(rx_wrong == 0 && full);
 	printf("  %u frames in, %u wrong, the ring was full %u times\n", rx_got, rx_wrong, n.rx_full);
+	not_opened(f, i);
 }
 
 static void test_rekey(void)
@@ -1336,7 +1354,7 @@ int main(void)
 	test_receive();
 	rtw_os_lock(); last_irqs = 50; vanished = true; u32 were = n.irqs; rtw_os_unlock();
 	for (int i = 0; i < 300; i++) { u8 eth[60] = { 2, 0, 0, 0, 0, 9, 0, 0xe0, 0x4c, 0x12, 0x34, 0x56, 8, 0, 0x45 }; rtw_sta_tx(eth, 60); host_kicked = 1; card_time(1000); }
-	OK(n.irqs - were >= 50); OK(rx_got == 5000 && rx_wrong == 0);
+	OK(n.irqs - were >= 50); OK(rx_got == 5013 && rx_wrong == 0);
 	rtw_sta_poll(); rtw_sta_stop(); rtw_os_bus_master(NULL, false);
 	rtw_sta_remove(); gone(__LINE__); walk(); OK(master_on >= 3 && master_off >= 3);
 	vanished = false; last_irqs = 0;
