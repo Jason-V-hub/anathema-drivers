@@ -1260,6 +1260,7 @@ IOReturn AnathemaFB::setAttribute(IOSelect attribute, uintptr_t value)
 		FB_LOG("output %u: WindowServer %s%s (wsrv 0x%x, was 0x%x): %s", hw.head, st <= 5 ? names[st] : "?",
 		       (v & kIOWSAA_Transactional) ? ", transactional" : "", v, wsaa,
 		       take ? "accepted" : "left to IOFramebuffer (Metal off)");
+		if (colours) colours->setFrames(take && (st == kIOWSAA_Accelerated || st == kIOWSAA_To_Accelerated));      // without Metal it says accelerated too
 		if (!take) return IOFramebuffer::setAttribute(attribute, value);
 		wsaa = v;
 		setProperty("AnathemaWSAA", (unsigned long long)v, 32);

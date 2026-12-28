@@ -56,6 +56,10 @@ int main()
 	u.init(); set(warm, SEC); CHECK(!u.setLit(false, 6 * SEC)); set(dark, 7 * SEC); CHECK(!u.setLit(true, 9 * SEC) && u.next.black());     // came while it slept: meant
 	CHECK(!u.tooDark(9 * SEC + u.kBlackUS - 1) && u.tooDark(9 * SEC + u.kBlackUS) && top() == 50000);                            // but not for ever
 	u.init(); set(warm, SEC); u.setLit(false, 6 * SEC); u.setLit(true, 9 * SEC); set(dark, 9 * SEC + 1000); CHECK(u.tooDark(40 * SEC) && top() == 50000);      // black right after the display came on
+	// macOS draws with Metal: black doesn't count, neither one that comes nor one that is there; everything else does, and so does black without Metal again
+	u.init(); set(warm, SEC); CHECK(!u.setFrames(true, 2 * SEC) && set(dark, 5 * SEC) && top() == 50000 && set(warmer, 6 * SEC) && top() == 40000);
+	set(dark, 9 * SEC); CHECK(top() == 40000 && !u.setFrames(false, 10 * SEC) && set(dark, 11 * SEC) && u.next.black() && u.setFrames(true, 12 * SEC) && top() == 40000);
+	u.init(); set(dark, SEC); CHECK(u.setFrames(true, 2 * SEC) && !u.next.active);
 	// a program that died in its fade; a long fade that is taken back; nothing while the display is off; the first table of all
 	u.init(); set(warm, SEC); set(dark, 5 * SEC); CHECK(!u.tooDark(20 * SEC) && u.next.black()); CHECK(u.tooDark(25 * SEC) && !u.next.black() && !u.tooDark(60 * SEC));
 	u.init(); set(warm, SEC); CHECK(!u.tooDark(900 * SEC) && top() == 50000);

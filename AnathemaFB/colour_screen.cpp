@@ -121,7 +121,7 @@ static uint64_t nowUS()
 IOReturn AnathemaFBColourScreen::setTable(uint32_t channels, uint32_t count, uint32_t width, const void *data)
 {
 	IOLockLock(lock);                            // no memory is asked for: a table that ends an inversion must always get in
-	const bool ok = rules.set(channels, count, width, data, current_task() == kernel_task, nowUS());
+	const bool kernel = current_task() == kernel_task, ok = rules.set(channels, count, width, data, kernel, nowUS());
 	const FBColour &next = rules.next;
 	const bool changes = next.active;
 	if (ok) { fresh = true; tries = 0; }
@@ -130,7 +130,7 @@ IOReturn AnathemaFBColourScreen::setTable(uint32_t channels, uint32_t count, uin
 	const uint32_t low = next.lut[0][0] | next.lut[1][0] | next.lut[2][0], high = next.lut[0][255] | next.lut[1][255] | next.lut[2][255];
 	IOLockUnlock(lock);
 	if (ok) timer->setTimeoutUS(1);
-	if (say) CS_LOG("table %u x %u of %u bits: %s, black to %06x, white to %06x", channels, count, width,
+	if (say) CS_LOG("table %u x %u of %u bits from %s: %s, black to %06x, white to %06x", channels, count, width, kernel ? "the kernel" : "a program",
 	                !ok ? "refused" : changes ? "changes the picture" : "changes nothing", low, high);
 	return ok ? kIOReturnSuccess : kIOReturnBadArgument;
 }
@@ -461,6 +461,14 @@ void AnathemaFBColourScreen::setLit(bool yes)
 	const bool back = rules.setLit(yes, nowUS());
 	IOLockUnlock(lock);
 	if (back || (yes && load)) again();
+}
+
+void AnathemaFBColourScreen::setFrames(bool yes)
+{
+	IOLockLock(lock);
+	const bool back = rules.setFrames(yes, nowUS());
+	IOLockUnlock(lock);
+	if (back) again();
 }
 
 void AnathemaFBColourScreen::stop() { loop->runAction(stopOnLoop, this); }

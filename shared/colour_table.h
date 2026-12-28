@@ -69,9 +69,10 @@ template <class T> struct AnaColourRules {
 	bool woke;                      // none has come since the machine woke
 	bool left;                      // the display went to sleep with the black one, and none has come since
 	bool lit;
+	bool frames;                    // macOS draws with Metal
 
 	void keep(uint64_t now) { if (age(now) >= kStandUS && !next.black()) stood = next; }
-	void init() { next.identity(); stood.identity(); at = 0; woke = left = false; lit = true; }
+	void init() { next.identity(); stood.identity(); at = 0; woke = left = frames = false; lit = true; }
 	uint64_t age(uint64_t now) const { return now > at ? now - at : 0; }
 	// macOS makes the screen black before it sleeps, and after a wake the kernel gives the last table again, that black one. The
 	// program's table that ends it comes about a second later, but not always: in 22 of 50 wakes of a VM the screen's table was still
@@ -80,12 +81,24 @@ template <class T> struct AnaColourRules {
 	{
 		keep(now);
 		if (!next.set(channels, count, width, data)) return false;
-		if (woke && kernel && next.black()) next = stood;
+		if ((frames || (woke && kernel)) && next.black()) next = stood;
 		woke = left = false;
 		at = now;
 		return true;
 	}
 	void awake() { woke = true; }
+	// With Metal macOS draws fades, tints and ramps into its frames. The one table that still comes is a black one, at every change of
+	// the monitor, and nobody takes it back (HD 4600: black until tooDark, 20 s, each time). So a black one doesn't count then.
+	bool setFrames(bool yes, uint64_t now)              // true: `next` is another one now
+	{
+		keep(now);
+		frames = yes;
+		if (!yes || !next.black()) return false;
+		next = stood;
+		left = false;
+		at = now;
+		return true;
+	}
 	// When only the display sleeps the kernel repeats nothing at the wake: the black table from before just stays, and the program's next
 	// one can be missing here too (2 of 110 wakes). A black table that comes while the display is asleep is meant.
 	bool setLit(bool yes, uint64_t now)                 // true: `next` is another one now
