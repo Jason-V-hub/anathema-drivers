@@ -2088,7 +2088,7 @@ void Mt76Backend::handleFrame(const uint8_t *p, uint32_t len)
 	const uint8_t *pn = nullptr;
 	uint16_t fc4 = 0;
 
-	if ((d1 & (MT_RXD1_NORMAL_FCS_ERR | MT_RXD1_NORMAL_ICV_ERR | MT_RXD1_NORMAL_BAND_IDX)) ||
+	if ((d1 & (MT_RXD1_NORMAL_FCS_ERR | MT_RXD1_NORMAL_TKIP_MIC_ERR | MT_RXD1_NORMAL_ICV_ERR | MT_RXD1_NORMAL_BAND_IDX)) ||
 	    (d2 & (MT_RXD2_NORMAL_AMSDU_ERR | MT_RXD2_NORMAL_MAX_LEN_ERROR | MT_RXD2_NORMAL_HDR_TRANS_ERROR))) {
 		stats.rxErrors++;
 		return;
@@ -2138,7 +2138,8 @@ void Mt76Backend::handleFrame(const uint8_t *p, uint32_t len)
 	if (chan > 180)
 		return;                                 /* 6 GHz: not joined yet */
 	uint32_t sec = MT_GET(MT_RXD1_NORMAL_SEC_MODE, d1);
-	bool decrypted = sec != 0 && !(d1 & (MT_RXD1_NORMAL_CLM | MT_RXD1_NORMAL_CM));
+	/* the chip gets CCMP keys only (installKey); mt7921_mac_fill_rx knows a CCMP frame by the same value */
+	bool decrypted = sec == MT_CIPHER_AES_CCMP && !(d1 & (MT_RXD1_NORMAL_CLM | MT_RXD1_NORMAL_CM));
 	uint64_t pnv = pn ? anx_ccmp_pn_le(pn) : 0;
 	int keyId = (int)MT_GET(MT_RXD1_NORMAL_KEY_ID, d1);
 
@@ -2148,6 +2149,11 @@ void Mt76Backend::handleFrame(const uint8_t *p, uint32_t len)
 			return;
 		if (rssi)
 			cur.r.rssi = stats.rssi = rssi;
+		/* the Ethernet header does not show that the frame came protected: one the chip had no key for is none in clear */
+		if (!decrypted && ((fc4 & 0x4000) || (d1 & MT_RXD1_NORMAL_CM))) {
+			stats.rxErrors++;
+			return;
+		}
 		bool qos = (fc4 & 0x00f0) == 0x0080 && (fc4 & 0x000c) == 0x0008;
 		deliver(f, n, f[0] & 1, 0, qos, decrypted, keyId, pnv, pn != nullptr);
 		return;
