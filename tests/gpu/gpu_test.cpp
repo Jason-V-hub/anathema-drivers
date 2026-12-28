@@ -25,6 +25,16 @@ int main()
         assert(!nvcBootFits(bars[i],len,uint32_t(bars[i]),1024,768,4096,32));
     }
     const uint64_t b=bars[2];
+    const uint64_t low=uint32_t(b);
+    assert(nvcRebaseBoot(b,len,low,1024,768,4096,32)==b);
+    assert(nvcRebaseBoot(b,len,low+len-frame,1024,768,4096,32)==b+len-frame);
+    assert(!nvcRebaseBoot(b,len,low+len-frame+1,1024,768,4096,32));
+    assert(!nvcRebaseBoot(b,len,low-1,1024,768,4096,32));
+    assert(!nvcRebaseBoot(b,len,bars[0],1024,768,4096,32));
+    assert(!nvcRebaseBoot(b,len,uint32_t(bars[1]),1024,768,4096,32));
+    assert(!nvcRebaseBoot(b,UINT64_MAX,low,1024,768,4096,32));
+    assert(!nvcRebaseBoot(b,len,low,1024,768,0,32));
+    assert(!nvcRebaseBoot(b,len,low,1024,768,4096,16));
     assert(nvcBootFits(b,len,b+len-frame,1024,768,4096,32));
     assert(!nvcBootFits(b,len,b+len-frame+1,1024,768,4096,32));
     assert(!nvcBootFits(b,len,b,1025,768,4096,32));

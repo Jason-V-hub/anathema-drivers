@@ -199,7 +199,11 @@ bool NVCleanFB::start(IOService *provider)
     mk_console("nvclean: framebuffer starting; GPU start %s", s->desc.bars_ok ? "follows" : "skipped (BARs not usable)");
 
     mk_screen sc;
-    mk_boot_screen(&sc);
+    if (!mk_boot_screen(&sc) ||
+        !nvcBootFits(s->desc.bar[1].phys, s->desc.bar[1].size, sc.base, sc.width, sc.height, sc.pitch, sc.depth)) {
+        mk_log("boot surface unavailable or outside BAR1 at start");
+        return false;
+    }
     Mode &b = s->boot;
     b.w = sc.width; b.h = sc.height; b.pitch = sc.pitch; b.phys = sc.base;
     // the firmware does not say its timing: a plausible 60 Hz one for the boot mode
