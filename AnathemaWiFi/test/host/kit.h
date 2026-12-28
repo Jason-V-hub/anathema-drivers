@@ -284,6 +284,7 @@ struct IOInterruptEventSource : IOEventSource {
 		if (auto *pci = dynamic_cast<IOPCIDevice *>(p)) { if (kitOnMsi) kitOnMsi(); pci->cfg[kIOPCIConfigCommand] |= 4; }      /* as macOS 27.3 */
 	        auto *t = new IOInterruptEventSource; t->owner = o; t->act = a; return t; }
 };
+inline void (*kitOnAction)() = nullptr; /* the pass of the work loop that was running is through */
 struct IOWorkLoop : OSObject {
 	int gate = 0;
 	typedef IOReturn (*Action)(OSObject *, void *, void *, void *, void *);
@@ -291,5 +292,5 @@ struct IOWorkLoop : OSObject {
 	IOReturn addEventSource(IOEventSource *) { return 0; } IOReturn removeEventSource(IOEventSource *s) { if (kitOnRemove) kitOnRemove(s); return 0; }
 	bool inGate() { return gate > 0; } bool onThread() { return gate > 0; }
 	void closeGate() { kitMayBlock("closeGate"); gate++; } void openGate() { gate--; }
-	IOReturn runAction(Action a, OSObject *o, void *b = 0, void *c = 0, void *d = 0, void *e = 0) { closeGate(); IOReturn r = a(o, b, c, d, e); openGate(); return r; }
+	IOReturn runAction(Action a, OSObject *o, void *b = 0, void *c = 0, void *d = 0, void *e = 0) { if (kitOnAction) kitOnAction(); closeGate(); IOReturn r = a(o, b, c, d, e); openGate(); return r; }
 };

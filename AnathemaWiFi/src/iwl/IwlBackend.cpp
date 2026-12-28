@@ -433,6 +433,7 @@ public:
 	struct anx_ccmp_replay rxPtk = {};
 	struct anx_replay_row row = {};       /* pnLock */
 	struct anx_ccmp_replay rxGtk[4] = {};
+	uint8_t gtkShut = 0;                            /* the numbers whose key is being changed, one bit each: groupShut() */
 	/* Group frames read by ourselves (iwm(4) never gives a group key to the card): only the 8000 family with
 	 * anxwifi_swgroup=1. The keys are under pnLock, rxSoft belongs to the RX path like rxEth */
 	bool swGroup = false;
@@ -559,6 +560,8 @@ public:
 	virtual int protectSession();
 	void stayOnChannel();
 	virtual void removePairwiseKey();
+	void groupShut(uint8_t idx);
+	void groupOpen(uint8_t idx, const uint8_t *rsc, bool taken);
 	int finishScan(uint64_t scanStart);
 
 	virtual int fwInit();
@@ -2224,6 +2227,11 @@ void IwlBackend::handleData(const uint8_t *f, uint32_t len, uint32_t status)
 		 * TIDs are not ordered among themselves, so one counter for all of them drops genuine frames */
 		struct anx_ccmp_replay *rc = (f[4] & 1) ? &rxGtk[ch[3] >> 6] : &rxPtk;
 		IOSimpleLockLock(pnLock);
+		if ((f[4] & 1) && (gtkShut >> (ch[3] >> 6) & 1)) {
+			IOSimpleLockUnlock(pnLock);
+			stats.rxDropped++;
+			return;
+		}
 		int ctr = anx_ccmp_replay_counter(f, len);
 		uint64_t pn = anx_ccmp_hdr_pn(ch), now = nowMs();
 		int fresh = anx_ccmp_replay_check(rc, ctr, pn), lost = 0;
@@ -3188,6 +3196,26 @@ void IwlBackend::keyTaken(bool pairwise, uint8_t idx, const uint8_t *key, uint32
 	}
 }
 
+/* Group keys take turns with their numbers: until the firmware has answered it opens frames of the key that had this number
+ * before, so none of this number count meanwhile, and the packet numbers start over only then. Frames and answers come in one
+ * ring, in order: behind the answer there is no frame of the old key. */
+void IwlBackend::groupShut(uint8_t idx)
+{
+	IOSimpleLockLock(pnLock);
+	gtkShut |= 1u << (idx & 3);
+	IOSimpleLockUnlock(pnLock);
+}
+
+/* TAKEN: else the old key is still there, and its numbers go on. Open again in any case: no refused key makes us deaf */
+void IwlBackend::groupOpen(uint8_t idx, const uint8_t *rsc, bool taken)
+{
+	IOSimpleLockLock(pnLock);
+	if (taken)
+		anx_ccmp_replay_reset(&rxGtk[idx & 3], rsc ? anx_ccmp_pn_le(rsc) : 0);
+	gtkShut &= ~(1u << (idx & 3));
+	IOSimpleLockUnlock(pnLock);
+}
+
 int IwlBackend::installKey(bool pairwise, uint8_t idx, const uint8_t *key, uint32_t len, const uint8_t *rsc)
 {
 	if (keyThere(pairwise, idx, key, len))
@@ -3201,15 +3229,18 @@ int IwlBackend::installKey(bool pairwise, uint8_t idx, const uint8_t *key, uint3
 	memcpy(k.u.add.key, key, len > 32 ? 32 : len);
 	if (rsc)
 		memcpy(&k.u.add.rx_seq, rsc, 6);
-	/* a new key starts its packet numbers again, on every TID: a pairwise key (first, or a rekey) from 0, a
-	 * group key from the RSC the AP gave with it */
-	IOSimpleLockLock(pnLock);
-	if (pairwise)
+	/* a new key starts its packet numbers again, on every TID: a pairwise key (first, or a rekey) from 0, at once, for the
+	 * old one has left the card (changePairwise); a group key from the RSC the AP gave with it */
+	if (pairwise) {
+		IOSimpleLockLock(pnLock);
 		anx_ccmp_replay_reset(&rxPtk, 0);
-	else
-		anx_ccmp_replay_reset(&rxGtk[idx & 3], rsc ? anx_ccmp_pn_le(rsc) : 0);
-	IOSimpleLockUnlock(pnLock);
+		IOSimpleLockUnlock(pnLock);
+	} else {
+		groupShut(idx);
+	}
 	int r = sendCmd(WIDE_ID(DATA_PATH_GROUP, SEC_KEY_CMD), 1, &k, sizeof k);
+	if (!pairwise)
+		groupOpen(idx, rsc, !r);
 	LOG("%s key %u installed in the firmware (%s)", pairwise ? "pairwise" : "group", idx, r ? "failed" : "ok");
 	keyTaken(pairwise, idx, key, len, !r);
 	return r;

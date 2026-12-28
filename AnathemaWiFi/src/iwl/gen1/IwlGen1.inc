@@ -1587,14 +1587,13 @@ int IwlGen1Backend::installKey(bool pairwise, uint8_t idx, const uint8_t *key, u
 		txPn = 0;
 		IOSimpleLockUnlock(txLock);
 	}
-	IOSimpleLockLock(pnLock);
-	if (pairwise)
+	if (pairwise) {
+		IOSimpleLockLock(pnLock);
 		anx_ccmp_replay_reset(&rxPtk, 0);
-	else
-		anx_ccmp_replay_reset(&rxGtk[idx & 3], rsc ? anx_ccmp_pn_le(rsc) : 0);
-	if (!pairwise && swGroup)
-		softGtk[idx & 3].valid = false;
-	IOSimpleLockUnlock(pnLock);
+		IOSimpleLockUnlock(pnLock);
+	} else {
+		groupShut(idx);
+	}
 	if (!pairwise && swGroup) {                     /* as iwm(4): the card never gets it, and leaves the frames as they are */
 		AES_CTX ctx;
 		bool ok = len >= 16 && !AES_Setkey(&ctx, key, 16);
@@ -1604,11 +1603,16 @@ int IwlGen1Backend::installKey(bool pairwise, uint8_t idx, const uint8_t *key, u
 			softGtk[idx & 3].valid = true;
 		}
 		IOSimpleLockUnlock(pnLock);
+		/* a frame that is being opened with the old key has to be through before the numbers start over */
+		wl->runAction([](OSObject *, void *, void *, void *, void *) -> IOReturn { return kIOReturnSuccess; }, target);
+		groupOpen(idx, rsc, ok);
 		LOG("group key %u kept in the driver (%s)", idx, ok ? "ok" : "failed");
 		keyTaken(pairwise, idx, key, len, ok);
 		return ok ? kWiFiOK : kWiFiErrIO;
 	}
 	int r = sendCmd(ADD_STA_KEY, 0, &k, sizeof k);
+	if (!pairwise)
+		groupOpen(idx, rsc, !r);
 	LOG("%s key %u installed in the firmware (%s)", pairwise ? "pairwise" : "group", idx, r ? "failed" : "ok");
 	if (r && f7000 && !pairwise && !fwDead) {       /* the card won't have it: from now on the group frames are ours to read */
 		swGroup = true;

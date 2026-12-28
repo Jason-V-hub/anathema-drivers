@@ -219,6 +219,12 @@ for m in "INTEL iwl $OI" "MEDIATEK mt76 $OM" "QUALCOMM qwx $OQ" "REALTEK rtw89";
 		ASAN_OPTIONS=detect_leaks=0 "$t/test_report"
 		bash test/mutants_report.sh $def $dir "$@" ;;
 	esac
+	# a key number used again: the old key's frames while the new one is on its way; MediaTek has that in test_groupkey
+	case $def in INTEL|QUALCOMM)
+		clang++ -std=gnu++17 $CF -O1 -w -fno-access-control -D$def -I"$t/rekey" -Isrc/crypto -Isrc/iwl -Isrc/$dir test/host/test_keyreset.cpp "$@" -o "$t/test_keyreset"
+		ASAN_OPTIONS=detect_leaks=0 "$t/test_keyreset"
+		INC=$t/rekey bash test/mutants_keyreset.sh $def $dir "$@" ;;
+	esac
 done
 # and through qwx.c itself, from the chip's descriptor on
 mkdir -p "$t/noinc/libkern"; : > "$t/noinc/libkern/libkern.h"

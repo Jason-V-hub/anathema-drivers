@@ -279,6 +279,7 @@ public:
 	struct anx_ccmp_replay rxPtk{};                         /* and frames no reorder queue has checked (joinEpoch) */
 	struct KeyInUse { bool set; uint8_t key[16]; } inUse[5] = {};  /* the group keys by number, then the pairwise one */
 	volatile uint32_t joinEpoch = 0;
+	volatile uint8_t keyShut = 0;                           /* the numbers whose key is being changed, bits as inUse: installKey() */
 	uint32_t joinSeen = 0;
 	struct anx_ccmp_replay rxGtk[4] = {};                   /* the work loop's; gtkEpoch says when to start over */
 	volatile uint32_t gtkEpoch[4] = {};
@@ -319,6 +320,7 @@ public:
 	int doJoin(const WiFiJoinParams &p);
 	int joinOnce(const WiFiJoinParams &p);
 	void installIgtk();
+	enum { kKeyRestMs = 10 };                               /* for frames the answer to a new key has overtaken */
 	/* a frame whose number has to be new. Said when nothing gets in any more: the link has to be made anew */
 	bool numberFresh(struct anx_ccmp_replay *r, bool group, int counter, uint64_t pn)
 	{
@@ -343,6 +345,7 @@ public:
 	 * point gives up on message 4 after about three seconds, so what is still there then is thrown away */
 	bool holdTx() { return txStop(kGateHeld, [] { IOSleep(1); }) && (txDrained(2000) || txEmpty()); }
 	int changePairwise(const uint8_t *key, uint32_t len);
+	void startOver(unsigned n, uint64_t from);
 	int installKey(bool pairwise, uint8_t idx, const uint8_t *key, uint32_t len, const uint8_t *rsc);
 	int sendMgmt(uint16_t fc, const uint8_t *body, uint32_t len);
 	int sendAssoc(const WiFiJoinParams &p);
@@ -1540,11 +1543,11 @@ void QwxBackend::handleData(const uint8_t *f, uint32_t len, uint32_t flags, cons
 				anx_ccmp_replay_reset(&rxGtk[k], gtkStart[k]);
 				gtkSeen[k] = epoch;
 			}
-			if (!numberFresh(&rxGtk[k], true, anx_ccmp_replay_counter(f, len), anx_ccmp_hdr_pn(iv))) {
+			if (keyShut >> k & 1 || !numberFresh(&rxGtk[k], true, anx_ccmp_replay_counter(f, len), anx_ccmp_hdr_pn(iv))) {
 				stats.rxDropped++;
 				return;
 			}
-		} else if (iv && (iv[3] >> 6 || !numberFresh(&rxPtk, false, anx_ccmp_replay_counter(f, len), anx_ccmp_hdr_pn(iv)))) {
+		} else if (iv && (iv[3] >> 6 || keyShut >> 4 & 1 || !numberFresh(&rxPtk, false, anx_ccmp_replay_counter(f, len), anx_ccmp_hdr_pn(iv)))) {
 			/* (under a group key, which everybody on the network has, or a replay; qwx_rxkey.h for the usual frames) */
 			stats.rxDropped++;
 			return;
@@ -1987,25 +1990,53 @@ void QwxBackend::sayCounts()
 	told++;
 }
 
+/* the packet numbers of key N (as in inUse) start over with the next frame */
+void QwxBackend::startOver(unsigned n, uint64_t from)
+{
+	if (n == 4) {
+		joinEpoch++;
+		return;
+	}
+	gtkStart[n] = from;
+	__sync_synchronize();
+	gtkEpoch[n]++;
+}
+
+/* A number used again (group keys take turns, the pairwise key is always 0): until the card has answered it opens frames of the
+ * key that had the number before. So none of that number count meanwhile, and the packet numbers start over only then. The answer
+ * comes in another ring than the frames and can overtake some: a rest, and the rings are read, before the number counts again.
+ * A card that did not take the key goes on with the old one and its numbers (the callers leave the network then). */
 int QwxBackend::installKey(bool pairwise, uint8_t idx, const uint8_t *key, uint32_t len, const uint8_t *rsc)
 {
 	if (len != 16 || idx > 3)
 		return kWiFiErrInval;
 	/* the key in use, handed over again (a repeated message 3 and a supplicant that falls for it): installing it would
 	 * start the packet numbers over, so it stays as it is */
-	KeyInUse &have = inUse[pairwise ? 4 : idx];
+	const unsigned n = pairwise ? 4 : idx;
+	KeyInUse &have = inUse[n];
 	if (have.set && !memcmp(have.key, key, 16))
 		return kWiFiOK;
-	if (pairwise) {
-		joinEpoch++;
-	} else {
-		gtkStart[idx] = rsc ? anx_ccmp_pn_le(rsc) : 0;
-		__sync_synchronize();
-		gtkEpoch[idx]++;
-	}
+	uint64_t from = !pairwise && rsc ? anx_ccmp_pn_le(rsc) : 0;
+	const bool again = have.set;                    /* else the card has no key of this number, and nothing is to be lost */
+	if (again)
+		keyShut |= 1u << n;
+	else
+		startOver(n, from);
 	lock();
 	int r = qwx_card_key(card, pairwise, idx, key, (uint8_t)len);
 	unlock();
+	if (again) {
+		if (!r) {
+			IOSleep(kKeyRestMs);
+			wl->runAction([](OSObject *, void *me, void *k, void *start, void *) -> IOReturn {
+				QwxBackend *b = (QwxBackend *)me;
+				b->service(true);
+				b->startOver((unsigned)(uintptr_t)k, *(uint64_t *)start);
+				return kIOReturnSuccess;
+			}, target, this, (void *)(uintptr_t)n, &from);
+		}
+		keyShut &= ~(1u << n);
+	}
 	if (r) {
 		LOG("%s key %u not installed (%d)", pairwise ? "pairwise" : "group", idx, r);
 		return kWiFiErrIO;
@@ -2374,6 +2405,9 @@ int QwxBackend::setKey(const WiFiKey &k)
 	if (!r && k.pairwise) {
 		keysSet = true;
 		setLink(kLinkUp, 0);
+	} else if (r == kWiFiErrIO && linkState == kLinkUp) {   /* as in rekey() */
+		deauthReason = 1;
+		post(EV_DEAUTH);
 	}
 	return r;
 }
@@ -2587,9 +2621,14 @@ void QwxBackend::rekey()
 		doDisconnect(1, true);
 		return;
 	}
-	if (ev & ANX_WPA_EV_INSTALL_GTK)
-		LOG("group key %d from the AP: %s", wpa.gtk_idx, installKey(false, (uint8_t)wpa.gtk_idx, wpa.gtk,
-		    (uint32_t)wpa.gtk_len, wpa.gtk_rsc) ? "not installed" : "installed");
+	if (ev & ANX_WPA_EV_INSTALL_GTK) {
+		int r = installKey(false, (uint8_t)wpa.gtk_idx, wpa.gtk, (uint32_t)wpa.gtk_len, wpa.gtk_rsc);
+		LOG("group key %d from the AP: %s", wpa.gtk_idx, r ? "not installed, leaving" : "installed");
+		if (r) {                                /* no broadcasts until the next key, or which key the card has is not known */
+			doDisconnect(1, true);
+			return;
+		}
+	}
 	if (ev & ANX_WPA_EV_INSTALL_IGTK)
 		installIgtk();
 }

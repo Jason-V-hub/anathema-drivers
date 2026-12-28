@@ -60,7 +60,8 @@ struct qwx_softc {
 extern "C" {
 bool anx_fw_get(const char *, const uint8_t **, size_t *) { return false; }
 bool anx_fw_need(const char *const *, unsigned) { return true; }
-int qwx_card_key(qwx_softc *c, int, uint8_t, const uint8_t *, uint8_t) { c->command(); return 0; }
+int (*cardKey)(bool pairwise, unsigned number), (*cardIntr)();	/* test_keyreset.cpp */
+int qwx_card_key(qwx_softc *c, int pairwise, uint8_t n, const uint8_t *, uint8_t) { c->command(); return cardKey ? cardKey(pairwise, n) : 0; }
 void qwx_card_leave(qwx_softc *c) { c->command(); }
 void (*cardTxMgmt)(const uint8_t *);	/* test_join_tries.cpp */
 int qwx_card_tx_mgmt(qwx_softc *, const uint8_t *f, size_t) { if (cardTxMgmt) cardTxMgmt(f); return 0; }
@@ -93,6 +94,7 @@ int qwx_card_has_5ghz(struct qwx_softc *) { return {}; }
 int qwx_card_intr(struct qwx_softc *c)
 {
 	static mbuf some[64];
+	if (cardIntr) return cardIntr();
 	if (!stormFrames) return 0;
 	for (int i = 0; i < stormFrames; i++) { some[i].next = c->b->rxHead; c->b->rxHead = &some[i]; }
 	stormFrames = 0;
