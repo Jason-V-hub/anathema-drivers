@@ -10,15 +10,16 @@ one() {         # N FILE WHAT FROM TO
 	t=$d/$1/AnathemaWiFi; mkdir -p "$t/test"; cp -r include src "$t/"; cp -r test/host "$t/test/"; cp -r ../shared "$d/$1/"
 	grep -qF -- "$4" "$2" || { echo "'$4' is not in $2" > "$d/$1.bad"; return; }
 	F=$4 T=$5 perl -0777 -pe 'BEGIN { $f = $ENV{F}; $t = $ENV{T} } $i = index($_, $f); exit 9 if $i < 0; substr($_, $i, length $f) = $t' "$2" > "$t/$2" || { echo "its text is not in $2 any more: $3" > "$d/$1.bad"; return; }
+	hang "$3" "$d/$1"
 	case $2 in
-	$S|$E) (cd "$t" && nice -n 39 clang -w -O2 $C -o "$d/$1.x") || { echo "does not compile: $3" > "$d/$1.bad"; return; } ;;
+	$S|$E) (cd "$t" && nice -n 39 clang -w -O2 $H $C $HO -o "$d/$1.x") || { echo "does not compile: $3" > "$d/$1.bad"; return; } ;;
 	*) nice -n 39 clang -w -O1 -g -fsanitize=address,undefined -c "$t/$W" -o "$d/$1.o" &&
-	   nice -n 39 clang++ -std=gnu++17 -O1 -w -fsanitize=address,undefined -fno-access-control -I"$INC" -I"$t/src/crypto" -I"$t/src/iwl" "$t/test/host/test_sae_drv.cpp" $(echo $OBJS | tr ' ' '\n' | grep -v '/wpa\.c\.o$') "$d/$1.o" -o "$d/$1.x" || { echo "does not compile: $3" > "$d/$1.bad"; return; } ;;
+	   nice -n 39 clang++ -std=gnu++17 -O1 -w -fsanitize=address,undefined -fno-access-control $H -I"$INC" -I"$t/src/crypto" -I"$t/src/iwl" "$t/test/host/test_sae_drv.cpp" $(echo $OBJS | tr ' ' '\n' | grep -v '/wpa\.c\.o$') "$d/$1.o" $HO -o "$d/$1.x" || { echo "does not compile: $3" > "$d/$1.bad"; return; } ;;
 	esac
 	ASAN_OPTIONS=detect_leaks=0 judge "$3" "$d/$1.log" "${LIMIT:-300}" "$d/$1.x" > "$d/$1.said" || mv "$d/$1.said" "$d/$1.bad"
 	rm -rf "$d/$1" "$d/$1.x"
 }
-try() { n=$((n + 1)); while [ "$(jobs -rp | wc -l)" -ge "${JOBS:-6}" ]; do wait -n; done; one $n "$@" & }
+try() { case $2 in *"${ONLY_M:-}"*) ;; *) return ;; esac; n=$((n + 1)); while [ "$(jobs -rp | wc -l)" -ge "${JOBS:-6}" ]; do wait -n; done; one $n "$@" & }
 try $S 'its scalar out of range' '!scalar_good(scalar) || !timing' '!timing'
 try $S 'our scalar sent back' '!timingsafe_bcmp(scalar, s->scalar, 32) || ' ''
 try $S 'our element sent back' ' || !timingsafe_bcmp(element, s->element, 64)' ''
