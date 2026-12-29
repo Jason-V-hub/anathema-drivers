@@ -1395,6 +1395,11 @@ int Rtw89Backend::shakeHands()
 		if (ev & ANX_WPA_EV_INSTALL_IGTK)
 			installIgtk();
 	}
+	if (joinCancelled()) {  /* also one that came with message 3: nobody hears of a link he has left */
+		LOG("join: called off during the 4-way handshake");
+		doDisconnect(3 /* leaving */, true);
+		return up ? kWiFiErrTimeout : kWiFiErrNotUp;
+	}
 	if (!wpa.done) {
 		LOG("4-way handshake timed out");
 		doDisconnect(15, true);

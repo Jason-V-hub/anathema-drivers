@@ -36,6 +36,8 @@ try() {         # FILE, WHAT, the text, what it becomes
 	else bad=1; fi
 	cp "$1" "$t/$1"; build "$1"
 }
+LEAVE=1 try $B 'a leave that comes with message 3 is not seen' 'if (joinCancelled()) {  /* also one' 'if (!wpa.done && joinCancelled()) {  /* also one'
+LEAVE=1 try $B 'the end of a link is told after the next join was taken' 'bool r = req == REQ_JOIN;' 'bool r = false;'
 try $C 'the nonce without its bit for management frames' 'nonce[0] = 0x10' 'nonce[0] = 0'
 try $C 'any MIC is right' 'return !bad;' 'return 1;'
 try $S 'nothing sealed' 'S.pmf.on && S.pmf.keyed && anx_pmf_is_robust(s->data, s->len)' 'false'

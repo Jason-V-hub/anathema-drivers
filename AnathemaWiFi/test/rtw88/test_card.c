@@ -827,6 +827,7 @@ static void old_frames_again(u8 *f)
 		rtw_os_lock(); bool in = card_rx(4u << 20, 0, 0, 4, f, 42 + len + 8 + 4); rtw_os_unlock();
 		if (!in) { if (++full > 20000) break; i--; usleep(100); }
 	}
+	for (int k = 0; k < 5000 && rx_got < had + 1200; k++) usleep(1000);	/* (a busy computer takes its time over the last ones) */
 	usleep(20000);
 	if (rx_got != had + 1200 || rx_wrong) printf("  after it %u of 1200 new frames, %u wrong\n", rx_got - had, rx_wrong);
 	OK(rx_got == had + 1200 && !rx_wrong);
