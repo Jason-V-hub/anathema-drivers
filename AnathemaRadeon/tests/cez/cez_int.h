@@ -46,7 +46,7 @@ enum { NRING = 11 };		/* graphics, the kernel's own queue, eight compute, the co
 
 /* the display (cez_dcn.c): pipe 0. Times are in pixels since the timing generator started, line 0 of a frame is the start of its vsync */
 enum { P_NOFLIP, P_NOCOUNT, P_GONE, P_GONEFLIP, P_GONEHALF, P_UNDERFLOW, P_NOBL, P_INUSE, P_S3, P_S3BL, P_WAKE, P_SCREENS,
-	P_ODD, P_ODDREG, P_ODDN, P_IRQLOST, P_IRQLATE, P_IRQTWICE, P_IRQFLOOD, P_IRQUNASKED, P_IRQKIND, P_DARK,
+	P_ODD, P_ODDREG, P_ODDN, P_IRQLOST, P_IRQLATE, P_IRQTWICE, P_IRQFLOOD, P_IRQUNASKED, P_IRQKIND, P_CLK, P_CLKREG, P_CLKPCT, P_CLKDROP, P_DARK,
 	/* from here on: how the firmware left it; setting one lights the panel anew */
 	P_HZ, P_VSTARTUP, P_FBBASE, P_COUNT, P_IMMEDIATE, P_BLFRAME, P_BLAUX, P_BLUS, P_PITCH, P_PANEL, P_N };
 
@@ -79,7 +79,8 @@ struct dcn {
 	uint64_t uf_frame, bl_due;	/* bl_due: ns the lamp takes the written level over; 0: it has */
 	uint32_t second;		/* the high half of the secondary address the firmware left */
 	uint32_t bl_cntl, bl_period, bl_boot[4];	/* what the lamp gets; the firmware's CNTL, CNTL2, PERIOD_CNTL, REF_DIV */
-	uint64_t rnd;
+	uint64_t rnd, clk_t;		/* clk_t: ns clkdrop= counts from */
+	uint32_t clk_reads, clk_bad;	/* reads of the four clocks; of these the ones answered wrong */
 	uint64_t nev[3], flood_at;	/* how often VSTARTUP and VUPDATE have come; ns of the flood's next message, 0: it has not begun */
 	struct { uint64_t due; uint32_t kind, n; } q[QUEUE];	/* messages on their way, ns */
 	uint32_t nq, irq_sent, irq_lost;
@@ -133,6 +134,7 @@ void cez_iv(struct cez *c, int client, int src, int ringid, int vmid, const uint
 void cez_dcn_start(struct cez *c, int dark);	/* the firmware lights the panel; dark: 1 no timing, 2 the plane blank, 3 the output blank */
 void cez_dcn_woke(struct cez *c);
 uint32_t cez_dcn_read(struct cez *c, uint32_t reg);
+uint32_t cez_clk_read(struct cez *c, uint32_t reg);
 int cez_dcn_write(struct cez *c, uint32_t reg, uint32_t v);	/* 0: refused */
 /* cez_cp.c */
 void cez_ring_doorbell(struct cez *c, uint32_t off, uint64_t v);

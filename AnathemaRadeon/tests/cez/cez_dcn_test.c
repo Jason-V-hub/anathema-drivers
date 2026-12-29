@@ -965,6 +965,73 @@ t_odd(void)
 	CHECK(cez_panel_set(chip, "odd=6") == -1 && cez_panel_set(chip, "oddreg=256") == -1 && cez_panel_set(chip, "oddn=-2") == -1);
 }
 
+/* ---- the four running clocks ---- */
+
+static void
+t_clocks(void)
+{
+	static const uint32_t healthy[4] = { 3990, 3990, 5990, 3990 };	/* 100 kHz, give or take 1 MHz: the real chip's */
+	uint32_t v[4], w;
+	int i, k, moved = 0;
+
+#define CLK(k) rd(CLK_CLK1_CLK0_CURRENT_CNT + (k))
+#define GOOD(x, k) ((x) > healthy[k] - 10 && (x) < healthy[k] + 15)
+	lit(NULL);
+	for (i = 0, w = 0; i < 20; i++, w = v[0])
+		for (k = 0, now += 1000000; k < 4; k++) {
+			v[k] = CLK(k);
+			CHECK(GOOD(v[k], k));
+			moved += k == 0 && v[0] != w;
+		}
+	CHECK(moved > 5);
+	CHECK(rd(CLK_CLK1_CLK0_BYPASS_CNTL) == 3 && rd(CLK_CLK1_CLK2_BYPASS_CNTL) == 4 && rd(CLK_CLK1_CLK3_DS_CNTL) == 4);
+	REFUSED("write to a clock", wr(CLK_CLK1_CLK0_CURRENT_CNT, 1));
+	CHECK(GOOD(CLK(0), 0));
+	/* too slow: all at a quarter, then one alone, then another speed; others stay right */
+	cez_panel_set(chip, "clk=1");
+	for (k = 0; k < 4; k++)
+		CHECK(GOOD(CLK(k) * 4, k));
+	for (i = 0; i < 4; i++) {
+		char s[40];
+
+		snprintf(s, sizeof(s), "clk=1,clkreg=%d,clkpct=50", 1 << i);
+		CHECK(cez_panel_set(chip, s) == 0);
+		for (k = 0; k < 4; k++)
+			CHECK(GOOD(CLK(k) * (k == i ? 2 : 1), k));
+	}
+	cez_panel_set(chip, "clkpct=0");
+	CHECK(CLK(3) == 0 && GOOD(CLK(0), 0));
+	cez_panel_set(chip, "clk=2");	/* begins anew: all of them */
+	for (k = 0; k < 4; k++)
+		CHECK(CLK(k) == 0xffffffff);
+	CHECK(rd(DCN_OTG0_OTG_V_TOTAL) == VTOTAL - 1);
+	/* it drops only after three seconds of light, counted from the switch or from the lighting, whichever came last */
+	cez_panel_set(chip, "clk=1,clkdrop=3");
+	now += 2900000000ull;
+	CHECK(GOOD(CLK(0), 0));
+	now += 200000000ull;
+	CHECK(GOOD(CLK(0) * 4, 0) && GOOD(CLK(3) * 4, 3));
+	cez_panel_set(chip, "dark=1");
+	now += 4000000000ull;
+	CHECK(GOOD(CLK(0), 0));
+	cez_panel_set(chip, "dark=0");
+	now += 2900000000ull;
+	CHECK(GOOD(CLK(0), 0));
+	now += 200000000ull;
+	CHECK(GOOD(CLK(0) * 4, 0));
+	cez_panel_set(chip, "clk=0");
+	CHECK(GOOD(CLK(0), 0));
+	lit("clk=2,clkdrop=1");		/* also from the start, and after a sleep */
+	CHECK(GOOD(CLK(1), 1));
+	now += 1100000000ull;
+	CHECK(CLK(1) == 0xffffffff);
+	cez_panel_set(chip, "wake=1");
+	CHECK(GOOD(CLK(1), 1));
+	now += 1100000000ull;
+	CHECK(CLK(1) == 0xffffffff && errs == 0);
+	CHECK(cez_panel_set(chip, "clk=3") == -1 && cez_panel_set(chip, "clkreg=16") == -1 && cez_panel_set(chip, "clkpct=100") == -1 && cez_panel_set(chip, "clkdrop=-1") == -1);
+}
+
 /* ---- interrupts ---- */
 
 #define SYNC DCN_OTG0_OTG_GLOBAL_SYNC_STATUS
@@ -1235,6 +1302,7 @@ again:
 	t_count();
 	t_flip();
 	t_immediate();
+	t_clocks();
 	t_whole_flip();
 	t_refusals();
 	t_screens();

@@ -495,6 +495,8 @@ cez_rreg(struct cez *c, uint32_t reg)
 		return (0xffffffff);
 	if (c->blk[reg] == B_DCN + 1)
 		return (cez_dcn_read(c, reg));
+	if (c->blk[reg] == B_CLK + 1)
+		return (cez_clk_read(c, reg));
 	if ((b = banked(c, reg)) != NULL)
 		return (*b);
 	switch (reg) {
@@ -593,6 +595,10 @@ cez_wreg(struct cez *c, uint32_t reg, uint32_t v)
 		return;
 	if (c->blk[reg] == B_DCN + 1) {
 		c->st.writes += (unsigned int)cez_dcn_write(c, reg, v);
+		return;
+	}
+	if (c->blk[reg] == B_CLK + 1) {	/* rn_clk_mgr.c only reads them; a clock is changed by a message */
+		cez_err(c, "write to a clock: %s = %#x", cez_reg_name(reg), v);
 		return;
 	}
 	if (reg != NBIO_MM_INDEX && reg != NBIO_MM_INDEX_HI && reg != NBIO_PCIE_INDEX2)
@@ -782,6 +788,8 @@ power_on(struct cez *c)
 	c->blk[0x16a25] = c->blk[0x16a26] = B_SMUIO + 1;	/* GOLDEN_TSC_COUNT_*_Renoir: named in gfx_v9_0.c only */
 	c->blk[0x161b9] = c->blk[0x161ba] = B_MP + 1;	/* MP0_MISC_CGTT_CTRL0, _LIGHT_SLEEP_CTRL: named in soc15.c only */
 	c->off[B_SDMA0] = 1;
+	c->r[CLK_CLK1_CLK0_BYPASS_CNTL] = c->r[CLK_CLK1_CLK1_BYPASS_CNTL] = c->r[CLK_CLK1_CLK3_BYPASS_CNTL] = 3;	/* as the real chip after its firmware */
+	c->r[CLK_CLK1_CLK2_BYPASS_CNTL] = c->r[CLK_CLK1_CLK3_DS_CNTL] = 4;
 	c->r[NBIO_RCC_CONFIG_MEMSIZE] = CEZ_VRAM >> 20;
 	c->r[NBIO_BIOS_SCRATCH_7] = 1 << 9;		/* the BIOS has set the chip up */
 	c->r[MP_MP0_SMN_C2PMSG_33] = 0x80000000;	/* the BIOS has finished */

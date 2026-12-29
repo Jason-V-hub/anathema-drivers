@@ -43,7 +43,7 @@ invalidation, a ring entry read before it was written, a write pointer inside a 
 ## The panel
 
 `CEZ_PANEL="name=value,..."` sets faults from the start, `cez_panel_set` at run time: `noflip=N` (-1 for good), `nocount=1|2`, `gone=1`, `goneflip=N`, `gonehalf=1`, `underflow=BITS`,
-`dark=1|2|3`, `s3=0..3`, `s3bl=1`, `wake=1`, `nobl=1`, `inuse=0|1`, the odd answers and interrupt faults below; `panel=0..4`, `hz=`, `vstartup=`, `fbbase=`, `count=`, `immediate=`, `blframe=`, `blaux=`, `blus=`, `pitch=` light it anew. A name it doesn't know is refused.
+`dark=1|2|3`, `s3=0..3`, `s3bl=1`, `wake=1`, `nobl=1`, `inuse=0|1`, the odd answers and interrupt faults below, `clk=1|2` with `clkreg=MASK`, `clkpct=N`, `clkdrop=SECONDS` for the four running clocks (too slow, all ones; which; how slow; only after so long lit); `panel=0..4`, `hz=`, `vstartup=`, `fbbase=`, `count=`, `immediate=`, `blframe=`, `blaux=`, `blus=`, `pitch=` light it anew. A name it doesn't know is refused.
 The last line of a run says what the panel did (`panel: lit=1 vram=... flips=... latched=... errors=0`). Flips may only go to the firmware's picture and to the driver's screens. The model
 has to be told where those are: by the driver's log line `guard: N screens of ... bytes for flips at VRAM ...`, which the host test reads while it runs, or by the switch
 `screens=FIRST:STEP[:COUNT]` (offsets in the card's memory; STEP from one screen to the next; COUNT 1 if left out), at any time and without lighting the panel anew. Each `screens=` adds a range,

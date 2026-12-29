@@ -19,7 +19,7 @@ int cez_mutant;
 #define UF_CLEAR 0x80000000u
 
 static const char *const names[P_N] = { "noflip", "nocount", "gone", "goneflip", "gonehalf", "underflow", "nobl", "inuse", "s3", "s3bl", "wake", "screens",
-	"odd", "oddreg", "oddn", "irqlost", "irqlate", "irqtwice", "irqflood", "irqunasked", "irqkind", "dark",
+	"odd", "oddreg", "oddn", "irqlost", "irqlate", "irqtwice", "irqflood", "irqunasked", "irqkind", "clk", "clkreg", "clkpct", "clkdrop", "dark",
 	"hz", "vstartup", "fbbase", "count", "immediate", "blframe", "blaux", "blus", "pitch", "panel" };
 
 /* 0: a real laptop's, read from its chip on 2026-12-27; what else it held is in cez_dcn_real.h. All others are invented, so that nobody gets used to the
@@ -882,6 +882,28 @@ cez_dcn_read(struct cez *c, uint32_t reg)
 	return (reg == DCN_OTG0_OTG_STATUS_VF_COUNT ? (v & 0xffff0000) | (n & 0xffff) : n);
 }
 
+/* The four running clocks: CLK0 display, CLK1 pixel processing, CLK2 reference, CLK3 the display's controller, in units of 100 kHz (rn_clk_mgr.c divides
+ * by 10 for MHz). The values are what the real chip showed after its firmware, with one panel lit; that they move with the time is made up. */
+uint32_t
+cez_clk_read(struct cez *c, uint32_t reg)
+{
+	static const uint16_t seen[4][4] = { { 0xf93, 0xf98, 0xf9c, 0xf9d }, { 0xf9d, 0xf9e, 0xf9b, 0xf9d }, { 0x1768, 0x176c, 0x176b, 0x1762 }, { 0xf94, 0xf93, 0xf9d, 0xf93 } };
+	struct dcn *d = &c->dcn;
+	uint32_t k = reg - CLK_CLK1_CLK0_CURRENT_CNT, v;
+	uint64_t now = c->op.now_ns(c->ctx);
+
+	if (k > 3)
+		return (c->r[reg]);
+	d->clk_reads++;
+	v = seen[k][now / 1000000 & 3];
+	if (d->set[P_CLK] == 0 || (d->set[P_CLKREG] != 0 && !(d->set[P_CLKREG] >> k & 1)))
+		return (v);
+	if (d->set[P_CLKDROP] != 0 && ((!running(c) && !M(CLK_DROPS_DARK)) || now - d->clk_t < (uint64_t)d->set[P_CLKDROP] * 1000000000))
+		return (v);
+	d->clk_bad++;
+	return (d->set[P_CLK] == 2 ? 0xffffffff : v * (uint32_t)d->set[P_CLKPCT] / 100);
+}
+
 /* dcn21_hubp.c writes these too before every address: for a plain RGB picture all 0, and nothing starts by it. 1: taken, 0: refused, -1: none of these */
 static int
 flip_rest(struct cez *c, uint32_t reg, uint32_t v)
@@ -1108,7 +1130,7 @@ cez_dcn_start(struct cez *c, int darkness)
 	d->bl_cntl = r[DCN_BL_PWM_CNTL];
 	d->bl_period = r[DCN_BL_PWM_PERIOD_CNTL];
 	d->bl_due = 0;
-	d->t0 = c->op.now_ns(c->ctx);
+	d->t0 = d->clk_t = c->op.now_ns(c->ctx);
 	d->froze = 0;
 	d->count0 = d->froze_count = (uint32_t)s[P_COUNT] & 0xffffff;
 	d->inuse = d->earliest = d->armed = d->fw;
@@ -1178,7 +1200,8 @@ cez_panel_set(struct cez *c, const char *text)
 		if ((i == P_HZ && (v < 1 || v > (M(HZ_ANY) ? 1000 : MODULO_REAL / (m->ht * m->vt)))) || (i == P_VSTARTUP && (v < 1 || v > m->vt - m->vbs + m->vbe)) ||
 		    ((i == P_IRQTWICE || i == P_IRQUNASKED || i == P_INUSE) && (v < 0 || v > 1)) || (i == P_PANEL && (v < 0 || v >= NMODE)) ||
 		    (i == P_PITCH && (v < 0 || ((v + 1) & ~63) < (M(PITCH_TOO_SMALL) ? 1280 : (int64_t)m->w) || v > 0x3fff)) || (i == P_ODD && (v < 0 || v > 5)) || (i == P_ODDREG && (v < 0 || v > 255)) ||
-		    ((i == P_ODDN || i == P_IRQLOST) && v < -1) || (i == P_IRQLATE && (v < 0 || v > 5000000)) || (i == P_IRQFLOOD && (v < 0 || v > 100000)) || (i == P_IRQKIND && (v < 0 || v > 7)) || (i == P_FBBASE && (v < 0 || v > 0xffffff - (CEZ_VRAM >> 24))))
+		    ((i == P_ODDN || i == P_IRQLOST) && v < -1) || (i == P_IRQLATE && (v < 0 || v > 5000000)) || (i == P_IRQFLOOD && (v < 0 || v > 100000)) || (i == P_IRQKIND && (v < 0 || v > 7)) || (i == P_CLK && (v < 0 || v > 2)) || (i == P_CLKREG && (v < 0 || v > 15)) ||
+		    (i == P_CLKPCT && (v < 0 || v > 99)) || (i == P_CLKDROP && (v < 0 || v > 86400)) || (i == P_FBBASE && (v < 0 || v > 0xffffff - (CEZ_VRAM >> 24))))
 			return (-1);
 		advance(c);
 #ifdef CEZ_MUTANTS
@@ -1206,6 +1229,13 @@ cez_panel_set(struct cez *c, const char *text)
 			d->set[P_ODDN] = -1;
 			d->rnd = 1227;
 		}
+		if (i == P_CLK) {	/* begins anew: all four, a quarter of the speed, at once */
+			d->set[P_CLKREG] = d->set[P_CLKDROP] = 0;
+			d->set[P_CLKPCT] = 25;
+			d->clk_reads = d->clk_bad = 0;
+		}
+		if (i == P_CLK || i == P_CLKDROP)
+			d->clk_t = c->op.now_ns(c->ctx);
 		if (i == P_GONE)
 			c->gone = v != 0;
 		else if (i == P_UNDERFLOW)
@@ -1273,6 +1303,7 @@ cez_panel_text(struct cez *c, char *buf, unsigned int len)
 	struct cez_panel o;
 
 	cez_panel(c, &o);
-	snprintf(buf, len, "lit=%d vram=%#x frames=%u flips=%u latched=%u pending=%d level=%u.%u%% lamp=%d screens=%u gone=%d torn=%u unchecked=%u errors=%u kinds=%u irqs=%u noirq=%u", o.lit, o.offset, o.frames,
-	    o.flips, o.latched, o.pending, o.level * 100 / 65536, o.level * 1000 / 65536 % 10, o.lamp, places(&c->dcn), o.gone, o.torn, o.unchecked, c->st.errors, c->st.kinds, c->dcn.irq_sent, c->dcn.irq_lost);
+	snprintf(buf, len, "lit=%d vram=%#x frames=%u flips=%u latched=%u pending=%d level=%u.%u%% lamp=%d screens=%u gone=%d torn=%u unchecked=%u errors=%u kinds=%u irqs=%u noirq=%u clkreads=%u clkbad=%u", o.lit, o.offset, o.frames,
+	    o.flips, o.latched, o.pending, o.level * 100 / 65536, o.level * 1000 / 65536 % 10, o.lamp, places(&c->dcn), o.gone, o.torn, o.unchecked, c->st.errors, c->st.kinds, c->dcn.irq_sent, c->dcn.irq_lost,
+	    c->dcn.clk_reads, c->dcn.clk_bad);
 }
