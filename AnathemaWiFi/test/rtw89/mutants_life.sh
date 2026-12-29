@@ -59,6 +59,7 @@ try $S 'the life of the link before is kept' '	S.ap.life = 0;
 ' '
 '
 try $S 'what came in clear while the keys were agreed on is kept' 'if (pairwise && !S.secure)' 'if (false)'
+try $S 'its beacons are not heard' $'\t\tS.ap.heard = true;' '		;'
 try $B 'left without a look at the data' 'if (apAlive(life, apLifeFrom, now)) {' 'if (false) {'
 try $B 'the next round is never set' '		apAskAt = apAskNext(life, now);' ''
 try $B 'the next round never comes' ' || (apAskAt && nowMs() >= apAskAt)))' '))'

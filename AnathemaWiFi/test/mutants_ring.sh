@@ -5,15 +5,18 @@ cd "$(dirname "$0")/.." || exit 1
 d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; t=$d/AnathemaWiFi
 mkdir -p "$t/test"; cp -r include src "$t/"; cp -r test/host "$t/test/"; cp -r ../shared "$d/"
 bad=0; n=0
+. test/judge.sh
+hang 'any of these may walk for ever (hangs)' "$d" || exit 1
 try() {         # ring|mhi, FILE, WHAT, the text, what it becomes, which one of them (1)
 	F=$4 T=$5 N=${6:-1} perl -0pe '$f = quotemeta $ENV{F}; $i = 0; s/$f/++$i == $ENV{N} ? $ENV{T} : $&/ge' "$2" > "$t/$2"
 	cmp -s "$2" "$t/$2" && { echo "mutants_ring: '$4' is not in $2"; bad=1; return; }
 	n=$((n + 1))
-	clang -std=gnu11 -O1 -w -g -fsanitize=address,undefined -fno-sanitize=alignment -ffunction-sections -fdata-sections -I"$NOINC" -I"$t/src/qwx" \
-		"$t/test/host/test_$1_qwx.c" -no-pie -Wl,--gc-sections -Wl,--unresolved-symbols=ignore-all -o "$t/m" || exit 1
-	ASAN_OPTIONS=detect_leaks=0 timeout 100 "$t/m" > "$t/out" 2>&1; local rc=$?
-	# an endless walk ends by the test's own alarm (142), which is what the check is there for; anything else has to say FAIL
-	grep -q '^FAIL\|AddressSanitizer' "$t/out" || [ $rc = 142 ] || { echo "NOT caught: $3 (rc $rc)"; bad=1; }
+	clang -std=gnu11 -O1 -w -g -fsanitize=address,undefined -fno-sanitize=alignment -ffunction-sections -fdata-sections $H -I"$NOINC" -I"$t/src/qwx" \
+		"$t/test/host/test_$1_qwx.c" -no-pie -Wl,--gc-sections -Wl,--unresolved-symbols=ignore-all $HO -o "$t/m" || exit 1
+	# both tests take 2.5e6 steps unchanged: a much shorter limit than judge.sh's, which their alarm(60) would reach first
+	STEPS=100000000 ASAN_OPTIONS=detect_leaks=0 timeout 100 "$t/m" > "$t/out" 2>&1; local rc=$?
+	# it has to say FAIL (an endless walk: the count of steps says it); a run that was killed, crashed or ran into the alarm shows nothing
+	case $rc in 124|137|139|142|143|152) echo "NO RESULT ($rc): $3"; bad=1 ;; *) grep -q '^FAIL\|AddressSanitizer' "$t/out" || { echo "NOT caught: $3 (rc $rc)"; bad=1; } ;; esac
 	cp "$2" "$t/$2"
 }
 Q=src/qwx/qwx.c P=src/qwx/if_qwx_pci.c

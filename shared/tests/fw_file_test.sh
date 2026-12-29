@@ -36,6 +36,7 @@ card's thread not waited for|s/held \|= h == nub;/;/
 waits for all cards' threads|s/held \|= h == nub;/held |= h != nullptr;/
 only the first 64 places looked at|s/return w\[i \/ 64\] >>/return i < 64 \&\& w[0] >>/
 places over 64 noted as low ones|s/void add\(int i\) \{ w\[i \/ 64\]/void add(int i) { w[0]/
+goes on and on in its pause|s/while \(!gStop && !nub->isInactive\(\) && IOLockSleepDeadline\([^\n]*\n\t\t;/while (true) { IOLockUnlock(gLock); IOLockLock(gLock); }/
 lock not freed|s/\t\tIOLockFree\(gLock\);\n//
 M
 echo "fw_file mutants: $i tried, $missed missed"; [ $missed = 0 ]

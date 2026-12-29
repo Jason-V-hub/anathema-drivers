@@ -161,6 +161,8 @@ static void attacks(int h2e)
 int main(void)
 {
 	static const uint8_t zero[sizeof(struct anx_sae)]; struct anx_sae s; uint8_t r[64]; int only;
+	/* first, and the end of it: every start wipes, so with a wipe that does nothing the rest would run on what the stack holds (GitHub: 139, not a word) */
+	memset(&s, 0xa5, sizeof s); anx_sae_wipe(&s); if (memcmp(&s, zero, sizeof s)) { puts("FAIL: a wipe leaves something behind"); return 1; }
 	srand(1); vectors(); offers(); for (int h = 0; h < 2; h++) { exchange(h); attacks(h); }
 	T(anx_sae_start(&s, 0, J10_A, J10_B, NAME, 6, "", 0) && anx_sae_start(&s, 0, J10_A, J10_B, NAME, 0, "x", 1), "nothing as a password or name");
 	/* random numbers that cannot be used */

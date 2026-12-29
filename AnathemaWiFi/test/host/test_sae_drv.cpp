@@ -86,7 +86,8 @@ struct Wpa3 : Ap {
 		return true;
 	}
 	void confirm() { uint8_t f[ANX_SAE_FRAME_MAX]; size_t l = anx_sae_confirm_body(&s, f); T(l, "confirm"); say(f, l); }
-	int go(const char *pw = "correct horse") { t0 = nowMs(); return join(0, pw); }
+	/* (kit.h: a driver that answers an endless row of tokens without ever sleeping would otherwise end only with the time limit) */
+	int go(const char *pw = "correct horse") { kitStillMax = 20000; kitStill = 0; t0 = nowMs(); return join(0, pw); }
 	/* nothing of the password or its keys is left in the driver */
 	void clean(const char *what)
 	{

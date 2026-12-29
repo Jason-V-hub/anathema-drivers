@@ -31,6 +31,19 @@ jobs:
           path: main/tools/m27/kext
           persist-credentials: false
       - run: main/tools/ci/kext-host-tests.sh
+      # PROPOSAL, not on: a pull request runs every normal test, but of AnathemaWiFi's planted faults only those of the makers it touches
+      # (all as soon as it touches anything shared); the full lists run each night. A list left out is printed as NOT RUN, by name.
+      # To turn it on: add `schedule: [{cron: "17 3 * * *"}]` under `on:`, and put this step before the tests
+      #   - name: Which planted faults
+      #     if: github.event_name == 'pull_request'
+      #     working-directory: main/tools/m27/kext
+      #     run: |
+      #       git fetch -q --depth=1 origin "$GITHUB_BASE_REF"
+      #       f=$(git diff --name-only FETCH_HEAD HEAD)
+      #       if ! grep -qE '^(AnxWiFi80211|shared)/|^AnathemaWiFi/' <<< "$f"; then m=none
+      #       elif grep -E '^AnathemaWiFi/|^AnxWiFi80211/|^shared/' <<< "$f" | grep -qvE '^AnathemaWiFi/src/(iwl|mt76|qwx)/'; then exit 0
+      #       else m=$(grep -oE '^AnathemaWiFi/src/(iwl|mt76|qwx)/' <<< "$f" | cut -d/ -f3 | sort -u | tr '\n' ' '); fi
+      #       echo "MAKERS=$m" >> "$GITHUB_ENV"
       - name: Scripts parse
         working-directory: main/tools/m27/kext
         run: |

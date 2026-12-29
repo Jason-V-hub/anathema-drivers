@@ -10,13 +10,13 @@ B=src/qwx/QwxBackend.cpp Q=src/qwx/qwx.c J=src/wpa/wpa3_join.h
 sh "$t/test/host/forward.sh" "$d/inc"
 # the first failure ends a run, but says what it was
 sed -i 's/if (getenv("STOP")) { fflush(stdout); _exit(1); } \(printf.*putchar(.\\n.);\)/\1 if (getenv("STOP")) { fflush(stdout); _exit(1); }/' "$t/test/host/wpa3_ap.h"
-bad=0; n=0; part=${PART:-1/1}
+bad=0; n=0; part=${PART:-1/1}; H= HO=
 build() {       # FILE that has changed
 	case $1 in
 	*qwx.c) nice -n 39 clang -std=gnu11 -g -fsanitize=address,undefined -fno-sanitize=alignment -O1 -w -ffunction-sections -fdata-sections -I"$NOINC" -I"$t/src/qwx" \
-			"$t/test/host/test_mgmt_qwx.c" -no-pie -Wl,--gc-sections -Wl,--unresolved-symbols=ignore-all -o "$d/m" 2> "$d/err" || return 1 ;;
-	*) (cd "$t" && nice -n 39 clang++ -std=gnu++17 -g -O1 -w -fsanitize=address,undefined -fno-access-control -I"$d/inc" -Isrc/crypto -Isrc/qwx \
-			test/host/test_wpa3_qwx.cpp $OBJS -o "$d/m") 2> "$d/err" || return 1 ;;
+			"$t/test/host/test_mgmt_qwx.c" -no-pie -Wl,--gc-sections -Wl,--unresolved-symbols=ignore-all $H $HO -o "$d/m" 2> "$d/err" || return 1 ;;
+	*) (cd "$t" && nice -n 39 clang++ -std=gnu++17 -g -O1 -w -fsanitize=address,undefined -fno-access-control $H -I"$d/inc" -Isrc/crypto -Isrc/qwx \
+			test/host/test_wpa3_qwx.cpp $OBJS $HO -o "$d/m") 2> "$d/err" || return 1 ;;
 	esac
 }
 run() { STOP=1 ASAN_OPTIONS=detect_leaks=0 judge "$1" "$d/out" "${LIMIT:-400}" nice -n 39 "$d/m"; }
@@ -28,6 +28,7 @@ try() {         # FILE, WHAT, the text, what it becomes
 	case $2 in *"${ONLY:-}"*) ;; *) return ;; esac
 	n=$((n + 1)); [ $((n % ${part#*/})) = $((${part%/*} - 1)) ] || return
 	F=$3 T=$4 perl -0777 -pe 'BEGIN { $f = $ENV{F}; $t = $ENV{T} } $i = index($_, $f); substr($_, $i, length $f) = $t if $i >= 0' "$1" > "$t/$1"
+	hang "$2" "$d"
 	if ! build "$1"; then echo "does not compile: $2"; head -3 "$d/err"; bad=1
 	elif run "$2"; then echo "caught: $2: $SEEN"
 	else bad=1; fi
@@ -36,7 +37,7 @@ try() {         # FILE, WHAT, the text, what it becomes
 # message 4 or the answer to a group key is lost, and the access point asks again (lostAnswers in wpa3_cases.h); clear key messages (clearKeys)
 CLEAR_RX='!anx_clear4_rx(&clear4, eth, 14 + payload, mac, cur.r.bssid) && (keysSet || keyDue)'
 . test/mutants_clear4.sh
-# (a group key that is in goes in again: in MediaTek's list; here installKey() refuses the same key once more by itself)
+# (a group key that is in goes in again: in MediaTek's list, with its driver's own refusal out; here installKey() refuses the same key once more by itself)
 # the pairwise key goes into the card once message 4 has got there (keyWaits in test_wpa3_qwx.cpp)
 try $B 'the key goes in at once' '	return got || ms >= kFourthMs;' '	return true;'
 try $B 'the key waits for an acknowledgement for ever' '	return got || ms >= kFourthMs;' '	return got;'
@@ -142,7 +143,7 @@ try $B 'sleep does not end the handshake' '	while (!joinCancelled()) {          
 try $B 'a farewell does not end the exchange' ' e & EV_DEAUTH ? Wpa3Join::kBye :' ''
 try $B 'its comeback time is not kept' 'st == 30 && w3.protect && comebacks < 2' 'false'
 try $B 'it may say so for ever' ' && comebacks < 2' ''
-try $B 'it may say any time (hangs)' '				if (later > 2000)
+try $B 'it may say any time' '				if (later > 2000)
 					later = 2000;' ''
 try $B 'macOS is told WPA2' 'w3.security(openNet)' '(openNet ? kWiFiSecOpen : kWiFiSecWPA2PSK)'
 try $J 'the password stays after a join that never began' '(an attempt may end before its exchange began) */

@@ -602,7 +602,11 @@ static void again(const FakeCard &c)
 	T(a.join() == kWiFiOK && nowMs() - t >= 1024 && nowMs() - t < 1500, "an access point that holds the old association: %llu ms", (unsigned long long)(nowMs() - t));
 	a.b->doDisconnect(3, true);
 	t = nowMs(); a.sent.clear(); a.refuse = 100; a.refuseIes = B({ 56, 5, 3, 0xff, 0xff, 0xff, 0xff });
+	/* (a driver that waits as long as it is told is called off after ten simulated seconds, or this waits for weeks) */
+	static bool answered; answered = false;
+	a.in(10000, [&a] { if (!answered) { a.b->quitting = true; a.b->post(EV_QUIT); } });
 	T(a.join() == kWiFiErrAuth && a.count(0x00) == 3 && nowMs() - t < 5000, "refused for ever: %u requests, %llu ms", a.count(0x00), (unsigned long long)(nowMs() - t));
+	answered = true; a.b->quitting = false; a.b->events &= ~EV_QUIT;
 	t = nowMs(); a.sent.clear(); a.refuseIes = {};
 	T(a.join() == kWiFiErrAuth && a.count(0x00) == 1, "refused without a time: %u requests", a.count(0x00));
 	a.refuseIes = tie; a.sent.clear();

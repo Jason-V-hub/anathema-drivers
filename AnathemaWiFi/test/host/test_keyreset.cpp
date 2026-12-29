@@ -200,7 +200,7 @@ int main()
 		memcpy(n->cur.r.bssid, ap, 6);
 		n->up = n->staAdded = n->macAdded = n->macAssoc = n->keysSet = true;
 		n->fwDead = false; n->linkState = kLinkUp;
-		n->dataQueue = 1; n->eapolProtected = true;
+		n->dataQueue = 1;
 		b = n;
 		group();
 		/* pairwise: the old key leaves the card first, and until then the count goes on */

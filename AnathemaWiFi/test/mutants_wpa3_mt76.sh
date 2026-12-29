@@ -8,12 +8,12 @@ d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; t=$d/AnathemaWiFi
 mkdir -p "$t/test"; cp -r include src "$t/"; cp -r test/host "$t/test/"; cp -r ../shared "$d/"
 B=src/mt76/Mt76Backend.cpp J=src/wpa/wpa3_join.h
 sh "$t/test/host/forward.sh" "$d/inc"
-bad=0; n=0; part=${PART:-1/1}
+bad=0; n=0; part=${PART:-1/1}; H= HO=
 T=test_wpa3_mt76
 # a changed wpa.c is in $OBJS as it was: its own object takes that one's place
 wpa() { WPA="$d/wpa.o $(echo $OBJS | tr ' ' '\n' | grep -v '[/-]wpa\(\.c\)*\.o$')"; (cd "$t" && nice -n 39 clang -std=gnu11 -g -O1 -w -fsanitize=address,undefined -fno-sanitize=alignment -I"$d/inc" -Isrc/crypto -Isrc/wpa -c src/wpa/wpa.c -o "$d/wpa.o"); }
-build() { (cd "$t" && nice -n 39 clang++ -std=gnu++17 -g -O1 -w -fsanitize=address,undefined -fno-access-control -I"$d/inc" -Iinclude -Isrc/crypto -Isrc/mt76 \
-	test/host/$T.cpp ${WPA:-$OBJS} -o "$d/m"); }
+build() { (cd "$t" && nice -n 39 clang++ -std=gnu++17 -g -O1 -w -fsanitize=address,undefined -fno-access-control $H -I"$d/inc" -Iinclude -Isrc/crypto -Isrc/mt76 \
+	test/host/$T.cpp ${WPA:-$OBJS} $HO -o "$d/m"); }
 run() { STOP=1 ASAN_OPTIONS=detect_leaks=0 timeout "${LIMIT:-1500}" "$d/m" > "$d/out" 2>&1; }
 build || exit 1
 run || { echo "mutants_wpa3_mt76: the unchanged driver fails"; tail -3 "$d/out"; exit 1; }
@@ -26,6 +26,7 @@ try() {         # FILE, WHAT, then pairs: the text, what it becomes
 		F=$1 T=$2 perl -0777 -i -pe 'BEGIN { $f = $ENV{F}; $t = $ENV{T} } $i = index($_, $f); substr($_, $i, length $f) = $t if $i >= 0' "$t/$f"; shift 2
 	done
 	WPA=; case $f in */wpa.c) wpa 2> "$d/err" ;; esac
+	hang "$w" "$d"
 	if ! build 2> "$d/err"; then echo "does not compile: $w"; grep -m3 error: "$d/err"; bad=1
 	elif STOP=1 ASAN_OPTIONS=detect_leaks=0 judge "$w" "$d/out" "${LIMIT:-400}" "$d/m"; then echo "caught: $w: $SEEN"
 	else bad=1; fi
@@ -35,7 +36,12 @@ try() {         # FILE, WHAT, then pairs: the text, what it becomes
 # message 4 or the answer to a group key is lost, and the access point asks again (lostAnswers in wpa3_cases.h); clear key messages (clearKeys)
 CLEAR_RX='!anx_clear4_rx(&clear4, eth, len, mac, cur.r.bssid) && keysSet'
 . test/mutants_clear4.sh
-try src/wpa/wpa.c 'a group key that is in already goes in again' '!memcmp(w->gtk_in[id].key, d + 8, klen))' '0)'
+try src/wpa/wpa.c 'wpa.c alone lets a group key in again' '!memcmp(w->gtk_in[id].key, d + 8, klen))' '0)'
+# the driver's own refusal alone: 'the same key is put in again' in mutants_groupkey.sh. One of the two is enough for the card, so here both go
+perl -0777 -i -pe 's/\tif \(same && idx == gtkIdx && gtkIn\)\n\t\treturn false;\n//' "$t/$B"
+! cmp -s "$B" "$t/$B" || { echo "mutants_wpa3_mt76: startGroupKey() has no refusal of its own any more"; bad=1; }
+try src/wpa/wpa.c 'a group key that is in already goes in again, both refusals gone' '!memcmp(w->gtk_in[id].key, d + 8, klen))' '0)'
+cp "$B" "$t/$B"
 try $B 'every farewell is believed' "	if ((bye || sub == 0xd0) && !believed(f, &len, decrypted, keyId, pn, havePn))
 		return;" ''
 try $B 'action frames are not looked at' '(bye || sub == 0xd0) && !believed' 'bye && !believed'
@@ -104,7 +110,7 @@ try $B 'nobody wakes the join for them' '			events |= EV_AUTH;
 			return;' '			IOLockUnlock(evLock);
 			return;'
 try $B 'the join does not end with the driver (hangs)' 'return e & (EV_FW_ERROR | EV_QUIT) ? Wpa3Join::kEnd : ' 'return '
-try $B 'the driver thread does not hear of its end' '					b->post(e & (EV_FW_ERROR | EV_QUIT)); ' ''
+try $B 'the driver thread does not hear of its end' '					b->post(e & (EV_FW_ERROR | EV_QUIT)); ' '					;'
 # (either of the two is enough for it)
 try $B 'an unload does not call a join off' '			if (got & (EV_FW_ERROR | EV_QUIT))
 				post(got & (EV_FW_ERROR | EV_QUIT));' '' '|| (events & EV_QUIT);' ';'
@@ -114,7 +120,7 @@ try $B 'a farewell does not end the exchange' ' e & EV_DEAUTH ? Wpa3Join::kBye :
 try $B 'the channel is not kept for the exchange' '				if (joinStayShort(nowMs(), b->rocSince, kJoinRocMs)) {' '				if (false) {'
 try $B 'its comeback time is not kept' 'st == 30 && w3.protect && comebacks < 2' 'false'
 try $B 'it may say so for ever' ' && comebacks < 2' ''
-try $B 'it may say any time (hangs)' '				if (later > 2000)
+try $B 'it may say any time' '				if (later > 2000)
 					later = 2000;' ''
 try $B 'an unload waits for the comeback' 'if (waitEvents(EV_QUIT, later) & EV_QUIT)
 					post(EV_QUIT);' 'IOSleep(later);'
