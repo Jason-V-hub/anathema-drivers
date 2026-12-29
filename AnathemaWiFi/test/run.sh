@@ -113,7 +113,8 @@ bash test/test_judge.sh        # what the lists of mutants call caught
 # Realtek; RTW89_FW=directory with rtw8852c_fw-2.bin runs the driver's own code too (test/rtw89/run.sh)
 bash test/rtw89/run.sh
 # its Wi-Fi 5 cards; RTW88_FW=directory with rtw8821c_fw.bin and its like (test/rtw88/run.sh)
-bash test/rtw88/run.sh || { [ $? = 2 ] && [ -z "${RTW88_FW:-}" ]; }	# 2: only compiled, for want of the firmware; it has said so
+r88=0; bash test/rtw88/run.sh || r88=$?
+[ $r88 = 0 ] || [ $r88 = 2 -a -z "${RTW88_FW:-}" ]	# (not in a { && } behind ||: bash calls no ERR trap for that, every failure was lost) 2: only compiled, for want of the firmware; it has said so
 # the gate every frame passes, with real threads
 clang++ -std=gnu++17 -O2 -w -pthread test/host/test_gate.cpp -o "$t/test_gate"
 "$t/test_gate"
