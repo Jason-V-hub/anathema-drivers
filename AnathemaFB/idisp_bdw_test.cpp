@@ -432,6 +432,7 @@ void trouble()
 		if (!dir && !d.on) CHECK(!c.power, "write %d lost on the way off: the panel keeps its power", n);
 		most = c.writes - from > most ? c.writes - from : most;
 		c.loseAt = 0;
+		if (dir) CHECK(c.good(), "write %d lost on the way on: no second try", n);
 		for (int i = 0; i < 3 && !c.good(); i++) { idSetPower(&d, false); idSetPower(&d, true); }
 		CHECK(c.good(), "write %d lost on the way %s: dark for good", n, dir ? "on" : "off");
 		CHECK(!c.broke, "write %d lost on the way %s: %s", n, dir ? "on" : "off", c.broke);
