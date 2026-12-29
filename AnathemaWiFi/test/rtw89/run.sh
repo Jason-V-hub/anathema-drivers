@@ -55,6 +55,7 @@ for card in 8852C 8852A; do
 	nice -n 39 clang++ -std=gnu++17 -g -O1 -w -fsanitize=address,undefined -fno-access-control $D -I"$O/inc" -Isrc/iwl -c test/rtw89/test_wpa3.cpp -o "$O/test_wpa3.o"
 	nice -n 39 clang++ -fsanitize=address,undefined $OBJ "$O"/{sending_card,bss_params,test_wpa3}.o -lpthread -o "$O/test_wpa3"
 	env ${fw:+RTW89_FW="$fw"} "$O/test_wpa3"
+	LEAVE=1 env ${fw:+RTW89_FW="$fw"} "$O/test_wpa3"
 	# (each part of it taken out once, six at a time)
 	if [ $card = 8852C ] && [ -n "$fw" ]; then
 		p=; for i in 1 2 3 4 5 6; do PART=$i/6 O=$O RTW89_FW=$fw bash test/mutants_wpa3_rtw89.sh > "$O/mutants_wpa3.$i" 2>&1 & p="$p $!"; done

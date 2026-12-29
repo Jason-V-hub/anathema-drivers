@@ -103,8 +103,8 @@ int main()
 		kitOnUnlock = nullptr; cardUp = nullptr;
 		T(late == 1 ? r != 0 && !b->up : !r && b->up, "case %d: start says %d, up %d", late, r, (int)b->up);
 		if (late == 2) {
-			static int told; told = 0; cl.fatal = [](int) { told++; };
-			kitOnSleep = [] { b->quitting = !b->up; };
+			static int told, naps; told = naps = 0; cl.fatal = [](int) { told++; };
+			kitOnSleep = [] { b->quitting = !b->up || ++naps > 10000; };     /* an end also when nobody hears it, so that the line below can say so */
 			b->ctlLoop();
 			T(!b->up && told == 1, "nobody heard it: up %d, told %d times", (int)b->up, told);
 		}

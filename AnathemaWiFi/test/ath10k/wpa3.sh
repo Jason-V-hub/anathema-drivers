@@ -16,7 +16,7 @@ wait $c; wait $d; export S
 nice -n 39 clang++ -fsanitize=address,undefined $(ls "$O"/san/*.o | grep -v '/test_card\.o\|/card\.o') "$W"/*.o -lpthread -o "$W/test_wpa3"
 one() { local no=1; [ "$1" != 6174 ] || no=; env ${no:+NO_WPA3=1} CARD=$1 PULL_LINK=$2 ATH10K_FW="$O/fw" ASAN_OPTIONS=detect_leaks=0:handle_abort=1 timeout -s ABRT "${LIMIT:-900}" "$W/test_wpa3"; }
 r=0; p=; for c in ${CARDS:-6174 6174old 6164 9377}; do one $c "" > "$W/$c.txt" 2>&1 & p="$p $!:$c"
-[ $c != 6174 ] || { one $c 1 > "$W/$c-link.txt" 2>&1 & p="$p $!:$c-link"; }; done
+[ $c != 6174 ] || { one $c 1 > "$W/$c-link.txt" 2>&1 & p="$p $!:$c-link"; LEAVE=1 LIMIT=${LIMIT:-3000} one $c "" > "$W/$c-leave.txt" 2>&1 & p="$p $!:$c-leave"; }; done
 for x in $p; do wait ${x%:*} || r=1; echo "${x#*:}"; cat "$W/${x#*:}.txt"; done
 [ $r != 0 ] || [ -n "${NO_MUTANTS:-}" ] || [ ! -f test/ath10k/mutants_wpa3.sh ] || bash test/ath10k/mutants_wpa3.sh || r=1
 exit $r
