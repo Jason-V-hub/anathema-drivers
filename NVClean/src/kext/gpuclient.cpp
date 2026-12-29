@@ -135,6 +135,7 @@ struct Chan {
     bool sharing;               // the thread is at it: pollRemove waits for it
     bool leaving;               // chanDestroy waits for its last job: neither buffers nor turns any more, but still asked who is on the card
     uint64_t turnAt;            // when it was last let on
+    uint64_t runAt;             // RM refused to take it off or put it on: not before this again
     // while such jobs come (NVC_RULE_NEW)
     uint64_t turnDone;          // what it had finished when it was let on
     bool good;                  // it finished a job WindowServer didn't wait for, and none since that it did
@@ -494,11 +495,16 @@ static void shareThread(void *)
         }
         Chan *c = liveChans;
         bool some = false, wait = false;
-        for (Chan *x = c; x; x = x->nextLive) if (x->blocks && !x->leaving) { some = true; if (workOut(x)) wait = true; }
-        while (c && (c->yielding || c->lost || c->leaving || c->off == shut(c))) c = c->nextLive;
+        for (Chan *x = c; x; x = x->nextLive) {
+            if (x->blocks && !x->leaving) { some = true; if (workOut(x)) wait = true; }
+            if (now < x->runAt && !x->lost && !x->leaving) some = true;        // comes back to try again
+        }
+        while (c && (c->yielding || c->lost || c->leaving || c->off == shut(c) || now < c->runAt)) c = c->nextLive;
         if (c) {
             const bool off = !c->off;
-            if (!shareAsk(c, !off)) { c->off = off; continue; }
+            if (!shareAsk(c, !off)) c->off = off;
+            else c->runAt = mk_now_ns() + 100 * kMsec;      // RM refused: the others first, or none behind it came back
+            continue;
         }
         uint64_t deadline;
         clock_interval_to_deadline(c || wait || holdFrom ? 5 : 100, kMillisecondScale, &deadline);
