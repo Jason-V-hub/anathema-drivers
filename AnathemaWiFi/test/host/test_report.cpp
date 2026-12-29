@@ -50,6 +50,7 @@ static void reports(B *b)
 		for (uint32_t c = 0; c < 8; c++)
 			if (c != 2)
 				T(says(b, to, WHOLE | OPENED | c << 8) == 0, "to %s: opened with cipher %u", whom, c);
+		T(strstr(kitAllLog, "another cipher"), "to %s: nothing said of the other ciphers", whom);
 		for (int need : { 0, 1, 6, 11 }) {                     /* each bit that says all is well, missing, with every other bit set */
 			T(says(b, to, GOOD & ~(1u << need)) == 0, "to %s: without bit %d", whom, need);
 			for (int i = 0; i < 32; i++)

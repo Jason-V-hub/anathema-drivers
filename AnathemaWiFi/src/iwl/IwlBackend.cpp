@@ -441,6 +441,7 @@ public:
 	uint8_t rxSoft[2400];
 	/* who decrypted the group frames since the join: the card, nobody (left encrypted), ourselves, and what we couldn't read */
 	struct { uint32_t card, left, soft, unread; } groupRx = {};
+	uint32_t oddCipher = 0;                 /* protected frames "opened" with a cipher we have no key for, since the join */
 	uint64_t groupToldAt = 0;       /* when the sum of them was logged for this link, 30 s after it came up */
 	uint64_t linkUpMs = 0;
 
@@ -1854,8 +1855,12 @@ void IwlBackend::handleRxMpdu(const uint8_t *p, uint32_t len)
 	}
 	/* the card has CCMP keys only (installKey): "done" with any other cipher, none or 7 (could not be opened) is not a frame it opened
 	 * (iwx_rx_hwdecrypt). The padding above goes by the bit alone */
-	if ((status & IWL_RX_MPDU_STATUS_SEC_MASK) != IWL_RX_MPDU_STATUS_SEC_CCM)
+	if ((status & IWL_RX_MPDU_STATUS_SEC_MASK) != IWL_RX_MPDU_STATUS_SEC_CCM) {
+		const uint32_t opened = IWL_RX_MPDU_STATUS_DECRYPTED | IWL_RX_MPDU_STATUS_MIC_OK;
+		if ((f[1] & 0x40) && (status & opened) == opened && !oddCipher++)      /* no card is known to do this: a user's report shall show it */
+			LOG("the card calls a frame opened, with another cipher than ours: not taken (status 0x%08x, frame 0x%02x)", status, f[0]);
 		status &= ~(uint32_t)(IWL_RX_MPDU_STATUS_DECRYPTED | IWL_RX_MPDU_STATUS_MIC_OK);
+	}
 	deliverMpdu(f, mpduLen, status, rssi, chan);
 }
 
@@ -3731,6 +3736,7 @@ int IwlBackend::joinOnce(const WiFiJoinParams &p, bool psk)
 	bzero(softGtk, sizeof softGtk);
 	IOSimpleLockUnlock(pnLock);
 	bzero(&groupRx, sizeof groupRx);
+	oddCipher = 0;
 	groupToldAt = 0;
 	if (p.security != kWiFiSecOpen && !externalSupplicant) {
 		memcpy(wpa.spa, mac, 6);

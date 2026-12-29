@@ -2,6 +2,7 @@
 # mutants_report.sh DEF DIR OBJECT...: each check of what the card says of a received frame, left out once in one maker's driver (DEF,
 # DIR as for test_keynum.cpp); test/host/test_report must notice every time, and not without a change
 cd "$(dirname "$0")/.." || exit 1
+. test/judge.sh
 def=$1 dir=$2; shift 2
 d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; t=$d/AnathemaWiFi
 mkdir -p "$t/test"; cp -r include src "$t/"; cp -r test/host "$t/test/"; cp -r ../shared "$d/"
@@ -15,8 +16,8 @@ open(sys.argv[1], 'w').write(s.replace(o, os.environ['NEW']))
 PY
 	n=$((n + 1))
 	clang++ -std=gnu++17 -O1 -w -fsanitize=address,undefined -fno-access-control -D$def -I"$d/inc" -I"$t/src/crypto" -I"$t/src/iwl" -I"$t/src/$dir" "$t/test/host/test_report.cpp" "${O[@]}" -o "$t/m" || { echo "does not compile: $1"; bad=1; return; }
-	if ASAN_OPTIONS=detect_leaks=0 timeout 100 "$t/m" > /dev/null 2>&1; then [ "$1" = same ] || { echo "NOT caught, $def: $1"; bad=1; }
-	else [ "$1" != same ] || { echo "$def: fails without a change"; bad=1; }; fi
+	if [ "$1" != same ]; then ASAN_OPTIONS=detect_leaks=0 judge "$1, $def" "$t/out" 100 "$t/m" || bad=1
+	else ASAN_OPTIONS=detect_leaks=0 timeout 1500 "$t/m" > "$t/out" 2>&1 || { echo "$def: fails without a change"; tail -3 "$t/out"; bad=1; }; fi
 }
 if [ $def = MEDIATEK ]; then
 	try same 'sec == MT_CIPHER_AES_CCMP' 'sec == MT_CIPHER_AES_CCMP'

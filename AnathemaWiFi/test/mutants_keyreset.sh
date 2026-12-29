@@ -2,6 +2,7 @@
 # mutants_keyreset.sh MAKER DIR OBJS...: each rule about a key number used again taken out once; test/host/test_keyreset must notice
 # every time. From run.sh: INC (the forwarding headers)
 cd "$(dirname "$0")/.." || exit 1
+. test/judge.sh
 def=$1 dir=$2; shift 2; objs=("$@")
 d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; t=$d/AnathemaWiFi
 mkdir -p "$t/test"; cp -r include src "$t/"; cp -r test/host "$t/test/"; cp -r ../shared "$d/"
@@ -12,7 +13,7 @@ try() {         # WHAT, the text, what it becomes
 	n=$((n + 1))
 	clang++ -std=gnu++17 -O1 -w -fsanitize=address,undefined -fno-access-control -D$def -I"$INC" -I"$t/src/crypto" -I"$t/src/iwl" -I"$t/src/$dir" \
 	    "$t/test/host/test_keyreset.cpp" "${objs[@]}" -o "$t/m" || { echo "does not build: $1"; bad=1; cp $B "$t/$B"; return; }
-	! ASAN_OPTIONS=detect_leaks=0 timeout 300 "$t/m" > /dev/null 2>&1 || { echo "NOT caught: $1"; bad=1; }
+	ASAN_OPTIONS=detect_leaks=0 judge "$1" "$t/out" 300 "$t/m" || bad=1
 	cp $B "$t/$B"
 }
 if [ $def = INTEL ]; then
