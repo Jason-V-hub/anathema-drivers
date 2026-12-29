@@ -36,6 +36,7 @@ struct btagain {
 	uint64_t at, next;
 	bool blind;                     /* brought to its beginning after a reader nobody saw, and none was seen since: on a busy PC the
 	                                 * echo comes later than BTAGAIN_ECHO_MS, and each time would bring the next (seen, 10 in a row) */
+	bool busy;                      /* we have it ourselves: a close nobody else is known for is our own */
 	uint64_t had;                   /* we had it until then */
 	uint8_t slows;                  /* these two outlive the adapter: it may have been enumerated anew because it never answered */
 	uint64_t slow;
@@ -47,10 +48,11 @@ enum btagain_end {
 	BTAGAIN_BROKEN,                 /* broken off: a sleep, macOS goes down */
 };
 
-static inline void btagain_new(struct btagain *a, uint64_t now) { a->left = a->blind = false; a->had = now; }
+static inline void btagain_new(struct btagain *a, uint64_t now) { a->left = a->blind = a->busy = false; a->had = now; }
+static inline void btagain_began(struct btagain *a) { a->busy = true; }
 static inline void btagain_closed(struct btagain *a, int by, uint64_t now)
 {
-	if (!by && (a->blind || now - a->had < BTAGAIN_ECHO_MS))
+	if (!by && (a->busy || a->blind || now - a->had < BTAGAIN_ECHO_MS))
 		return;
 	if (a->slows >= BTAGAIN_SLOWS && now - a->slow < BTAGAIN_REST_MS)
 		return;
@@ -76,6 +78,7 @@ static inline enum btagain_next btagain_look(struct btagain *a, uint64_t now, bo
 static inline void btagain_ended(struct btagain *a, enum btagain_end how, uint32_t times, uint64_t since, uint64_t now)
 {
 	a->had = now;
+	a->busy = false;
 	if (how == BTAGAIN_DONE) {
 		if (now - since < BTAGAIN_SLOW_MS)
 			a->slows = 0;

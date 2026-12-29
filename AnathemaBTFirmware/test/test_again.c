@@ -70,6 +70,26 @@ int main(void)
 	btagain_closed(&a, 0, t);
 	CHECK(a.left);
 
+	uint32_t mine = a.times;        /* our own close, heard while we settle and long after we had it last (SEEN: every 1.5 s for good) */
+	t += BTAGAIN_UNKNOWN_MS;
+	btagain_began(&a);
+	btagain_closed(&a, 0, t + 10);
+	btagain_ended(&a, BTAGAIN_DONE, mine, t, t + 14);
+	CHECK(!a.left);
+	CHECK(look(false, false, false) == BTAGAIN_NO);
+	mine = a.times;
+	btagain_began(&a);
+	btagain_closed(&a, 402, t + 10);        /* one that was seen counts even then */
+	btagain_ended(&a, BTAGAIN_DONE, mine, t, t + 14);
+	CHECK(a.left);
+	mine = a.times;
+	btagain_began(&a);
+	btagain_ended(&a, BTAGAIN_DONE, mine, t, t);
+	CHECK(!a.left);                 /* and after the settling an unknown one counts again */
+	t += BTAGAIN_ECHO_MS;
+	btagain_closed(&a, 0, t);
+	CHECK(a.left);
+
 	btagain_closed(&a, 400, t);     /* in a sleep: afterwards */
 	CHECK(look(false, false, true) == BTAGAIN_LATER);
 	t += 3600000;

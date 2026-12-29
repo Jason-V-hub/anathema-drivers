@@ -697,6 +697,9 @@ static void again(IOUSBHostDevice *d)
 		return;
 	hide(d);                        /* before we open it: launchd starts the launcher in the same milliseconds */
 	uint64_t t = nowMs();
+	IOLockLock(gPastLock);
+	btagain_began(&gAgain);
+	IOLockUnlock(gPastLock);
 	enum btagain_end e = settleNow(d);
 	IOLockLock(gPastLock);
 	btagain_ended(&gAgain, e, times, t, nowMs());
