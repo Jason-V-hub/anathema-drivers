@@ -65,6 +65,7 @@ struct IOUSBHostPipe : IOUSBHostIOSource {
     std::recursive_mutex gate; IOBufferMemoryDescriptor *into = nullptr; IOUSBHostCompletion *c = nullptr; uint32_t room = 0;
     std::function<void()> during;                   // called in the middle of what the driver's thread waits for
     bool deaf = false;                              // the read that is on its way never ends by itself: only an abort does
+    bool stale = false;                             // left behind by who read here before: reads are taken, none is ever found (seen in macOS after unload and load)
     bool halted = false, refusesClear = false, dead = false; int reads = 0, cleared = 0, failIo = 0;
     IOReturn io(IOBufferMemoryDescriptor *b, uint32_t n, IOUSBHostCompletion *done, uint32_t ms) {
         std::lock_guard<std::recursive_mutex> g(gate);
@@ -76,10 +77,10 @@ struct IOUSBHostPipe : IOUSBHostIOSource {
     }
     void end(IOReturn s, uint32_t n) { IOUSBHostCompletion *d = c; if (!d) return; c = nullptr; inHeard = true; d->action(d->owner, d->parameter, s, n); inHeard = false; }
     IOReturn abort(IOOptionBits how, IOReturn with) { NEVER(inHeard); NEVER(how != kAbortSynchronous); std::lock_guard<std::recursive_mutex> g(gate); deaf = false; end(with, 0); return 0; }
-    IOReturn clearStall(bool ask) { NEVER(inHeard); if (during) during(); std::lock_guard<std::recursive_mutex> g(gate); cleared++; if (ask && refusesClear) return kStalled; halted = false; return 0; }
+    IOReturn clearStall(bool ask) { NEVER(inHeard); if (during) during(); std::lock_guard<std::recursive_mutex> g(gate); cleared++; if (ask && refusesClear) return kStalled; halted = stale = false; return 0; }
     bool say(const std::vector<uint8_t> &r, IOReturn s = 0) {
         std::lock_guard<std::recursive_mutex> g(gate);
-        if (!c || deaf) return false;
+        if (!c || deaf || stale) return false;
         const uint32_t n = (uint32_t)std::min<size_t>(r.size(), room);
         if (r.size() > room) s = kIOReturnOverrun;           // as on the wire: more came than was asked for, and the endpoint halts
         std::copy(r.begin(), r.begin() + n, into->b.begin());
@@ -238,10 +239,11 @@ int main(int argc, char **argv) {
     { Rig r; CHECK(r.begin()); IOUSBHostInterface *u = r.u; u->retain(); r.finish(false); CHECK(!u->isFingers() && u->switched == 2); u->release(); }
     { Rig r; CHECK(r.begin()); r.multitouch(true); r.say(frame({{1, 5000, 3000}}, true)); IOUSBHostInterface *u = r.u; u->retain(); r.finish(true); CHECK(u->requests == 2); u->release(); }
     { Rig r; CHECK(r.begin()); r.finish(true, 2); } leaks("pulled");
-    part("a pad that needs no switch is sent none");
+    part("loaded again: the reads are found, whatever the last one left behind");
+    { Rig r; r.u->pipe->stale = r.u->pipe->halted = true; CHECK(r.begin()); r.multitouch(true); CHECK(r.say(frame({{1, 5000, 3000}}, true)) && r.fingers() == 1 && r.button()); r.finish(false); } leaks("loaded again");
     fakeNoSwitch = true;
     for (int how = 0; how < 3; how++) { Rig r; r.u->refuses = true; CHECK(r.begin()); r.multitouch(true); r.say(frame({{1, 5000, 3000}}, true)); CHECK(r.fingers() == 1 && r.button());
-      if (how == 1) { r.u->pipe->say({}, kIOReturnIOError); r.pass(300); CHECK(!r.button() && r.u->pipe->cleared == 1); } if (how == 2) { news(kIOMessageSystemWillSleep); r.pass(500); news(kIOMessageSystemHasPoweredOn); r.pass(500); }
+      if (how == 1) { r.u->pipe->say({}, kIOReturnIOError); r.pass(300); CHECK(!r.button() && r.u->pipe->cleared == 2); } if (how == 2) { news(kIOMessageSystemWillSleep); r.pass(500); news(kIOMessageSystemHasPoweredOn); r.pass(500); }
       r.say(frame({{1, 5000, 3000}}, true)); CHECK(r.button()); for (int i = 0; i < 40; i++) r.say({2, 0}); CHECK(!r.button()); r.pass(500); r.say(frame({{1, 5000, 3000}}, true)); CHECK(r.button());
       IOUSBHostInterface *u = r.u; u->retain(); r.finish(how == 1); CHECK(!u->requests); u->release(); }
     fakeNoSwitch = false; leaks("no switch");
