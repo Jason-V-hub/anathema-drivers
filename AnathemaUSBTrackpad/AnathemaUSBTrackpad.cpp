@@ -294,6 +294,7 @@ class AnathemaUSBTrackpad : public IOService {
         p.width = about.width; p.height = about.height;
         device->track.pad = p;
         device->transport = "USB";
+        device->product = about.product;        // anathema-core's kc gives this one a personality without Force Click, which the pad doesn't have
         device->alone = true;
         device->fingers = [](IOHIDDevice *) {};     // it gives fingers all the time
         device->location = 0x55540000u | about.product;
