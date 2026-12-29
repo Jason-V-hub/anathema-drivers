@@ -794,7 +794,7 @@ static bool startOutput(FBHW *h, bool taken)
 		FB_LOG("intel: the output %s while the display sleeps", idGen9Arm(&in->d) ? "goes off" : "stays on");
 
 	if (h->bdw && idPanelArm(&in->d)) {
-		FB_LOG("intel: the panel goes off while the display sleeps");
+		FB_LOG("intel: the panel %s while the display sleeps", h->staysLit ? "stays on" : "goes off");
 		const uint32_t n = (uint32_t)((h->surfOffset % 4096 + in->fwBytes + 4095) / 4096);
 		if (!in->fwPTE && (in->fwPTE = (uint64_t *)IOMalloc(n * sizeof(uint64_t)))) {
 			in->fwPTEs = n;
