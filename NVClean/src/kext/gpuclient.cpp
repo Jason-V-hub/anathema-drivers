@@ -263,7 +263,7 @@ static void outLocked(void)
 // The other way round after its job. Then the others have the card to themselves for three times as long as all that took: with WindowServer
 // idle there is no other pause, and such a program would shut them out by turns of its own.
 static Chan *shortChan;         // it has such a turn, or its job from that is still there; pollLock, as all of these
-static uint64_t shortFrom, shortRest;
+static uint64_t shortFrom, shortSince, shortRest;
 static bool shortAlone;         // nobody else's job is on the card: the limit may change
 static bool overLocked(const Chan *c, uint64_t now) { return c->uid != kWindowServer && ownLimit() && NVC_LIMIT_SHORT_MS < nvc_accel_limit_ms() && lostTime.over(c->program.id, now); }
 static void shortLocked(uint64_t now)
@@ -278,10 +278,19 @@ static void shortLocked(uint64_t now)
         IOLockWakeup(pollLock, &pollEvent, false);
         return;
     }
+    // The card's limit runs only while somebody wants the card, and who stands at a shut gate doesn't: beside a still desktop a job without end
+    // would keep all others there for good. So the turn is over then, and their waiting ends that job under the usual limit
+    if (now > (shortAlone ? shortSince + 3 * NVC_LIMIT_SHORT_MS * kMsec : shortFrom + 2 * nvc_accel_limit_ms() * kMsec)) {
+        shortRest = now + 3 * (now - shortFrom + nvc_accel_limit_ms() * kMsec);
+        if (onTurn == c) { c->suspect = 0; onTurn = nullptr; }
+        shortChan = nullptr; shortAlone = false;
+        IOLockWakeup(pollLock, &pollEvent, false);
+        return;
+    }
     if (shortAlone) return;
     for (Chan *x = liveChans; x; x = x->nextLive)
         if (x != c && x->uid != kWindowServer && !x->lost && (!x->off || nvc_accel_chan_inside(x->nv))) return;
-    shortAlone = true;
+    shortAlone = true; shortSince = now;
     onTurn->turnAt = now;       // its time on the card begins here
     IOLockWakeup(pollLock, &pollEvent, false);
 }
