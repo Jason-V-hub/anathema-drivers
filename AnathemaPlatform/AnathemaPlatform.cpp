@@ -397,7 +397,7 @@ class AnathemaMuteLatch : public AnathemaPolled {
         if (lines++ >= kLogged) return;
         IOLog("AnathemaMute: the keyboard's own mute is %s (0x%02x)%s\n",
               now == MUTE_LIFTED ? "lifted" : now == MUTE_REFUSED ? "on and stays on" : now == MUTE_ON ? "on" : now == MUTE_OFF ? "off" : "not to be read",
-              value, now == MUTE_ON && !lift ? ": no sound until anec_mute=1 or the key takes it away" : "");
+              value, now == MUTE_ON && !lift ? ": the loudspeaker may be silent whatever macOS says (anec_mute=1 lifts it)" : "");
     }
 
 public:
