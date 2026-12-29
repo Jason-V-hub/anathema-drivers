@@ -1435,7 +1435,7 @@ static void endlessDraw(int)
     Party ws = party(88, (task_t)8), good = party(501, (task_t)3);
     uint64_t each[5];
     for (int i = 0; i < 5; i++) {
-        programAdd = (uint32_t)i;                               // five programs: one alone would be out after the third
+        processAdd = (uint32_t)i;                               // five processes: one alone would be out after the third
         Party bad = party(501, (task_t)2);
         model_endless = 1;
         C = bad.c;
@@ -1984,7 +1984,7 @@ static void solidBlame(int)
         const uint64_t now = mk_now_ns();
         bool turnIs = onTurn && onTurn->uid == 503;
         for (Chan *c = liveChans; c; c = c->nextLive) if (c->uid == 503 && (slowPrograms.has(c->program.id, now) || c->owes)) slow = true;
-        for (const LostTime::User &u : lostTime.u) if (u.uid == 503 && u.lost > lost) lost = u.lost;
+        for (const LostTime::One &u : lostTime.one) { uint64_t id; memcpy(&id, u.id, 8); if (id == (ownLimit() ? 3003 : 503) && u.lost > lost) lost = u.lost; }
         IOLockUnlock(pollLock);
         if (turnIs && finished(late, 0)) { send(late); sent++; }
         usleep(1000);
@@ -2152,6 +2152,41 @@ static void oneByOne(int late)
     SPEED(longest < 16000 + (uint64_t)late);
     CHECK(least && most - least <= 2); CHECK(lost < (late ? 22000 : 15000));
     for (Party &b : p) CHECK(!IOServiceClose(b.c));
+    CHECK(!IOServiceClose(ws.c));
+}
+// Who pays for lost time. One program comes back as eight processes, each with an endless job; beside each, another program of the same user has a
+// draw of 300 ms, that can't be interrupted, a new process each time. Only the first one's limit gets shorter. how: the usual limit in ms
+static void whoPays(int how)
+{
+    ruleArg(); model_solid = 1; model_start_short = 1; bootArgs[0] = { "nvc_joblimit", (uint64_t)how };
+    Party ws = party(88, (task_t)99);
+    int gone = 0;
+    uint64_t worst = 0, wait = 0;
+    const uint64_t begin = msNow();
+    for (int i = 0; i < 8; i++) {
+        processAdd = i; programAdd = 0; test_pid = 20 + i;
+        Party bad = party(501, (task_t)2);
+        model_endless = 1; C = bad.c;
+        const uint64_t t0 = msNow();
+        CHECK(!execN((uint32_t)bad.ch, nullptr, 0, nullptr, 0, nullptr, 0));
+        while (__atomic_load_n(&model_endless, __ATOMIC_ACQUIRE) && msNow() - t0 < 30000) usleep(1000);
+        CHECK(!model_endless);
+        processAdd = i; programAdd = 7; test_pid = 40 + i;
+        Party good = slowParty(300, 1, false);
+        const uint64_t t1 = msNow();
+        Chan *g = nullptr;
+        IOLockLock(pollLock); for (Chan *c = liveChans; c; c = c->nextLive) if (c->pid == 40 + i) g = c; IOLockUnlock(pollLock);
+        CHECK(g);
+        test_pid = 1;
+        while (!finished(good, 0) && !nvc_accel_chan_error(g->nv) && msNow() - t1 < 30000) { const uint64_t t = turn(ws, 20000); CHECK(t != ~0ull); if (t > worst) worst = t; usleep(2000); }
+        if (nvc_accel_chan_error(g->nv) || !finished(good, 0)) gone++;
+        if (msNow() - t1 > wait) wait = msNow() - t1;
+        CHECK(!IOServiceClose(good.c) && !IOServiceClose(bad.c));
+    }
+    printf("clientcheck: limit %d ms, 8 endless jobs of one program: %d of 8 draws of 300 ms of another one were ended, the longest took %llu ms; the desktop's longest wait %llu ms, %llu ms lost, %llu ms in all\n", how, gone,
+           (unsigned long long)wait, (unsigned long long)worst, (unsigned long long)charged[501], (unsigned long long)(msNow() - begin));
+    CHECK(!gone);
+    CHECK(charged[501] <= (uint64_t)how * (3000 / how + 1) + 8 * 250);      // the culprit's limit did get shorter
     CHECK(!IOServiceClose(ws.c));
 }
 // A program whose turn comes while another's long job is just starting, one the driver didn't know yet, has had no turn: it is the next one,
@@ -2501,18 +2536,22 @@ static void longNoOffence(int)
 static void account(int)
 {
     const uint64_t s = 1000000000ull;
+    struct Id { uint8_t b[20]; };
+    static Id ids[700];
+    auto id = [](uint32_t n) -> const uint8_t (&)[20] { memcpy(ids[n].b, &n, 4); return ids[n].b; };
     LostTime t;
     uint64_t now = 100 * s;
-    for (int i = 0; i < 3; i++) t.add(501, s, now);
+    for (int i = 0; i < 3; i++) t.add(id(501), s, now);
     CHECK(!t.over(now));
-    t.add(501, s, now); CHECK(t.over(now) && t.over(now + 29 * s) && !t.over(now + 31 * s));
-    for (int i = 0; i < 99; i++) t.add(501, s, now);
+    t.add(id(501), s, now); CHECK(t.over(now) && t.over(now + 29 * s) && !t.over(now + 31 * s));
+    for (int i = 0; i < 99; i++) t.add(id(501), s, now);
     CHECK(t.over(now + 59 * s) && !t.over(now + 61 * s));
-    for (uint32_t u = 0; u < 40; u++) t.add(600 + u, s, now);
+    for (uint32_t u = 0; u < 40; u++) t.add(id(600 + u), s, now);
     CHECK(t.over(now + 59 * s));
     LostTime two;
-    for (uint32_t u = 0; u < 2; u++) for (int i = 0; i < 2; i++) two.add(u, s, now);
-    CHECK(!two.over(now));                                      // each user pays for his own
+    for (uint32_t u = 0; u < 2; u++) for (int i = 0; i < 2; i++) two.add(id(u), s, now);
+    CHECK(!two.over(now));                                      // each pays for its own
+    CHECK(t.over(id(501), now) && !t.over(id(600), now) && !t.over(id(3), now));
 }
 
 #if LIMITS
@@ -2895,7 +2934,7 @@ int main(int argc, char **argv)
 #endif
         { "EXEC on a freed channel", execAndFree, 0 }, { "a report on freed channels", dumpAndFree, 0 },
         { "whose turn", levels, 0 }, { "a draw that never ends", endlessDraw, 0 }, { "a program that is out", strikesOut, 0 }, { "one job, one charge", oneCharge, 0 }, { "long jobs are no offence", longNoOffence, 0 }, { "one job, one charge, and it closes", oneCharge, 1 }, { "one job, one charge, after a paid one", oneCharge, 2 }, { "a program that ends with its job on the card", quits, 0 }, { "a program that does so again and again gets the short limit", quitsShort, 0 }, { "what is left for WindowServer", reserve, 0 }, { "a program that ends", closing, 0 }, { "what is known of WindowServer's work", serverWork, 0 }, { "WindowServer behind other programs", serverBehind, 0 }, { "a long job", longJob, 0 }, { "a long job without the boot argument", longJobAsIs, 0 }, { "the chip's name", chipName, 0 }, { "a long job without video memory", longJobPoor, 0 }, { "a long job without memory", longJobPoor, 1 },
-        { "endless jobs queued by a program that is out", outQueued, 0 }, { "endless jobs and a look at the monitors", offLast, 0 }, { "endless jobs without buffers", offLast, 1 }, { "a turn that was passed over", passedOver, 0 }, { "a long job and ever new ones", newcomers, 0 }, { "long jobs one by one", oneByOne, 0 }, { "long jobs told 100 ms late", oneByOne, 100 }, { "long jobs told 500 ms late", oneByOne, 500 }, { "three programs that draw long pictures", drawers, 3 }, { "four programs that draw long pictures", drawers, 4 }, { "jobs of many long pieces", manyPieces, 5000 }, { "jobs of many long pieces beside a fast desktop", manyPieces, 500 }, { "jobs of many long pieces beside a slow desktop", manyPieces, 16000 },
+        { "endless jobs queued by a program that is out", outQueued, 0 }, { "endless jobs and a look at the monitors", offLast, 0 }, { "endless jobs without buffers", offLast, 1 }, { "a turn that was passed over", passedOver, 0 }, { "who pays at 1 s", whoPays, 1000 }, { "who pays at 2 s", whoPays, 2000 }, { "a long job and ever new ones", newcomers, 0 }, { "long jobs one by one", oneByOne, 0 }, { "long jobs told 100 ms late", oneByOne, 100 }, { "long jobs told 500 ms late", oneByOne, 500 }, { "three programs that draw long pictures", drawers, 3 }, { "four programs that draw long pictures", drawers, 4 }, { "jobs of many long pieces", manyPieces, 5000 }, { "jobs of many long pieces beside a fast desktop", manyPieces, 500 }, { "jobs of many long pieces beside a slow desktop", manyPieces, 16000 },
         { "a long job's channel ends", longJobEnds, 0 }, { "a program's first long job", longJobFirst, 0 }, { "a long job with little video memory", longJobFull, 0 }, { "a long job beside thirty programs", longJobMany, 0 }, { "jobs that can't be interrupted", solidJobs, 1 }, { "four such programs each get their turn", solidFair, 0 }, { "four such programs come at once", solidNew, 4 }, { "sixteen such programs come at once", solidNew, 16 }, { "such programs come back as others", solidBack, 0 }, { "such programs with a short job first", solidTrick, 12 }, { "another program is opened beside such a one", solidGuest, 0 }, { "eight programs are opened beside such a one", solidGuests, 0 }, { "a harmless program and whose long job it is", solidBlame, 0 }, { "a channel that does not come back on the runlist", solidRefused, 0 }, { "the trouble is over", solidOver, 0 }, { "one long job counts once", solidOnce, 0 }, { "one program with many channels and a short job first in each", solidTrick, -6 }, { "buffers from the start while others have the card", solidEarly, 0 }, { "a program is opened beside jobs near the limit", solidGuest, 1800 }, { "such jobs again and again", solidOften, 0 }, { "three programs with such jobs", solidJobs, 3 }, { "such jobs are all done", solidDone, 0 }, { "such a channel ends", solidEnds, 0 }, 
         { "several first programs at once", firstOpens, 0 }, { "one that ends while it frees a channel", endsInFree, 0 }, { "one that waits while the culprit ends", waits, 0 }, { "one that waits and ends", waits, 1 }, { "one that waits beside long jobs", waits, 2 }, { "the account of lost time", account, 0 },
 #if LIMITS
