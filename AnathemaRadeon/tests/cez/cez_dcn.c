@@ -20,7 +20,8 @@ int cez_mutant;
 
 static const char *const names[P_N] = { "noflip", "nocount", "gone", "goneflip", "gonehalf", "underflow", "nobl", "inuse", "s3", "s3bl", "wake", "screens",
 	"odd", "oddreg", "oddn", "irqlost", "irqlate", "irqtwice", "irqflood", "irqunasked", "irqkind", "clk", "clkreg", "clkpct", "clkdrop",
-	"hpd0", "hpd1", "hpd2", "hpd3", "hpd4", "hpdbounce", "hpdbouncems", "hpddeaf", "hpdones", "hpdstart", "dark",
+	"hpd0", "hpd1", "hpd2", "hpd3", "hpd4", "hpdbounce", "hpdbouncems", "hpddeaf", "hpdones", "hpdstart",
+	"edid", "edidfile", "edidsum", "scdc", "i2cnone", "i2cstuck", "i2cnack", "i2cslow", "i2cpull", "i2ctimes", "dark",
 	"hz", "vstartup", "fbbase", "count", "immediate", "blframe", "blaux", "blus", "pitch", "panel" };
 
 /* 0: a real laptop's, read from its chip on 2026-12-27; what else it held is in cez_dcn_real.h. All others are invented, so that nobody gets used to the
@@ -743,7 +744,7 @@ dcn_read(struct cez *c, uint32_t reg)
 	uint32_t v = c->r[reg], line = (uint32_t)(p % t.frame / t.ht), x = (uint32_t)(p % t.ht), sync;
 	int vblank = line >= t.vbs || line < t.vbe, hblank = x >= t.hbs || x < t.hbe, quiet, k;
 
-	if (cez_out_read(c, reg, &v))
+	if (cez_i2c_read(c, reg, &v) || cez_out_read(c, reg, &v))
 		return (v);
 	switch (reg) {
 	case DCN_OTG0_OTG_STATUS_FRAME_COUNT:	/* one more at each vsync: amdgpu_kms.c */
@@ -974,7 +975,7 @@ dcn_write(struct cez *c, uint32_t reg, uint32_t v)
 	uint32_t old = c->r[reg];
 	int rest = flip_rest(c, reg, v);
 
-	if (rest >= 0 || (rest = cez_out_write(c, reg, v)) >= 0)
+	if (rest >= 0 || (rest = cez_i2c_write(c, reg, v)) >= 0 || (rest = cez_out_write(c, reg, v)) >= 0)
 		return (rest);
 	if (M(ODD_WRITES_LOST) && d->set[P_ODD])
 		return (1);
@@ -1152,6 +1153,7 @@ cez_dcn_start(struct cez *c, int darkness)
 	d->nev[EV_VSTARTUP] = d->nev[EV_VUPDATE] = d->flood_at = 0;
 	d->nq = 0;
 	cez_out_start(c);
+	cez_i2c_start(c);
 }
 
 void
@@ -1177,6 +1179,7 @@ cez_panel_set(struct cez *c, const char *text)
 	int i, light = 0, named = 0;
 
 	memcpy(r, d->range, sizeof(r));
+	cez_i2c_now(c);
 
 	while (*s) {
 		n = strcspn(s, "=, \n");
@@ -1196,6 +1199,16 @@ cez_panel_set(struct cez *c, const char *text)
 			light |= M(SCREENS_RELIGHT);
 			continue;
 		}
+		if (i == P_EDIDFILE) {
+			int take = 1;
+#ifdef CEZ_MUTANTS
+			take = cez_mutant != MUT_FAULTS + i;
+#endif
+			if ((s = cez_i2c_file(c, s + n + 1, take)) == NULL)
+				return (-1);
+			s += strspn(s, ", \n");
+			continue;
+		}
 		v = strtoll(s + n + 1, &e, 0);
 		if (e == s + n + 1 || (*e != 0 && strchr(", \n", *e) == NULL))
 			return (-1);
@@ -1206,7 +1219,9 @@ cez_panel_set(struct cez *c, const char *text)
 		    (i == P_PITCH && (v < 0 || ((v + 1) & ~63) < (M(PITCH_TOO_SMALL) ? 1280 : (int64_t)m->w) || v > 0x3fff)) || (i == P_ODD && (v < 0 || v > 5)) || (i == P_ODDREG && (v < 0 || v > 255)) ||
 		    ((i == P_ODDN || i == P_IRQLOST) && v < -1) || (i == P_IRQLATE && (v < 0 || v > 5000000)) || (i == P_IRQFLOOD && (v < 0 || v > 100000)) || (i == P_IRQKIND && (v < 0 || v > 7)) || (i == P_CLK && (v < 0 || v > 2)) || (i == P_CLKREG && (v < 0 || v > 15)) ||
 		    (i == P_CLKPCT && (v < 0 || v > 99)) || (i == P_CLKDROP && (v < 0 || v > 86400)) || (i >= P_HPD0 && i <= P_HPD4 && (v < 0 || v > 1)) || ((i == P_HPDDEAF || i == P_HPDONES) && (v < 0 || v >= 1 << NPLUG)) || (i == P_HPDBOUNCE && (v < 0 || v > 1000)) ||
-		    (i == P_HPDBOUNCEMS && (v < 0 || v > 10000)) || (i == P_HPDSTART && (v < 0 || v > 2)) || (i == P_FBBASE && (v < 0 || v > 0xffffff - (CEZ_VRAM >> 24))))
+		    (i == P_HPDBOUNCEMS && (v < 0 || v > 10000)) || (i == P_HPDSTART && (v < 0 || v > 2)) ||
+		    ((i == P_EDID || i == P_I2CNONE) && (v < 0 || v > 1)) || (i == P_EDIDSUM && (v < 0 || v > 3)) || ((i == P_SCDC || i == P_I2CSTUCK) && (v < 0 || v > 2)) ||
+		    ((i == P_I2CNACK || i == P_I2CPULL) && (v < 0 || v > CEZ_I2C_BUFFER)) || (i == P_I2CSLOW && (v < 0 || v > 1000000)) || (i == P_I2CTIMES && (v < 0 || v > 1000)) || (i == P_FBBASE && (v < 0 || v > 0xffffff - (CEZ_VRAM >> 24))))
 			return (-1);
 		advance(c);
 #ifdef CEZ_MUTANTS
@@ -1243,6 +1258,8 @@ cez_panel_set(struct cez *c, const char *text)
 			d->clk_t = c->op.now_ns(c->ctx);
 		if (i >= P_HPD0 && i <= P_HPD4)
 			cez_hpd_hand(c, i - P_HPD0);
+		if (i >= P_EDID && i <= P_I2CTIMES)
+			cez_i2c_set(c, i);
 		if (i == P_GONE)
 			c->gone = v != 0;
 		else if (i == P_UNDERFLOW)
@@ -1308,10 +1325,14 @@ void
 cez_panel_text(struct cez *c, char *buf, unsigned int len)
 {
 	const struct plug *p = c->dcn.plug;
+	const struct i2c *i = &c->dcn.i2c;
 	struct cez_panel o;
 
+	cez_i2c_now(c);
+
 	cez_panel(c, &o);
-	snprintf(buf, len, "lit=%d vram=%#x frames=%u flips=%u latched=%u pending=%d level=%u.%u%% lamp=%d screens=%u gone=%d torn=%u unchecked=%u errors=%u kinds=%u irqs=%u noirq=%u clkreads=%u clkbad=%u plugs=%#x hpdreads=%u/%u/%u/%u/%u", o.lit, o.offset, o.frames,
+	snprintf(buf, len, "lit=%d vram=%#x frames=%u flips=%u latched=%u pending=%d level=%u.%u%% lamp=%d screens=%u gone=%d torn=%u unchecked=%u errors=%u kinds=%u irqs=%u noirq=%u clkreads=%u clkbad=%u plugs=%#x hpdreads=%u/%u/%u/%u/%u i2c=%u/%u/%u edid=%u scdc=%#x", o.lit, o.offset, o.frames,
 	    o.flips, o.latched, o.pending, o.level * 100 / 65536, o.level * 1000 / 65536 % 10, o.lamp, places(&c->dcn), o.gone, o.torn, o.unchecked, c->st.errors, c->st.kinds, c->dcn.irq_sent, c->dcn.irq_lost,
-	    c->dcn.clk_reads, c->dcn.clk_bad, (unsigned int)(p[0].in | p[1].in << 1 | p[2].in << 2 | p[3].in << 3 | p[4].in << 4), p[0].reads, p[1].reads, p[2].reads, p[3].reads, p[4].reads);
+	    c->dcn.clk_reads, c->dcn.clk_bad, (unsigned int)(p[0].in | p[1].in << 1 | p[2].in << 2 | p[3].in << 3 | p[4].in << 4), p[0].reads, p[1].reads, p[2].reads, p[3].reads, p[4].reads,
+	    i->gos, i->bad, i->bytes, i->nedid, i->mon.scdc[0x20]);
 }

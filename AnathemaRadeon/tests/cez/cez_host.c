@@ -557,7 +557,7 @@ where(int sig, siginfo_t *si, void *uc)
 	greg_t *g = ((ucontext_t *)uc)->uc_mcontext.gregs;
 
 	uintptr_t *sp = (uintptr_t *)g[REG_RSP], me = (uintptr_t)xb_thread_id();
-	char s[600];
+	char s[800];
 	int i, k, n;
 
 	/* the C library keeps no frame pointers: every address on the stack that looks like code of ours */

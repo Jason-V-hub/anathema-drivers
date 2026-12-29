@@ -36,7 +36,7 @@ int
 main(int argc, char **argv)
 {
 	int r, bad = 0;
-	char panel[600];
+	char panel[800];
 
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	if (argc < 2)

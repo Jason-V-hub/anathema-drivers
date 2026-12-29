@@ -84,6 +84,8 @@ cez_hpd_hand(struct cez *c, int n)
 	p->len = (uint64_t)(d->set[P_HPDBOUNCEMS] ? d->set[P_HPDBOUNCEMS] : 5) * 1000000;
 	p->t = now;
 	p->done = 0;
+	if (n == 1)
+		cez_i2c_hand(c);
 }
 
 /* a new machine: the built-in panel is always plugged, the sockets are empty */

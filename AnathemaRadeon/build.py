@@ -386,7 +386,7 @@ def link_chip(out, hdir, drm, hobjs, nstubs):
     import gen_regs
     gen_regs.write(os.path.join(drm, 'drivers/gpu/drm/amd/include'), regs)
     rc, txt = run(['clang', '-O1', '-g', '-Wall', '-Wno-unused-function', '-fno-pic', '-no-pie', '-I' + os.path.join(HERE, 'xb'), '-I' + cez, '-I' + hdir,
-                   '-D__user=', '-idirafter', os.path.join(drm, 'include/uapi/drm'),                    '-o', exe] + [os.path.join(cez, f) for f in ('cez.c', 'cez_cp.c', 'cez_dcn.c', 'cez_out.c', 'cez_host.c', 'cez_vbios.c', 'cez_progs.c', 'cez_test.c')] + hobjs + ['-lpthread'])
+                   '-D__user=', '-idirafter', os.path.join(drm, 'include/uapi/drm'),                    '-o', exe] + [os.path.join(cez, f) for f in ('cez.c', 'cez_cp.c', 'cez_dcn.c', 'cez_out.c', 'cez_i2c.c', 'cez_host.c', 'cez_vbios.c', 'cez_progs.c', 'cez_test.c')] + hobjs + ['-lpthread'])
     if rc:
         sys.exit(txt)
     print(f'chip test: {exe}, {len(hobjs)} objects, {nstubs} panic stubs')

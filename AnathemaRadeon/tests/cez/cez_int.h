@@ -47,7 +47,8 @@ enum { NRING = 11 };		/* graphics, the kernel's own queue, eight compute, the co
 /* the display (cez_dcn.c): pipe 0. Times are in pixels since the timing generator started, line 0 of a frame is the start of its vsync */
 enum { P_NOFLIP, P_NOCOUNT, P_GONE, P_GONEFLIP, P_GONEHALF, P_UNDERFLOW, P_NOBL, P_INUSE, P_S3, P_S3BL, P_WAKE, P_SCREENS,
 	P_ODD, P_ODDREG, P_ODDN, P_IRQLOST, P_IRQLATE, P_IRQTWICE, P_IRQFLOOD, P_IRQUNASKED, P_IRQKIND, P_CLK, P_CLKREG, P_CLKPCT, P_CLKDROP,
-	P_HPD0, P_HPD1, P_HPD2, P_HPD3, P_HPD4, P_HPDBOUNCE, P_HPDBOUNCEMS, P_HPDDEAF, P_HPDONES, P_HPDSTART, P_DARK,
+	P_HPD0, P_HPD1, P_HPD2, P_HPD3, P_HPD4, P_HPDBOUNCE, P_HPDBOUNCEMS, P_HPDDEAF, P_HPDONES, P_HPDSTART,
+	P_EDID, P_EDIDFILE, P_EDIDSUM, P_SCDC, P_I2CNONE, P_I2CSTUCK, P_I2CNACK, P_I2CSLOW, P_I2CPULL, P_I2CTIMES, P_DARK,
 	/* from here on: how the firmware left it; setting one lights the panel anew */
 	P_HZ, P_VSTARTUP, P_FBBASE, P_COUNT, P_IMMEDIATE, P_BLFRAME, P_BLAUX, P_BLUS, P_PITCH, P_PANEL, P_N };
 
@@ -58,6 +59,7 @@ enum { NPLUG = 5 };
 enum { RANGES = 16, DOUBTS = 64, KINDS = 512, QUEUE = 1024 };
 struct range { uint32_t first, each, n; };	/* n places of `each` bytes, one behind the other */
 
+enum { CEZ_I2C_BUFFER = 538 };	/* dce_i2c_hw.h: I2C_HW_BUFFER_SIZE_DCE100 */
 struct dcn {
 	uint64_t t0, froze;		/* ns it started; pixels at which it hung */
 	uint32_t count0, froze_count;
@@ -92,6 +94,19 @@ struct dcn {
 		int in, seen;		/* the plug is in; what the filter lets through */
 		uint32_t reads;		/* of its status register */
 	} plug[NPLUG];
+	/* HDMI's i2c line and the monitor on it (cez_i2c.c) */
+	struct i2c {
+		uint8_t buf[CEZ_I2C_BUFFER], rx[CEZ_I2C_BUFFER];	/* the engine's; what the running transfer will have brought */
+		uint32_t index, fill, have, got, status, result, trans[4], ntrans;	/* bytes: to send, readable, brought */
+		int owned, rd, running, faulty, plugged;
+		uint64_t from, until, bit, gone_at, pull_at;	/* ns */
+		int64_t left;		/* transfers i2ctimes= still spoils */
+		struct monitor {
+			uint8_t scdc[256], edid_at, scdc_at;
+		} mon, before;		/* now; when the transfer began */
+		uint8_t edid[256];
+		uint32_t nedid, gos, bad, bytes;
+	} i2c;
 	int64_t set[P_N];
 };
 
@@ -144,6 +159,14 @@ void cez_dcn_woke(struct cez *c);
 uint32_t cez_dcn_read(struct cez *c, uint32_t reg);
 uint32_t cez_clk_read(struct cez *c, uint32_t reg);
 int cez_dcn_write(struct cez *c, uint32_t reg, uint32_t v);	/* 0: refused */
+/* cez_i2c.c */
+void cez_i2c_start(struct cez *c);
+void cez_i2c_now(struct cez *c);
+void cez_i2c_hand(struct cez *c);
+void cez_i2c_set(struct cez *c, int which);
+const char *cez_i2c_file(struct cez *c, const char *s, int take);	/* the text after the file's name; NULL: no EDID */
+int cez_i2c_read(struct cez *c, uint32_t reg, uint32_t *v);	/* as below */
+int cez_i2c_write(struct cez *c, uint32_t reg, uint32_t v);
 /* cez_out.c */
 void cez_out_start(struct cez *c);
 void cez_out_new(struct cez *c);

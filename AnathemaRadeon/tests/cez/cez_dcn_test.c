@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /* The display's rules one by one, without a driver: only the model and a clock that the test moves. Then every rule and every fault switch is
  * broken on purpose, one at a time, and at least one check has to notice. */
+#include <unistd.h>
 #include "cez_int.h"
 #include "cez_dcn_mutants.h"
 
@@ -1396,6 +1397,286 @@ t_plug(void)
 	CHECK(cez_panel_set(chip, "hpd5=1") == -1 && cez_panel_set(chip, "hpddeaf=32") == -1 && errs == 0);
 }
 
+/* ---- HDMI's i2c line, in AMD's order: hw_ddc.c, dce_i2c_hw.c ---- */
+
+#define ST rd(DCN_DC_I2C_SW_STATUS)
+#define SPEED_100 (240u << 16 | 2 << 8 | 2)
+#define US(n) (now += (uint64_t)(n) * 1000)
+
+static void
+i2c_pads(void)
+{
+	wr(DCN_DC_GPIO_DDC2_MASK, rd(DCN_DC_GPIO_DDC2_MASK) | 0x1010);
+	wr(DCN_DC_GPIO_DDC2_MASK, rd(DCN_DC_GPIO_DDC2_MASK) & ~0x10000u);
+	wr(DCN_DC_GPIO_AUX_CTRL_5, rd(DCN_DC_GPIO_AUX_CTRL_5) | 0x2000);
+	wr(DCN_PHY_AUX_CNTL, (rd(DCN_PHY_AUX_CNTL) & ~0x3000u) | 0x1000);
+}
+
+static void
+i2c_open(void)
+{
+	i2c_pads();
+	wr(DCN_DC_I2C_ARBITRATION, 0x100000);
+	wr(DCN_DC_I2C_CONTROL, 0x108);
+	wr(DCN_DC_I2C_DDC2_SETUP, 3u << 24 | 0x44);
+	wr(DCN_DC_I2C_DDC2_SPEED, SPEED_100);
+}
+
+static void
+i2c_bytes(uint32_t n, const uint8_t *b, int first)
+{
+	uint32_t k;
+
+	for (k = 0; k < n; k++)
+		wr(DCN_DC_I2C_DATA, (uint32_t)b[k] << 8 | (first && k == 0 ? 0x80000000u : 0));
+}
+
+/* sets up: offset o of address a, then n bytes read */
+static void
+i2c_ask(uint8_t a, uint8_t o, uint32_t n)
+{
+	uint8_t b[3] = { a, o, a | 1 };
+
+	wr(DCN_DC_I2C_TRANSACTION0, 1 << 16 | 0x1100);
+	wr(DCN_DC_I2C_TRANSACTION1, n << 16 | 0x3101);
+	i2c_bytes(3, b, 1);
+	wr(DCN_DC_I2C_CONTROL, 0x108);
+	wr(DCN_DC_I2C_CONTROL, 0x100100);
+}
+
+static uint32_t
+i2c_run(uint32_t limit_ms)
+{
+	uint32_t k;
+
+	wr(DCN_DC_I2C_CONTROL, rd(DCN_DC_I2C_CONTROL) | 1);
+	for (k = 0; k < limit_ms * 10 && (ST & 3) == 1; k++)
+		US(100);
+	return (ST);
+}
+
+static void
+i2c_fetch(uint32_t from, uint32_t n, uint8_t *to_)
+{
+	uint32_t k;
+
+	wr(DCN_DC_I2C_DATA, 0x80000001u | from << 16);
+	for (k = 0; k < n; k++)
+		to_[k] = (uint8_t)(rd(DCN_DC_I2C_DATA) >> 8);
+}
+
+static uint32_t
+i2c_get(uint8_t a, uint8_t o, uint32_t n, uint8_t *to_)
+{
+	uint32_t s;
+
+	memset(to_, 0x55, n);
+	i2c_ask(a, o, n);
+	s = i2c_run(1000);
+	if (s == 4)
+		i2c_fetch(3, n, to_);
+	return (s);
+}
+
+static uint32_t
+i2c_put(uint8_t a, uint8_t o, uint8_t v)
+{
+	uint8_t b[3] = { a, o, v };
+
+	wr(DCN_DC_I2C_TRANSACTION0, 2 << 16 | 0x3100);
+	i2c_bytes(3, b, 1);
+	wr(DCN_DC_I2C_CONTROL, 0x108);
+	wr(DCN_DC_I2C_CONTROL, 0x100);
+	return (i2c_run(1000));
+}
+
+static int
+sum_ok(const uint8_t *e)
+{
+	uint32_t k, s = 0;
+
+	for (k = 0; k < 128; k++)
+		s += e[k];
+	return ((s & 0xff) == 0);
+}
+
+#define GO_ (wr(DCN_DC_I2C_CONTROL, rd(DCN_DC_I2C_CONTROL) | 1))
+
+static void
+t_i2c(void)
+{
+	char name[400], set[440];
+	int fd;
+	static const uint8_t head[8] = { 0, 255, 255, 255, 255, 255, 255, 0 };
+	uint8_t e[600], f[600], b[4] = { 0xa0, 0, 0xa1, 0 };
+	uint64_t t0;
+	uint32_t k, n;
+	FILE *o;
+
+	/* a monitor without extension; the time: 1 + 9 + 9 + 1 + 9 + 128 * 9 + 1 bits of 10 us */
+	lit("hpd1=1");
+	CHECK(rd(DCN_MICROSECOND_TIME_BASE_DIV) == 0x120230 && rd(DCN_DC_GPIO_DDC2_Y) == 0x101 && ST == 0);
+	i2c_open();
+	CHECK(rd(DCN_DC_I2C_ARBITRATION) == 0x100004);
+	i2c_ask(0xa0, 0, 128);
+	t0 = now;
+	GO_;
+	CHECK(ST == 1);
+	now = t0 + 11819999;
+	CHECK(ST == 1 && rd(DCN_DC_I2C_DDC2_HW_STATUS) == 0);
+	now = t0 + 11820000;
+	CHECK(ST == 4 && (rd(DCN_DC_I2C_INTERRUPT_CONTROL) & 1));
+	wr(DCN_DC_I2C_INTERRUPT_CONTROL, 2);
+	CHECK(rd(DCN_DC_I2C_INTERRUPT_CONTROL) == 0 && ST == 4);
+	i2c_fetch(3, 128, e);
+	CHECK(errs == 0 && memcmp(e, head, 8) == 0 && sum_ok(e) && e[126] == 0);
+	REFUSED("nothing more", rd(DCN_DC_I2C_DATA));
+	CHECK(i2c_get(0xa0, 120, 16, f) == 4 && memcmp(f, e + 120, 8) == 0 && f[8] == 0xff);
+	CHECK(i2c_get(0xa8, 1, 1, f) == 0x1104);	/* it promises no SCDC: address not taken */
+	CHECK(cez_panel_set(chip, "scdc=1") == 0 && i2c_get(0xa8, 1, 1, f) == 4 && f[0] == 1);
+
+	/* one with HDMI 2.0, in one piece and in two; the pointer goes on by itself */
+	CHECK(cez_panel_set(chip, "scdc=0 edid=1") == 0 && i2c_get(0xa0, 0, 256, e) == 4 && sum_ok(e) && sum_ok(e + 128) && e[126] == 1 && e[128] == 2);
+	CHECK(i2c_get(0xa0, 0, 128, f) == 4);
+	b[0] = 0xa1;
+	wr(DCN_DC_I2C_TRANSACTION0, 128 << 16 | 0x3101);
+	i2c_bytes(1, b, 1);
+	wr(DCN_DC_I2C_CONTROL, 0x108);
+	CHECK(rd(DCN_DC_I2C_CONTROL) == 0x100 && i2c_run(100) == 4);
+	i2c_fetch(1, 128, f + 128);
+	CHECK(memcmp(e, f, 256) == 0);
+
+	/* SCDC */
+	CHECK(i2c_get(0xa8, 1, 1, f) == 4 && f[0] == 1 && i2c_put(0xa8, 2, 1) == 4 && i2c_put(0xa8, 0x20, 3) == 4);
+	CHECK(i2c_get(0xa8, 0x20, 2, f) == 4 && f[0] == 3 && f[1] == 0);
+	CHECK(cez_panel_set(chip, "hpd1=0") == 0 && i2c_get(0xa0, 0, 128, f) == 0x1104);
+	CHECK(cez_panel_set(chip, "hpd1=1") == 0 && i2c_get(0xa8, 0x20, 1, f) == 4 && f[0] == 0);
+	CHECK(cez_panel_set(chip, "scdc=2") == 0 && i2c_get(0xa8, 0x20, 1, f) == 0x1104 && cez_panel_set(chip, "scdc=0") == 0);
+	REFUSED("may not write", i2c_put(0xa8, 0x21, 1));
+	REFUSED("monitor's EDID", i2c_put(0xa0, 5, 1));
+	CHECK(errs == 3);
+
+	/* another's content, by file */
+	for (k = 0; k < 257; k++)
+		f[k] = (uint8_t)(k * 7);
+	snprintf(name, sizeof(name), "%s/cezedidXXXXXX", getenv("TMPDIR") != NULL ? getenv("TMPDIR") : "/tmp");
+	if ((fd = mkstemp(name)) < 0)
+		exit(2);
+	close(fd);
+	snprintf(set, sizeof(set), "edidfile=%s edidsum=0", name);
+	for (n = 128; n <= 257; n += n == 256 ? 1 : 128) {
+		if ((o = fopen(name, "wb")) == NULL || fwrite(f, 1, n, o) != n || fclose(o) != 0)
+			exit(2);
+		CHECK(cez_panel_set(chip, set) == (n == 257 ? -1 : 0));
+		CHECK(i2c_get(0xa0, 0, 256, e) == 4 && memcmp(e, f, n == 257 ? 256 : n) == 0 && (n != 128 || e[128] == 0xff));
+	}
+	unlink(name);
+	CHECK(cez_panel_set(chip, "edidfile=/nowhere") == -1 && cez_panel_set(chip, "edid=2") == -1);
+
+	/* faults */
+	CHECK(cez_panel_set(chip, "edid=1 edidsum=2") == 0 && i2c_get(0xa0, 0, 256, e) == 4 && sum_ok(e) && !sum_ok(e + 128));
+	CHECK(cez_panel_set(chip, "edidsum=0 i2cnone=1 i2ctimes=2") == 0 && i2c_get(0xa0, 0, 8, e) == 0x1104 && i2c_get(0xa0, 0, 8, e) == 0x1104 && i2c_get(0xa0, 0, 8, e) == 4);
+	CHECK(cez_panel_set(chip, "i2cnone=0 i2ctimes=0 i2cnack=2") == 0 && i2c_get(0xa0, 0, 8, e) == 0x1104);
+	CHECK(cez_panel_set(chip, "i2cnack=3") == 0 && i2c_get(0xa0, 0, 8, e) == 0x2104 && i2c_put(0xa8, 0x20, 1) == 0x1104);
+	CHECK(cez_panel_set(chip, "i2cnack=0") == 0 && i2c_get(0xa8, 0x20, 1, e) == 4 && e[0] == 0);
+	CHECK(cez_panel_set(chip, "i2cslow=1000") == 0);
+	t0 = now;
+	CHECK(i2c_get(0xa0, 0, 128, e) == 4 && now - t0 > 142000000 && now - t0 < 144000000 && sum_ok(e));
+	CHECK(cez_panel_set(chip, "i2cslow=0 i2cstuck=1") == 0 && rd(DCN_DC_GPIO_DDC2_Y) == 1 && i2c_get(0xa0, 0, 128, e) == 0x20);
+	CHECK(cez_panel_set(chip, "i2cstuck=2") == 0 && i2c_get(0xa0, 0, 128, e) == 1);
+	REFUSED("while a transfer runs", wr(DCN_DC_I2C_DDC2_SPEED, SPEED_100));
+	REFUSED("while a transfer runs", wr(DCN_DC_I2C_CONTROL, 0x108));
+	REFUSED("while a transfer runs", rd(DCN_DC_I2C_DATA));
+	wr(DCN_DC_I2C_CONTROL, 0x10a);	/* AMD's way out */
+	CHECK(ST == 0 && cez_panel_set(chip, "i2cstuck=0") == 0);
+	wr(DCN_DC_I2C_CONTROL, 0x108);
+	CHECK(i2c_get(0xa0, 0, 128, e) == 4 && sum_ok(e));
+
+	/* pulled while it is read: the engine is content, the rest is ones, and the sensor says so */
+	wr(DCN_HPD1_DC_HPD_CONTROL, 0x10000000);
+	CHECK((SENSOR & 2) && cez_panel_set(chip, "i2cpull=40") == 0 && i2c_get(0xa0, 0, 128, f) == 4 && memcmp(e, f, 40) == 0);
+	for (k = 40; k < 128 && f[k] == 0xff; k++)
+		;
+	CHECK(k == 128 && (SENSOR & 2) == 0 && i2c_get(0xa0, 0, 8, f) == 0x1104);
+	CHECK(cez_panel_set(chip, "hpd1=1") == 0 && i2c_get(0xa0, 0, 128, f) == 4 && memcmp(e, f, 128) == 0);
+	i2c_ask(0xa0, 0, 128);	/* by hand, 3 ms after the beginning: (300 - 30) / 9 bytes */
+	GO_;
+	US(3000);
+	CHECK(ST == 1 && cez_panel_set(chip, "hpd1=0") == 0 && ST == 1);
+	US(20000);
+	CHECK(ST == 4);
+	i2c_fetch(3, 128, f);
+	CHECK(memcmp(e, f, 30) == 0 && f[30] == 0xff && f[31] == 0xff && f[127] == 0xff);
+
+	/* refusals */
+	lit("hpd1=1");
+	REFUSED("asked for the engine", wr(DCN_DC_I2C_DDC2_SPEED, SPEED_100));
+	wr(DCN_DC_I2C_ARBITRATION, 0x100000);
+	wr(DCN_DC_I2C_DDC2_SPEED, SPEED_100);
+	i2c_ask(0xa0, 0, 8);
+	REFUSED("not enabled", GO_);
+	wr(DCN_DC_I2C_DDC2_SETUP, 3u << 24 | 0x44);
+	REFUSED("pads", GO_);
+	i2c_pads();
+	wr(DCN_DC_GPIO_DDC2_MASK, rd(DCN_DC_GPIO_DDC2_MASK) | 0x101);
+	REFUSED("holds the lines", GO_);
+	wr(DCN_DC_GPIO_DDC2_MASK, rd(DCN_DC_GPIO_DDC2_MASK) & ~0x101u);
+	wr(DCN_DC_I2C_DDC2_SPEED, 239u << 16 | 0x202);
+	REFUSED("100 kHz", GO_);
+	wr(DCN_DC_I2C_DDC2_SPEED, 240u << 16 | 0x201);
+	REFUSED("THRESHOLD", GO_);
+	wr(DCN_DC_I2C_DDC2_SPEED, SPEED_100);
+	REFUSED("only line 1", wr(DCN_DC_I2C_CONTROL, 0x100001));
+	REFUSED("with a reset", wr(DCN_DC_I2C_CONTROL, 0x100109));
+	REFUSED("without STOP", wr(DCN_DC_I2C_CONTROL, 0x101));
+	CHECK(ST == 0);
+	GO_;
+	MS(5);
+	CHECK(ST == 4);
+	REFUSED("last result", GO_);
+	i2c_ask(0xa0, 0, 8);
+	wr(DCN_DC_I2C_TRANSACTION1, 8 << 16 | 0x1101);
+	REFUSED("without STOP", GO_);
+	wr(DCN_DC_I2C_TRANSACTION1, 8 << 16 | 0x2101);
+	REFUSED("without START", GO_);
+	wr(DCN_DC_I2C_TRANSACTION1, 0x3101);
+	REFUSED("without bytes", GO_);
+	wr(DCN_DC_I2C_TRANSACTION1, 536 << 16 | 0x3101);
+	REFUSED("buffer holds", GO_);
+	wr(DCN_DC_I2C_TRANSACTION1, 8 << 16 | 0x3101);
+	b[0] = 0xa0;
+	b[2] = 0xa0;
+	i2c_bytes(3, b, 1);
+	REFUSED("lowest bit", GO_);
+	b[2] = 0xa1;
+	i2c_bytes(4, b, 1);
+	REFUSED("more bytes in the buffer", GO_);
+	i2c_bytes(2, b, 1);
+	REFUSED("fewer bytes", GO_);
+	REFUSED("does not follow", wr(DCN_DC_I2C_DATA, 0x80050000));
+	REFUSED("nothing has been received", wr(DCN_DC_I2C_DATA, 0x80050001));
+	REFUSED("no place to read", rd(DCN_DC_I2C_DATA));
+	REFUSED("does not know", wr(DCN_DC_I2C_CONTROL, 0x104));
+	REFUSED("does not know", wr(DCN_DC_I2C_DDC2_SETUP, 0x50));
+	REFUSED("does not know", wr(DCN_DC_I2C_ARBITRATION, 0x1000));
+	REFUSED("gives it back at once", wr(DCN_DC_I2C_ARBITRATION, 0x300000));
+	REFUSED("not this line's", wr(DCN_DC_GPIO_AUX_CTRL_5, 0x3000));
+	REFUSED("write to the display", wr(DCN_DC_I2C_DDC1_SPEED, SPEED_100));
+	REFUSED("write to the display", wr(DCN_DC_GPIO_DDC1_MASK, 0x1010));
+	REFUSED("write to the display", wr(DCN_DC_I2C_SW_STATUS, 0));
+	wr(DCN_DC_I2C_ARBITRATION, 0x200000);
+	CHECK(rd(DCN_DC_I2C_ARBITRATION) == 0);
+	REFUSED("asked for the engine", wr(DCN_DC_I2C_CONTROL, 0x108));
+
+	/* a restart takes everything away but the monitor's description */
+	lit("hpd1=1 edid=1");
+	i2c_open();
+	CHECK(i2c_put(0xa8, 0x20, 1) == 4 && cez_panel_set(chip, "wake=1") == 0 && rd(DCN_DC_I2C_ARBITRATION) == 0 && rd(DCN_DC_GPIO_DDC2_MASK) == 0x10000);
+	i2c_open();
+	CHECK(i2c_get(0xa8, 0x20, 1, f) == 4 && f[0] == 0 && i2c_get(0xa0, 126, 1, f) == 4 && f[0] == 1);
+	CHECK(errs == 0);
+}
+
 static void
 all(void)
 {
@@ -1418,6 +1699,7 @@ again:
 	t_odd();
 	t_irqs();
 	t_plug();
+	t_i2c();
 	if (pan++ == panels)
 		goto again;
 	pan = panels;
