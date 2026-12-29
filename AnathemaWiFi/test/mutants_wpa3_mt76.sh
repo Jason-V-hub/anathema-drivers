@@ -89,7 +89,7 @@ try $B 'nobody wakes the join for them' '			events |= EV_AUTH;
 			IOLockUnlock(evLock);
 			return;' '			IOLockUnlock(evLock);
 			return;'
-try $B 'the join does not end with the driver' 'return e & (EV_FW_ERROR | EV_QUIT) ? Wpa3Join::kEnd : ' 'return '
+try $B 'the join does not end with the driver (hangs)' 'return e & (EV_FW_ERROR | EV_QUIT) ? Wpa3Join::kEnd : ' 'return '
 try $B 'the driver thread does not hear of its end' '					b->post(e & (EV_FW_ERROR | EV_QUIT)); ' ''
 # (either of the two is enough for it)
 try $B 'an unload does not call a join off' '			if (got & (EV_FW_ERROR | EV_QUIT))
@@ -100,7 +100,7 @@ try $B 'a farewell does not end the exchange' ' e & EV_DEAUTH ? Wpa3Join::kBye :
 try $B 'the channel is not kept for the exchange' '				if (joinStayShort(nowMs(), b->rocSince, kJoinRocMs)) {' '				if (false) {'
 try $B 'its comeback time is not kept' 'st == 30 && w3.protect && comebacks < 2' 'false'
 try $B 'it may say so for ever' ' && comebacks < 2' ''
-try $B 'it may say any time' '				if (later > 2000)
+try $B 'it may say any time (hangs)' '				if (later > 2000)
 					later = 2000;' ''
 try $B 'an unload waits for the comeback' 'if (waitEvents(EV_QUIT, later) & EV_QUIT)
 					post(EV_QUIT);' 'IOSleep(later);'
