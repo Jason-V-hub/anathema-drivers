@@ -200,5 +200,9 @@ Built from four files and one generated header (`INC` = drm-kmod's `drivers/gpu/
 
 The display's own test is built the same way, with `cez_dcn_test.c` in place of the example and `-DCEZ_MUTANTS`.
 
+`cez_save` puts the whole chip into `cez_state_size()` bytes and `cez_load` into a new chip of the same build, or says why not (another build, another place of the memory).
+Video memory and rings belong to whoever made the chip and are saved there. With `CEZ_SAVE_EVERY=N` in the environment the display's test saves, throws away and loads its chip
+before every Nth access: nothing may change.
+
 Block versions and register bases are those Linux shows for a real Ryzen 9 5900HX. Two things are deduced from what amdgpu expects, and not from a document: WAIT_REG_MEM
 with a write compares under its mask, and WRITE_DATA to destination 8 (the save area) is ignored.
