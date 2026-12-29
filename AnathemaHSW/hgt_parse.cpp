@@ -343,7 +343,7 @@ int hgtParseBatch(HgtParse *p, uint32_t va, uint32_t bytes)
 			for (uint32_t i = 1; i < n; i++) if ((e = get(p, &s, &own[i]))) { p->badCmd = h; return e; }
 		}
 
-		if (p->due && op != OP_BATCH_END && op != OP_BATCH_START && h >> 16 != MEDIA_STATE_FLUSH >> 16 && h != PIPE_CONTROL + PC_HEAD && h != PIPE_CONTROL + 1 && (e = mark(p))) return e;
+		if (p->due && op != OP_BATCH_END && op != OP_BATCH_START && h >> 16 != MEDIA_STATE_FLUSH >> 16 && h >> 16 != PIPE_CONTROL >> 16 && (e = mark(p))) return e;
 #if HGT_GEN == 8
 		// Loads stay in the copy: an unprivileged batch may write all registers of the list on this chip (manual, volume 6, User Mode Non-Privileged Registers), so the ring needn't do them with its own rights
 		if (load) {
