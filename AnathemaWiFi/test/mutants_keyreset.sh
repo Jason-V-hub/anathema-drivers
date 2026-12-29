@@ -29,6 +29,8 @@ if [ $def = INTEL ]; then
 	try 'not opened after a new key' $'\tif (!pairwise)\n\t\tgroupOpen(idx, rsc, !r);' ''
 	try 'opened before the command' $'\t\tgroupShut(idx);\n\t}\n\tint r = sendCmd(WIDE' $'\t\tgroupShut(idx); groupOpen(idx, rsc, true);\n\t}\n\tint r = sendCmd(WIDE'
 	try 'a pairwise key goes on with the old numbers' $'\t\tanx_ccmp_replay_reset(&rxPtk, 0);\n\t\tIOSimpleLockUnlock(pnLock);\n\t} else {' $'\t\tIOSimpleLockUnlock(pnLock);\n\t} else {'
+	early=$'\tif (ev & ANX_WPA_EV_INSTALL_GTK) {\n\t\tint r = installKey('
+	try 'the access point has its answer before the key is in' "$early" $'\tif (ev & ANX_WPA_EV_SEND) { sendEapol(out, outLen, eapolProtected); ev &= ~ANX_WPA_EV_SEND; }\n'"$early"
 	B=src/iwl/gen1/IwlGen1.inc
 	try '9260: not shut for a new key' $'\t\tgroupShut(idx);' ''
 	try '9260: not opened after a new key' $'\tif (!pairwise)\n\t\tgroupOpen(idx, rsc, !r);' ''
@@ -53,6 +55,8 @@ else
 	try 'every key counts as the first' 'const bool again = have.set;' 'const bool again = false;'
 	try 'a pairwise key does not start them over' $'\t\tjoinEpoch++;\n\t\treturn;' $'\t\treturn;'
 	try 'the link stays after a refused group key' $'\t\tif (r) {                                /*' $'\t\tif (false) {                                /*'
+	early=$'\tif (ev & ANX_WPA_EV_INSTALL_GTK) {\n\t\tint r = installKey('
+	try 'the access point has its answer before the key is in' "$early" $'\tif (ev & ANX_WPA_EV_SEND) { sendEapol(out, outLen); ev &= ~ANX_WPA_EV_SEND; }\n'"$early"
 	try 'it stays with the front end'\''s supplicant' '} else if (r == kWiFiErrIO && linkState == kLinkUp) {' '} else if (false) {'
 	try 'it goes after a good key' '} else if (r == kWiFiErrIO && linkState == kLinkUp) {' '} else if (linkState == kLinkUp) {'
 fi

@@ -9,11 +9,11 @@
 #define anx_wpa_input testWpaInput                      /* the handshake says what the test wants */
 #include "test_keynum.cpp"
 #undef anx_wpa_input
-static uint8_t wpaKey;
+static uint8_t wpaKey, wpaNumber = 1;
 extern "C" int testWpaInput(struct anx_wpa *w, const uint8_t *, size_t, uint8_t *, size_t *n)
 {
-	*n = 0; w->gtk_idx = 1; w->gtk_len = 16; memset(w->gtk, ++wpaKey, 16); memset(w->gtk_rsc, 0, sizeof w->gtk_rsc);
-	return ANX_WPA_EV_INSTALL_GTK;
+	*n = 99; w->gtk_idx = wpaNumber; w->gtk_len = 16; memset(w->gtk, ++wpaKey, 16); memset(w->gtk_rsc, 0, sizeof w->gtk_rsc);
+	return ANX_WPA_EV_SEND | ANX_WPA_EV_INSTALL_GTK;
 }
 
 static B *b;
@@ -22,14 +22,43 @@ static unsigned oldIn, otherIn, otherSent, cmds, sleeps;        /* handed on whi
 static bool refuse, late, pair, removed, noKeyBefore;
 static uint64_t oldPn, otherPn, newPn;                  /* NEWPN: a frame of the new key, before the driver knows of the answer */
 static unsigned newIn;
+static unsigned num = 1;                                /* the number that gets a new key; the other one is in use */
 #undef T
 #define T(c, ...) do { if (!(c)) { bad2++; printf("FAIL %s: ", name); printf(__VA_ARGS__); puts(""); } } while (0)
 
 /* recorded frames of the key that had the number, and new ones of the key in use */
 static void meanwhile()
 {
-	oldIn += pair ? rx(b, me, 0, oldPn) : rx(b, all, 1, oldPn);
-	if (!pair) { otherSent++; otherIn += rx(b, all, 2, ++otherPn); }
+	oldIn += pair ? rx(b, me, 0, oldPn) : rx(b, all, num, oldPn);
+	if (!pair) { otherSent++; otherIn += rx(b, all, 3 - num, ++otherPn); }
+}
+
+/* an access point that uses the new key as soon as it has the answer to it, and sends a broadcast whenever the driver waits */
+static uint32_t queued()
+{
+#if defined(INTEL)
+	return b->dataWrite;
+#else
+	return card.nth;
+#endif
+}
+static bool apOn;
+static uint32_t apFrom;
+static uint64_t apPn;
+static unsigned apIn;
+static void apSends() { if (apOn && queued() != apFrom) apIn += rx(b, all, num, ++apPn); }
+/* a group key change by the access point, from its first message on; how many of its broadcasts were lost */
+static unsigned apChanges()
+{
+	apFrom = queued(); apPn = apIn = 0; apOn = true; b->eapolLen = 99;
+#if defined(INTEL)
+	b->groupRekey();
+#else
+	b->rekey();
+#endif
+	T(queued() == apFrom + 1, "%u answers to the new key", queued() - apFrom);
+	apSends(); apOn = false;
+	return (unsigned)apPn - apIn;
 }
 
 static void answered() { if (newPn) newIn += pair ? rx(b, me, 0, newPn) : rx(b, all, 1, newPn); }
@@ -52,6 +81,7 @@ static void tick()
 	if (pair && (key || sec) && act == FW_CTXT_ACTION_REMOVE) { meanwhile(); removed = true; }
 	else if (key || sec) {
 		cmds++;
+		apSends();
 		if (!pair) meanwhile(); else noKeyBefore = removed;     /* the card has no pairwise key now: nothing to hand on */
 	}
 	if (c[0] == ADD_STA || c[0] == ADD_STA_KEY) a[4] = refuse ? 2 : 1;
@@ -62,10 +92,10 @@ static void tick()
 }
 #else
 static uint64_t lateAt;
-static int onKey(bool, unsigned) { cmds++; meanwhile(); if (refuse) return 5; late = true; lateAt = kitNs + 8000000; answered(); return 0; }
+static int onKey(bool, unsigned) { cmds++; apSends(); meanwhile(); if (refuse) return 5; late = true; lateAt = kitNs + 8000000; answered(); return 0; }
 /* the answer has overtaken a frame, which is in another ring */
 static int onIntr() { if (!late || kitNs < lateAt) return 0; late = false; meanwhile(); return 1; }
-static void tick() { sleeps++; }
+static void tick() { sleeps++; if (b) apSends(); }
 #endif
 
 #if defined(INTEL)
@@ -126,6 +156,20 @@ static void group()
 	newIn += rx(b, all, 1, 9001) + rx(b, all, 1, 9001);
 	T(newIn == 1, "a frame of the new key was handed on %u times", newIn);
 	T(put(1, fill++) == kWiFiOK && many(1, 1000, 20) == 20, "a low start again");
+	/* the same by the access point's own handshake, which takes the two numbers in turn */
+	T(put(2, fill++) == kWiFiOK && many(2, 1000, 20) == 20, "the other number's key");
+	wpaKey = 0x90; oldPn = 1010;
+	for (int i = 0; i < 4; i++) {
+		num = wpaNumber = i & 1 ? 2 : 1;
+		oldIn = otherIn = otherSent = 0; otherPn = 2000 + 1000 * i;
+		unsigned lost = apChanges();
+		T(!lost && !oldIn, "the access point's change %d: %u broadcasts lost, %u recorded frames", i, lost, oldIn);
+		T(otherSent && otherIn == otherSent, "the access point's change %d: %u of %u frames of the key in use", i, otherIn, otherSent);
+		T(many(num, 1000, 20) == 20, "after the access point's change %d", i);
+		ringEnds();
+	}
+	num = wpaNumber = 1;
+	T(put(1, fill++) == kWiFiOK && many(1, 1000, 20) == 20, "a key by hand again");
 #if defined(INTEL)
 	if (strcmp(name, "9260")) return;       /* only ADD_STA_KEY says no */
 #endif
@@ -156,6 +200,7 @@ int main()
 		memcpy(n->cur.r.bssid, ap, 6);
 		n->up = n->staAdded = n->macAdded = n->macAssoc = n->keysSet = true;
 		n->fwDead = false; n->linkState = kLinkUp;
+		n->dataQueue = 1; n->eapolProtected = true;
 		b = n;
 		group();
 		/* pairwise: the old key leaves the card first, and until then the count goes on */
@@ -219,8 +264,10 @@ int main()
 	b->rekey();
 	T(b->linkState == kLinkUp, "a new group key from the access point and the link goes");
 	refuse = true;
+	uint32_t sent = card.nth - card.nulls;
 	b->rekey();
 	T(b->linkState == kLinkDown, "a refused group key from the access point and the link stays");
+	T(card.nth - card.nulls == sent, "a refused group key was answered as if it were in");
 #endif
 	printf("test_keyreset: %d failed\n", bad2);
 	return bad2 != 0;
