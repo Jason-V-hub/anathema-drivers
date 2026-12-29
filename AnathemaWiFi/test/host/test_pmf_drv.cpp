@@ -534,6 +534,7 @@ static void station(const FakeCard &c)
 }
 #endif
 
+#ifndef PMF_RIG_ONLY
 int main(int argc, char **argv)
 {
 	kitQuiet = !getenv("LOUD");
@@ -553,3 +554,4 @@ int main(int argc, char **argv)
 	printf("test_pmf_drv: %s\n", bad ? "FAILED" : "ok");
 	return bad != 0;
 }
+#endif

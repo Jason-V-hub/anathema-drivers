@@ -128,6 +128,10 @@ OBJS=$O INC=$t/rekey bash test/mutants_rekey.sh
 clang++ -std=gnu++17 $CF -O1 -w -fno-access-control -I"$t/rekey" -Isrc/crypto -Isrc/iwl test/host/test_pmf_drv.cpp $O -o "$t/test_pmf_drv"
 ASAN_OPTIONS=detect_leaks=0 "$t/test_pmf_drv"
 OBJS=$O INC=$t/rekey bash test/mutants_pmf_drv.sh
+# the firmware misses beacons: a short silence is no lost link, a dead access point is one after 4 s
+clang++ -std=gnu++17 $CF -O1 -w -fno-access-control -I"$t/rekey" -Isrc/crypto -Isrc/iwl test/host/test_ask_iwl.cpp $O -o "$t/test_ask_iwl"
+ASAN_OPTIONS=detect_leaks=0 "$t/test_ask_iwl"
+OBJS=$O INC=$t/rekey bash test/mutants_ask_iwl.sh
 clang $CF -O1 src/crypto/{sha2,sha1,hmac,ec_p256_m31}.c src/wpa/sae.c test/host/test_sae.c -o "$t/test_sae"
 "$t/test_sae"
 clang++ -std=gnu++17 $CF -O1 -w -fno-access-control -I"$t/rekey" -Isrc/crypto -Isrc/iwl test/host/test_sae_drv.cpp $O -o "$t/test_sae_drv"
