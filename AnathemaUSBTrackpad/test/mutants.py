@@ -5,6 +5,7 @@ import os, subprocess, sys, tempfile
 here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 text = open(here + '/AnathemaUSBTrackpad.cpp').read()
 M = [
+ ('cannot be switched off', '!anxOff("usbtrackpad") && ', ''),
  ('silence never lifts', 'const bool quiet = down &&', 'const bool quiet = false && down &&'),
  ('silence lifts at once', 'kQuietMs = 100,', 'kQuietMs = 5,'),
  ("silence by the pad's clock is not seen", 'if (about.timed && (uint16_t)', 'if (0 && (uint16_t)'),

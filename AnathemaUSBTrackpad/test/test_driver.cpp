@@ -2,6 +2,9 @@
 // fault. It proves the transport and the hand-over, nothing about a real pad's reports. Run it with test.sh.
 #define TEST_NOMEM
 #include "../../shared/test_iokit.h"
+#include "../../shared/anx_off.h"
+static const char *gOff = "";
+static bool anxOff(const char *name) { return anxOffIn(gOff, name); }
 #include <algorithm>
 #include <chrono>
 #include <functional>
@@ -222,6 +225,8 @@ int main(int argc, char **argv) {
 int main(int argc, char **argv) {
     loud = argc > 1 && !strcmp(argv[1], "-v");
     clockNs = 5000000000ull;
+    part("anx_off=usbtrackpad leaves the pad to macOS");
+    { Rig r; gOff = "ps2,usbtrackpad"; CHECK(!r.begin() && !r.u->opened && !r.d->device); gOff = "ps2"; CHECK(r.begin()); r.finish(false); gOff = ""; }
     part("start, fingers to Apple's driver, unload");
     for (int numbered = 0; numbered < 2; numbered++) {
         fakeNumbered = numbered; fakeTimed = numbered; Rig r; CHECK(r.begin()); CHECK(r.u->isFingers() && r.u->setting[0] == 0x11 && r.u->setting[3] == 0x77); CHECK(r.t()->product == 0x5678);

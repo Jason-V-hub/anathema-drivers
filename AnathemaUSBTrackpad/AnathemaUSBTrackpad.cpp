@@ -37,6 +37,7 @@ typedef uint64_t IOPMDriverAssertionID; typedef uint64_t IOPMDriverAssertionType
 #define TRACKPAD_LOG "AnathemaUSBTrackpad: "
 #include "../AnathemaI2CHID/trackpad_device.h"
 #include "pad_format.h"
+#include "../shared/anx_off.h"
 #include "pad_follow.h"
 
 enum { kRequestMs = 500, kEndMs = 200, kMostSteps = 16,
@@ -315,10 +316,8 @@ class AnathemaUSBTrackpad : public IOService {
 
 public:
     IOService *probe(IOService *provider, SInt32 *score) override {
-        uint32_t want = 1;
-        PE_parse_boot_argn("anusbpad", &want, sizeof(want));
         PadAbout a;
-        return want && IOService::probe(provider, score) && ours(provider, &a) ? this : nullptr;
+        return !anxOff("usbtrackpad") && IOService::probe(provider, score) && ours(provider, &a) ? this : nullptr;
     }
     bool start(IOService *provider) override {
         if (!ours(provider, &about) || !IOService::start(provider)) return false;
