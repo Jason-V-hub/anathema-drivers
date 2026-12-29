@@ -1494,7 +1494,8 @@ const AnaScanoutOps AnathemaFB::scanoutOps = {
 };
 
 // Haswell: the first output's show() takes every linear 32-bit frame, and its scanoutMemory is one of the pipe's screens, real
-// pages the family can wire. The others' show() declines, and the accelerator copies into their scanoutMemory, software's screen
+// pages the family can wire, or software's screen while the mode is too large for them. The others' show() declines, and the
+// accelerator copies into their scanoutMemory, software's screen
 const AnaScanoutOps AnathemaFB::intelOps = {
 	kAnaScanoutMagic, kAnaScanoutVersion, sizeof(AnaScanoutOps), kAnaScanoutShowCopies | kAnaScanoutDeviceMemory,
 	opScanoutMemory, opShow, opDone, opRelease, opAnnounceMode, nullptr, opCopyBegin, opFlush, opHostVisible, nullptr,
@@ -1506,8 +1507,9 @@ const AnaScanoutOps AnathemaFB::amdOps = {
 	opScanoutMemory, opShow, opDone, opRelease, opAnnounceMode, nullptr, opCopyBegin, opFlush, opHostVisible, nullptr,
 };
 
-// "AnathemaFBFlush" / flush: the display pipe (AnathemaGA) has copied a frame into the aperture. Only virtio-gpu and the Radeon
-// need to be told: the host sees guest memory only when it is transferred. Everything else is scanned out as it is.
+// "AnathemaFBFlush" / flush: the display pipe (AnathemaGA) has copied a frame into the aperture. virtio-gpu and the
+// Radeon need to be told: the host sees guest memory only when it is transferred. Haswell puts the screen that was copied into on
+// show. Everything else is scanned out as it is.
 IOReturn AnathemaFB::opFlush(IOService *s)
 {
 	AnathemaFB *fb = OSDynamicCast(AnathemaFB, s);
