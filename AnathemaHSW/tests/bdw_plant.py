@@ -19,9 +19,10 @@ plants = [
  ("start's own client left in the global table", "\tif (!h->stuck) {                                        // or place 1", "\tif (false) {                                        // or place 1"),
  ("pipe control of Haswell's length", "put(o, 0); put(o, v); put(o, 0); }\nvoid srm", "put(o, 0); put(o, v); }\nvoid srm"),
  ("client maps into the copies", "va >= HGT_VA_SIZE || pages > (HGT_VA_SIZE - va) >> 12) return HGT_EINVAL;\n\tfor (uint32_t i", "false) return HGT_EINVAL;\n\tfor (uint32_t i"),
- ("no clearing between two clients", "if (s->idx && h->residue && h->residue != s", "if (false && h->residue && h->residue != s"),
+ ("no clearing between two clients", "if (other && !clearEU", "if (false && !clearEU"),
+ ("no reset before another client", "if (other && !fresh && !reset", "if (false && !fresh && !reset"),
  ("marks not looked at", "seen = hgtClearSeen((const volatile uint32_t *)h->eu.cpu, h->mark);\n\t\tif (seen", "seen = EU_ALL;\n\t\tif (seen"),
- ("clearing without the modes set", "\t\tstate8(o);\n\t\tput(o, MI(OP_BATCH_START", "\t\tput(o, MI(OP_BATCH_START"),
+ ("clearing without the modes set", ("\t\tstate8(o);\n\t\tput(o, MI(OP_BATCH_START", "for (const auto &r : kState8) wr(h, r[0], r[1]);"), ("\t\tput(o, MI(OP_BATCH_START", "")),      # the reset before it writes them too: one of the two is enough
  ("a client's mode stays on", " | mDis(NP_PMA_FIX_ENABLE | NP_EARLY_Z_FAILS_DISABLE)", ""),
  ("no local memory in the level 3 cache", "\t{L3CNTLREG, L3CNTLREG_VALUE},", "\t"),
  ("split of the level 3 cache without its flushes", "PC_CS_STALL | PC_SCOREBOARD, 0, 0);\n\tflush(o);", "PC_CS_STALL | PC_SCOREBOARD, 0, 0);"),
@@ -54,9 +55,12 @@ plants = [
 ]
 def run(i):
 	name, a, b, *more = plants[i]; one = more == ["one"]; file = more[0] if more and not one else "hgt.cpp"
-	if src[file].count(a) != 1: return name, "NOT PLANTED (%d places)" % src[file].count(a)
+	text = src[file]
+	for x, y in zip(*((a, b) if isinstance(a, tuple) else ((a,), (b,)))):
+		if text.count(x) != 1: return name, "NOT PLANTED (%d places)" % text.count(x)
+		text = text.replace(x, y)
 	f = "%s/plant%d.cpp" % (out, i); exe = "%s/plant%d" % (out, i)
-	open(f, "w").write(src[file].replace(a, b))
+	open(f, "w").write(text)
 	other = here + ("/../hgt.cpp" if file == "hgt_eu.cpp" else "/../hgt_eu.cpp")
 	c = subprocess.run(["nice", "-n", "39", "c++", "-std=gnu++17", "-g", "-O1", "-w", "-DHGT_GEN=8", "-DHGT_CLEAR_PROVEN=%d" % (not one), "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", here + "/bdw_test.cpp", f, other, "-I" + here + "/..", "-o", exe], capture_output=True, text=True)
 	if c.returncode: return name, "NOT BUILT " + c.stderr[:300]

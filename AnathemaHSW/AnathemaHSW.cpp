@@ -373,8 +373,8 @@ void AnathemaHSW::worker(void *arg, wait_result_t)
 		}
 		if (nowNs(nullptr) - said > 60000000000ull && me->h->st.jobs) {
 			said = nowNs(nullptr);
-			HLOG("%llu jobs in %llu parts, %llu interrupted by others, %llu switches, clearing %llu us each, wrong directory %llu, hangs %llu, resets %llu, interrupts %d", me->h->st.jobs, me->h->st.parts, me->h->st.cuts, me->h->st.switches, me->h->st.clears ? me->h->st.clearNs / me->h->st.clears / 1000 : 0,
-			     me->h->st.badDir, me->h->st.hangs, me->h->st.resets, (int)me->irqs);
+			HLOG("%llu jobs in %llu parts, %llu interrupted by others, %llu switches, clearing %llu us each, wrong directory %llu, hangs %llu, resets %llu, resets before another program %llu, interrupts %d", me->h->st.jobs, me->h->st.parts, me->h->st.cuts, me->h->st.switches, me->h->st.clears ? me->h->st.clearNs / me->h->st.clears / 1000 : 0,
+			     me->h->st.badDir, me->h->st.hangs, me->h->st.resets, me->h->st.between, (int)me->irqs);
 			const uint64_t *d = me->h->st.desk;
 			if (d[4] + d[5]) HLOG("WindowServer's jobs since the start by the time after its last one's end: %llu below 0.1 ms, %llu below 0.3, %llu below 1, %llu below 4, %llu later; %llu while it had others", d[0], d[1], d[2], d[3], d[4], d[5]);
 		}

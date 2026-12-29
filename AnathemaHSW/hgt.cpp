@@ -417,7 +417,7 @@ bool lose(Hgt *h, bool down = false)                    // down: it has been res
 // Everybody's work waits meanwhile and goes on afterwards, but for the client that had the engine. One that doesn't come back at once is asked again for HGT_BACK_MS: whoever gives it up
 // here takes WindowServer's device away, and what was a hiccup costs the user the session. While the PC starts, goes to sleep or wakes nobody can wait so long: HGT_BACK_POWER_MS. rested: with the engine stopped again, in nobody's space
 bool leave(Hgt *h, bool patient = true);
-bool reset(Hgt *h, bool rested = false)
+bool reset(Hgt *h, bool rested = false, bool planned = false)      // planned: nothing is wrong, see enter()
 {
 	static const uint32_t pauseMs[] = {1, 5, 20, 100, 400, 900, 1000};
 	const uint32_t last = sizeof pauseMs / sizeof *pauseMs - 1;
@@ -426,7 +426,7 @@ bool reset(Hgt *h, bool rested = false)
 		bool answers = !i || !resetting(h), down = false;
 		if (i) h->awake = false;                        // that it's awake may have been one of the odd answers
 		if (!i || (answers && forcewake(h, true))) {
-			h->st.resets++;
+			if (planned && !i) h->st.between++; else h->st.resets++;
 			h->resetNs = h->ops.now(h->ops.ctx);
 			stopEngine(h);
 			answers = down = resetEngine(h);
@@ -640,7 +640,7 @@ bool leave(Hgt *h, bool patient)
 		if (!told) h->silences++;
 		if (told || !patient || !hear(h) || !stopEngine(h)) ended = false;
 	}
-#if HGT_GEN != 8                                            // whether Broadwell has this bit nobody has looked yet
+#if HGT_GEN != 8                                            // no manual of Broadwell's names this bit: enter() resets the engine instead
 	// A shader may have asked for a thread that hasn't started: then no thread is there for the clearing to miss, and it would start in the next client's time. One bit tells: on the HD 4600
 	// it said "busy" in all of 1.28 million readings between and during the links of a relay, half of them with no thread at all, and "at rest" in all of a resting engine (relaybits, 2026-12-23)
 	if (!(rd(h, RING_INSTDONE) & INSTDONE_SPAWNER)) {
@@ -758,14 +758,25 @@ bool enter(Hgt *h, HgtSpace *s)
 	h->waitNs = 0;                                          // others have waited for the one who had it until now
 	const uint32_t n = h->silences;
 	auto quiet = [h, n] { return n != h->silences || silent(h); };        // then nobody is to blame
+	bool fresh = false;                                     // just reset
 	if (h->cur && !leave(h)) {
 		if (h->lost) return false;
 		LOG(h, "client %u: the engine didn't come to rest (head %x tail %x ipehr %x)", h->cur->idx, rd(h, RING_HEAD), h->tail, rd(h, RING_IPEHR));
 		if (h->cur->idx && !quiet()) { h->cur->dead = true; h->cur->hangs++; blame(h, h->cur->prog ? h->cur->prog->user : nullptr, h->ops.now(h->ops.ctx) - t); }
 		if (!reset(h, true)) return false;
+		fresh = true;
 	}
 	h->cur = nullptr;
-	if (s->idx && h->residue && h->residue != s && !h->keepResidue && !clearEU(h, 1)) {  // once more after a reset, then nobody gets the engine
+	const bool other = s->idx && h->residue && h->residue != s && !h->keepResidue;
+#if HGT_GEN == 8
+	// A thread that a shader has asked for and that hasn't started yet is nowhere to be seen: the clearing finds no thread of it, and it would start in the next client's time. The PRM names no bit
+	// that tells (INSTDONE isn't in volume 2c at all), and the clearing's own threads don't push it out: they hold every place, so it starts when the first of them ends. A reset of the render domain
+	// empties the thread spawner's queue, so no other client comes in without one
+	if (other && !fresh && !reset(h, true, true)) return false;
+#else
+	(void)fresh;
+#endif
+	if (other && !clearEU(h, 1)) {  // once more after a reset, then nobody gets the engine
 		if (h->lost) return false;
 		if (h->residue != HGT_NOBODY && !quiet()) { LOG(h, "client %u (program %u) left something running", h->residue->idx, h->residue->owner.pid); h->residue->dead = true; h->residue->hangs++; blame(h, h->residue->prog ? h->residue->prog->user : nullptr, h->ops.now(h->ops.ctx) - t); }
 		if (!reset(h, true)) return false;

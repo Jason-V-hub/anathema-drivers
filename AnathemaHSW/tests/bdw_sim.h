@@ -24,6 +24,8 @@ struct Sim {
 	uint64_t t = 0, busyUntil = 0, nextBus = 0xfff00000ull, nextDir = 0;
 	bool roIgnored = false;                                  // the chip lets clients write to read-only pages
 	int violations = 0, allocs = 0, live = 0, roWrites = 0, faults = 0, irqs = 0, resets = 0;
+	static inline bool thin = false;                         // a reset clears nothing beyond the engine and the waiting threads: modes and TLB stay, as far as anybody has promised
+	uint64_t asked = 0;                                      // whose shader has asked for a thread that hasn't started: every client's does, always. Only a reset forgets it
 	bool hung = false, verbose = false, irq = false;
 	// planted
 	bool never = false, ones = false, loseIrq = false, gdrstStuck = false, frozen = false;
@@ -171,7 +173,8 @@ struct Sim {
 	void batch(uint32_t va)
 	{
 		if (units && units != pdp(0)) { secondClient = true; bad("a client finds another's data in the units"); }
-		units = pdp(0);
+		if (asked && asked != pdp(0)) { secondClient = true; bad("a thread that another client asked for starts in this one's time"); }
+		units = asked = pdp(0);
 		for (uint32_t n = 0; !hung; n++) {
 			uint32_t c[8] = {};
 			const uint32_t *p = walk(va, false);
@@ -235,8 +238,8 @@ struct Sim {
 		}
 	}
 	void reset() { const uint32_t keep = reg[RESET_CTL]; for (uint32_t r : {RING_CTL, RING_HEAD, RING_TAIL, RING_START, GFX_MODE, RENDER_HWS_PGA}) reg[r] = 0; for (uint32_t i = 0; i < 8; i++) reg[0x2270 + i * 4] = 0;
-		for (uint32_t r : {CACHE_MODE_0, CACHE_MODE_1, L3CNTLREG, HDC_CHICKEN0, ROW_CHICKEN, GT_MODE}) reg[r] = 0;       // the units keep what they hold: nobody promises that a reset clears it
-		reg[RESET_CTL] = keep & ~3u; tlb.clear(); gpr = rnd(); ctx = 0; hung = false; busyUntil = 0; resets++; }
+		if (!thin) for (uint32_t r : {CACHE_MODE_0, CACHE_MODE_1, L3CNTLREG, HDC_CHICKEN0, ROW_CHICKEN, GT_MODE}) reg[r] = 0;       // the units keep what they hold: nobody promises that a reset clears it
+		reg[RESET_CTL] = keep & ~3u; asked = 0; if (!thin) tlb.clear(); gpr = rnd(); ctx = 0; hung = false; busyUntil = 0; resets++; }
 	bool awake(uint32_t r) { return r >= GT_DOMAIN_END || r == GDRST || r == FORCEWAKE_MT || reg[FORCEWAKE_ACK] & 1; }
 	uint32_t rd(uint32_t r)
 	{

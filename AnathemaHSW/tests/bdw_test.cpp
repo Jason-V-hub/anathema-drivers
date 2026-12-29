@@ -203,6 +203,7 @@ static void clearing()
 		OK(!r.send(1, look)); OK(r.settle()); OK((*r.word(1, 8) & 0x2840) == 0x40 && *r.word(1, 9) == 0x00410021);
 		OK(r.s.jobs == n + 1);
 		OK(!r.send(0, look)); OK(r.settle()); OK((*r.word(0, 8) & 0x2840) == 0x2840);         // its own mode is back
+		OK(r.h.st.between == (uint64_t)r.s.jobs && !r.h.st.resets);                                // a reset before each other client, none of them counted as a fault
 		OK(r.s.jobs == n + 2 && r.h.st.clears == (uint64_t)r.s.jobs && !r.h.st.reclears);
 		// always at another place
 		std::map<uint32_t, int> at; uint32_t tables = 0; std::map<uint32_t, int> t;
@@ -304,7 +305,8 @@ int main(int argc, char **argv)
 	alone(); readOnly();
 #else
 	readOnly();
-	works(); pieces(); secrets(); clearing(); faults();
+	for (int i = 0; i < 2; i++) { Sim::thin = !i; works(); pieces(); secrets(); clearing(); }      // first with a reset that clears no more than it must: it comes before every other client and would hide what the switch itself forgets
+	faults();
 #endif
 	printf("bdw: %d checks, %d failed\n", checks, failed);
 	return failed != 0;
