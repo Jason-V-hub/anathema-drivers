@@ -49,9 +49,11 @@ try $S 'management frames that could not be decrypted count' '			S.st.rx_dropped
 		if (!anx_ccmp_replay_check('
 try $S 'protected management frames do not count' '		ap_lives();
 		memmove(' '		memmove('
-try $S 'any frame with its address counts' '		S.ap.heard = true;
-	if ((fc' '		ap_lives();
-	if ((fc'
+try $S 'any frame with its address counts' '	if ((fc & IEEE80211_FCTL_FTYPE) == IEEE80211_FTYPE_CTL) {
+		if ((fc & IEEE80211_FCTL_STYPE) == 0x0080' '	if (S.joined && ether_addr_equal(h->addr2, S.sta->addr))
+		ap_lives();
+	if ((fc & IEEE80211_FCTL_FTYPE) == IEEE80211_FTYPE_CTL) {
+		if ((fc & IEEE80211_FCTL_STYPE) == 0x0080'
 try $S 'a card that reports nothing believes any frame, as before' '(!S.secure || ieee80211_is_beacon(fc) || ieee80211_is_probe_resp(fc))' 'true'
 try $S 'the life of the link before is kept' '	S.ap.life = 0;' ''
 try $B 'left without a look at the data' 'if (apAlive(life, apLifeFrom, now)) {' 'if (false) {'

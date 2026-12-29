@@ -15,6 +15,19 @@ static void rtwLife()
 {
 	allLife();
 
+	/* data in the middle of a round is the answer */
+	quietLink("data answers the first question");
+	AP.in(6200, [] { data(); }); lasts(6900); T(joined() && asks() == 1, "%u questions", asks());
+
+	/* a second between two rounds, and the last one ends with kApSilentMs, not up to a second later */
+	T(apAskNext(10000, 11000) == 12000 && apAskNext(10000, 14500) == 14900 && apAskNext(10000, 15500) == 15500, "the next round: %llu, %llu, %llu",
+	    (unsigned long long)apAskNext(10000, 11000), (unsigned long long)apAskNext(10000, 14500), (unsigned long long)apAskNext(10000, 15500));
+	/* its data ends at any point of a round */
+	for (unsigned phase = 0; phase < 2000; phase += 200) {
+		quietLink("dies between two rounds"); every(100, 9000 + phase, data); lasts(20000);
+		leftIn((unsigned)(nowMs() - lastSent), 5700, 6800, "dies between two rounds");
+	}
+
 	/* its beacons are back: nobody asks any more */
 	quietLink("the beacons come back"); every(500, 9000, data); lasts(8000);
 	T(joined() && saidStay() == 1, "not in the middle of it: %s", kitLastLog);
@@ -30,9 +43,10 @@ static void rtwLife()
 	quietLink("a new link"); every(500, 9000, data); lasts(8000);
 	T(joined() && B0->apAskAt, "nobody asks");
 	leave(); T(!B0->apAskAt && !B0->apLifeFrom, "questions left over"); lifeGen++;
+	/* (looked at before the first frame of the handshake, which counts: there are no keys yet) */
+	{ auto was = AP.atAssoc; AP.atAssoc = [=] { was(); T(lifeQuiet() == ~0ull, "the link before still counts (%llu ms)", (unsigned long long)lifeQuiet()); }; }
 	AP.sent.clear(); T(go() == kWiFiOK && joined(), "no join: %s", kitLastLog);
 	T(!B0->apAskAt, "questions from the link before");
-	{ const uint64_t q = lifeQuiet(); T(q == ~0ull || q <= nowMs() - B0->sayAt + 30100, "the link before still counts (%llu ms)", (unsigned long long)q); }
 
 	/* a card that reports nothing is not believed for ever; frames that prove nothing don't put that off, genuine ones do */
 	quietLink("a silent card, forged frames", kPlain, 2, false);
@@ -40,5 +54,18 @@ static void rtwLife()
 	{ const unsigned t = lasts(45000); leftIn(t, 5000, 32500, "forged"); }
 	quietLink("a silent card, genuine frames", kPlain, 2, false);
 	every(500, 45000, data); lasts(45000); T(joined() && !asks(), "%u questions on a good link", asks());
+
+	/* how often a good link is asked: never while beacons come; with a card that keeps them to itself, twice a minute, also when all
+	 * that comes is for everybody (that proves nothing on a network with keys) */
+	quietLink("a good link, beacons", kPlain, 2, false);
+	every(500, 120000, [] { rigBeacon(); }); lasts(120000); T(joined() && !asks(), "%u questions on a good link", asks());
+	quietLink("a good link, only broadcasts", kPlain, 2, false);
+	every(100, 120000, [] {
+		static unsigned seen; const unsigned n = asks();
+		if (n > seen) rigBeacon(); else AP.to(sealedData(++groupPn, kAll, 1 + (int)AP.kid), true);
+		seen = n;
+	});
+	lasts(120000); T(joined() && asks() <= 4, "%u questions in two minutes", asks());
+	printf("  only broadcasts for two minutes: %u questions\n", asks());
 	leave(); run(20);
 }
