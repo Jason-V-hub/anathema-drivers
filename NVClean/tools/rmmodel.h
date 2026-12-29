@@ -86,6 +86,11 @@ int model_slow_ms;      /* channels made from now on have jobs of that length */
 int model_no_run;      /* channels whose jobs take so many ms: RM refuses to put them back on the runlist */
 int usleep(unsigned us);
 int model_sched_ms;       // so long takes each switch on the runlist
+/* measured on an RTX 3070 (55 of 55 times): the switch that takes the channel at work off the runlist returns only when its job has ended,
+ * by itself or at the limit, and every other call into RM waits as long */
+int model_off_waits;
+static volatile int offWaits;
+void model_call(void);
 int model_solid;        /* 1: jobs that can't be interrupted, buffers or not: one large draw */
 int model_next_any;     /* 1: the next one on the card may be anybody's channel, the newest; 0: WindowServer's */
 int model_endless;      /* 1: the next work that starts is a draw that never ends, and nothing else runs until the time limit ends it */
@@ -395,7 +400,14 @@ static NvU32 control(NvHandle c, NvHandle h, NvU32 cmd, void *p)
         CHECK(chanOf(((NV208F_CTRL_FIFO_GET_CHANNEL_STATE_PARAMS *)p)->hClient, ((NV208F_CTRL_FIFO_GET_CHANNEL_STATE_PARAMS *)p)->hChannel));
         model_dumps++;
         break;
-    case NVA06F_CTRL_CMD_GPFIFO_SCHEDULE: CHECK(ch); if (model_sched_ms) usleep(model_sched_ms * 1000); if (ch && model_no_run && ch->slow == model_no_run && ((NVA06F_CTRL_GPFIFO_SCHEDULE_PARAMS *)p)->bEnable) return NV_ERR_GENERIC; if (ch) ch->sched = ((NVA06F_CTRL_GPFIFO_SCHEDULE_PARAMS *)p)->bEnable; break;
+    case NVA06F_CTRL_CMD_GPFIFO_SCHEDULE: CHECK(ch); if (model_sched_ms) usleep(model_sched_ms * 1000); if (ch && model_no_run && ch->slow == model_no_run && ((NVA06F_CTRL_GPFIFO_SCHEDULE_PARAMS *)p)->bEnable) return NV_ERR_GENERIC; if (ch) ch->sched = ((NVA06F_CTRL_GPFIFO_SCHEDULE_PARAMS *)p)->bEnable;
+        if (ch && model_off_waits && !ch->sched && ch - chans == stuckChan) {
+            const int me = stuckChan;
+            offWaits = 1;
+            while (stuckChan == me) { model_leave(); usleep(200); model_enter(); }
+            offWaits = 0;
+        }
+        break;
     case NV0080_CTRL_CMD_FIFO_GET_ENGINE_CONTEXT_PROPERTIES: {   /* an RTX 3070's */
         NV0080_CTRL_FIFO_GET_ENGINE_CONTEXT_PROPERTIES_PARAMS *e = p;
         CHECK(kernelClient(c) == 1);
@@ -462,9 +474,12 @@ static NvU32 mapDma(nvidia_kernel_rmapi_ops_t *o)
     return 0;
 }
 
+/* any call into RM, seen from outside */
+void model_call(void) { while (offWaits) usleep(200); }
 static void rm(nvidia_kernel_rmapi_ops_t *o, int kernel)
 {
     NvU32 *st = statusOf(o);
+    model_call();
     model_enter();
     *st = 0;
     if (o->op != NV01_FREE && o->op != NV04_UNMAP_MEMORY && o->op != NV04_UNMAP_MEMORY_DMA && ++model_ops == model_fail_op) {
@@ -630,6 +645,7 @@ int nvc_head_memory(int head, uint32_t *hClient, uint32_t *hMem, uint64_t *size)
 NvU32 NV_API_CALL nvc_rm_chan_state(NvHandle hClient, NvHandle hChannel, NvBool ramfc, nvc_chan_state *s)
 {
     struct chan *ch;
+    model_call();
     model_enter();
     __builtin_memset(s, 0, sizeof *s);
     CHECK((ch = chanOf(hClient, hChannel)));
