@@ -418,8 +418,9 @@ void sleeps()
 		CHECK(!(c.get(0x70180) & 1u << 30) && c.get(0xC8254) == LIGHT && c.get(0xC7210) == PP_DIV, "after a sleep: %08x", c.get(0x70180));
 		KEPT(c);
 	}
-	// what the light counts in: a sleep loses it, or the firmware sets it although it wasn't. Its neighbours stay, and one lost write doesn't matter
-	for (int was = 0; was < 2; was++) for (int lose = 0; lose < 2; lose++) {
+	// what the light counts in: a sleep loses it, or the firmware sets it although it wasn't. Its neighbours stay, and one lost write doesn't matter.
+	// The firmware may have left its frequency running: it stands before the step changes
+	for (int was = 0; was < 2; was++) for (int lose = 0; lose < 2; lose++) for (int runs = 0; runs < 2; runs++) {
 		Chip c;
 		IDisp d;
 		laptop(&c);
@@ -428,8 +429,9 @@ void sleeps()
 		CHECK(idProbe(&d) && idPanelArm(&d) && idSetPower(&d, false), "not off");
 		c.sleepLoses();
 		c.r[0xC2004] = was ? 0x1000 : 0x1020;
+		if (runs) c.r[0xC8250] = 3u << 30;
 		c.loseStep = lose;
-		CHECK(idSetPower(&d, true) && c.good() && c.get(0xC2004) == (was ? 0x1020u : 0x1000u), "the light's step after a sleep (%d %d): %08x", was, lose, c.get(0xC2004));
+		CHECK(idSetPower(&d, true) && c.good() && c.get(0xC2004) == (was ? 0x1020u : 0x1000u), "the light's step after a sleep (%d %d %d): %08x", was, lose, runs, c.get(0xC2004));
 		KEPT(c);
 	}
 	// the firmware has given the panel power with times of its own, and no picture: down first, then our times
