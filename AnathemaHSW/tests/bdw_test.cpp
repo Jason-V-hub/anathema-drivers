@@ -7,6 +7,7 @@ static int checks, failed, evil;
 static const char *part = "";
 #define OK(x) do { checks++; if (!(x)) { failed++; printf("FAILED %s, line %d: %s\n", part, __LINE__, #x); } } while (0)
 
+#ifndef REAL_CHECKER
 // evil 1: without the client's space (privileged), 2: outside of the copy, 3: high half set
 void hgtParseBegin(HgtParse *p) { p->at = p->first; p->progLen = 0; p->why = nullptr; }
 int hgtParseBatch(HgtParse *p, uint32_t va, uint32_t bytes)
@@ -25,6 +26,7 @@ int hgtParseBatch(HgtParse *p, uint32_t va, uint32_t bytes)
 	return HP_OK;
 }
 int hgtParseEnd(HgtParse *) { return HP_OK; }
+#endif
 
 struct Rig {
 	Sim s;
@@ -37,10 +39,10 @@ struct Rig {
 	Rig(void (*plant)(Sim &) = nullptr) { memset((void *)&h, 0, sizeof h); s.verbose = getenv("V"); if (plant) plant(s); HgtOps o = s.ops(); e = hgtStart(&h, &o, 256ull << 20); if (!e) hgtIrq(&h, true); }
 	bool open(int i) { int er; if (!s.alloc(8, &data[i])) return false; c[i] = hgtOpen(&h, &er, HgtOwner{(uint32_t)i + 10, 501, {}}); return c[i] && !hgtMap(&h, c[i], 0x40000000, data[i].bus, 8); }      // the second GB, too
 	uint32_t *word(int i, uint32_t n) { return (uint32_t *)data[i].cpu + n; }
-	int send(int i, std::vector<uint32_t> cmd, uint64_t *seq = nullptr) { uint64_t q; cmd.push_back(MI(OP_BATCH_END, 0)); if (cmd.size() & 1) cmd.push_back(0); memcpy(word(i, 4096), cmd.data(), cmd.size() * 4); HgtBatch b = {0x40004000, (uint32_t)cmd.size() * 4}; return hgtSubmit(&h, c[i], &b, 1, seq ? seq : &q); }
+	int send(int i, std::vector<uint32_t> cmd, uint64_t *seq = nullptr) { uint64_t q; cmd.push_back(MI(OP_BATCH_END, 0)); if (cmd.size() & 1) cmd.push_back(0); memcpy(word(i, 4096), cmd.data(), cmd.size() * 4); HgtBatch b = {0x40004000, (uint32_t)cmd.size() * 4}; const int er = hgtSubmit(&h, c[i], &b, 1, seq ? seq : &q); audit(); return er; }
 	// as the kext's worker: on an interrupt, or when hgtNextLook says so. False: not done in that time
 	bool settle(uint32_t ms = 1000) { for (const uint64_t end = s.t + ms * 1000000ull; !hgtIdle(&h);) { if (s.t > end) return false; const uint64_t look = s.t + hgtNextLook(&h, s.t, h.irq) * 1000ull; while (s.t < look && !s.irq) { s.t += 2000; if (!s.ones) s.run(); } s.irq = false; hgtPump(&h); audit(); } return true; }
-	// nobody can write a copy, and only its own client sees it
+	// nobody can write a copy, only its own client sees it, nobody sees what the ring does behind it (it begins with a batch start), and nothing of it stays when no job is left
 	void audit()
 	{
 		std::map<uint64_t, uint32_t> at;
@@ -50,7 +52,7 @@ struct Rig {
 			const uint32_t *pt = s.page(((uint64_t *)x.pd.cpu)[d]);
 			if (!pt) { wrong += !holes; continue; }
 			if (pt == x.scratchPT.cpu) continue;
-			for (uint32_t k = 0; k < 512; k++) { const uint64_t e = ((const uint64_t *)pt)[k]; auto m = at.find(e & PTE_ADDR); if (m != at.end()) wrong += e & 2 || d >> 9 != 2 || (d & 511) * 512 + k != m->second || h.chunkOf[m->second / 256] != &x; }
+			for (uint32_t k = 0; k < 512; k++) { const uint64_t e = ((const uint64_t *)pt)[k]; auto m = at.find(e & PTE_ADDR); if (m != at.end()) wrong += hgtIdle(&h) || *s.page(e) == (MI(OP_BATCH_START, 1) | MI_BATCH_PPGTT) || e & 2 || d >> 9 != 2 || (d & 511) * 512 + k != m->second || h.chunkOf[m->second / 256] != &x; }
 		}
 		OK(!wrong);
 	}
@@ -187,9 +189,31 @@ static void faults()
 		clean(r); r.stop();
 	}
 }
+#ifdef REAL_CHECKER
+// The engine with Broadwell's own checker: what it lets through runs, and what it writes on the ring is what the engine accepts
+static void real()
+{
+	part = "real checker";
+	Rig r; OK(!r.e && r.open(0) && r.open(1)); if (r.e) return;
+	for (int i = 0; i < 20; i++) { uint64_t q = 0; const int e = r.send(i & 1, std::vector<uint32_t>(i * 50 + 1, 0), &q); OK(!e); OK(r.settle()); OK(r.c[i & 1]->completed >= q); }
+	OK(r.h.st.switches && !r.h.st.hangs);
+	OK(r.send(0, {MI(OP_SPIN, 0)}) == HGT_EREFUSED);
+	OK(!r.send(0, store(0x40000000, 7))); OK(r.settle()); OK(*r.word(0, 0) == 7);
+	OK(r.send(0, store(HGT_COPY_VA, 1)) == HGT_EREFUSED);
+	OK(r.send(0, {MI(OP_BATCH_START, 1) | MI_BATCH_PPGTT, HGT_COPY_VA, 0}) == HGT_EREFUSED);
+	OK(r.send(0, {MI(OP_BATCH_START, 1) | MI_BATCH_PPGTT, 0x40004000, 1}) == HGT_EREFUSED);
+	OK(r.send(0, {MI(OP_LRI, 1), 0x2270, 0}) == HGT_EREFUSED);
+	OK(!r.send(1, {0})); OK(r.settle());
+	clean(r); r.stop(); OK(!r.s.live);
+}
+#endif
 int main(int argc, char **argv)
 {
+#ifdef REAL_CHECKER
+	real();
+#else
 	works(); pieces(); secrets(); faults();
+#endif
 	printf("bdw: %d checks, %d failed\n", checks, failed);
 	return failed != 0;
 }

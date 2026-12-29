@@ -18,7 +18,7 @@ plants = [
  ("batch outside of the copy", "p.prog[i + 1] < HGT_COPY_VA + c->at * 4096", "false"),
  ("start's own client left in the global table", "\tif (!h->stuck) { for (uint32_t k = 0; k < HGT_CTX_PAGES", "\tif (false) { for (uint32_t k = 0; k < HGT_CTX_PAGES"),
  ("pipe control of Haswell's length", "put(o, 0); put(o, v); put(o, 0); }\nvoid srm", "put(o, 0); put(o, v); }\nvoid srm"),
- ("client maps into the copies", "va >= HGT_VA_SIZE || pages >", "pages >"),
+ ("client maps into the copies", "va >= HGT_VA_SIZE || pages > (HGT_VA_SIZE - va) >> 12) return HGT_EINVAL;\n\tfor (uint32_t i", "false) return HGT_EINVAL;\n\tfor (uint32_t i"),
 ]
 def run(i):
 	name, a, b = plants[i]
@@ -27,11 +27,11 @@ def run(i):
 	open(f, "w").write(src.replace(a, b))
 	c = subprocess.run(["nice", "-n", "39", "c++", "-std=gnu++17", "-g", "-O1", "-w", "-DHGT_GEN=8", "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", here + "/bdw_test.cpp", f, "-I" + here + "/..", "-o", exe], capture_output=True, text=True)
 	if c.returncode: return name, "NOT BUILT " + c.stderr[:300]
-	try: r = subprocess.run([exe], capture_output=True, text=True, timeout=400)
+	try: r = subprocess.run([exe], capture_output=True, text=True, timeout=300)
 	except subprocess.TimeoutExpired: return name, "caught (never ends)"
-	line = next((l for l in (r.stdout + r.stderr).splitlines() if "FAILED" in l or "ERROR" in l), "")
+	line = next((l for l in (r.stdout + r.stderr).splitlines() if "FAILED" in l or "ERROR" in l or "runtime error" in l), "")
 	return name, "caught: " + line[:110] if r.returncode else "MISSED"
 missed = 0
-with ThreadPoolExecutor(8) as p:
+with ThreadPoolExecutor(12) as p:
 	for name, r in p.map(run, range(len(plants))): print("%-45s %s" % (name, r)); missed += not r.startswith("caught")
 print("%d planted, %d missed" % (len(plants), missed)); sys.exit(missed != 0)

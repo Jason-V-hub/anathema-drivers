@@ -13,7 +13,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #ifndef HGT_GEN
-#define HGT_GEN 75                      // 8: Broadwell, see hgt_regs.h
+#define HGT_GEN 7                      // 8: Broadwell, see hgt_regs.h
 #endif
 
 struct HgtMem {                         // DMA memory, zeroed, write-back cached (the chip shares the CPU's last level cache)

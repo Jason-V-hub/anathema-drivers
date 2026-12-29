@@ -4,7 +4,7 @@
 #pragma once
 #include <stdint.h>
 #ifndef HGT_GEN
-#define HGT_GEN 75                      // 75: Haswell, 8: Broadwell. The same sources are built once for each
+#define HGT_GEN 7                      // 75: Haswell, 8: Broadwell. The same sources are built once for each
 #endif
 enum : uint32_t {
 	// PP_DIR_BASE reads back what is loaded. Its read-only twin 0x2518 is Gen6's: always 0 on a real HD 4600 (i915_gpu_error.c reads it on Gen6 only)
@@ -42,7 +42,7 @@ enum : uint32_t {
 	GAC_ECO_BITS = 0x14090, ECOBITS_PPGTT_CACHE64B = 3 << 8, GTIMR = 0x44014, GTIIR = 0x44018, GTIER = 0x4401c, PMIIR = 0x44028,
 	GT_RENDER_USER = 1, RP_STATE_CAP = 0x145998, GFX_FLSH_CNTL = 0x101008,
 #if HGT_GEN == 8
-	GSM = 0x800000,
+	GSM = 0x800000, GT0_IIR = 0x44308,
 #else
 	GSM = 0x200000,
 #endif
