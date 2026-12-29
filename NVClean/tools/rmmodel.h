@@ -83,6 +83,9 @@ int model_dumps;       /* stuck channels reported to the end */
 int model_ops, model_fail_op, model_interrupts, model_hang, model_bad_copy, model_bad_program, model_old_data;
 int model_lenient, model_ignored;       /* gpumodel.h */
 int model_slow_ms;      /* channels made from now on have jobs of that length */
+int model_no_run;      /* channels whose jobs take so many ms: RM refuses to put them back on the runlist */
+int usleep(unsigned us);
+int model_sched_ms;       // so long takes each switch on the runlist
 int model_solid;        /* 1: jobs that can't be interrupted, buffers or not: one large draw */
 int model_next_any;     /* 1: the next one on the card may be anybody's channel, the newest; 0: WindowServer's */
 int model_endless;      /* 1: the next work that starts is a draw that never ends, and nothing else runs until the time limit ends it */
@@ -392,7 +395,7 @@ static NvU32 control(NvHandle c, NvHandle h, NvU32 cmd, void *p)
         CHECK(chanOf(((NV208F_CTRL_FIFO_GET_CHANNEL_STATE_PARAMS *)p)->hClient, ((NV208F_CTRL_FIFO_GET_CHANNEL_STATE_PARAMS *)p)->hChannel));
         model_dumps++;
         break;
-    case NVA06F_CTRL_CMD_GPFIFO_SCHEDULE: CHECK(ch); if (ch) ch->sched = ((NVA06F_CTRL_GPFIFO_SCHEDULE_PARAMS *)p)->bEnable; break;
+    case NVA06F_CTRL_CMD_GPFIFO_SCHEDULE: CHECK(ch); if (model_sched_ms) usleep(model_sched_ms * 1000); if (ch && model_no_run && ch->slow == model_no_run && ((NVA06F_CTRL_GPFIFO_SCHEDULE_PARAMS *)p)->bEnable) return NV_ERR_GENERIC; if (ch) ch->sched = ((NVA06F_CTRL_GPFIFO_SCHEDULE_PARAMS *)p)->bEnable; break;
     case NV0080_CTRL_CMD_FIFO_GET_ENGINE_CONTEXT_PROPERTIES: {   /* an RTX 3070's */
         NV0080_CTRL_FIFO_GET_ENGINE_CONTEXT_PROPERTIES_PARAMS *e = p;
         CHECK(kernelClient(c) == 1);
@@ -527,6 +530,7 @@ void NV_API_CALL nvc_rm_user_op(void *ops) { rm(ops, 0); }
 
 /* ---- the GPU ---------------------------------------------------------------------------------------------------------- */
 /* channels whose jobs take was ms: ms from now on */
+int model_off_runlist(void) { int n = 0; for (int i = 0; i < NCHAN; i++) n += chans[i].h && !chans[i].sched; return n; }
 void model_slow_all(int was, int ms) { for (int i = 0; i < NCHAN; i++) if (chans[i].h && chans[i].slow == was) chans[i].slow = ms; }
 /* how many channels have this level */
 int model_channels(int level) { int n = 0; for (int i = 0; i < NCHAN; i++) n += chans[i].h && chans[i].level == level; return n; }
