@@ -20,7 +20,7 @@ const uint32_t PP_STATUS = 0xC7200, PP_CONTROL = 0xC7204, PP_ON = 0xC7208, PP_OF
 const uint32_t PP_CYCLE = 1u << 27, PP_SEQUENCE = 3u << 28, PP_STATE = 0xf;                      // STATUS; bit 31: power is on
 const uint32_t PP_POWER = 1, PP_RESET = 2, PP_LIGHT = 4, PP_VDD = 8;                             // CONTROL
 const uint32_t CPU_PWM = 0x48250, CPU_DUTY = 0x48254, PWM1 = 0xC8250, PWM2 = 0xC8254, PWM_OVERRIDE = 1u << 30;
-const uint32_t SRD_CTL = 0x6F800, IPS_CTL = 0x43408, HTOTAL = 0x6F000, CONF = 0x7F008, WELL = 0x45404, LCPLL = 0x130040;
+const uint32_t PIPE_MISC = 0x70030, SRD_CTL = 0x6F800, IPS_CTL = 0x43408, HTOTAL = 0x6F000, CONF = 0x7F008, WELL = 0x45404, LCPLL = 0x130040;
 const uint32_t CURSOR[3] = {0x70088, 0x70080, 0x70084};                                         // position, control, base: that one arms the others
 
 uint32_t hi(uint32_t v) { return v >> 16 & 0x1fff; }
@@ -79,6 +79,7 @@ const char *readPanel(IDisp *d, IDPanel *p)
 	if (hi(p->on) < 2 || lo(p->on) < 2 || hi(p->off) < 2 || lo(p->off) < 2 || (p->divisor & 0x1f) < 2 || !(p->divisor >> 8)) return "its waiting times aren't in the registers";
 	if (!(p->control & PP_LIGHT)) return "its light isn't on";
 	if (!(p->pwm1 & ON) || !(p->pwm2 >> 16)) return "its light's frequency isn't in the registers";
+	p->misc = idChip(d)->bdw ? rd(d, PIPE_MISC) : 0;
 	p->byCpu = !(p->pwm1 & PWM_OVERRIDE);
 	if (p->byCpu && !(p->cpuPwm & ON)) return "its light's frequency isn't in the registers";
 	if (rd(d, SRD_CTL) & ON) return "it refreshes itself";
@@ -221,9 +222,13 @@ bool up(IDisp *d, bool last)
 		d->on = true;
 		pipeOff(d);
 	}
+	pchAwake(d);                                                // before the panel's power and AUX (PRM vol. 2c, PP_CONTROL); a sleep loses it
 	if (!powerOn(d)) return false;
 	uint8_t v = p.scramble;
-	if (!auxDo(d, 9, 0, d->sink.dpcd, 16)) { LOG(d, "panel: it doesn't answer"); return false; }
+	// the sequencer's power up time is what the firmware wrote there, not when this panel listens: eDP allows it 200 ms
+	bool heard = false;
+	for (int i = 0; !(heard = auxDo(d, 9, 0, d->sink.dpcd, 16)) && i < 25 && rd(d, LCPLL) != ~0u; i++) rest(d, 10000);
+	if (!heard) { LOG(d, "panel: it doesn't answer"); return false; }
 	if (v) auxDo(d, 8, 0x10A, &v, 1);
 	IDState s = d->cur;
 	// a sleep has emptied the tables for colour the firmware's picture went through: straight through then

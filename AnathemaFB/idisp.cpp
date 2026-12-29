@@ -711,7 +711,8 @@ bool outputOn(IDisp *d, IDState *s)
 	wr(d, VTOTAL + t, s->vtotal); wr(d, VBLANK + t, s->vblank); wr(d, VSYNC + t, s->vsync);
 	if (!isPanel(d)) wr(d, MULT + t, s->mult);
 	wr(d, CONF + t, s->conf);
-	if (idChip(d)->bdw && !isPanel(d)) wr(d, PIPE_MISC + p, 0);        // 8 bits a colour, no dither: here, no longer in CONF. The panel's stays the firmware's
+	// bits a colour and dither: here, no longer in CONF. The panel's are the firmware's, and a sleep loses them; the others have 8 bits and no dither
+	if (idChip(d)->bdw) wr(d, PIPE_MISC + p, isPanel(d) ? d->panel.misc : 0);
 	wr(d, PF_CTL + PF(d), s->pfCtl); wr(d, PF_POS + PF(d), s->pfPos); wr(d, PF_SIZE + PF(d), s->pfSize);
 	wr(d, LINETIME + 4 * d->pipe, s->linetime);
 	wr(d, WM_PIPE[d->pipe], s->wmPipe);
@@ -747,6 +748,7 @@ bool outputOn(IDisp *d, IDState *s)
 } // namespace
 
 bool idi::auxDo(IDisp *d, uint8_t cmd, uint32_t addr, uint8_t *buf, int len) { return aux(d, cmd, addr, buf, len); }
+void idi::pchAwake(IDisp *d) { lpPch(d); }
 void idi::readBack(IDisp *d, IDState *s) { readState(d, s); }
 void idi::pipeOff(IDisp *d) { outputOff(d); }
 bool idi::pipeOn(IDisp *d, IDState *s) { return outputOn(d, s); }

@@ -75,6 +75,7 @@ struct IDPanel {
 	uint32_t control, on, off, divisor;       // PP_CONTROL, PP_ON_DELAYS, PP_OFF_DELAYS, PP_DIVISOR
 	uint32_t pwm1, pwm2, cpuPwm, cpuDuty;
 	uint32_t cursor[3];
+	uint32_t misc;                    // Broadwell: PIPE_MISC, the bits a colour and the dither
 	bool byCpu;                       // the CPU's register has the duty
 	bool well;                        // the display power well was on
 	uint8_t scramble;                 // DPCD 0x10A

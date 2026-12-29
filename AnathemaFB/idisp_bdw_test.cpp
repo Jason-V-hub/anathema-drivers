@@ -30,6 +30,10 @@ struct Chip {
 	std::map<uint32_t, uint8_t> dpcd;
 	uint64_t goneTime = 0;
 	int goneAt = 0;                        // the chip is gone from the goneAt-th write from now on
+	uint64_t silent = 0;                   // the panel hears nothing so long after its power is up
+	bool told = false;                     // the panel knew it would lose its power
+	uint64_t stopAt = 0;                   // the pipe was switched off then: it runs on to the end of its picture
+	bool stops() { return strict && stopAt && now < stopAt + 16667; }
 	int order = 0, loseAt = 0;             // the loseAt-th write from now is lost
 	void rule(bool ok, const char *what) { if (strict && !ok && !broke) broke = what; }
 	uint32_t up() { return (r[0xC7208] >> 16 & 0x1fff) * 100; }
@@ -51,9 +55,10 @@ struct Chip {
 	{
 		const uint32_t w0 = get(0x64014), cmd = w0 >> 28, addr = w0 >> 8 & 0xfffff, len = (w0 & 0xff) + 1;
 		rule(power && now >= powerAt + up(), "AUX to a panel without power");
+		rule(get(0xC2020) >> 12 & 1, "AUX while the PCH saves power");
 		rule((ctl & 0x7ff) == 338, "AUX at the wrong speed");                          // 2 MHz out of 675
 		r[0x64010] = ctl & ~(1u << 31 | 0x1fu << 20 | 1u << 30 | 1u << 28 | 1u << 25);     // done and errors go by writing them
-		if (deaf || !power || (cmd != 8 && cmd != 9) || len > 16) { r[0x64010] |= 1u << 28; return; }
+		if (deaf || !power || now < powerAt + up() + silent || (cmd != 8 && cmd != 9) || len > 16) { r[0x64010] |= 1u << 28; return; }
 		uint8_t out[20] = {};
 		uint32_t n = 1;
 		for (uint32_t i = 0; i < len; i++) {
@@ -82,11 +87,15 @@ struct Chip {
 		if (!(v & 1) && power) {
 			rule(!(v & 0xe), "power off in pieces");
 			rule(!(get(0x7F008) >> 31), "power off under a running pipe");
+			told = dpcd[0x600] == 2;
 			power = false; everOff = true; offAt = now; dpcd.erase(dpcd.lower_bound(0x100), dpcd.end());
 		}
 	}
 	void panelRules(uint32_t a, uint32_t v)
 	{
+		if (a == 0x7F008) stopAt = v >> 31 ? 0 : get(a) >> 31 ? now : stopAt;
+		if ((a == 0x6F400 || a == 0x64000 || a == 0x64040) && !(v >> 31) && get(a) >> 31) rule(!stops(), "the link goes while the pipe still runs");
+		if (a == 0x64000 && v >> 31) rule(!(v >> 24 & 15), "more voltage than the panel asks for");
 		if (a == 0x7F008 && v >> 31 && !(get(a) >> 31)) rule((get(0x64040) >> 8 & 7) == 2, "the pipe starts without idle patterns");
 		if ((a == 0x70180 || a == 0x7F008) && !(v >> 31) && get(a) >> 31) { rule(!(get(0xC7204) & 4), "the picture goes before the light"); rule(now >= darkAt + (r[0xC720C] & 0x1fff) * 100, "the picture goes too early after the light"); }
 		if (a == 0x70180 && v >> 31 && v >> 10 & 1) rule(get(0x100000) == FENCE_LO && get(0x100004) == FENCE_HI, "a tiled picture without its fence");
@@ -134,7 +143,7 @@ struct Chip {
 		if (gone) return ~0u;
 		if (a == 0xC7200 && strict) return ppStatus();
 		if (a == 0x130040 && now < lockAt) return get(a) & ~(1u << 30);
-		if (a == 0x7F008) return (get(a) & 0xBFFFFFFF) | (get(a) >> 31) << 30;
+		if (a == 0x7F008) return (get(a) & 0xBFFFFFFF) | (uint32_t)(get(a) >> 31 || stops()) << 30;
 		if (a == 0x64000 && strict) return get(a) | (get(a) >> 31 ? 0 : 1u << 7);
 		if (a == 0x45404 && strict) return get(a) | (get(a) >> 31) << 30;
 		if (a == 0x70040 && strict) return get(0x7F008) >> 31 && clock() ? (uint32_t)(now / 16667) : 0;
@@ -351,6 +360,7 @@ void offOn(bool byCpu)
 	for (int i = 0; i < 3; i++) {
 		CHECK(idSetPower(&d, false) && !d.on, "not off");
 		CHECK(!c.power && !c.lit() && !(c.get(0x7F008) >> 31) && !(c.get(0x64000) >> 31) && c.get(0x46100) >> 29 == 7, "left something on");
+		CHECK(c.told, "the panel lost its power without being told to sleep");
 		KEPT(c);
 		CHECK(idSetPower(&d, false), "off twice");
 		if (byCpu) CHECK(!(c.get(0x48250) >> 31), "the light's clock runs on");
@@ -369,6 +379,21 @@ void offOn(bool byCpu)
 	}
 }
 
+// the sequencer says "on" after 12.5 ms, the panel listens later
+void slowPanel()
+{
+	Chip c;
+	IDisp d;
+	ready(&c, &d);
+	c.silent = 200000;
+	for (int i = 0; i < 2; i++) {
+		CHECK(idSetPower(&d, false), "not off");
+		if (i) c.sleepLoses();
+		CHECK(idSetPower(&d, true) && c.good(), "dark: the panel answers 200 ms after its power (%d)", i);
+		KEPT(c);
+	}
+}
+
 void sleeps()
 {
 	for (int lit = 0; lit < 2; lit++) {
@@ -376,9 +401,15 @@ void sleeps()
 		IDisp d;
 		ready(&c, &d);
 		c.r[0x70180] |= 1u << 30; idProbe(&d); CHECK(idPanelArm(&d), "with a colour table");
+		const auto was = c.r;
 		if (!lit) CHECK(idSetPower(&d, false), "not off");                                      // lit: nobody switched it off before
 		c.sleepLoses();
 		CHECK(idSetPower(&d, true) && c.good(), "dark after a sleep (%d)", lit);
+		for (uint32_t a : {0x70188u, 0x7019Cu, 0x701A4u, 0x6001Cu, 0x45100u, 0x45270u, 0x68074u, 0x68070u, 0x68080u, 0x6F030u, 0x6F034u, 0x6F040u, 0x6F044u, 0x6F410u, 0x46100u})
+			CHECK(c.get(a) == (was.count(a) ? was.at(a) : 0), "after a sleep %05x is %08x, was %08x", a, c.get(a), was.count(a) ? was.at(a) : 0);
+		CHECK((c.get(0x70180) | 1u << 30) == (REAL_PLANE | 1u << 30), "the picture's format after a sleep: %08x", c.get(0x70180));
+		CHECK(c.get(0x41000) >> 31, "VGA is on after a sleep");
+		CHECK(c.get(0x70030) == 0x58, "6 bits a colour without dither after a sleep: %08x", c.get(0x70030));
 		CHECK(!(c.get(0x70180) & 1u << 30) && c.get(0xC8254) == LIGHT && c.get(0xC7210) == PP_DIV, "after a sleep: %08x", c.get(0x70180));
 		KEPT(c);
 	}
@@ -680,6 +711,7 @@ int main()
 	offOn(false);
 	offOn(true);
 	sleeps();
+	slowPanel();
 	noClock();
 	lateClock();
 	refuses();

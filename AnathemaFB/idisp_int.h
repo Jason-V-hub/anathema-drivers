@@ -48,6 +48,7 @@ inline bool wait(const IDisp *d, uint32_t reg, uint32_t mask, uint32_t val, uint
 
 // idisp.cpp
 bool auxDo(IDisp *d, uint8_t cmd, uint32_t addr, uint8_t *buf, int len);   // cmd 8/9: DPCD write/read
+void pchAwake(IDisp *d);                     // Broadwell: the PCH keeps the part AUX and the panel's power need
 bool dpTrainLink(IDisp *d, const IDState *s);      // needs rateKHz, lanes, enhanced, bufCtl; the port's clock runs. Leaves the port on
 
 void readBack(IDisp *d, IDState *s);               // the running output's registers
