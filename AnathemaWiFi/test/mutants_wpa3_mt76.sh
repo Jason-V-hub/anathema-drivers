@@ -99,7 +99,7 @@ try $B 'nobody wakes the join for them' '			events |= EV_AUTH;
 			return;' '			IOLockUnlock(evLock);
 			return;'
 try $B 'the join does not end with the driver (hangs)' 'return e & (EV_FW_ERROR | EV_QUIT) ? Wpa3Join::kEnd : ' 'return '
-try $B 'the driver thread does not hear of its end' '					b->post(e & (EV_FW_ERROR | EV_QUIT)); ' ''
+try $B 'the driver thread does not hear of its end' '					b->post(e & (EV_FW_ERROR | EV_QUIT)); ' '					;'
 # (either of the two is enough for it)
 try $B 'an unload does not call a join off' '			if (got & (EV_FW_ERROR | EV_QUIT))
 				post(got & (EV_FW_ERROR | EV_QUIT));' '' '|| (events & EV_QUIT);' ';'

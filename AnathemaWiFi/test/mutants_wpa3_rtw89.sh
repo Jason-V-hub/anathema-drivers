@@ -78,7 +78,7 @@ try $B 'macOS hears of none' 'void say(int reason) { if (!b->joinWaits()) b->cli
 try $B 'its scan entry is dropped between two tries' '					b->bss[i].valid = true;' ''
 try $B 'the frames of WPA3 are not waited for' '		if (sub == 0xb0 && w3.heard(f + 24, len - 24)) {' '		if (false) {'
 try $B 'the join does not end with the driver (hangs)' 'return e & (EV_FW_ERROR | EV_QUIT) ? Wpa3Join::kEnd : ' 'return '
-try $B 'the driver thread does not hear of its end' '					b->post(e & (EV_FW_ERROR | EV_QUIT));' ''
+try $B 'the driver thread does not hear of its end' '					b->post(e & (EV_FW_ERROR | EV_QUIT));' '					;'
 try $B 'sleep does not end the exchange' 'bool cancelled() { return b->joinCancelled(); }' 'bool cancelled() { return false; }'
 try $B 'sleep does not end the handshake' '		if (!up) {' '		if (false) {'
 try $B 'a farewell does not end the exchange' ' e & EV_DEAUTH ? Wpa3Join::kBye :' ''
