@@ -8,6 +8,7 @@
 #define main lost_main
 #include "test_lost_qwx.cpp"
 #undef main
+#include "wait_limit.h"  /* WaitLimit additions under MIT */
 extern "C" {    /* not used here */
 int qwx_card_scan(qwx_softc *, const uint8_t *, uint8_t, const uint8_t *, int, int) { return 1; }
 void qwx_card_reg_update(qwx_softc *) { }
@@ -105,6 +106,7 @@ int main()
 		if (late == 2) {
 			static int told, naps; told = naps = 0; cl.fatal = [](int) { told++; };
 			kitOnSleep = [] { b->quitting = !b->up || ++naps > 10000; };     /* an end also when nobody hears it, so that the line below can say so */
+			WaitLimit notify("late firmware failure notification", 40000);
 			b->ctlLoop();
 			T(!b->up && told == 1, "nobody heard it: up %d, told %d times", (int)b->up, told);
 		}
