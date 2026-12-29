@@ -14,9 +14,10 @@ GOOD = {0x130040: 1 << 30 | 1 << 26, 0x46100: 1 << 29, 0x46104: 7 << 29, 0x46108
 with tempfile.TemporaryDirectory() as T:
     exe = T + "/look"
     subprocess.run([os.environ.get("CXX", "c++"), "-std=gnu++17", "-O1", "-Wall", "-Wextra", "-Werror", here + "/bdw_look.cpp"] +
-                   [f"{here}/../{f}.cpp" for f in ("idisp", "idisp_edid", "idisp_gen9")] + ["-o", exe], check=True)
-    def run(mode="look", change={}, dev=0x1626, command=6, size=16 << 20, ptes=True):
+                   [f"{here}/../{f}.cpp" for f in ("idisp", "idisp_edid", "idisp_gen9", "idisp_panel")] + ["-o", exe], check=True)
+    def run(mode="look", change={}, dev=0x1626, command=6, size=16 << 20, ptes=True, vtd=None):
         d = tempfile.mkdtemp(dir=T)
+        if vtd is not None: open(d + "/vtd", "wb").write(struct.pack("<8I", 0x10, 0, 2, 1, 0, 0, 0, vtd).ljust(4096, b"\0"))
         open(d + "/vendor", "w").write("0x8086\n"); open(d + "/device", "w").write(f"{dev:#x}\n")
         cfg = bytearray(256); struct.pack_into("<H", cfg, 4, command); struct.pack_into("<H", cfg, 0x50, 0x2C0); open(d + "/config", "wb").write(cfg)
         with open(d + "/resource0", "wb") as f:
@@ -41,6 +42,14 @@ with tempfile.TemporaryDirectory() as T:
     check("self refresh ON" in run(change={0x6F800: 1 << 31})[1], "self refresh not seen")
     rc, o = run("probe")
     check(rc == 0 and "idProbe: takes it, pipe A, transcoder 3, port A, link kind 2, 1440x900, clock 540000 kHz, sets modes: no" in o, "probe: " + o[-300:])
+    for ch, v, words in (({0xC2004: 0x20, 0xC8254: 0x1D4C << 16 | 1, 0x64010: 338}, 0, ("saving (IPS) is off", "in 16 clocks of 24 MHz (bit 5 set): 200 Hz", "last used 338", "= it doesn't translate")),
+                         ({0x43408: 1 << 31, 0xC8254: 0x3A9 << 16 | 1}, 1 << 31, ("(IPS) is ON", "in 128 clocks of 24 MHz (bit 5 not set): 200 Hz", "= it TRANSLATES")),
+                         ({}, 0xffffffff, ("= it doesn't answer",)), ({0x145400: 0}, 1 << 31, ("no VT-d unit",)), ({0x145400: 0x80000001}, 1 << 31, ("no VT-d unit",))):
+        rc, o = run("rest", change={0x145400: 0xFED90001, **ch}, vtd=v)
+        for w in words: check(w in o, "rest: missing " + w + " in " + o)
+        check(rc == 0 and o.endswith("END\n") and "transcoder" not in o, f"rest: rc {rc}")
+    rc, o = run("rest", change={0x130040: 1 << 30 | 1 << 21})
+    check(rc == 1 and "43408" not in o, "rest: read on without a display clock")
     for why, kw in (("not an HD 6000", dict(dev=0x0412)), ("memory is switched off", dict(command=0)), ("smaller than 16 MB", dict(size=4 << 20, ptes=False)),
                     ("all ones", dict(change={0x130040: 0xffffffff})), ("no display clock", dict(change={0x130040: 1 << 30 | 1 << 21}))):
         rc, o = run(**kw)

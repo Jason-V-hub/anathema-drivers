@@ -3,9 +3,10 @@
 // write, nothing is bound, unbound or reset. Root, from a Linux started with module_blacklist=i915 and nomodeset, else i915's
 // settings are what is printed.
 //   c++ -std=gnu++17 -O2 -I.. bdw_look.cpp ../idisp.cpp ../idisp_edid.cpp ../idisp_gen9.cpp ../idisp_panel.cpp -o bdw_look
-//   bdw_look [look|probe] [/sys/bus/pci/devices/0000:00:02.0]
+//   bdw_look [look|probe|rest] [/sys/bus/pci/devices/0000:00:02.0]     (one line for a machine without a compiler: add -static)
 // look   prints the registers.   probe  also lets the driver's own idProbe look at the chip; a write it tried would end the program.
-// The folder can be a made-up one (bdw_look_test.py).
+// rest   prints only what the first look left out: the pipe's power saving, what the light counts in, AUX, and VT-d's unit.
+// The folder can be a made-up one (bdw_look_test.py); a file 'vtd' in it stands for /dev/mem.
 // Register names, places and meanings: Linux's i915 as OpenBSD carries it (MIT, notice in idisp.cpp).
 #include "../idisp.h"
 #include <fcntl.h>
@@ -34,10 +35,37 @@ static uint32_t number(const std::string &file)
 	return (uint32_t)strtoul(b, nullptr, 16);
 }
 
+// The graphics' own VT-d unit, named by the chip itself. Linux may refuse the page (kernel lockdown, STRICT_DEVMEM): then it says so
+static void vtd(const std::string &dir)
+{
+	const uint32_t lo = show("GFXVTBAR", 0x145400), hi = show("GFXVTBAR high", 0x145404);
+	if (lo == ~0u || !(lo & 1) || hi || lo >> 20 != 0xFED) { puts("  = no VT-d unit for the graphics at a place we would believe"); return; }
+	const std::string mine = dir + "/vtd";
+	const bool made = !access(mine.c_str(), F_OK);
+	const int f = open(made ? mine.c_str() : "/dev/mem", O_RDONLY | O_SYNC | O_CLOEXEC);
+	void *p = f < 0 ? MAP_FAILED : mmap(nullptr, 4096, PROT_READ, MAP_SHARED, f, made ? 0 : (off_t)(lo & ~4095u));
+	if (p == MAP_FAILED) { puts("  = its registers can't be mapped on this Linux: not read"); return; }
+	const volatile uint32_t *u = (const volatile uint32_t *)p;
+	const uint32_t st = u[7];
+	printf("  VT-d version %08x, abilities %08x %08x, status %08x\n  = it %s\n", u[0], u[3], u[2], st, st == ~0u ? "doesn't answer" : st >> 31 ? "TRANSLATES" : "doesn't translate");
+}
+
+static void rest(const std::string &dir)
+{
+	puts("what the first look left out");
+	const uint32_t ips = show("IPS_CTL", 0x43408), step = show("SOUTH_CHICKEN2", 0xC2004), raw = show("PCH_RAWCLK_FREQ", 0xC6204), aux = show("DDI_AUX_CTL A", 0x64010);
+	const uint32_t p2 = show("BLC_PWM_PCH_CTL2", 0xC8254);
+	printf("  = the pipe's power saving (IPS) is %s\n", ips >> 31 ? "ON: the driver won't switch the panel" : "off");
+	const uint32_t each = step >> 5 & 1 ? 16 : 128;
+	printf("  = the light counts in %u clocks of 24 MHz (bit 5 %s): %u Hz\n", each, step >> 5 & 1 ? "set" : "not set", p2 >> 16 ? 24000000 / each / (p2 >> 16) : 0);
+	printf("  = AUX divider last used %u (the driver takes 338), the PCH's clock register says %u\n", aux & 0x7ff, raw & 0x3ff);
+	vtd(dir);
+}
+
 int main(int argc, char **argv)
 {
 	const std::string mode = argc > 1 ? argv[1] : "look";
-	if (argc > 3 || (mode != "look" && mode != "probe")) stop("usage: bdw_look [look|probe] [folder of the device]");
+	if (argc > 3 || (mode != "look" && mode != "probe" && mode != "rest")) stop("usage: bdw_look [look|probe|rest] [folder of the device]");
 	const std::string dir = argc > 2 ? argv[2] : "/sys/bus/pci/devices/0000:00:02.0";
 	const uint32_t vendor = number(dir + "/vendor"), device = number(dir + "/device");
 	printf("bdw_look 1, reads only: %04x:%04x\n", vendor, device);
@@ -71,6 +99,12 @@ int main(int argc, char **argv)
 	const bool clock = (lcpll & (3u << 30 | 1u << 21)) == 1u << 30;
 	if (clock) printf("  display clock %u kHz\n", idBdwCdclk(lcpll, fuse));
 	else puts("  display clock: NOT from a locked LCPLL");
+	if (mode == "rest") {
+		if (!clock) stop("no display clock: the pipe's power saving is not read");
+		rest(dir);
+		puts("END");
+		return 0;
+	}
 	const uint32_t well = show("PWR_WELL_CTL (driver)", 0x45404);
 	show("PWR_WELL_CTL (bios)", 0x45400);
 	show("SSKPD", 0x145D10); show("SSKPD high", 0x145D14);
