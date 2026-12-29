@@ -307,6 +307,19 @@ void gone()
 	open(&d, &c);
 	CHECK(idProbe(&d), "no panel");
 	idIrqEnable(&d, true, false);
+	CHECK(!idGoneNews(&d), "it answers");
+	c.gone = true;
+	CHECK(!idGoneNews(&d), "one odd read is no news");
+	c.gone = false;
+	CHECK(!idGoneNews(&d), "nor its end");
+	for (int n = 0, said = 0; n < 20; n++) {
+		c.gone = true;
+		for (int i = 0; i < 5; i++) said += idGoneNews(&d) != nullptr;
+		CHECK(said == (n < 8 ? 2 * n + 1 : 15), "gone %d times: said %d", n + 1, said);
+		c.gone = false;
+		for (int i = 0; i < 5; i++) said += idGoneNews(&d) != nullptr;
+		CHECK(said == (n < 7 ? 2 * n + 2 : 15), "back %d times: said %d", n + 1, said);
+	}
 	c.gone = true;
 	for (int i = 0; i < 10; i++) CHECK(!idIrq(&d, (uint64_t)i), "an event from no chip");
 	CHECK(!idIrqCheck(&d) && !d.dry, "a look at no chip");

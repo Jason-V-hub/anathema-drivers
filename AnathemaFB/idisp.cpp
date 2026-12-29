@@ -1559,6 +1559,21 @@ void idIrqGT(IDisp *d, void (*fn)(void *), void *ctx)
 	post(d, DEIER);
 }
 
+// A chip that fell off the bus reads all ones everywhere. The interrupt switch lies outside the power well, so it may always be read;
+// one wrong read is no news
+const char *idGoneNews(IDisp *d)
+{
+	IDChip *c = idChip(d);
+	if (rd(d, gen8Irq(d) ? 0x44200 : DEIER) == ~0u) {
+		if (c->deaf >= 2 || ++c->deaf < 2 || c->deafSaid >= 8) return nullptr;
+		c->deafSaid++;
+		return "the graphics chip doesn't answer any more (all ones)";
+	}
+	const bool back = c->deaf >= 2;
+	c->deaf = 0;
+	return back && c->deafSaid < 8 ? "the graphics chip answers again" : nullptr;
+}
+
 // idIrq turns the master bit off and on: lose the second write once, or the message itself, and no interrupt comes again
 bool idIrqCheck(IDisp *d)
 {

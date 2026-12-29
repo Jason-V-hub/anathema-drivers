@@ -121,6 +121,7 @@ static uint32_t intelLookAgain(FBHW *) { return lookIn; }
 static uint32_t intelDry(FBHW *) { return 0; }
 static void intelFlipCheck(FBHW *) {}
 static bool intelIrqCheck(FBHW *) { return false; }
+static const char *intelGoneNews(FBHW *) { return nullptr; }
 static const uint32_t *intelIrqSaw(FBHW *) { static const uint32_t none[6] = {}; return none; }
 static bool intelCursorImage(FBHW *, const uint32_t *p) { memcpy(plane, p, sizeof plane); shown++; return true; }
 

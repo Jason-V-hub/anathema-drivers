@@ -217,6 +217,7 @@ bool intelSurfaceBusy(FBHW *h, uint32_t sid, uint64_t *mark);
 void intelMarksReset(FBHW *h);                                     // another WindowServer
 void intelFlipHome(FBHW *h, bool program);                         // software's screen again
 bool intelIrqCheck(FBHW *h);
+const char *intelGoneNews(FBHW *h);      // once a second: a line for the log, or nullptr
 uint32_t intelDry(FBHW *h);               // frames with a FIFO underrun so far
 const uint32_t *intelIrqSaw(FBHW *h);     // the six words it found, for the log
 void intelFlipCheck(FBHW *h);                                      // once a second: the plane shows what was asked for

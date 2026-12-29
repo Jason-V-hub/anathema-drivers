@@ -273,6 +273,7 @@ static int irqsOn;
 void idIrqEnable(IDisp *, bool, bool) { irqsOn++; }
 void idIrqDisable(IDisp *) { irqsOn--; }
 bool idIrqCheck(IDisp *) { return false; }
+const char *idGoneNews(IDisp *) { return nullptr; }
 void idIrqGT(IDisp *, void (*)(void *), void *) {}
 uint32_t idIrq(IDisp *, uint64_t) { return 0; }
 

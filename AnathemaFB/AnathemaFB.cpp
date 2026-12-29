@@ -561,6 +561,7 @@ void AnathemaFB::flipTick(OSObject *owner, IOTimerEventSource *t)
 		fb->drySeen = dry;
 	}
 	if (!fb->poweredOff) {
+		if (const char *news = intelGoneNews(&fb->hw)) FB_LOG("intel: %s", news);
 		intelFlipCheck(&fb->hw);
 		if (fb->irqSource && intelIrqCheck(&fb->hw) && fb->irqBack++ < 8) {
 			const uint32_t *w = intelIrqSaw(&fb->hw);

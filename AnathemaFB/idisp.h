@@ -122,6 +122,7 @@ struct IDChip {
 	void (*gt)(void *ctx);            // the 3D driver's part of the interrupt: idIrq() calls it with the master bit off
 	void *gtCtx;
 	uint32_t gtIer;                // Gen9: the 3D driver's own enable word, kept while its part is off
+	uint8_t deaf, deafSaid;        // looks in a row that got no answer (2: it's gone), and how often that was said
 };
 
 // One output. Alone (lead nullptr) it is its own chip. A further one has the first as lead: what idChip() gives is
@@ -230,6 +231,7 @@ bool idClockOn(IDisp *d);                  // the running output's clock is on. 
 void idIrqEnable(IDisp *d, bool vblank, bool hotplug);
 void idIrqDisable(IDisp *d);
 bool idIrqCheck(IDisp *d);                              // once a second: true if interrupts were lost for good and are on again
+const char *idGoneNews(IDisp *d);                     // once a second: a line for the log when the chip has stopped answering, or is back; else nullptr
 void idIrqGT(IDisp *d, void (*fn)(void *), void *ctx);    // the render engine's user interrupt on for fn; nullptr: off.
 	                                                      // Gen9: fn switches its engine's causes itself, only the master bit is ours
 uint32_t idIrq(IDisp *d, uint64_t ms = 0);  // ms: the time now. Once for all outputs of the chip; idEvVblank(num) says whose vblank.
