@@ -250,7 +250,7 @@ const char *addresses(const uint32_t *d, uint32_t n)
 	const uint32_t h = d[0], c = h >> 16;
 	const char *const bad = "address";
 	if (h >> 29 == 0) switch (h >> 23) {
-	case OP_STORE_DW: return !address(d[1]) || d[2] || (n == 5 && d[1] & 7) ? bad : nullptr;
+	case OP_STORE_DW: return !address(d[1]) || d[2] || (h & 1 << 21 && d[1] & 7) ? bad : nullptr;
 	case OP_SRM: case OP_LRM: case OP_SEMAPHORE_WAIT: return !address(d[2]) || d[3] ? bad : nullptr;
 	case OP_COPY_MEM: return !address(d[1]) || d[2] || !address(d[3]) || d[4] ? bad : nullptr;
 	case OP_BATCH_START: return d[1] & 3 || !below(d + 1) ? "address of a batch" : nullptr;
@@ -309,7 +309,7 @@ int hgtParseBatch(HgtParse *p, uint32_t va, uint32_t bytes)
 			case 0xc: low = 0xdb; break;                    // MI_PREDICATE
 			case 0x1a: n = (h & 0x3f) + 2; low = 0x3f; break;       // MI_MATH
 #if HGT_GEN == 8
-			case OP_STORE_DW: n = h & 1 << 21 ? 5 : 4; low |= 1 << 21; break;       // bit 21: eight bytes
+			case OP_STORE_DW: n = h & 1 << 21 || (h & 0xff) == 3 ? 5 : 4; low |= 1 << 21; break;    // bit 21: one write of 8 bytes; else one of 4 for each dword (volume 2a)
 #else
 			case OP_STORE_DW: n = (h & 0xff) + 2; if (n != 4 && n != 5) return no(p, from, h, "length"); break;
 #endif

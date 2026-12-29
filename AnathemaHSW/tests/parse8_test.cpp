@@ -98,6 +98,7 @@ static void verify(Client &c)
 				if (k == 0x2a && (!okReg(w[1], false) || !okReg(w[2], true))) BAD("LRR");
 				if (k == 0x22) { if (!(len & 1) || d & 0x7fff00) BAD("LRI %x", d); for (uint32_t j = 1; j < len; j += 2) if (!okLri(w[j], w[j + 1])) BAD("LRI %x", w[j]); }
 				if (k == 0x1c && !(d & 1 << 15)) BAD("wait for a signal");
+				if (k == 0x20 && d & 1 << 21 && (len != 5 || w[1] & 7)) BAD("eight bytes: %x", d);
 				if ((k == 0x29 || k == 0x2e) && d & 1 << 21) BAD("%x", d);
 			} else if (d >> 16 == 0x7a00) {
 				if (w[1] & (1 << 8 | 1 << 18 | 1 << 19 | 1 << 21 | 1 << 22 | 1 << 23 | 1 << 24 | 0xfeu << 24) || w[2] & 7) BAD("PIPE_CONTROL %x", w[1]);
@@ -174,7 +175,7 @@ int main(int argc, char **argv)
 		if (!run(v) != allowed(v[0])) { FAIL("%s %s: %s", f.name, allowed(v[0]) ? "refused" : "went through", c.p.why ? c.p.why : ""); continue; }
 		if (!allowed(v[0])) continue;
 		seen++;
-		if (f.len > 1) for (uint32_t n = 0; n < 256; n++) { V w = v; w[0] = (w[0] & ~0xffu) | n; if (n + 2 != f.len) { w.resize(300); if (!run(w)) FAIL("%s with length %u", f.name, n + 2); } }
+		if (f.len > 1) for (uint32_t n = 0; n < 256; n++) { V w = v; w[0] = (w[0] & ~0xffu) | n; if (n + 2 != f.len && !(f.cmd == 0x20 && f.len == 4 && n == 3)) { w.resize(300); if (!run(w)) FAIL("%s with length %u", f.name, n + 2); } }
 		for (uint8_t a : f.at) if (a) {
 			for (uint32_t b = 0; b < 32; b++) { V w = v; w[a + 1] = 1u << b; if (!run(w)) FAIL("%s: upper half %x at %u", f.name, w[a + 1], a + 1); }
 			V w = v; w[a] |= 0x80000000; if (!run(w)) FAIL("%s: address at 2 GB at %u", f.name, a); places++;
@@ -185,7 +186,7 @@ int main(int argc, char **argv)
 	for (uint32_t o = 0; o < 0x10000; o++) for (uint32_t n : {0u, 1u, 2u, 3u, 4u, 7u, 9u, 13u}) { const uint32_t h = o << 16 | n; if (!allowed(h) || !(fact(h) || h >> 29 == 0 || h >> 16 == 0x680b || h >> 16 == 0x6904)) if (!run(V{h} + V(20))) FAIL("command %x", h); }
 	printf("  %u commands of the reference allowed, %u address places tried\n", seen, places);
 	// what hasvk sends
-	YES(0); YES(STORE | 2, A, 0, 1); YES(STORE | 1 << 21 | 3, A, 0, 1, 2); YES(SRM, 0x2358, A, 0); YES(LRM, 0x243c, A, 0); YES(LRR, 0x2678, 0x2400); YES(LRI | 3, 0x2408, 0, 0x240c, 0); YES(COPYMEM, A, 0, A + 64, 0); YES(WAIT | 4 << 12, 1, A, 0); YES(LRI | 1, 0x7004, 0x28002800); YES(LRI | 1, 0x7004, 0x28000000);
+	YES(0); YES(STORE | 2, A, 0, 1); YES(STORE | 1 << 21 | 3, A, 0, 1, 2); YES(STORE | 3, A + 4, 0, 1, 2); YES(SRM, 0x2358, A, 0); YES(LRM, 0x243c, A, 0); YES(LRR, 0x2678, 0x2400); YES(LRI | 3, 0x2408, 0, 0x240c, 0); YES(COPYMEM, A, 0, A + 64, 0); YES(WAIT | 4 << 12, 1, A, 0); YES(LRI | 1, 0x7004, 0x28002800); YES(LRI | 1, 0x7004, 0x28000000);
 	YES(0xc << 23 | 0x82); YES(0x1a << 23 | 3, 0x081u << 20 | 0x20 << 10, 0x481u << 20 | 0x21 << 10, 0x100u << 20, 0x180u << 20 | 2 << 10 | 0x31);
 	YES(PC, 3 << 14 | 1 << 20, A, 0, 0, 0); YES(DRAW | 0x400, 4, 0, 0, 0, 0, 0); YES(WALK | 0x500, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0); YES(0x78150009 | 0x78 << 8, 1, 0, A, 0, 0, 0, 0, 0, 0, 0);
 	if (run(bases(0x20000)) || run(setup()) || run(setup(A | 0x33))) FAIL("setup of the compute pipeline refused: %s", c.p.why);
@@ -194,7 +195,7 @@ int main(int argc, char **argv)
 	run(V{STORE | 2, A, 0, 1, LRM, 0x2430, A, 0, LRM, 0x2434, A + 4, 0, LRI | 1, 0x243c, 0, DRAW | 0x400, 4, 0, 0, 0, 0, 0});
 	if (c.p.progLen != 3 || c.prog[0] != BS || c.prog[1] != COPY || c.prog[2] || c.out(4) != LRM) FAIL("indirect draw");
 	// flags and commands that reach outside the client's memory, wake the kernel or take rights
-	NO(STORE | 2 | G, A, 0, 1); NO(STORE | 3, A, 0, 1, 2); NO(STORE | 2 | 1 << 21, A, 0, 1); NO(STORE | 1 << 21 | 3, A + 4, 0, 1, 2); NO(SRM | G, 0x2358, A, 0); NO(LRM | G, 0x2430, A, 0); NO(LRM | 1 << 21, 0x2430, A, 0); NO(COPYMEM | G, A, 0, A, 0); NO(COPYMEM | 1 << 21, A, 0, A, 0);
+	NO(STORE | 2 | G, A, 0, 1); NO(STORE | 4, A, 0, 1, 2, 3); NO(STORE | 0x103, A, 0, 1, 2); NO(STORE | 3, 0x7ffffffc, 0, 1, 2); NO(STORE | 2 | 1 << 21, A, 0, 1); NO(STORE | 1 << 21 | 3, A + 4, 0, 1, 2); NO(SRM | G, 0x2358, A, 0); NO(LRM | G, 0x2430, A, 0); NO(LRM | 1 << 21, 0x2430, A, 0); NO(COPYMEM | G, A, 0, A, 0); NO(COPYMEM | 1 << 21, A, 0, A, 0);
 	NO(WAIT | G, 1, A, 0); NO(WAIT & ~(1u << 15), 1, A, 0); NO(WAIT | 6 << 12, 1, A, 0); NO(WAIT | 1 << 16, 1, A, 0); NO(WAIT, 1, A | 1, 0); NO(0x18 << 23, 0); NO(2 << 23); NO(3 << 23); NO(8 << 23); NO(1 << 22 | 5);
 	NO(0x2f << 23 | 1, A, 0); NO(0x28 << 23 | 2, A, 0, 0); NO(0x26 << 23 | 3, 0, 0, 0, 0); NO(0x36 << 23 | 1, 0, A, 0); NO(0x1b << 23 | 0, 0); NO(0x61020001, 0, 0); NO(0x61040001, 0, 0); NO(0x71000004, 0, 0, 0, 0, 0);
 	for (uint32_t bit : {8, 18, 19, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31}) NO(PC, 1u << 14 | 1u << bit | 1 << 20, A, 0, 1, 0);
