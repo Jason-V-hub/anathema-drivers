@@ -24,6 +24,7 @@ public:
     const char *transport = "I2C";
     bool alone = false;                     // there is no mouse beside it: until multitouch is on it is one itself (plain)
     uint32_t location;
+    uint16_t product;                       // its own number, for a personality of its own; 0 = the Magic Trackpad 2 it acts as
     uint8_t asked;                          // what feature report 1 was last asked about
     uint32_t refused;                       // reports already said no to, one log line each
     volatile bool on;                       // Apple's driver has switched multitouch on
@@ -42,7 +43,7 @@ public:
     OSString *newProductString() const override { return OSString::withCString("Trackpad"); }
     OSString *newSerialNumberString() const override { return OSString::withCString("Anathema"); }
     OSNumber *newVendorIDNumber() const override { return OSNumber::withNumber(AppleTrackpad::kVendor, 32); }
-    OSNumber *newProductIDNumber() const override { return OSNumber::withNumber(AppleTrackpad::kProduct, 32); }
+    OSNumber *newProductIDNumber() const override { return OSNumber::withNumber(product ? product : AppleTrackpad::kProduct, 32); }
     OSNumber *newVersionNumber() const override { return OSNumber::withNumber(0x804, 32); }
     OSNumber *newLocationIDNumber() const override { return OSNumber::withNumber(location, 32); }
     OSNumber *newPrimaryUsagePageNumber() const override { return OSNumber::withNumber(kHIDPage_GenericDesktop, 32); }

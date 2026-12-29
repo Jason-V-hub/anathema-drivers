@@ -224,7 +224,7 @@ int main(int argc, char **argv) {
     clockNs = 5000000000ull;
     part("start, fingers to Apple's driver, unload");
     for (int numbered = 0; numbered < 2; numbered++) {
-        fakeNumbered = numbered; fakeTimed = numbered; Rig r; CHECK(r.begin()); CHECK(r.u->isFingers() && r.u->setting[0] == 0x11 && r.u->setting[3] == 0x77);
+        fakeNumbered = numbered; fakeTimed = numbered; Rig r; CHECK(r.begin()); CHECK(r.u->isFingers() && r.u->setting[0] == 0x11 && r.u->setting[3] == 0x77); CHECK(r.t()->product == 0x5678);
         r.multitouch(true); auto id = [&](int n) { return numbered ? n : 0; };
         for (int i = 0; i < 20; i++) CHECK(r.say(frame({{id(700), 3000 + i * 20, 3000}, {id(9), 6000 + i * 20, 3000}})));
         CHECK(r.fingers() == 2 && !r.button() && r.t()->track.mask == 3);
