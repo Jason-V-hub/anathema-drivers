@@ -1809,7 +1809,6 @@ t_two(void)
 	REFUSED("pipe 1: flip to", flip2(BASE + 0x6000000));
 	CHECK(strstr(last, "VRAM 0x6000000") != NULL);
 	REFUSED("pipe 1: HUBPREQ1_VMID_SETTINGS_0", wr(DCN_HUBPREQ1_VMID_SETTINGS_0, 1));
-	REFUSED("write to the display: DIG1", wr(DCN_DIG1_DIG_FE_CNTL, 1));
 
 	/* flips: only this pipe's, at its own VUPDATE; none while the lock is held */
 	bring_up(NULL, -1);
@@ -1893,6 +1892,194 @@ t_two(void)
 	free(chip), chip = NULL;
 }
 
+/* ---- from pipe 1 to the HDMI socket (cez_dig.c): 148.5 MHz from PHY B, then DIG1; the wait for the PLL stands before the lanes ---- */
+#define PHY(n) DPCS_RDPCSTX1_RDPCSTX_##n
+enum { WAIT = 0xffffffff };
+static const struct { uint32_t reg, v; const char *why; } way[] = {
+	{ DCN_OTG1_PHYPLL_PIXEL_RATE_CNTL, 1, "phypll-source" }, { DCN_PHYPLLB_PIXCLK_RESYNC_CNTL, 0x100, "phypllb-gate" },
+	{ PHY(PHY_CNTL7), 61440u << 16, NULL }, { PHY(PHY_CNTL11), 28 << 4, NULL }, { PHY(PHY_CNTL0), 0x101, NULL }, { PHY(CLOCK_CNTL), 1, "phy-refclk" },
+	{ PHY(PHY_CNTL6), 1 << 19, NULL }, { PHY(PHY_CNTL0), 0x100, "phy-reset" }, { PHY(CNTL), 0, NULL }, { PHY(PHY_CNTL6), 1 << 19 | 0x4444, "pll-off" }, { WAIT, 60000, "pll-unlocked" },
+	{ DCN_DIG1_DIG_CLOCK_PATTERN, 0x1f, "tmds-clock" }, { DCN_DIG1_DIG_FE_CNTL, 1, "dig-source" }, { DCN_DIG1_DIG_BE_CNTL, 3 << 16, NULL }, { DCN_DIG1_DIG_BE_CNTL, 1 << 28 | 3 << 16 | 2 << 8, "dig-frontend" },
+	{ DCN_DIG1_DIG_BE_EN_CNTL, 1, "dig-off" }, { PHY(PHY_CNTL3), 0x0c0c0c0c, NULL }, { PHY(PHY_CNTL3), 0x1c1c1c1c, "phy-lanes" }, { WAIT, 20000, "phy-lanes" }, { PHY(PHY_CNTL3), 0x0c0c0c0c, NULL },
+	{ PHY(CNTL), 0x3f000, "phy-fifo" } };
+enum { NWAY = sizeof(way) / sizeof(way[0]), UNLOCKED = 10 };
+
+static void
+connect_to(const char *how, int without)
+{
+	char t[300];
+	int i;
+
+	bring_up("pixclk=0", -1);
+	snprintf(t, sizeof(t), "hpd1=1 edid=1 %s", how ? how : "");
+	CHECK(cez_panel_set(chip, t) == 0);
+	for (i = 0; i < NWAY; i++)
+		if (i != without) {
+			if (way[i].reg == WAIT)
+				now += way[i].v;
+			else
+				wr(way[i].reg, way[i].v);
+		}
+	if (without != UNLOCKED)
+		now += 40000000;	/* the first picture is taken at a VUPDATE */
+}
+
+/* the same way at another speed: PLL off, dividers, on, the lanes once more */
+static void
+speed(uint32_t half, uint32_t frac, uint32_t rem, uint32_t den, uint32_t div)
+{
+	wr(PHY(PHY_CNTL6), 1 << 19);
+	wr(PHY(PHY_CNTL7), frac << 16 | den), wr(PHY(PHY_CNTL10), rem), wr(PHY(PHY_CNTL11), half << 4), wr(PHY(PHY_CNTL12), div << 4);
+	wr(PHY(PHY_CNTL6), 1 << 19 | 0x4444);
+	now += 60000;
+	wr(PHY(PHY_CNTL3), 0x1c1c1c1c);
+	now += 20000;
+	wr(PHY(PHY_CNTL3), 0x0c0c0c0c);
+}
+
+static void
+t_dig(void)
+{
+	char w[80];
+	uint32_t i, a;
+	uint64_t due;
+
+	/* one pipe: no PHY B, and DIG1 as before */
+	lit(NULL);
+	REFUSED("there is none", wr(PHY(CNTL), 0));
+	REFUSED("write to the display: DIG1", wr(DCN_DIG1_DIG_FE_CNTL, 1));
+	REFUSED("there is none", rd(PHY(PHY_CNTL12)));
+	CHECK(!says("hdmi=") && cez_panel_set(chip, "plllock=5") == 0 && !says("hdmi="));
+
+	connect_to(NULL, -1);
+	CHECK(errs == 0 && says("pipe1=lit") && says("hdmi=lit hdmimode=hdmi hdmiclk=148500000 ") && seen2().lit && seen().lit);
+	CHECK((rd(PHY(PHY_CNTL12)) & 0x80) && rd(DCN_DIG1_DIG_BE_EN_CNTL) == 0x101 && (rd(DCN_DIG1_DIG_FE_CNTL) >> 24 & 1));
+	a = count2();
+	now += 1000000000;
+	CHECK(count2() - a == 60);
+	REFUSED("there is none", rd(PHY(CNTL) - 0xd8));	/* PHY A is not modelled */
+
+	/* each link left out is the one the text names; the panel stays as it is */
+	for (i = 0; i < NWAY; i++) {
+		if (way[i].why == NULL)
+			continue;
+		connect_to(NULL, (int)i);
+		snprintf(w, sizeof(w), "hdmi=dark:%s ", way[i].why);
+		if (loud && !says(w)) {
+			char t[1600];
+
+			cez_panel_text(chip, t, sizeof(t));
+			printf("link %u: not %s but %s\n", i, w, strstr(t, " pipe1"));
+		}
+		CHECK(says(w) && seen().lit && !seen2().lit);
+		CHECK(says("pipe1=lit") == (i > UNLOCKED));	/* without the PLL's clock the pipe stands still as well */
+	}
+	/* links nobody leaves out by forgetting one write */
+	connect_to(NULL, -1);
+	wr(DCN_DIG1_DIG_FE_CNTL, 0x401);
+	CHECK(says("hdmi=dark:dig-reset "));
+	wr(DCN_DIG1_DIG_FE_CNTL, 1), wr(DCN_DIG1_DIG_BE_CNTL, 2 << 8);
+	CHECK(says("hdmi=dark:dig-mode "));
+	wr(DCN_DIG1_DIG_BE_CNTL, 2 << 16 | 2 << 8);
+	CHECK(says("hdmi=lit hdmimode=dvi "));
+	wr(DCN_DIG1_DIG_BE_CNTL, 3 << 16 | 2 << 8), wr(PHY(PHY_CNTL0), 0);
+	CHECK(says("hdmi=dark:phy-mode "));
+	wr(PHY(PHY_CNTL0), 0x100), wr(DCN_OTG1_PIXEL_RATE_CNTL, 1);
+	CHECK(says("hdmi=dark:pixel-source ") && says("pipe1=dark:pixel-clock "));
+	wr(DCN_OTG1_PIXEL_RATE_CNTL, 0);
+	CHECK(says("hdmi=lit") && errs == 0);
+	CHECK(cez_panel_set(chip, "hpd1=0") == 0 && says("hdmi=dark:unplugged ") && says("pipe1=lit") && cez_panel_set(chip, "hpd1=1") == 0 && says("hdmi=lit"));
+	CHECK(cez_panel_set(chip, "pipe=1 pixclk=100000000") == 0 && says("hdmi=dark:clock-mismatch ") && cez_panel_set(chip, "pipe=1 pixclk=0") == 0 && says("hdmi=lit"));
+
+	/* deep colour: 12 bits need 1.5 times the clock, and both ends have to know */
+	wr(DCN_PHYPLLB_PIXCLK_RESYNC_CNTL, 0x120);
+	CHECK(says("hdmi=dark:deep-color ") && says("hdmiclk=148500000 "));
+	wr(DCN_DIG1_HDMI_CONTROL, 2u << 28 | 1 << 24);
+	speed(60, 26624, 0, 0, 0);	/* 222.75 MHz */
+	a = count2();
+	now += 1000000000;
+	CHECK(says("hdmi=lit hdmimode=hdmi hdmiclk=222750000 ") && count2() - a == 60);
+	wr(DCN_DIG1_HDMI_CONTROL, 0), wr(DCN_PHYPLLB_PIXCLK_RESYNC_CNTL, 0x100);
+
+	/* the divider and the fraction's remainder: 25.2 MHz = 148.5's formula / 8 with 2/5 of the last bit... to the hertz */
+	speed(52, 0, 0, 0, 3);
+	CHECK(says("hdmi=lit hdmimode=hdmi hdmiclk=25200000 "));
+	speed(35, 24576, 0, 5, 0);
+	CHECK(says("hdmiclk=162600000 "));
+	speed(35, 24576, 4, 5, 6);
+	CHECK(says("hdmi=dark:pll-range ") && says("pipe1=dark:pixel-clock "));
+	speed(230, 0, 0, 0, 0);		/* 628.8 MHz */
+	CHECK(says("hdmi=dark:pll-range "));
+
+	/* 594 MHz: a quarter of the clock and scrambling, at both ends */
+	speed(215, 16384, 0, 0, 0);
+	CHECK(says("hdmi=dark:hdmi-rate ") && says("hdmiclk=594000000 "));
+	wr(DCN_DIG1_HDMI_CONTROL, 4);
+	CHECK(says("hdmi=dark:hdmi-rate "));
+	wr(DCN_DIG1_HDMI_CONTROL, 6);
+	CHECK(says("hdmi=dark:monitor-rate "));
+	i2c_open();
+	CHECK(i2c_put(0xa8, 0x20, 3) == 4 && says("hdmi=lit"));
+	/* a monitor pulled out forgets it */
+	CHECK(cez_panel_set(chip, "hpd1=0") == 0 && cez_panel_set(chip, "hpd1=1") == 0 && says("hdmi=dark:monitor-rate "));
+
+	/* the PLL: its time, its state, no other clock while it runs */
+	connect_to(NULL, UNLOCKED);
+	CHECK(!(rd(PHY(PHY_CNTL12)) & 0x80));
+	connect_to(NULL, -1);
+	REFUSED("while the PLL runs", wr(PHY(PHY_CNTL11), 30 << 4));
+	CHECK(rd(PHY(PHY_CNTL11)) == 28 << 4 && says("hdmi=lit"));
+	wr(PHY(PHY_CNTL11), 28 << 4);
+	wr(PHY(PHY_CNTL6), 1 << 19), wr(PHY(PHY_CNTL6), 1 << 19 | 0x4444);
+	due = now + 50000;
+	CHECK(cez_panel_next(chip) == due && !(rd(PHY(PHY_CNTL12)) & 0x80) && says("hdmi=dark:pll-unlocked "));
+	now = due;
+	cez_panel_tick(chip);
+	CHECK((rd(PHY(PHY_CNTL12)) & 0x80) && says("hdmi=dark:phy-lanes ") && says("pipe1=lit"));	/* the lanes want to be asked again */
+
+	/* lanes: the answer comes, goes with the question, and there is none in reset */
+	wr(PHY(PHY_CNTL3), 0x1c1c1c1c);
+	CHECK(rd(PHY(PHY_CNTL3)) == 0x1c1c1c1c);
+	now += 10000;
+	CHECK(rd(PHY(PHY_CNTL3)) == 0x3c3c3c3c);
+	wr(PHY(PHY_CNTL3), 0x0c0c0c0c);
+	CHECK(rd(PHY(PHY_CNTL3)) == 0x0c0c0c0c && says("hdmi=lit"));
+	wr(PHY(PHY_CNTL3), 0x0c0c0c0d);
+	CHECK(says("hdmi=dark:phy-lanes "));
+	REFUSED("lane in reset", wr(PHY(PHY_CNTL3), 0x0c0c0c1d));
+	REFUSED("does not have", wr(DCN_DIG1_DIG_BE_EN_CNTL, 2));
+	REFUSED("does not have", wr(DCN_PHYPLLB_PIXCLK_RESYNC_CNTL, 0x1000));
+
+	/* faults */
+	connect_to("plllock=-1", -1);
+	now += 1000000000;
+	CHECK(!(rd(PHY(PHY_CNTL12)) & 0x80) && says("hdmi=dark:pll-unlocked ") && says("pipe1=dark:pixel-clock ") && count2() == 0 && seen().lit);
+	CHECK(cez_panel_set(chip, "plllock=0") == 0 && (now += 60000) && (rd(PHY(PHY_CNTL12)) & 0x80));
+	connect_to("plllock=100000", -1);
+	CHECK(says("hdmi=dark:pll-unlocked ") && (now += 100000000) && (rd(PHY(PHY_CNTL12)) & 0x80));
+	connect_to("digstuck=1", -1);
+	CHECK(says("hdmi=dark:dig-stuck ") && says("pipe1=lit") && rd(DCN_DIG1_DIG_BE_EN_CNTL) == 1 && !(rd(DCN_DIG1_DIG_FE_CNTL) >> 24));
+	connect_to("lanedeaf=4", -1);
+	CHECK(says("hdmi=dark:phy-lanes "));
+	wr(PHY(PHY_CNTL3), 0x1c1c1c1c);
+	now += 1000000000;
+	CHECK(rd(PHY(PHY_CNTL3)) == 0x3c1c3c3c);
+	connect_to("hdmipull=9", -1);
+	CHECK(says("hdmi=dark:unplugged ") && says("pipe1=lit") && !(rd(DCN_HPD1_DC_HPD_INT_STATUS) & 2) && seen().lit);
+	connect_to("hdmicut=9", -1);
+	CHECK(says("pipe1=dark:pixel-clock ") && says("hdmi=dark:phy-reset ") && rd(PHY(PHY_CNTL11)) == 0 && rd(DCN_DIG1_DIG_BE_CNTL) == 0 && seen().lit);
+	wr(DCN_DIG1_DIG_BE_CNTL, 3 << 16);
+	CHECK(rd(DCN_DIG1_DIG_BE_CNTL) == 0);
+	CHECK(cez_panel_set(chip, "hdmicut=0") == 0 && (rd(PHY(CNTL)) >> 31) == 1);
+	CHECK(cez_panel_set(chip, "plllock=-2") == -1 && cez_panel_set(chip, "digstuck=2") == -1 && cez_panel_set(chip, "lanedeaf=16") == -1 && cez_panel_set(chip, "hdmipull=-1") == -1);
+	/* our own BIOS tables complain through a register */
+	connect_to(NULL, -1);
+	REFUSED("setpixelclock: parameter byte 4 is 0x14", wr(PHY(SPARE), 12u << 24 | 4 << 16 | 0x14));
+	/* the whole chip away */
+	CHECK(cez_panel_set(chip, "gone=1") == 0 && says("hdmi=dark:gone ") && rd(PHY(CNTL)) == 0xffffffff);
+	errs = 0;
+}
+
 static void
 all(void)
 {
@@ -1917,6 +2104,7 @@ again:
 	t_plug();
 	t_i2c();
 	t_two();
+	t_dig();
 	if (pan++ == panels)
 		goto again;
 	pan = panels;

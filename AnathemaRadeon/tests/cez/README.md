@@ -35,6 +35,7 @@ invalidation, a ring entry read before it was written, a write pointer inside a 
 | `cez_out.c` | the second output: its plug sensor and the faults of one |
 | `cez_i2c.c` | HDMI's i2c line and the monitor on it: EDID, SCDC, faults |
 | `cez_two.c` | display pipe 1 (switch `two=1`): power, clocks, timing and the way to the memory; its flips, counts and faults run in cez_dcn.c |
+| `cez_dig.c` | from pipe 1 to the HDMI socket: DIG1, PHY B and its PLL (pipe 1's pixel clock), what the monitor sees |
 | `cez_dcn_real.h` | what a real chip's display registers held after its firmware (2026-12-27): the panel's start values |
 | `cez_dcn_test.c`, `cez_dcn_mutants.h` | its own test, without a driver, on a clock set by hand; then every rule broken on purpose and every switch dead: each must be noticed |
 | `gen_regs.py` | the list of registers, from AMD's MIT-licensed headers, at build time |
@@ -187,7 +188,7 @@ int main(void)
 Built from four files and one generated header (`INC` = drm-kmod's `drivers/gpu/drm/amd/include`):
 
     mkdir regs && python3 -I gen_regs.py INC regs/cez_regs.h
-    cc -O2 -I. -Iregs -o example example.c cez.c cez_cp.c cez_dcn.c cez_out.c cez_i2c.c cez_two.c && ./example
+    cc -O2 -I. -Iregs -o example example.c cez.c cez_cp.c cez_dcn.c cez_out.c cez_i2c.c cez_two.c cez_dig.c && ./example
 
 The display's own test is built the same way, with `cez_dcn_test.c` in place of the example and `-DCEZ_MUTANTS`.
 

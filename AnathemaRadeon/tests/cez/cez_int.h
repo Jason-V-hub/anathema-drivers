@@ -48,7 +48,7 @@ enum { NRING = 11 };		/* graphics, the kernel's own queue, eight compute, the co
 enum { P_NOFLIP, P_NOCOUNT, P_GONE, P_GONEFLIP, P_GONEHALF, P_UNDERFLOW, P_NOBL, P_INUSE, P_S3, P_S3BL, P_WAKE, P_SCREENS,
 	P_ODD, P_ODDREG, P_ODDN, P_IRQLOST, P_IRQLATE, P_IRQTWICE, P_IRQFLOOD, P_IRQUNASKED, P_IRQKIND, P_CLK, P_CLKREG, P_CLKPCT, P_CLKDROP,
 	P_HPD0, P_HPD1, P_HPD2, P_HPD3, P_HPD4, P_HPDBOUNCE, P_HPDBOUNCEMS, P_HPDDEAF, P_HPDONES, P_HPDSTART,
-	P_EDID, P_EDIDFILE, P_EDIDSUM, P_SCDC, P_I2CNONE, P_I2CSTUCK, P_I2CNACK, P_I2CSLOW, P_I2CPULL, P_I2CTIMES, P_PIXCLK, P_DARK,
+	P_EDID, P_EDIDFILE, P_EDIDSUM, P_SCDC, P_I2CNONE, P_I2CSTUCK, P_I2CNACK, P_I2CSLOW, P_I2CPULL, P_I2CTIMES, P_PLLLOCK, P_DIGSTUCK, P_LANEDEAF, P_HDMIPULL, P_HDMICUT, P_PIXCLK, P_DARK,
 	/* from here on: how the firmware left it; setting one lights the panel anew */
 	P_HZ, P_VSTARTUP, P_FBBASE, P_COUNT, P_IMMEDIATE, P_BLFRAME, P_BLAUX, P_BLUS, P_PITCH, P_TWO, P_PANEL, P_N };
 
@@ -143,6 +143,8 @@ struct cez {
 	} kind[KINDS];
 	/* display pipe 1 is a second struct cez right behind the first, of which only dcn and pipe 0's display registers are used (cez_two.c). In that one: */
 	struct cez *main;	/* the first; NULL in the first itself */
+	/* DIG1 and PHY B (cez_dig.c), in the first chip: the PLL has locked, or will (ns); lanes that have answered and those awake; writes since the last switch */
+	struct dig { int locked, cut, moved; uint64_t due, ack_due[4]; uint8_t ack, awake; int64_t count; } dig;
 	struct { int on, locked; uint64_t hz; } two;	/* the timing generator runs; the driver holds the update lock; its pixel clock */
 };
 static inline struct cez *cez_second(struct cez *c) { return (c->main == NULL && c->dcn.set[P_TWO] ? c + 1 : NULL); }
@@ -178,6 +180,20 @@ const char *cez_two_missing(struct cez *c);
 void cez_two_text(struct cez *c, char *buf, unsigned int len);
 int cez_two_read(struct cez *c, uint32_t reg, uint32_t *v);	/* as below */
 int cez_two_write(struct cez *c, uint32_t reg, uint32_t v);
+uint32_t cez_two_reg(struct cez *c, uint32_t reg);	/* as stored */
+/* cez.c */
+void cez_phy_there(struct cez *c, int there);
+/* cez_dig.c */
+int cez_dig_mine(uint32_t reg);
+void cez_dig_start(struct cez *c);
+void cez_dig_set(struct cez *c, int which);
+void cez_dig_now(struct cez *c);
+uint64_t cez_dig_next(struct cez *c);
+uint64_t cez_dig_clock(struct cez *c);	/* pipe 1's pixel clock from PHY B, Hz; 0: none */
+const char *cez_dig_missing(struct cez *c);
+void cez_dig_text(struct cez *c, char *buf, unsigned int len);
+int cez_dig_read(struct cez *c, uint32_t reg, uint32_t *v);	/* as below */
+int cez_dig_write(struct cez *c, uint32_t reg, uint32_t v);
 /* cez_i2c.c */
 void cez_i2c_start(struct cez *c);
 void cez_i2c_now(struct cez *c);

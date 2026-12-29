@@ -2,8 +2,8 @@
 /*
  * Display pipe 1: OTG1, HUBP1, DPP1, MPCC1, OPP1 (switch two=1). It is a second, private chip behind the first (cez_second) that runs pipe 0's code in
  * cez_dcn.c on pipe 0's register numbers; this file turns the numbers round and adds what pipe 1 has beyond a pipe the firmware has already lit: power,
- * clocks, timing, and the way from the memory to the timing generator. What comes after that (DIG1, its PHY, the cable) is not here: a picture of pipe 1 is
- * what the timing generator sends out. The PHY's clock comes from the switch pixclk= until there is a PHY.
+ * clocks, timing, and the way from the memory to the timing generator. What comes after that (DIG1, its PHY, the cable) is in cez_dig.c: a picture of
+ * pipe 1 is what the timing generator sends out. Its clock is PHY B's; the switch pixclk= replaces it.
  * Names and bits: dcn_2_1_0_offset.h, dcn_2_1_0_sh_mask.h; order: dcn20_hwseq.c. Assumptions are marked [A].
  */
 #include "cez_int.h"
@@ -48,6 +48,7 @@ at(struct cez *c, uint32_t reg)
 	return (t ? &cez_second(c)->r[t] : &c->r[reg]);
 }
 #define R(n) (*at(c, DCN_##n))
+uint32_t cez_two_reg(struct cez *c, uint32_t reg) { return (*at(c, reg)); }
 
 static int off(struct cez *c, uint32_t domain) { return ((c->r[domain] & (GATE | 1)) == GATE); }	/* FORCEON wins [A] */
 
@@ -65,7 +66,7 @@ clock_now(struct cez *c)
 {
 	if (R(OTG1_PIXEL_RATE_CNTL) & 1 << 4)	/* DP_DTO1_ENABLE: as pipe 0's, see clock_hz in cez_dcn.c */
 		return (R(DP_DTO1_MODULO) ? R(DP_DTO1_PHASE) : 0);
-	return ((uint64_t)cez_second(c)->dcn.set[P_PIXCLK]);
+	return (cez_second(c)->dcn.set[P_PIXCLK] ? (uint64_t)cez_second(c)->dcn.set[P_PIXCLK] : cez_dig_clock(c));
 }
 
 /* why the timing generator does not send out the plane's picture: the first missing link from the timing back to the memory; NULL: it does */

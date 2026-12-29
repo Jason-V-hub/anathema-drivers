@@ -503,7 +503,7 @@ cez_rreg(struct cez *c, uint32_t reg)
 
 	if (!usable(c, reg, "read"))
 		return (0xffffffff);
-	if (c->blk[reg] == B_DCN + 1)
+	if (c->blk[reg] == B_DCN + 1 || c->blk[reg] == B_DPCS + 1)
 		return (cez_dcn_read(c, reg));
 	if (c->blk[reg] == B_CLK + 1)
 		return (cez_clk_read(c, reg));
@@ -603,7 +603,7 @@ cez_wreg(struct cez *c, uint32_t reg, uint32_t v)
 		return;
 	if (!c->blk[reg])
 		return;
-	if (c->blk[reg] == B_DCN + 1) {
+	if (c->blk[reg] == B_DCN + 1 || c->blk[reg] == B_DPCS + 1) {
 		c->st.writes += (unsigned int)cez_dcn_write(c, reg, v);
 		return;
 	}
@@ -841,4 +841,15 @@ cez_reset(struct cez *c, int slept)
 	cez_dcn_start(c, (int)c->dcn.set[slept ? P_S3 : P_DARK]);
 	if (slept)
 		cez_dcn_woke(c);
+}
+
+/* PHY B's registers are there only with display pipe 1 (cez_dig.c), the other PHYs' never */
+void
+cez_phy_there(struct cez *c, int there)
+{
+	unsigned int i;
+
+	for (i = 0; i < sizeof(cez_regdefs) / sizeof(cez_regdefs[0]); i++)
+		if (cez_regdefs[i].block == B_DPCS)
+			c->blk[cez_regdefs[i].reg] = there && cez_dig_mine(cez_regdefs[i].reg) ? B_DPCS + 1 : 0;
 }
