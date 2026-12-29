@@ -1793,7 +1793,14 @@ uint32_t hgtReadOnly(Hgt *h)
 	h->roGood = false;
 	HgtMem m = {};
 	HgtSpace *k = &h->space[0];
-	if (!hgtIdle(h) || (h->cur != k && !enter(h, k)) || !alloc(h, 3, &m)) return 0;
+	if (!hgtIdle(h) || h->lost) return 0;
+	if ((h->cur && !leave(h)) || !clearEU(h, 1) || !enter(h, k)) {          // first: what the units hold is still somebody's
+		LOG(h, "read-only pages: not asked, the clearing before it failed");
+		h->residue = HGT_NOBODY;
+		reset(h);
+		return 0;
+	}
+	if (!alloc(h, 3, &m)) return 0;
 	const uint32_t va = (h->euVa >> (PT_SHIFT + 12) == 5 ? 7u : 5u) << (PT_SHIFT + 12);
 	volatile uint32_t *d = (volatile uint32_t *)m.cpu;
 	uint32_t *p = (uint32_t *)m.cpu;

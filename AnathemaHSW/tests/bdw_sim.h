@@ -170,9 +170,8 @@ struct Sim {
 	void lri(const uint32_t *c, bool priv) { for (uint32_t i = 1; i + 1 < len(c[0]); i += 2) if (c[i] == GPR) gpr = c[i + 1]; else if (!priv) { if (c[i] == CACHE_MODE_1) masked(c[i], c[i + 1]); } else if (c[i] == L3CNTLREG) { if (l3 != 3) bad("the level 3 cache's split changes while it holds something"); reg[c[i]] = c[i + 1]; } else if (c[i] >= 0x2270 && c[i] < 0x2290) reg[c[i]] = c[i + 1]; else masked(c[i], c[i + 1]); }
 	void batch(uint32_t va)
 	{
-		const bool own = drv && drv->space[0].pd.cpu && page(pdp(0)) == drv->space[0].pd.cpu;     // the kernel's own test holds no program
-		if (!own && units && units != pdp(0)) { secondClient = true; bad("a client finds another's data in the units"); }
-		if (!own) units = pdp(0);
+		if (units && units != pdp(0)) { secondClient = true; bad("a client finds another's data in the units"); }
+		units = pdp(0);
 		for (uint32_t n = 0; !hung; n++) {
 			uint32_t c[8] = {};
 			const uint32_t *p = walk(va, false);
