@@ -11,6 +11,7 @@ extern volatile unsigned host_worker_nap;	/* us the driver's threads get no proc
 /* the made-up card (test_pci.c): its registers are functions, and it finds the driver's memory by bus address only */
 extern char host_bar[1 << 20]; extern volatile int host_kicked; extern int host_dma_fail; extern int host_mem_fail; extern __thread bool host_mem_spare; extern unsigned host_dma_blocks;
 extern int host_master; extern void (*host_on_master)(int on);	/* may the card use the bus; called at each change */
+extern bool (*host_sleeps)(uint64_t us);	/* called for a sleep, without the lock. false: skip the time as usual */
 int host_locked(void);					/* does this thread hold the card lock */
 void *host_dma(uint64_t bus, size_t n);		/* NULL if any of it isn't memory the driver has now */
 extern __thread void (*host_on_sleep)(void);	/* called when this thread sleeps, without the card lock */

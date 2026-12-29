@@ -12,8 +12,9 @@ try() {         # FILE, WHAT, the line, what it becomes
 	F=$3 perl -0777 -ne 'BEGIN { $f = $ENV{F} } exit(index($_, $f) < 0)' "$1" || { echo "mutants_pmf_drv: '$3' is not in $1"; bad=1; return; }
 	F=$3 T=$4 perl -0777 -pe 'BEGIN { $f = $ENV{F}; $t = $ENV{T} } $i = index($_, $f); substr($_, $i, length $f) = $t if $i >= 0' "$1" > "$t/$1"
 	n=$((n + 1))
+	limit=300; case $2 in *'(hangs)') limit=60;; esac   # such a fault waits for days of the test's own clock; the unchanged driver needs about 1 s
 	if ! clang++ -std=gnu++17 -O1 -w -fsanitize=address,undefined -fno-access-control -I"$INC" -I"$t/src/crypto" -I"$t/src/iwl" "$t/test/host/test_pmf_drv.cpp" $OBJS -o "$t/m"; then echo "does not compile: $2"; bad=1
-	else ASAN_OPTIONS=detect_leaks=0 judge "$2" "$t/out" 300 "$t/m" || bad=1; fi
+	else ASAN_OPTIONS=detect_leaks=0 judge "$2" "$t/out" "$limit" "$t/m" || bad=1; fi
 	cp "$1" "$t/$1"
 }
 CLEAR_RX='!anx_clear4_rx(&clear4, eth, 14 + payload, mac, cur.r.bssid) && keysSet'

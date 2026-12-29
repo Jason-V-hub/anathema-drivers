@@ -137,6 +137,7 @@ void card_time(unsigned n)
 void card_commands(unsigned n) { rtw_os_lock(); dev->fw.h2c_seq += n; rtw_os_unlock(); }
 unsigned card_unreported(void) { unsigned n; rtw_os_lock(); n = ngone; rtw_os_unlock(); return n; }
 unsigned card_keeps(void) { unsigned n; rtw_os_lock(); n = to - from; rtw_os_unlock(); return n; }
+unsigned card_waiting(void) { unsigned n; rtw_os_lock(); n = S.queued + to - from; rtw_os_unlock(); return n; }	/* in the driver and in the card */
 void card_on_sleep(void (*f)(void)) { host_on_sleep = f; }
 void card_second(void) { rtw_sta_poll(); }
 bool card_given_up(void) { return S.dead; }

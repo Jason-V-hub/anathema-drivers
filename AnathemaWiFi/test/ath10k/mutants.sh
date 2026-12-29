@@ -19,9 +19,8 @@ try() {		# WHAT, the CASE that shows it, FILE, the text, what it becomes
 		nice -n 39 clang $B $N -c "$m/test/ath10k/test_card.c" -o "$m/new.o"
 	else nice -n 39 clang $B $D $x -I"$(dirname "$3")" -c "$m/$b.c" -o "$m/new.o"; fi &&
 	nice -n 39 clang -fsanitize=address,undefined "$m/new.o" $(ls "$O"/san/*.o | grep -v "/$b\.o\$") -lpthread -o "$m/t" || { echo "does not build: $1"; bad=1; return; }
-	CARD=6174 CASE=$2 ATH10K_FW="$O/fw" ASAN_OPTIONS=detect_leaks=0 GLIBC_TUNABLES=glibc.malloc.perturb=165 timeout "$([ $2 = goes ] && echo 900 || echo "${LIMIT:-100}")" $LOW "$m/t" > "$m/log" 2>&1; local rc=$?
+	CARD=6174 CASE=$2 ATH10K_FW="$O/fw" ASAN_OPTIONS=detect_leaks=0 GLIBC_TUNABLES=glibc.malloc.perturb=165 timeout "$(case $2 in goes|wants|odd) echo 900 ;; *) echo "${LIMIT:-100}" ;; esac)" $LOW "$m/t" > "$m/log" 2>&1; local rc=$?
 	if [ $rc = 0 ]; then echo "NOT caught: $1"; bad=1
-	elif [ $rc = 142 ]; then echo "caught: $1: no end"
 	elif grep -q '^FAIL\|^card:\|Sanitizer\|runtime error\|fit behind' "$m/log"; then echo "caught: $1: $(grep -m1 '^FAIL\|^card:\|Sanitizer\|runtime error\|fit behind' "$m/log" | cut -c1-110)"
 	else echo "ended with $rc, without a word: $1"; bad=1; fi
 }
@@ -84,6 +83,12 @@ try 'the second try for a buffer comes in the middle of the reset' nomem $K/pci.
 try 'memory for the firmware, as much as it says' wants $K/wmi.c 'num_units > ATH10K_WMI_CHUNK_MAX / round_up(unit_len, 4)' 'false'
 try 'memory for the firmware in pieces of any size' wants $K/wmi.c '!unit_len || unit_len > ATH10K_WMI_CHUNK_MAX ||' '!unit_len ||'
 try 'memory for the firmware in pieces of nothing' wants $K/wmi.c '!unit_len || unit_len >' 'unit_len >'
+# the driver never comes to an end, in three ways: the test's own limit says so, not the clock on the wall
+W='"firmware asks for %u x %u bytes of memory: refused\n",
+			    num_units, unit_len);'
+try 'no end: it waits' wants $K/wmi.c "$W" "$W for (;;) msleep(10);"
+try 'no end: it runs in circles with the lock' wants $K/wmi.c "$W" "$W rtw_os_lock(); for (;;) barrier();"
+try 'no end: nobody gets the lock' wants $K/wmi.c "$W" "$W { extern int usleep(unsigned); rtw_os_lock(); for (;;) usleep(1000); }"
 try 'more requests for memory than there are' wants $K/wmi.c '		if (!arg.mem_reqs[i]) {' '		if (false) {'
 }
 all

@@ -117,6 +117,34 @@ static void gone(int line)
 	checks++;
 	if (!ok) { bad++; printf("FAIL line %d: something was not given back\n", line); }
 }
+/* A driver that never comes to an end, without the clock on the wall: that one also runs while a busy PC gives this program nothing. What counts is
+ * the time in turns (it waits for ever), the processor time (it runs in circles, perhaps with the lock), and the watcher's own pauses while
+ * the card has no turn at all (everybody waits for a lock). None of them goes faster than the wall for what waits */
+int fflush(void *); void _exit(int);
+static volatile u32 may_take; static const char *volatile taking; static uint64_t took_turns, took_cpu;
+static uint64_t cpu_ns(void) { struct timespec t; clock_gettime(2, &t); return (uint64_t)t.tv_sec * 1000000000 + (uint64_t)t.tv_nsec; }
+static void *watch_main(void *x)
+{
+	uint64_t was = 0, still = 0;
+	for (;;) {
+		usleep(10000);
+		u32 s = __atomic_load_n(&may_take, __ATOMIC_ACQUIRE); int64_t most = s * 1000000000ll; uint64_t now = __atomic_load_n(&turn_ns, __ATOMIC_RELAXED);
+		still = s && now == was ? still + 10000000 : 0; was = now;
+		if (!s) continue;
+		const char *why = (int64_t)(now - took_turns) > most ? "it waits" : (int64_t)(cpu_ns() - took_cpu) > most ? "it runs in circles" : (int64_t)still > most ? "nobody has a turn" : NULL;
+		if (why && __atomic_load_n(&may_take, __ATOMIC_ACQUIRE) == s) { printf("FAIL no end after %u s, %s: %s\n", s, taking, why); fflush(NULL); _exit(1); }
+	}
+	return x;
+}
+static void limit(u32 s, const char *what)	/* 0: over */
+{
+	static bool on; unsigned long t; bool was = may_take;
+	if (!on) { on = true; pthread_create(&t, NULL, watch_main, NULL); }
+	__atomic_store_n(&may_take, 0, __ATOMIC_RELEASE);
+	if (was && getenv("LOUD")) printf("%s: %u ms in turns, %u ms of processor time\n", taking, (u32)((turn_ns - took_turns) / 1000000), (u32)((cpu_ns() - took_cpu) / 1000000));
+	if (!s) return;
+	taking = what; took_turns = turn_ns; took_cpu = cpu_ns(); __atomic_store_n(&may_take, s, __ATOMIC_RELEASE);
+}
 static int probe(void)
 {
 	card_power_on();
@@ -448,7 +476,6 @@ static void test_rekey(void)
 }
 /* it answers nothing but ones from one read on, tried at many places from the first of the probe to the running card: the driver must come to an
  * end each time, give everything back, and find the card when it is there again */
-int fflush(void *); unsigned int alarm(unsigned int);
 static void test_goes(void)
 {
 	u32 probed, started, n = 0, refused = 0, longest = 0;
@@ -458,11 +485,11 @@ static void test_goes(void)
 	for (u32 k = 1; k < started + 20; k += 1 + started / 60, n++) {
 		u64 t0; int r;
 		card_power_on(); card_sw.dies_at = k; died = 0; t0 = rtw_os_now_ns();
-		alarm(120);		/* the longest takes 20 s; without an end the signal ends it */
+		limit(120, "gone");		/* the longest takes 20 s */
 		r = rtw_sta_probe(NULL, 0x168c, card_type->id, card_type->subvendor, card_type->subdevice, &ev, NULL);
 		if (r) refused++;
 		else { rtw_sta_start(NULL); for (int i = 0; i < 3 && !died; i++) seconds(1, true); rtw_sta_stop(); rtw_os_bus_master(NULL, false); rtw_sta_remove(); }
-		longest = max(longest, (u32)ms_of(t0)); gone(__LINE__); alarm(0);
+		longest = max(longest, (u32)ms_of(t0)); gone(__LINE__); limit(0, NULL);
 		if (getenv("LOUD")) { printf("read %u: %d, %u ms\n", k, r, (u32)ms_of(t0)); fflush(stdout); }
 	}
 	host_quiet = 0; OK(refused && refused < n); OK(longest < 60000);
@@ -594,14 +621,15 @@ static void test_wants(void)
 	static const struct { u32 says, units, size; bool good; } w[] = { { 1, 10, 1000, true }, { 1, 1, 1 << 20, true }, { 1, 1, 1u << 30, false }, { 1, 1, 0xffffffff, false },
 		{ 1, 0x40000001, 4, false }, { 1, 0xffffffff, 0xfffffffc, false }, { 1, 5, 0, false }, { 2, 10, 1000, false }, { 16, 10, 1000, false } };
 	for (u32 i = 0; i < ARRAY_SIZE(w); i++) {
-		u64 t0 = rtw_os_now_ns(); alarm(60);	/* each by itself: a refused start waits 10 s for the firmware, seven of them came close to 80 s */
+		u64 t0 = rtw_os_now_ns();
 		memset(&card_sw, 0, sizeof card_sw); card_power_on();
+		limit(40, "wants");		/* each: the longest waits 10 s */
 		card_sw.wants.says = w[i].says; card_sw.wants.units = w[i].units; card_sw.wants.size = w[i].size;
 		int r = rtw_sta_probe(NULL, 0x168c, card_type->id, card_type->subvendor, card_type->subdevice, &ev, NULL);	/* (probe() makes a sound card of it) */
 		printf("  %u requests, %u x %u bytes: probe %d after %u ms\n", w[i].says, w[i].units, w[i].size, r, ms_of(t0));
 		OK(w[i].good ? r == 0 : r < 0);
 		if (!r) { if (!start_and_join()) end(); rtw_sta_remove(); }
-		gone(__LINE__); alarm(0);
+		gone(__LINE__);
 	}
 	memset(&card_sw, 0, sizeof card_sw); card_power_on();
 }
@@ -613,7 +641,7 @@ static void one_case(const char *c)
 	if (IS("goes") || IS("nonsense")) { if (IS("goes")) test_goes(); else test_nonsense(); r = probe(); OK(r == 0); if (!r) { if (!start_and_join()) end(); rtw_sta_remove(); gone(__LINE__); } return; }
 	if (IS("nomem")) { test_nomem(); return; }
 	if (IS("refill")) { test_refill(); return; }
-	if (IS("wants")) { test_wants(); return; }
+	if (IS("wants")) { test_wants(); limit(0, NULL); return; }
 	if (IS("variant")) { static const u8 t[] = "\x01\x05\0\0\x07" "abc\0" "\0" "\xf8\x09\0\0\0\0\0\0\x01" "BDF_RV_0519\0" "\0" "\x7f\x04\0\0" "\0"; memcpy(smbios, t, sizeof t); smbios_len = sizeof t; host_awaits = "variant 'RV_0519'"; }
 	if (IS("cut")) { static const u8 t[] = "\xf8\x09\0\0\0\0\0\0\x01" "BDF_RV_0519"; memcpy(smbios + 64 - 20, t, 20); memmove(smbios, smbios + 44, 20); smbios_len = 20; host_awaits = "variant ''"; }
 	if (IS("noboard")) { static struct card_type x; x = *card_type; x.subvendor = 0x1234; x.subdevice = 0x5678; card_type = &x; host_awaits = "subsystem-vendor=1234,subsystem-device=5678"; }
@@ -644,7 +672,7 @@ static void one_case(const char *c)
 	else if (IS("crash") || IS("hung") || IS("stuck") || IS("hungstop")) {
 		if (!start_and_join()) { test_dies(IS("crash") ? 0 : IS("hung") ? 1 : IS("stuck") ? 2 : 3); end(); memset(&card_sw, 0, sizeof card_sw); if (!start_and_join()) end(); }
 	}
-	else if (IS("odd")) { alarm(80); if (!start_and_join()) { test_odd(); end(); } }	/* a few seconds; without an end the signal says so */
+	else if (IS("odd")) { limit(80, c); if (!start_and_join()) { test_odd(); end(); } limit(0, NULL); }	/* a few seconds */
 	else if (IS("stray") || IS("undone")) { if (!start_and_join()) { test_out_of_step(IS("stray")); end(); if (!start_and_join()) { test_receive(1500); end(); } } }
 	else if (IS("rekey")) { if (!start_and_join()) { test_rekey(); OK(!died); end(); } }
 	else if (IS("nokey")) {

@@ -938,7 +938,13 @@ static void firmware_missed(u32 macid, u32 type)
 static void a_beacon(void)
 {
 	rtw_os_lock();
+	bool refusing = __atomic_load_n(&host_mem_fail, __ATOMIC_RELAXED) || host_dma_fail;
 	struct sk_buff *s = dev_alloc_skb(500);
+	if (!s) {		/* no memory for it: the beacon of this moment is not there. Only test_nomem may bring that about */
+		OK(refusing);
+		rtw_os_unlock();
+		return;
+	}
 	skb_put_data(s, beacon, 72); skb_put_zero(s, 4);
 	memset(IEEE80211_SKB_RXCB(s), 0, sizeof(struct ieee80211_rx_status)); IEEE80211_SKB_RXCB(s)->freq = 5180;
 	ieee80211_rx_napi(S.hw, NULL, s, NULL);

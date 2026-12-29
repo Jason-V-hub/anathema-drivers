@@ -31,7 +31,7 @@ extern struct card_counts { unsigned long data, clear, keyless, eapol, bye, earl
 extern unsigned card_asked, card_answers;
 extern void (*card_on_mgmt)(void), card_pull(bool out), (*card_answer)(const uint8_t *f, unsigned len);
 extern int card_lose, card_dumb, card_stuck, card_has_key, card_slow;
-uint64_t rtw_os_now_ns(void); void host_settle(void); extern void (*host_on_worker_sleep)(void); int card_begin(void); int card_associate(uint8_t bssid[6]); void card_time(unsigned); unsigned card_keeps(void); unsigned card_unreported(void); void card_anew(void);
+uint64_t rtw_os_now_ns(void); void host_settle(void); extern void (*host_on_worker_sleep)(void); int card_begin(void); int card_associate(uint8_t bssid[6]); void card_time(unsigned); unsigned card_keeps(void); unsigned card_waiting(void); unsigned card_unreported(void); void card_anew(void);
 void card_second(void); unsigned card_limit(unsigned set); bool card_given_up(void); extern uint64_t (*host_clock)(void); void card_on_sleep(void (*)(void)); void card_commands(unsigned);
 extern void (*card_data)(const uint8_t *eth, unsigned len); void card_hold(bool);
 void card_airs(const uint8_t *to, const uint8_t *from, const uint8_t *net, unsigned qos, bool sealed, unsigned pn, const uint8_t *body, unsigned n);
@@ -340,8 +340,11 @@ int main()
 	settled = true;
 	{       /* a new group key: sending goes on */
 		uint8_t g[16] = { 7 }, rsc[6] = {};
-		fill();
-		was = offered; T(b->installKey(false, 1, g, 16, rsc) == kWiFiOK, "group key"); for (int i = 0; i < 40 && offered == was; i++) IOSleep(1);   /* (512 frames wait) */
+		load = false; for (int i = 0; i < 20000 && card_waiting(); i++) IOSleep(1);	/* the raced keys leave as many waiting in the driver as the PC was busy, up to thousands */
+		T(!card_waiting(), "%u frames wait for ever", card_waiting());
+		load = true; fill();
+		T(b->installKey(false, 1, g, 16, rsc) == kWiFiOK, "group key"); for (int i = 0; i < 10; i++) IOSleep(1);	/* what there is still room for does not count */
+		was = offered; for (int i = 0; i < 40 && offered == was; i++) IOSleep(1);   /* (512 frames wait) */
 		T(offered > was, "a new group key holds sending");
 		clean("a new group key");
 	}
