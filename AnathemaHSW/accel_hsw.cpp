@@ -44,6 +44,11 @@ uint64_t nvc_accel_chan_ctx_size(nvc_accel_chan *) { return 0; }
 int nvc_accel_chan_on_card(nvc_accel_chan *) { return 0; }
 int nvc_accel_shows_jobs(void) { return 1; }           // never blind: whose time it was is hgt.cpp's to say
 int nvc_accel_chan_run(nvc_accel_chan *, int) { return AGPU_EINVAL; }
+// no gate in the ring: the client asks for one only under a rule of its own (NVC_RULE_NEW)
+void nvc_accel_chan_gated(nvc_accel_chan *) {}
+void nvc_accel_chan_let(nvc_accel_chan *, int) {}
+int nvc_accel_chan_inside(nvc_accel_chan *) { return 0; }
+uint64_t nvc_accel_chan_since(nvc_accel_chan *) { return 0; }
 int nvc_accel_chan_bind(nvc_accel_conn *, nvc_accel_chan *, nvc_accel_bo *) { return AGPU_EINVAL; }
 int nvc_accel_chan_timed_out(nvc_accel_chan *) { return 0; }
 int nvc_accel_keep_pages(void) { Locked l; return stuck || (H && H->stuck); }

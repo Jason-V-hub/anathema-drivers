@@ -65,7 +65,7 @@ int model_gpu(void), model_clean(void), model_memories(void), smoke_main(int arg
 #define FAM4(gb20x, turing, ampere, ada) (model_turing == 3 ? ada : model_turing == 2 ? ampere : model_turing ? turing : gb20x)
 #define FAM(gb20x, turing, ampere) FAM4(gb20x, turing, ampere, ampere)
 extern "C" int model_off_runlist(void);
-extern int model_report_ms, model_off_waits, model_sched_ms, model_no_run, model_given_up, model_turing, model_gb205, model_ops, model_fail_op, model_interrupts, model_hang, model_dumps, model_refuse, model_endless, model_interleaved;
+extern int model_limit_ms, model_report_ms, model_off_waits, model_sched_ms, model_no_run, model_given_up, model_turing, model_gb205, model_ops, model_fail_op, model_interrupts, model_hang, model_dumps, model_refuse, model_endless, model_interleaved;
 extern "C" void model_fall_off(void);
 extern "C" void model_call(void);
 extern "C" int model_channels(int level), model_bound(void);
@@ -1429,8 +1429,11 @@ static void endlessDraw(int)
         C = bad.c;
         CHECK(!execN((uint32_t)bad.ch, nullptr, 0, nullptr, 0, nullptr, 0));
         onCard();                                               // or WindowServer's job would be the endless one
+        // in numbers, not by name: the limit is a decision (2 s, 2026-12-29), and the card has to have been told it
+        if (!i) CHECK(nvc_accel_limit_ms() == 2000 && model_limit_ms >= 1990 && model_limit_ms <= 2000);
         each[i] = turn(ws, 6000);
         CHECK(each[i] < NVC_LIMIT_MS + 300);                    // LIMIT
+        if (!i) CHECK(each[0] >= 1700);
         CHECK(turn(good, 1000) < 1000);                         // only the culprit is lost
         C = bad.c;
         CHECK(within([] { return execN(1, nullptr, 0, nullptr, 0, nullptr, 0) == (uint32_t)kIOReturnNoDevice; }));
