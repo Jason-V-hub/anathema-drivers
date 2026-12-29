@@ -301,8 +301,7 @@ static void watch(IOUSBHostDevice *d)
 	auto look = [&] {               /* under the lock: sleep and shutdown are told under it */
 		if (gOut != d || d->isInactive())
 			return BTWATCH_WAIT;
-		bool calm = !gDown && !gSleep.asleep && btwatch_calm(nowMs(), gUp, gCame);
-		return btwatch_look(&gWatch, nowMs(), open, other, !calm, pid, age);
+		return btwatch_look(&gWatch, nowMs(), open, other, gDown || gSleep.asleep, btwatch_calm(nowMs(), gUp, gCame), gCame, pid, age);
 	};
 	enum btwatch_next n = look();
 	bool tried = gWatch.tried, was = gWatch.off;
@@ -323,7 +322,8 @@ static void watch(IOUSBHostDevice *d)
 	if (off && !was)
 		LOG("nobody uses the adapter: %s, left alone", sw == BTSWITCH_OFF ? "Bluetooth is switched off" : "can't tell whether Bluetooth is switched off");
 	if (end && endService(pid))
-		LOG("nobody uses the adapter: Apple's Bluetooth service (pid %d, runs for %llu s) is ended once, launchd starts it again", pid, age / 1000);
+		LOG("%s: Apple's Bluetooth service (pid %d, runs for %llu s) is ended once, launchd starts it again",
+		    pid == gWatch.old ? "the adapter is new to a service that ran before, which won't set it up" : "nobody uses the adapter", pid, age / 1000);
 }
 
 /* ---- the board's name, for the service only (btboard.h) ---- */
@@ -541,7 +541,7 @@ static void guard(void *, wait_result_t)
 		else if (nowMs() - none > kGuardMs)
 			break;
 		uint64_t end;
-		clock_interval_to_deadline(gSleep.pending ? 200 : gOut && gWatching && !gWatch.over ? 1000 : gOut ? 30000 : 5000, kMillisecondScale, &end);
+		clock_interval_to_deadline(gSleep.pending || (gOut && gWatching && btwatch_soon(&gWatch)) ? 200 : gOut && gWatching && !gWatch.over ? 1000 : gOut ? 30000 : 5000, kMillisecondScale, &end);
 		IOLockSleepDeadline(gPastLock, &gSleep, end, THREAD_UNINT);
 	}
 	gGuard = false;                 /* from here sleepHeard() asks for nothing */
@@ -569,6 +569,7 @@ static void given(IOUSBHostDevice *d, bool ours)
 	bool sleep = ours && !anxOff("btsleep"), look = !anxOff("btwatch");
 	if (!boardOn(d) && !sleep && !look)
 		return;
+	int before = look && !openedBy(d, true) && !anxOff("btold") ? servicePid() : 0;      /* open already: our kext was loaded beside it */
 	d->retain();
 	IOLockLock(gPastLock);
 	if (!ours && gOut && !gOut->isInactive()) {
@@ -578,7 +579,7 @@ static void given(IOUSBHostDevice *d, bool ours)
 	}
 	gSleeping = sleep;
 	gWatching = look;
-	btwatch_new(&gWatch);
+	btwatch_new(&gWatch, before);
 	gCame = nowMs();
 	if (ours)
 		btsleep_given(&gSleep);

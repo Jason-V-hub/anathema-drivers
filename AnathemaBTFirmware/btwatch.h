@@ -6,6 +6,11 @@
  * service ended once; launchd starts it again within a second or two. Nothing is connected then: it has no adapter.
  * After a sleep the port often gives the adapter anew. The service then takes it within 1.2 to 5.4 s (a real adapter, 10 wakes),
  * or never, and still says "On" (4 of 14 wakes): an adapter free for longer than that is dead, and waiting only makes it last.
+ * And a service that did run already when the adapter came (a sleep, a quick replug) is no use to it either way: at best it
+ * opens it when one of its own commands fails, and then goes on as if it were the old one. The chip has lost everything with
+ * its power, and nobody sets it up again: no event mask, no page scan, no name, so nothing is ever heard from the air, and a
+ * paired keyboard stays dead behind an "On" and an open adapter (a real UB500: 7 commands after such a wake, 46 from a
+ * service that starts). So that service is ended as soon as the machine is awake, whether it has opened the adapter or not.
  * No IOKit here: test/test_watch.c plays the kernel. */
 #pragma once
 #include <stdbool.h>
@@ -20,6 +25,7 @@ enum {
 	BTWATCH_AFTER_MS = 60000,       /* so long the new service has for it */
 	BTWATCH_TRIES = 3,              /* in a row without success, then only one in BTWATCH_REST_MS: an adapter with a loose contact */
 	BTWATCH_REST_MS = 600000,
+	BTWATCH_OLD_MS = 300,           /* the adapter must be free for the new service, which looks for one at once */
 };
 
 enum btwatch_next { BTWATCH_WAIT, BTWATCH_USED, BTWATCH_ASK, BTWATCH_UNUSED };
@@ -29,6 +35,7 @@ struct btwatch {
 	bool tried;             /* its one try is made */
 	bool off;               /* the switch was off when last looked at */
 	bool late;              /* ... and at some time since this adapter came */
+	int old;                /* the service that ran when it came, 0: none did, or it isn't told of yet */
 	int pid;                /* the service beside which it has been free ... */
 	uint64_t since;         /* ... since then */
 	uint64_t last;          /* the last try, for any adapter */
@@ -36,7 +43,9 @@ struct btwatch {
 };
 
 /* an adapter comes; what is known about the ones before stays */
-static inline void btwatch_new(struct btwatch *w) { w->over = w->tried = w->off = w->late = false; w->pid = 0; }
+static inline void btwatch_new(struct btwatch *w, int old) { w->over = w->tried = w->off = w->late = false; w->pid = 0; w->old = old; }
+/* the old service still runs, and its end is due: look often */
+static inline bool btwatch_soon(const struct btwatch *w) { return w->old && !w->over && !w->tried && !w->late; }
 
 /* may a free adapter be judged again after a sleep? `up`: when the last one ended, 0 = none yet; `came`: when this adapter came */
 static inline bool btwatch_calm(uint64_t now, uint64_t up, uint64_t came)
@@ -46,12 +55,16 @@ static inline bool btwatch_calm(uint64_t now, uint64_t up, uint64_t came)
 }
 
 /* Asked about once a second until it is over. `open`: somebody has the adapter open; `other`: the service has another one open;
- * `asleep`: between "will sleep" and btwatch_calm(), or on the way down; `pid`: of the service, 0 = it doesn't run; `age`: how long it has run.
+ * `asleep`: between "will sleep" and "has powered on", or on the way down; `calm`: btwatch_calm(); `came`: when the adapter came; `pid`: of the service, 0 = it doesn't run; `age`: how long it has run.
  * BTWATCH_ASK: it is time to end the service, if btwatch_may() says so too */
-static inline enum btwatch_next btwatch_look(struct btwatch *w, uint64_t now, bool open, bool other, bool asleep, int pid, uint64_t age)
+static inline enum btwatch_next btwatch_look(struct btwatch *w, uint64_t now, bool open, bool other, bool asleep, bool calm, uint64_t came, int pid, uint64_t age)
 {
 	if (w->over)
 		return BTWATCH_WAIT;
+	/* switched off meanwhile: moved to on, the service sets the chip up anew by itself */
+	const bool old = pid && pid == w->old && !w->late;
+	if (old)
+		open = false;
 	if (open) {
 		w->over = true;
 		w->tries = 0;
@@ -63,6 +76,9 @@ static inline enum btwatch_next btwatch_look(struct btwatch *w, uint64_t now, bo
 		w->over = true;
 		return BTWATCH_UNUSED;
 	}
+	if (old && !other && !asleep && now - came >= BTWATCH_OLD_MS)
+		return w->tries >= BTWATCH_TRIES && now - w->last < BTWATCH_REST_MS ? BTWATCH_WAIT : BTWATCH_ASK;
+	asleep = asleep || !calm;
 	if (other || asleep || !pid || pid != w->pid) {
 		w->pid = other || asleep ? 0 : pid;
 		w->since = now;
