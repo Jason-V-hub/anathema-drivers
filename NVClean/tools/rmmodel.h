@@ -526,6 +526,8 @@ void NV_API_CALL rm_kernel_rmapi_op(nvidia_stack_t *sp, void *ops) { rm(ops, 1);
 void NV_API_CALL nvc_rm_user_op(void *ops) { rm(ops, 0); }
 
 /* ---- the GPU ---------------------------------------------------------------------------------------------------------- */
+/* channels whose jobs take was ms: ms from now on */
+void model_slow_all(int was, int ms) { for (int i = 0; i < NCHAN; i++) if (chans[i].h && chans[i].slow == was) chans[i].slow = ms; }
 /* how many channels have this level */
 int model_channels(int level) { int n = 0; for (int i = 0; i < NCHAN; i++) n += chans[i].h && chans[i].level == level; return n; }
 /* one look at the doorbell and at the channels that wait; nonzero if there was something to do */
