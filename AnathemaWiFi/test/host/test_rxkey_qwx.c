@@ -19,8 +19,9 @@
 #undef free
 #undef malloc
 
-static int handed, with_iv, bad;
-void qwx_glue_data_rx(void *os, struct mbuf *m, int rssi, uint32_t flags) { handed++; with_iv += m->m_aux[1] != 0; qwx_m_freem(m); }
+static int handed, with_iv, opened, bad;
+static uint32_t says1, code;			/* what the chip says besides: attention info1, how the decryption went (0: well) */
+void qwx_glue_data_rx(void *os, struct mbuf *m, int rssi, uint32_t flags) { handed++; opened += (flags & IEEE80211_RXI_HWDEC) != 0; with_iv += m->m_aux[1] != 0; qwx_m_freem(m); }
 void qwx_os_printf(const char *f, ...) { }
 static struct mbuf *mk(void)
 {
@@ -52,9 +53,10 @@ static int frame(const uint8_t *to, unsigned key, uint16_t seq, int parts, int r
 		memset(&ms[i], 0, sizeof ms[i]);
 		ms[i].m = m; ms[i].is_first_msdu = !i; ms[i].is_last_msdu = i == parts - 1;
 		ms[i].seq_no = seq; ms[i].peer_id = 1; ms[i].ring = ring;
-		d->attention.info2 = RX_ATTENTION_INFO2_MSDU_DONE | FIELD_PREP(RX_ATTENTION_INFO2_DCRYPT_STATUS_CODE, RX_DESC_DECRYPT_STATUS_CODE_OK);
+		d->attention.info2 = RX_ATTENTION_INFO2_MSDU_DONE | FIELD_PREP(RX_ATTENTION_INFO2_DCRYPT_STATUS_CODE, code);
 		if (!i && (to[0] & 1)) d->attention.info1 = RX_ATTENTION_INFO1_MCAST_BCAST;
 		if (!i && lost) d->attention.info1 |= RX_ATTENTION_INFO1_MSDU_LEN_ERR;
+		d->attention.info1 |= says1;
 		if (!i) d->msdu_end.info2 = RX_MSDU_END_INFO2_FIRST_MSDU_WCN6855;
 		d->msdu_start.info1 = 24 + 36; d->msdu_start.info2 = FIELD_PREP(RX_MSDU_START_INFO2_DECAP_FORMAT, DP_RX_DECAP_TYPE_NATIVE_WIFI);
 		d->mpdu_start.info1 = RX_MPDU_START_INFO1_ENCRYPT_INFO_VALID;
@@ -90,6 +92,30 @@ int main(void)
 	frame(us, 0, 6, 1, 0, 0);
 	T(frame(us, 1, 8, 3, 0, 1) == 0, "the rest was judged by the frame before, as the first part was damaged");
 	T(frame(us, 0, 9, 3, 1, 0) == 3 && frame(us, 0, 10, 2, 0, 0) == 2, "pairwise A-MSDUs afterwards");
+	/* A frame counts as opened (QwxBackend::handleData lets it in for that) only if nothing the chip says speaks against it. Bits 12, 16, 17
+	 * and 27 to 29, 31: errors; 23: "not decrypted as Crypto is busy", 30: found in clear (ath11k rx_desc.h). The others say nothing of it */
+	const uint32_t against = 0xf8831000u;
+	uint16_t seq = 20;
+	for (int g = 0; g < 2; g++)
+		for (int b = 0; b < 33; b++) {
+			if (b == 2)
+				continue;		/* (to the group: frame() sets it) */
+			says1 = b < 32 ? 1u << b : ~0u;
+			opened = 0; frame(g ? all : us, g, seq++, 1, 0, 0);
+			T(opened == (b < 32 && !(against >> b & 1)), "%s frame, info1 %08x: %d opened", g ? "group" : "pairwise", says1, opened);
+		}
+	says1 = 0;
+	for (code = 0; code < 8; code++) {
+		opened = 0; frame(us, 0, seq++, 1, 0, 0);
+		T(opened == !code, "decrypt status %u: %d opened", code, opened);
+	}
+	/* these two alone lose nothing: a frame in clear (EAPOL before the keys) goes on, as one */
+	code = 1;
+	for (int b = 23; b <= 30; b += 7) {
+		says1 = 1u << b; opened = 0;
+		T(frame(us, 0, seq++, 1, 0, 0) == 1 && !opened, "a clear frame with bit %d", b);
+	}
+	says1 = code = 0;
 	printf("test_rxkey_qwx: %d failed\n", bad);
 	return bad != 0;
 }

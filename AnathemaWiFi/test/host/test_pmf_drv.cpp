@@ -31,7 +31,7 @@ static std::vector<FakeCard> cardList(const char *only)
 	if (!only || !strcmp(only, k7260.name)) l.push_back(k7260);
 	return l;
 }
-enum { kGood = 3 | IWL_RX_MPDU_STATUS_MIC_OK | IWL_RX_MPDU_STATUS_DECRYPTED };
+enum { kGood = 3 | IWL_RX_MPDU_STATUS_MIC_OK | IWL_RX_MPDU_STATUS_SEC_CCM | IWL_RX_MPDU_STATUS_DECRYPTED };
 struct Sent { uint8_t sub; bool marked, sealed; Bytes body; uint64_t at; };     /* marked: the header's bit; sealed: the card encrypts */
 struct Cmd { uint16_t id; Bytes b; };
 
@@ -90,7 +90,6 @@ struct Ap {
 		std::vector<uint8_t> p(n);
 		p[0] = REPLY_RX_MPDU_CMD; p[3] = 0x80; p[4] = (uint8_t)f.size(); p[5] = (uint8_t)(f.size() >> 8);
 		memcpy(&p[8], f.data(), f.size());
-		if (status & IWL_RX_MPDU_STATUS_DECRYPTED) status |= ANX_RXL_SEC_CCM;
 		memcpy(&p[8 + f.size()], &status, 4);
 		b->wl->closeGate(); b->handlePacket(phy, 4 + ANX_RX_PHY_LEN); b->handlePacket(p.data(), n); b->wl->openGate();
 	}
@@ -414,6 +413,7 @@ static void forged(const FakeCard &c)
 	a.pn = 40;
 	a.rx(a.sealed(0xc0, kReason7, 41), kGood & ~IWL_RX_MPDU_STATUS_MIC_OK);
 	a.rx(a.sealed(0xc0, kReason7, 41), kGood & ~IWL_RX_MPDU_STATUS_DECRYPTED);
+	for (uint32_t c = 0; c < 8; c++) if (c != 2) a.rx(a.sealed(0xc0, kReason7, 41), (kGood & ~IWL_RX_MPDU_STATUS_SEC_MASK) | c << 8);	// opened, it says, but not with the cipher of our key
 	a.rx(a.sealed(0xc0, kReason7, 1), kGood);
 	for (auto e : { std::pair<int, int>(1, 0x04), { 1, 0x80 }, { 22, 1 }, { 27, 0x40 } }) { g = a.sealed(0xc0, kReason7, 41); g[(size_t)e.first] |= (char)e.second; a.rx(g, kGood); }
 	g = a.sealed(0xc0, kReason7, 41); memcpy(&g[4], kAll, 6); a.rx(g, kGood);

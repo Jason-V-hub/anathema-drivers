@@ -445,6 +445,7 @@ public:
 	struct anx_ccmp_replay rxPtk = {};
 	struct anx_replay_row row = {};       /* pnLock */
 	struct anx_ccmp_replay rxGtk[4] = {};
+	uint8_t gtkShut = 0;                            /* the numbers whose key is being changed, one bit each: groupShut() */
 	/* Group frames read by ourselves (iwm(4) never gives a group key to the card): only the 8000 family with
 	 * anxwifi_swgroup=1. The keys are under pnLock, rxSoft belongs to the RX path like rxEth */
 	bool swGroup = false;
@@ -452,6 +453,7 @@ public:
 	uint8_t rxSoft[2400];
 	/* who decrypted the group frames since the join: the card, nobody (left encrypted), ourselves, and what we couldn't read */
 	struct { uint32_t card, left, soft, unread; } groupRx = {};
+	uint32_t oddCipher = 0;                 /* cipher and kind of the frames "opened" with one we have no key for, told since the join */
 	uint64_t groupToldAt = 0;       /* when the sum of them was logged for this link, 30 s after it came up */
 	uint64_t linkUpMs = 0;
 
@@ -492,6 +494,7 @@ public:
 	virtual bool readRfId();
 	/* where the 8000 family differs from everything newer (gen1/IwlGen8000.inc); these are the newer ones' answers */
 	virtual bool pre9000() const { return false; }  /* an 8 KiB BAR and no MSI-X */
+	virtual bool groupAsGcm() const { return false; }       /* the 9000 family: may call its CCMP group frames GCM (handleRxMpdu) */
 	/* true: the causes were in CSR_INT, and are handled. COUNT: the messages that came, 0: a look without one */
 	virtual bool legacyInterrupt(int count) { return false; }
 	/* a card that interrupts without end and has no mask over its messages (the MSI-X cards: irqHeld) */
@@ -572,6 +575,8 @@ public:
 	virtual int protectSession();
 	void stayOnChannel();
 	virtual void removePairwiseKey();
+	void groupShut(uint8_t idx);
+	void groupOpen(uint8_t idx, const uint8_t *rsc, bool taken);
 	int finishScan(uint64_t scanStart);
 
 	virtual int fwInit();
@@ -1865,6 +1870,23 @@ void IwlBackend::handleRxMpdu(const uint8_t *p, uint32_t len)
 		f = rxPad;
 		mpduLen -= 2;
 	}
+	/* the card has CCMP keys only (installKey): "done" with any other cipher, none or 7 (could not be opened) is not a frame it opened
+	 * (iwx_rx_hwdecrypt). The padding above goes by the bit alone */
+	const uint32_t cipher = (status & IWL_RX_MPDU_STATUS_SEC_MASK) >> 8, opened = IWL_RX_MPDU_STATUS_DECRYPTED | IWL_RX_MPDU_STATUS_MIC_OK;
+	if (cipher != IWL_RX_MPDU_STATUS_SEC_CCM >> 8) {
+		const bool data = (f[0] & 0x0c) == 0x08, group = f[4] & 1;
+		/* but group data on the 9000 family: no public source says that those cards always name CCM there, and Intel's own driver takes
+		 * GCM alike (iwl_mvm_rx_crypto). With our keys in the card and both bits set, that is a frame it opened */
+		const bool take = cipher == IWL_RX_MPDU_STATUS_SEC_GCM >> 8 && groupAsGcm() && data && group && keysSet;
+		const uint32_t kind = 1u << (cipher * 4 + data * 2 + group);
+		if ((f[1] & 0x40) && (status & opened) == opened && !(oddCipher & kind)) {      /* no card is known to do this: a user's report shall show it */
+			oddCipher |= kind;
+			LOG("cipher report: %s card, %s frame to %s opened under cipher %u, our keys are 2: %s", gen3 ? "AX210 or newer" : groupAsGcm() ? "9000" : "AX200",
+			    data ? "data" : "management", group ? "all" : "us", cipher, take ? "taken" : "not taken");
+		}
+		if (!take)
+			status &= ~opened;
+	}
 	deliverMpdu(f, mpduLen, status, rssi, chan);
 }
 
@@ -2236,6 +2258,11 @@ void IwlBackend::handleData(const uint8_t *f, uint32_t len, uint32_t status)
 		 * TIDs are not ordered among themselves, so one counter for all of them drops genuine frames */
 		struct anx_ccmp_replay *rc = (f[4] & 1) ? &rxGtk[ch[3] >> 6] : &rxPtk;
 		IOSimpleLockLock(pnLock);
+		if ((f[4] & 1) && (gtkShut >> (ch[3] >> 6) & 1)) {
+			IOSimpleLockUnlock(pnLock);
+			stats.rxDropped++;
+			return;
+		}
 		int ctr = anx_ccmp_replay_counter(f, len);
 		uint64_t pn = anx_ccmp_hdr_pn(ch), now = nowMs();
 		int fresh = anx_ccmp_replay_check(rc, ctr, pn), lost = 0;
@@ -3198,6 +3225,26 @@ void IwlBackend::keyTaken(bool pairwise, uint8_t idx, const uint8_t *key, uint32
 	}
 }
 
+/* Group keys take turns with their numbers: until the firmware has answered it opens frames of the key that had this number
+ * before, so none of this number count meanwhile, and the packet numbers start over only then. Frames and answers come in one
+ * ring, in order: behind the answer there is no frame of the old key. */
+void IwlBackend::groupShut(uint8_t idx)
+{
+	IOSimpleLockLock(pnLock);
+	gtkShut |= 1u << (idx & 3);
+	IOSimpleLockUnlock(pnLock);
+}
+
+/* TAKEN: else the old key is still there, and its numbers go on. Open again in any case: no refused key makes us deaf */
+void IwlBackend::groupOpen(uint8_t idx, const uint8_t *rsc, bool taken)
+{
+	IOSimpleLockLock(pnLock);
+	if (taken)
+		anx_ccmp_replay_reset(&rxGtk[idx & 3], rsc ? anx_ccmp_pn_le(rsc) : 0);
+	gtkShut &= ~(1u << (idx & 3));
+	IOSimpleLockUnlock(pnLock);
+}
+
 int IwlBackend::installKey(bool pairwise, uint8_t idx, const uint8_t *key, uint32_t len, const uint8_t *rsc)
 {
 	if (keyThere(pairwise, idx, key, len))
@@ -3211,15 +3258,18 @@ int IwlBackend::installKey(bool pairwise, uint8_t idx, const uint8_t *key, uint3
 	memcpy(k.u.add.key, key, len > 32 ? 32 : len);
 	if (rsc)
 		memcpy(&k.u.add.rx_seq, rsc, 6);
-	/* a new key starts its packet numbers again, on every TID: a pairwise key (first, or a rekey) from 0, a
-	 * group key from the RSC the AP gave with it */
-	IOSimpleLockLock(pnLock);
-	if (pairwise)
+	/* a new key starts its packet numbers again, on every TID: a pairwise key (first, or a rekey) from 0, at once, for the
+	 * old one has left the card (changePairwise); a group key from the RSC the AP gave with it */
+	if (pairwise) {
+		IOSimpleLockLock(pnLock);
 		anx_ccmp_replay_reset(&rxPtk, 0);
-	else
-		anx_ccmp_replay_reset(&rxGtk[idx & 3], rsc ? anx_ccmp_pn_le(rsc) : 0);
-	IOSimpleLockUnlock(pnLock);
+		IOSimpleLockUnlock(pnLock);
+	} else {
+		groupShut(idx);
+	}
 	int r = sendCmd(WIDE_ID(DATA_PATH_GROUP, SEC_KEY_CMD), 1, &k, sizeof k);
+	if (!pairwise)
+		groupOpen(idx, rsc, !r);
 	LOG("%s key %u installed in the firmware (%s)", pairwise ? "pairwise" : "group", idx, r ? "failed" : "ok");
 	keyTaken(pairwise, idx, key, len, !r);
 	return r;
@@ -3781,6 +3831,7 @@ int IwlBackend::joinOnce(const WiFiJoinParams &p, bool psk)
 	bzero(softGtk, sizeof softGtk);
 	IOSimpleLockUnlock(pnLock);
 	bzero(&groupRx, sizeof groupRx);
+	oddCipher = 0;
 	groupToldAt = 0;
 	if (p.security != kWiFiSecOpen && !externalSupplicant) {
 		memcpy(wpa.spa, mac, 6);
@@ -4304,6 +4355,12 @@ void IwlBackend::groupRekey()
 	}
 	if ((ev & ANX_WPA_EV_DONE) && !(ev & ANX_WPA_EV_INSTALL_PTK))
 		LOG("message 3 again: answered, the pairwise key stays as it is");
+	/* the group key first, then the answer (IEEE 802.11 12.7.7): the access point waits for it before it uses the key, so no
+	 * broadcast comes under a number that is still shut (installKey) */
+	if (ev & ANX_WPA_EV_INSTALL_GTK) {
+		int r = installKey(false, (uint8_t)wpa.gtk_idx, wpa.gtk, (uint32_t)wpa.gtk_len, wpa.gtk_rsc);
+		LOG("group key %d from the AP (%s)", wpa.gtk_idx, r ? "not installed" : "installed");
+	}
 	/* message 4 goes out under the old key, behind the frames already queued; held first, so that it finds room */
 	if ((ev & ANX_WPA_EV_INSTALL_PTK) && !holdTx()) {
 		LOG("pairwise rekey: the card does not let go of its frames, leaving");
@@ -4317,10 +4374,6 @@ void IwlBackend::groupRekey()
 			doDisconnect(1, true);
 			return;
 		}
-	}
-	if (ev & ANX_WPA_EV_INSTALL_GTK) {
-		int r = installKey(false, (uint8_t)wpa.gtk_idx, wpa.gtk, (uint32_t)wpa.gtk_len, wpa.gtk_rsc);
-		LOG("group key %d from the AP (%s)", wpa.gtk_idx, r ? "not installed" : "installed");
 	}
 	if (ev & ANX_WPA_EV_INSTALL_IGTK)
 		installIgtk();

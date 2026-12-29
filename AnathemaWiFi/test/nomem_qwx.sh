@@ -1,25 +1,30 @@
 #!/bin/bash
 # nomem_qwx.sh: test/host/test_nomem_qwx.c on the driver as it is, then with each check of a refused request taken out once: it must
 # notice every time. From run.sh: NOINC (the folder with the empty libkern.h). QUICK=1: without the second part.
-# ONLY=word: just the faults with that word in their name. LIMIT=seconds for each run (900 were too few on a crowded PC)
+# ONLY=word: just the faults with that word in their name. LIMIT=seconds of the processor for each run
 cd "$(dirname "$0")/.." || exit 1
+. test/judge.sh
+NOTICED='^FAIL'        # its own words only
 d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; t=$d/AnathemaWiFi
 mkdir -p "$t/test"; cp -r include src "$t/"; cp -r test/host "$t/test/"; cp -r ../shared "$d/"
 F="-std=gnu11 -O1 -w -g -fsanitize=address,undefined -fno-sanitize=alignment -ffunction-sections -fdata-sections -I$NOINC -I$t/src/qwx"
 clang $F -include stdbool.h -include limits.h -include stdlib.h '-Dmemset_s(p,n,v,m)=memset(p,v,m)' -Dsnprintf=__builtin_snprintf -c "$t/src/qwx/qwx_xnu.c" -o "$t/x.o" || exit 1
-run() {         # stop at the first failure? names in its report?
+build() {
 	clang $F "$t/test/host/test_nomem_qwx.c" "$t/x.o" -no-pie -Wl,--gc-sections -Wl,--unresolved-symbols=ignore-all -o "$t/m" || exit 1
-	env ${1:+ONE=1} ASAN_OPTIONS=detect_leaks=0:symbolize=${2:-1} timeout "${LIMIT:-3600}" "$t/m" > "$t/out" 2>&1
 }
-[ -n "${ONLY:-}" ] || { run; rc=$?; grep '^FAIL\|^test_nomem' "$t/out"; [ $rc != 124 ] || echo "nomem_qwx: not over after ${LIMIT:-3600} s: no result"; [ $rc = 0 ] || { grep -m1 -A6 'ERROR: Addr' "$t/out"; exit 1; }; }
+# 900 s of the processor, as judge.sh counts them; by the clock five times that
+[ -n "${ONLY:-}" ] || {
+	build; (ulimit -St "${LIMIT:-900}"; ASAN_OPTIONS=detect_leaks=0 exec timeout $((${LIMIT:-900} * 5)) "$t/m") > "$t/out" 2>&1; rc=$?; grep '^FAIL\|^test_nomem' "$t/out"
+	case $rc in 124|152) echo "nomem_qwx: ran out of time ($rc): no result" ;; esac
+	[ $rc = 0 ] || { grep -m1 -A6 'ERROR: Addr' "$t/out"; exit 1; }
+}
 [ -z "$QUICK" ] || exit 0
 Q=src/qwx/qwx.c; bad=0; n=0
 try() {         # WHAT, the text, what it becomes
 	case $1 in *"${ONLY:-}"*) ;; *) return ;; esac
 	F1=$2 T=$3 perl -0pe '$f = quotemeta $ENV{F1}; s/$f/$ENV{T}/' "$Q" > "$t/$Q"
 	cmp -s "$Q" "$t/$Q" && { echo "nomem_qwx: '$2' is not in $Q"; bad=1; return; }
-	n=$((n + 1)); run 1 0; rc=$?; grep -q '^FAIL' "$t/out" && return
-	bad=1; [ $rc = 124 ] && echo "no result, not over after ${LIMIT:-3600} s: $1" || echo "NOT caught: $1"
+	n=$((n + 1)); build; ONE=1 ASAN_OPTIONS=detect_leaks=0:symbolize=0 judge "$1" "$t/out" "${LIMIT:-900}" "$t/m" || bad=1     # ONE: stop at the first failure
 }
 try 'send places' 'if (tx_ring->data == NULL)
 		return ENOMEM;' ''
