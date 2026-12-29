@@ -335,6 +335,9 @@ public:
 	uint32_t mgmtLen = 0;
 	uint8_t eapolFrame[512];
 	uint32_t eapolLen = 0;
+	/* the last EAPOL frame came encrypted: the answer goes the same way. An access point that missed our message 4 has no
+	 * key yet, asks again in clear and can read nothing else */
+	volatile bool eapolProtected = false;
 	bool assocDone = false;
 	uint8_t earlyEapol[14 + 512];
 	uint32_t earlyEapolLen = 0;
@@ -475,7 +478,7 @@ public:
 
 	enum TxKind { TX_MGMT, TX_ACTION, TX_EAPOL, TX_DATA };
 	int sendFrame(const uint8_t *frame, uint32_t len, uint32_t hdrLen, TxKind kind, bool protect, uint16_t wcid);
-	int sendEapol(const uint8_t *eapol, size_t len);
+	int sendEapol(const uint8_t *eapol, size_t len, bool protect);
 	int sendMgmt(uint8_t fc0, const uint8_t *body, uint32_t len);
 
 	int doScan(const WiFiScanRequest &q);
@@ -498,7 +501,7 @@ public:
 	bool groupFresh(int keyId, int ctr, uint64_t pn);
 	bool numbersLost(const struct anx_ccmp_replay *r, bool group, int ctr, uint64_t pn, bool fresh);
 	int removeGroupKey();
-	void installIgtk();
+	void installIgtk(bool newGtk);
 	bool txDrained(uint32_t ms, bool mgmtToo);
 	int sendNull();
 	/* a full queue takes longer than a second at the lowest rates, and it is worth the wait while it gets shorter: the
@@ -2555,6 +2558,7 @@ void Mt76Backend::deliver(const uint8_t *eth, uint32_t len, bool multicast, uint
 	}
 	if (eapol && !externalSupplicant) {
 		IOLockLock(evLock);
+		eapolProtected = decrypted;             /* (with its frame, under the lock) */
 		eapolLen = len - 14 < sizeof eapolFrame ? len - 14 : sizeof eapolFrame;
 		memcpy(eapolFrame, eth + 14, eapolLen);
 		events |= EV_EAPOL;
@@ -2564,6 +2568,8 @@ void Mt76Backend::deliver(const uint8_t *eth, uint32_t len, bool multicast, uint
 	}
 	if (linkState != kLinkUp && !eapol)
 		return;
+	if (eapol)
+		eapolProtected = decrypted;
 	stats.rxPackets++;
 	stats.rxBytes += len;
 	client->wifiRxPacket(eth, len);
@@ -2676,9 +2682,10 @@ int Mt76Backend::tx(const void *frame, size_t len)
 	uint32_t o = dataHeader(buf, cur.r.bssid, mac, eth);
 	memcpy(buf + o, eth + 12, len - 12);
 	o += (uint32_t)(len - 12);
-	if (keysSet)
+	bool protect = keysSet && (!eapol || eapolProtected);
+	if (protect)
 		buf[1] |= 0x40;                         /* protected: the chip adds the CCMP header and encrypts */
-	int r = sendFrame(buf, o, 24, eapol ? TX_EAPOL : TX_DATA, keysSet, kApWcid);
+	int r = sendFrame(buf, o, 24, eapol ? TX_EAPOL : TX_DATA, protect, kApWcid);
 	if (r == kWiFiErrBusy) {
 		IOSimpleLockLock(txLock);
 		bool full = noRoom(!eapol);
@@ -2696,7 +2703,7 @@ int Mt76Backend::tx(const void *frame, size_t len)
 	return r;
 }
 
-int Mt76Backend::sendEapol(const uint8_t *eapol, size_t len)
+int Mt76Backend::sendEapol(const uint8_t *eapol, size_t len, bool protect)
 {
 	uint8_t buf[30 + 2 + 512];
 	if (len > 512)
@@ -2705,10 +2712,11 @@ int Mt76Backend::sendEapol(const uint8_t *eapol, size_t len)
 	buf[o++] = 0x88;
 	buf[o++] = 0x8e;
 	memcpy(buf + o, eapol, len);
-	if (keysSet)
+	protect = protect && keysSet;
+	if (protect)
 		buf[1] |= 0x40;
-	/* at the lowest rate, as the 4-way handshake decides the join; protected once a pairwise key is installed */
-	return sendFrame(buf, o + (uint32_t)len, 24, TX_EAPOL, keysSet, kApWcid);
+	/* at the lowest rate, as the 4-way handshake decides the join */
+	return sendFrame(buf, o + (uint32_t)len, 24, TX_EAPOL, protect, kApWcid);
 }
 
 /* a data frame without data, to the access point (never encrypted): behind the others on the data ring */
@@ -3104,14 +3112,15 @@ int Mt76Backend::removeGroupKey()
 
 /* The key for the access point's management frames to everyone; it came with a group key. This driver checks those frames itself, and without
  * a right key believes none. The card gets it too, behind the group key it has already: a command names both. After every new group key,
- * for the old one may have been taken out with all that is in its record */
-void Mt76Backend::installIgtk()
+ * for the old one may have been taken out with all that is in its record; not when the access point only repeats itself: no key goes in twice */
+void Mt76Backend::installIgtk(bool newGtk)
 {
 	IOLockLock(evLock);
 	int r = anx_pmf_set_igtk(&pmf, (unsigned)wpa.igtk_id, wpa.igtk_ipn, wpa.igtk, sizeof wpa.igtk);
 	IOLockUnlock(evLock);
 	int card = -1;
-	if (r >= 0 && gtkIdx >= 0 && gtkIn) {
+	bool again = !r && !newGtk;
+	if (r >= 0 && !again && gtkIdx >= 0 && gtkIn) {
 		StaCmd c(kBmcWcid, 0xe);
 		struct mt76_sta_rec_sec *s = (struct mt76_sta_rec_sec *)c.tlv(STA_REC_KEY_V2, sizeof *s);
 		s->n_cipher = 2;
@@ -3126,7 +3135,7 @@ void Mt76Backend::installIgtk()
 		anxWipe(c.d, sizeof c.d);
 	}
 	LOG("key %d for the access point's management frames: %s%s", wpa.igtk_id, r < 0 ? "not usable" : r ? "installed" : "in use already",
-	    r < 0 || !card ? "" : ", the card did not take it");
+	    r < 0 || !card || again ? "" : ", the card did not take it");
 }
 
 /* The end of a scan. The access point's key messages are answered by this thread, and it gives up after some three seconds, sooner than
@@ -3378,7 +3387,7 @@ int Mt76Backend::joinOnce(const WiFiJoinParams &p)
 	externalSupplicant = (p.flags & kJoinExternalSupplicant) != 0;
 	openNet = p.security == kWiFiSecOpen;
 	const bool own = !openNet && !externalSupplicant;
-	keysSet = false;
+	keysSet = eapolProtected = false;
 	aid = 0;
 	IOSimpleLockLock(pnLock);
 	anx_ccmp_replay_reset(&rxPtk, 0);
@@ -3631,7 +3640,7 @@ int Mt76Backend::joinOnce(const WiFiJoinParams &p)
 			return kWiFiErrAuth;
 		}
 		if (ev & ANX_WPA_EV_SEND)
-			sendEapol(out, outLen);
+			sendEapol(out, outLen, false);
 		if (ev & ANX_WPA_EV_INSTALL_PTK) {
 			IOSleep(5);                             /* let message 4 leave unprotected first */
 			if (installKey(true, 0, anx_wpa_tk(&wpa), 16, nullptr) && w3.protect) {
@@ -3645,7 +3654,7 @@ int Mt76Backend::joinOnce(const WiFiJoinParams &p)
 		if (ev & ANX_WPA_EV_INSTALL_GTK)
 			installKey(false, (uint8_t)wpa.gtk_idx, wpa.gtk, (uint32_t)wpa.gtk_len, wpa.gtk_rsc);
 		if (w3.protect && (ev & (ANX_WPA_EV_INSTALL_IGTK | ANX_WPA_EV_INSTALL_GTK)))
-			installIgtk();
+			installIgtk(true);
 	}
 	if (joinCancelled()) {  /* also one that came with message 3: nobody hears of a link he has left */
 		LOG("join: called off");
@@ -3802,6 +3811,7 @@ void Mt76Backend::groupRekey()
 	IOLockLock(evLock);
 	inLen = eapolLen;
 	memcpy(in, eapolFrame, inLen);
+	bool sealed = eapolProtected;
 	IOLockUnlock(evLock);
 	if (anx_wpa_wants_snonce(&wpa, in, inLen)) {
 		read_random(wpa.snonce, sizeof wpa.snonce);             /* message 1 of a pairwise rekey: a fresh nonce */
@@ -3823,7 +3833,7 @@ void Mt76Backend::groupRekey()
 		return;
 	}
 	if (ev & ANX_WPA_EV_SEND)
-		sendEapol(out, outLen);
+		sendEapol(out, outLen, sealed);
 	if ((ev & ANX_WPA_EV_INSTALL_PTK) && changePairwise(anx_wpa_tk(&wpa), 16)) {
 		doDisconnect(1, true);
 		return;
@@ -3833,7 +3843,7 @@ void Mt76Backend::groupRekey()
 		LOG("group key %d from the AP (%s)", wpa.gtk_idx, r ? "not installed" : "installed");
 	}
 	if (w3.protect && (ev & (ANX_WPA_EV_INSTALL_IGTK | ANX_WPA_EV_INSTALL_GTK)))
-		installIgtk();
+		installIgtk(ev & ANX_WPA_EV_INSTALL_GTK);
 }
 
 void Mt76Backend::ctlMain(void *arg, wait_result_t)
