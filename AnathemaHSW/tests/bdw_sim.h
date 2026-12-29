@@ -22,6 +22,7 @@ struct Sim {
 	std::map<uint32_t, uint64_t> tlb;               // va page -> entry
 	uint32_t gpr = 0, ctx = 0;
 	uint64_t t = 0, busyUntil = 0, nextBus = 0xfff00000ull, nextDir = 0;
+	bool roIgnored = false;                                  // the chip lets clients write to read-only pages
 	int violations = 0, allocs = 0, live = 0, roWrites = 0, faults = 0, irqs = 0, resets = 0;
 	bool hung = false, verbose = false, irq = false;
 	// planted
@@ -62,7 +63,7 @@ struct Sim {
 		if (!(e & 1)) { faults++; hung = true; return nullptr; }
 		uint32_t *p = page(e);
 		if (!p) { bad("page was given back and is still used", va); hung = true; return nullptr; }
-		if (write && !(e & 2)) { roWrites++; return nullptr; }
+		if (write && !(e & 2) && !roIgnored) { roWrites++; return nullptr; }
 		return p + (va >> 2 & 1023);
 	}
 	void pte(uint32_t r, uint32_t v) { if (++writeCount == loseWriteAt) return; uint64_t &e = gtt[(r - GSM) / 8]; e = r & 4 ? (e & 0xffffffff) | (uint64_t)v << 32 : (e & ~0xffffffffull) | v; }
@@ -129,7 +130,8 @@ struct Sim {
 				if (reg[L3CNTLREG] != (1 | 16 << 1 | 32 << 11 | 16 << 18)) { bad("no local memory in the level 3 cache"); break; }
 				if ((reg[CACHE_MODE_1] & 0x2840) != 0x40 || reg[CACHE_MODE_0] & HIZ_RAW_STALL_OPT_DISABLE) bad("a client's mode is still set");
 				const uint32_t mark = at(k + 4);
-				auto leave = [&](uint32_t dw) { if (uint32_t *p = walk(out + dw * 4, true)) *p = mark; else bad("a mark that can't be written"); };
+				const int ro = roWrites;
+				auto leave = [&](uint32_t dw) { if (uint32_t *p = walk(out + dw * 4, true)) *p = mark; else if (roWrites == ro) bad("a mark that can't be written"); };
 				const uint32_t rest = 336 - 6;
 				if (at(k + 12) != rest - 1 || at(k) || !mark) bad("constants of the clearing job");
 				if (is(code, kClearSlm, sizeof kClearSlm / 4)) {
@@ -168,8 +170,9 @@ struct Sim {
 	void lri(const uint32_t *c, bool priv) { for (uint32_t i = 1; i + 1 < len(c[0]); i += 2) if (c[i] == GPR) gpr = c[i + 1]; else if (!priv) { if (c[i] == CACHE_MODE_1) masked(c[i], c[i + 1]); } else if (c[i] == L3CNTLREG) { if (l3 != 3) bad("the level 3 cache's split changes while it holds something"); reg[c[i]] = c[i + 1]; } else if (c[i] >= 0x2270 && c[i] < 0x2290) reg[c[i]] = c[i + 1]; else masked(c[i], c[i + 1]); }
 	void batch(uint32_t va)
 	{
-		if (units && units != pdp(0)) { secondClient = true; bad("a client finds another's data in the units"); }
-		units = pdp(0);
+		const bool own = drv && drv->space[0].pd.cpu && page(pdp(0)) == drv->space[0].pd.cpu;     // the kernel's own test holds no program
+		if (!own && units && units != pdp(0)) { secondClient = true; bad("a client finds another's data in the units"); }
+		if (!own) units = pdp(0);
 		for (uint32_t n = 0; !hung; n++) {
 			uint32_t c[8] = {};
 			const uint32_t *p = walk(va, false);

@@ -415,10 +415,13 @@ bool AnathemaHSW::selfTest(uint32_t seconds)
 	uint32_t dw[4]; putStore(dw, MI_GLOBAL_GTT, hgtHwsGGTT(h) + HGT_HWS_TEST * 4, 0x600df00d);
 	int e = hgtRunRing(h, dw, 4);
 	HLOG("store from the ring: %d, memory says %x (%s)", e, hgtHwsRead(h, HGT_HWS_TEST), hgtHwsRead(h, HGT_HWS_TEST) == 0x600df00d ? "right" : "WRONG");
-	const bool stored = !e && hgtHwsRead(h, HGT_HWS_TEST) == 0x600df00d;
+	bool stored = !e && hgtHwsRead(h, HGT_HWS_TEST) == 0x600df00d;
+#if HGT_GEN == 8
+	if (stored && hgtReadOnly(h) != HGT_RO_GOOD) { HLOG("read-only pages aren't shown to hold: nobody gets the engine"); stored = false; }
+#endif
 	HgtSpace *s[2] = {};
 	HgtMem code[2] = {}, data[2] = {}, tool[2] = {};
-	bool ok = !e && seconds;
+	bool ok = stored && seconds;
 	const HgtOwner self = {~0u, 0, {}};                     // both are ours. Broadwell's engine then stays ours until the next start (hgtOpen): a start with this test is for nothing else
 	for (int k = 0; ok && k < 2; k++)
 		ok = (s[k] = hgtOpen(h, &e, self)) && dmaAlloc(nullptr, 1, &code[k]) && dmaAlloc(nullptr, 2, &data[k]) && dmaAlloc(nullptr, 1, &tool[k]) && !hgtMap(h, s[k], 0x20000, tool[k].bus, 1) && !hgtMap(h, s[k], 0x10000, code[k].bus, 1) && !hgtMap(h, s[k], 0x400000, data[k].bus, 2);

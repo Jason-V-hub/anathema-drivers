@@ -38,6 +38,11 @@ plants = [
  ("local memory of one slice", "SLM_GROUPS = EU_SLMS,", "SLM_GROUPS = 3,", "hgt_eu.cpp"),
  ("a mark where no thread is counts", "(i >> 7 & 3) < 3 && (i >> 3 & 15) < 8 && (i & 7) < 7 ? n + 1 : n | EU_ODD", "true ? n + 1 : 0", "hgt_eu.cpp"),
  ("local memories' marks not looked at", "n = i >> 2 < 2 && (i & 3) < 3 ? n + (1 << 16) : n | EU_ODD;\n", ";\n\tn += EU_SLMS << 16;\n", "hgt_eu.cpp"),
+ # the probe for read-only pages
+ ("the probe's page is writable", ".cpu)[i] = pteRO(m.bus[i]);", ".cpu)[i] = pteOf(m.bus[i]);"),
+ ("the probe's marks are writable", "if (h->marksRO) for", "if (false) for"),
+ ("the probe doesn't look at the page", "if (d[1024 + i]) got &= ~HGT_RO_COMMAND;", ""),
+ ("the probe doesn't look at the marks", "if (!all && !h->lost && !hgtClearSeen((const volatile uint32_t *)h->eu.cpu, h->mark)) got", "if (!h->lost) got"),
  # as shipped, for one program
  ("a second program gets in", "if (h->taken && (", "if (false && (", "one"),
  ("the first program is forgotten", "\t\th->taken = true;\n", "", "one"),

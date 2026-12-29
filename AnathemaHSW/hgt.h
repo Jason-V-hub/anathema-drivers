@@ -200,6 +200,7 @@ struct Hgt {
 #if HGT_GEN == 8
 	HgtSpace *chunkOf[HGT_COPY_PAGES / 256];            // whose copies lie there: never two clients', so an entry that the chip still remembers shows nobody another's
 	uint64_t patWas;                    // the caching table before us
+	bool marksRO;                       // hgtReadOnly: the clearing job's marks can't be written
 	bool taken;                         // since the start somebody has opened a client: this program
 	HgtOwner only;
 #endif
@@ -267,6 +268,8 @@ int hgtSubmit(Hgt *h, HgtSpace *s, const HgtBatch *b, uint32_t n, uint64_t *seq)
 
 bool hgtReset(Hgt *h);                                  // for tests: resets the idle engine
 // for tests: runs dwords on the ring itself (privileged), in the kernel's own context
+enum { HGT_RO_COMMAND = 1, HGT_RO_COMMAND_RW = 2, HGT_RO_UNITS = 4, HGT_RO_UNITS_RW = 8, HGT_RO_GOOD = 15 };
+uint32_t hgtReadOnly(Hgt *h);               // Broadwell: are read-only pages read-only? HGT_RO_GOOD, or nobody may have the engine
 int hgtRunRing(Hgt *h, const uint32_t *dw, uint32_t n);
 uint32_t hgtHwsRead(Hgt *h, uint32_t dword);
 enum { HGT_HWS_CRUMB = 0x40, HGT_HWS_DIR = 0x42, HGT_HWS_TEST = 0x80, HGT_HWS_JOBS = 0x100 };    // dwords in the status page

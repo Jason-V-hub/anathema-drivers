@@ -692,6 +692,9 @@ bool clearEU(Hgt *h, uint32_t tries)
 			settle(h);
 		}
 		hgtMap(h, k, h->euVa, h->eu.bus, EU_PAGES);
+#if HGT_GEN == 8
+		if (h->marksRO) for (uint32_t p = EU_MARKS / 4096; p < EU_PAGES; p++) ((volatile HgtPte *)k->pt[h->euPde].cpu)[((h->euVa >> 12) + p) & PT_MASK] = pteRO(h->eu.bus[p]);
+#endif
 		__builtin_memset(h->eu.cpu, 0, EU_PAGES * 4096);
 		const uint32_t bytes = hgtClearJob((uint32_t *)h->euBatch.cpu, (uint32_t *)h->eu.cpu, h->euVa, h->mark, h->looks << i * 2, h->rest, (uint32_t)(r >> 20));
 		if (bytes > 4096) return false;
@@ -1774,5 +1777,50 @@ int hgtRunRing(Hgt *h, const uint32_t *dw, uint32_t n)
 	reset(h);
 	return HGT_ELOST;
 }
+#if HGT_GEN == 8
+// Does the chip keep a client from writing to read-only pages? The checked copies of its commands lie in such (hgt_parse.h), and i915 and the manual don't say the same. In the kernel's own space, with nobody else in the engine.
+// HGT_RO_*: what was seen. Only all four are good: a store that arrives nowhere proves nothing
+uint32_t hgtReadOnly(Hgt *h)
+{
+	uint32_t got = 0;
+	HgtMem m = {};
+	HgtSpace *k = &h->space[0];
+	if (!hgtIdle(h) || (h->cur != k && !enter(h, k)) || !alloc(h, 3, &m)) return 0;
+	const uint32_t va = (h->euVa >> (PT_SHIFT + 12) == 5 ? 7u : 5u) << (PT_SHIFT + 12);
+	volatile uint32_t *d = (volatile uint32_t *)m.cpu;
+	uint32_t *p = (uint32_t *)m.cpu;
+	for (uint32_t i = 0; i < 1024; i += 341) { p = putStore(p, 0, va + 4096 + i * 4, 0xbad); p = putStore(p, 0, va + 8192 + i * 4, 0x600d + i); }
+	*p++ = MI(OP_BATCH_END, 0); *p = 0;
+	if (!hgtMap(h, k, va, m.bus, 3)) {
+		for (uint32_t i = 0; i < 2; i++) ((volatile HgtPte *)k->pt[va >> (PT_SHIFT + 12)].cpu)[i] = pteRO(m.bus[i]);          // the commands, the page that must stay as it is; the third may change
+		barrier();
+		Out o = begin(h, JOB_DW);
+		invalidate(o); batch(o, va); flush(o); invalidate(o);
+		crumb(o, ++h->crumb);
+		end(h, o);
+		if (waitCrumb(h, h->crumb, 1000000)) {
+			got = HGT_RO_COMMAND | HGT_RO_COMMAND_RW;
+			for (uint32_t i = 0; i < 1024; i++) { if (d[1024 + i]) got &= ~HGT_RO_COMMAND; if (d[2048 + i] != (i % 341 ? 0 : 0x600d + i)) got &= ~HGT_RO_COMMAND_RW; }
+		} else { LOG(h, "read-only pages: no answer, ipehr %x", rd(h, RING_IPEHR)); reset(h); }
+		hgtUnmap(h, k, va, 3);
+		if (!h->lost && h->cur == k && got && leave(h)) {                     // the same from the execution units: the clearing job's marks
+			h->cur = nullptr;
+			if (clearEU(h, 1)) {
+				got |= HGT_RO_UNITS_RW;
+				h->marksRO = true;
+				const bool all = clearEU(h, 1);
+				h->marksRO = false;
+				if (!all && !h->lost && !hgtClearSeen((const volatile uint32_t *)h->eu.cpu, h->mark)) got |= HGT_RO_UNITS;
+			}
+		}
+	}
+	if (!h->lost && !reset(h, true)) lose(h);               // whatever that has left behind; no translation of the three pages lives on
+	h->residue = HGT_NOBODY;                                // the first client gets cleared units: here a clearing was made to fail
+	drop(h, &m);
+	LOG(h, "read-only pages: a command's store %s, a shader's %s (%x)", ~got & HGT_RO_COMMAND_RW ? "arrives nowhere, nothing shown" : got & HGT_RO_COMMAND ? "is stopped" : "GOES THROUGH",
+	    ~got & HGT_RO_UNITS_RW ? "arrives nowhere, nothing shown" : got & HGT_RO_UNITS ? "is stopped" : "GOES THROUGH", got);
+	return got;
+}
+#endif
 uint32_t hgtHwsRead(Hgt *h, uint32_t dw) { return hws(h, dw); }
 uint32_t hgtHwsGGTT(const Hgt *h) { return (h->border + P_HWS) << 12; }

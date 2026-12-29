@@ -69,5 +69,8 @@ static void init(ObjectClass *c, const void *data)
 }
 static const TypeInfo info = { .name = TYPE_HD6000_3D, .parent = TYPE_PCI_DEVICE, .instance_size = sizeof(Hd6000State), .class_init = init,
     .interfaces = (const InterfaceInfo[]) { { INTERFACE_CONVENTIONAL_PCI_DEVICE }, { } } };
-static void types(void) { type_register_static(&info); }
+/* The same chip under a class that isn't a display's: macOS' own IOGraphicsFamily sits on every display card and panics when one is ended, with or without a driver of ours. Here only AnathemaBDW is on it */
+static void plain(ObjectClass *c, const void *data) { PCI_DEVICE_CLASS(c)->class_id = PCI_CLASS_OTHERS; }
+static const TypeInfo other = { .name = TYPE_HD6000_3D "-plain", .parent = TYPE_HD6000_3D, .class_init = plain };
+static void types(void) { type_register_static(&info); type_register_static(&other); }
 type_init(types)

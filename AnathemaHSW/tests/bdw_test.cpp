@@ -271,13 +271,35 @@ static void real()
 	clean(r); r.stop(); OK(!r.s.live);
 }
 #endif
+// the probe tells a chip that keeps to read-only pages from one that doesn't, and leaves the engine working
+static void readOnly()
+{
+	part = "read-only pages";
+	for (int bad = 0; bad < 2; bad++) {
+		Rig r;
+		OK(!r.e); if (r.e) return clean(r);
+		r.s.roIgnored = bad;
+		const uint32_t got = hgtReadOnly(&r.h);
+		if (bad) OK(got == (HGT_RO_COMMAND_RW | HGT_RO_UNITS_RW)); else OK(got == HGT_RO_GOOD);
+		if (got != (bad ? HGT_RO_COMMAND_RW | HGT_RO_UNITS_RW : HGT_RO_GOOD)) printf("  chip %d: %x\n", bad, got);
+		OK(!r.h.lost && hgtIdle(&r.h) && !r.h.marksRO);
+		r.s.roIgnored = false;
+		OK(r.open(0) && !r.send(0, store(0x40000000, 5)) && r.settle() && *r.word(0, 0) == 5);
+		clean(r);
+		r.stop();
+	}
+	Rig r([](Sim &s) { (void)s; });         // a chip that answers nothing is no good chip
+	r.s.frozen = true;
+	OK(!r.e && hgtReadOnly(&r.h) != HGT_RO_GOOD);
+}
 int main(int argc, char **argv)
 {
 #ifdef REAL_CHECKER
 	real();
 #elif !HGT_CLEAR_PROVEN
-	alone();
+	alone(); readOnly();
 #else
+	readOnly();
 	works(); pieces(); secrets(); clearing(); faults();
 #endif
 	printf("bdw: %d checks, %d failed\n", checks, failed);
