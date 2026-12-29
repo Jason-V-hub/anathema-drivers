@@ -1163,6 +1163,31 @@ bool hgtProbe(uint16_t d) { return d == 0x1626; }           // HD 6000, GT3
 bool hgtProbe(uint16_t d) { return d == 0x0412 || d == 0x0416 || d == 0x041a || d == 0x0a16 || d == 0x0d12; }  // GT2 only
 #endif
 
+#if HGT_GEN == 8
+// Stages of a first start (HgtOps::step). 1 only reads, and only what answers without forcewake; 2 forcewake and the engine's own registers, read;
+// 3 our part of the global table; 4 the engine's reset; 5 its set-up and ring; 6 the clock step; 7 is the caller's
+static bool go(Hgt *h, uint32_t stage, const char *what) { return !h->ops.step || h->ops.step(h->ops.ctx, stage, what); }
+static uint64_t entryIs(Hgt *h, uint32_t p) { return rd(h, GSM + p * 8) | (uint64_t)rd(h, GSM + p * 8 + 4) << 32; }
+static void look(Hgt *h)
+{
+	uint32_t fences = 0;
+	for (uint32_t i = 0; i < FENCES; i++) fences |= (rd(h, FENCE0 + i * 8) & FENCE_VALID) << i;
+	LOG(h, "look: main clock %x, forcewake ack %x, threads %x, steps %x, tiling %x, fences %x", rd(h, LCPLL_CTL), rd(h, FORCEWAKE_ACK), rd(h, THREAD_STATUS), rd(h, RP_STATE_CAP), rd(h, TILECTL), fences);
+	LOG(h, "look: interrupts: master %x, engine mask %x enable %x", rd(h, 0x44200), rd(h, 0x44304), rd(h, 0x4430c));
+	const uint32_t at[] = {0, h->border - 1, h->border, h->border + HGT_GUARD, HGT_GGTT_END - 1};
+	for (uint32_t p : at) LOG(h, "look: table entry %x = %llx", p, (unsigned long long)entryIs(h, p));
+}
+// Out of stages 2 and 3, where the engine was not touched: hgtStop would reset it
+static int leaveStage(Hgt *h, bool filled)
+{
+	if (filled) { for (uint32_t p = h->border + HGT_GUARD; p < HGT_GGTT_END; p++) ggtt(h, p, 0); ggttFlush(h); }
+	forcewake(h, false);
+	h->up = false;
+	hgtStop(h);
+	return HGT_ESTAGE;
+}
+#endif
+
 int hgtStart(Hgt *h, const HgtOps *ops, uint64_t aperture)
 {
 	h->ops = *ops;
@@ -1177,6 +1202,10 @@ int hgtStart(Hgt *h, const HgtOps *ops, uint64_t aperture)
 	if (!alloc(h, HGT_RING_PAGES, &h->ring) || !alloc(h, 1, &h->hws) || !alloc(h, 1, &h->scratch) || !alloc(h, HGT_CTX_PAGES, &h->golden) || !alloc(h, EU_PAGES, &h->eu) || !alloc(h, 1, &h->euBatch)) { hgtStop(h); return HGT_ENOMEM; }
 	uint32_t clk = rd(h, LCPLL_CTL);
 	if (clk == ~0u || clk & LCPLL_OFF || !(clk & LCPLL_LOCK)) { LOG(h, "the chip's main clock is off (%x): nothing touched", clk); hgtStop(h); return HGT_ELOST; }
+#if HGT_GEN == 8
+	if (h->ops.step) look(h);
+	if (!go(h, 2, "forcewake, then the engine's registers are read")) { hgtStop(h); return HGT_ESTAGE; }      // nothing was written yet
+#endif
 	if (!forcewake(h, true)) { LOG(h, "forcewake: no answer (ack %x threads %x)", rd(h, FORCEWAKE_ACK), rd(h, THREAD_STATUS)); hgtStop(h); return HGT_ELOST; }
 	h->up = true;
 #if HGT_GEN == 8
@@ -1184,8 +1213,20 @@ int hgtStart(Hgt *h, const HgtOps *ops, uint64_t aperture)
 	const uint32_t f2 = steady(h, FUSE2), d0 = steady(h, EU_DISABLE0), d1 = steady(h, EU_DISABLE1);
 	if ((f2 >> 25 & 7) != 3 || f2 >> 21 & 7 || d0 || d1 & 0xffff) { LOG(h, "not the 48 units this driver knows (fuses %x %x %x): the engine isn't started", f2, d0, d1); hgtStop(h); return HGT_EREFUSED; }
 	h->patWas = steady(h, PAT_LO) | (uint64_t)steady(h, PAT_HI) << 32;
+	if (h->ops.step) LOG(h, "fuses %x %x %x, memory types %llx, ring as found: ctl %x head %x tail %x mode %x, reset %x", f2, d0, d1, (unsigned long long)h->patWas, rd(h, RING_CTL), rd(h, RING_HEAD), rd(h, RING_TAIL), rd(h, RING_MI_MODE), rd(h, RESET_CTL));
+	if (!go(h, 3, "our part of the global table")) return leaveStage(h, false);
 #endif
 	for (uint32_t p = h->border + HGT_GUARD; p < HGT_GGTT_END; p++) ggtt(h, p, pteOf(h->scratch.bus[0]));     // an empty entry is a fault behind VT-d
+#if HGT_GEN == 8
+	if (h->ops.step) {
+		ggttFlush(h);
+		uint32_t bad = 0;
+		for (uint32_t p = h->border + HGT_GUARD; p < HGT_GGTT_END; p += 509) bad += entryIs(h, p) != pteOf(h->scratch.bus[0]);
+		LOG(h, "table: %u of the entries looked at hold something else", bad);
+		if (bad) { leaveStage(h, true); return HGT_ELOST; }
+	}
+	if (!go(h, 4, "the engine is stopped and reset")) return leaveStage(h, true);
+#endif
 	swizzleOff(h);
 	int e = newSpace(h, 0);
 	h->euPde = 1;
@@ -1193,6 +1234,14 @@ int hgtStart(Hgt *h, const HgtOps *ops, uint64_t aperture)
 	if (!e) e = hgtMap(h, &h->space[0], h->euVa, h->eu.bus, EU_PAGES);
 	h->residue = HGT_NOBODY;                                // whoever used the chip before us
 	if (e) { hgtStop(h); return e; }
+#if HGT_GEN == 8
+	if (h->ops.step) {                                      // alone first, reset() below does it again
+		const bool idle = stopEngine(h), did = resetEngine(h), awake = did && forcewake(h, true);
+		LOG(h, "engine: %s, %s, %s", idle ? "stopped" : "did not say it is idle", did ? "reset" : "NOT reset", awake ? "answers again" : "no answer");
+		if (!awake) { h->stuck = h->lost = !did; hgtStop(h); return HGT_ELOST; }
+		if (!go(h, 5, "the engine's set-up, its ring and first jobs")) { hgtStop(h); return HGT_ESTAGE; }
+	}
+#endif
 	if (!reset(h)) { hgtStop(h); return HGT_ELOST; }
 	// Register state for new clients: what the chip has after a reset and our workarounds, never what another client left.
 	// Client 1 is borrowed: enter saves nothing for it, leave writes its image.
@@ -1244,7 +1293,10 @@ int hgtStart(Hgt *h, const HgtOps *ops, uint64_t aperture)
 	dropSpace(h, g);
 	if (e) { hgtStop(h); return e; }
 	uint32_t cap = steady(h, RP_STATE_CAP);
-	if (cap & 0xff) clock(h, cap & 0xff);                   // the fastest non-turbo step, as long as the driver runs
+#if HGT_GEN == 8
+	h->noClock = !go(h, 6, "the fastest clock step");
+#endif
+	if (cap & 0xff && !h->noClock) clock(h, cap & 0xff);                   // the fastest non-turbo step, as long as the driver runs
 	h->st = HgtStats{};
 	h->ops.delay(h->ops.ctx, 1000);
 	h->power = false;
@@ -1316,7 +1368,7 @@ int hgtWake(Hgt *h)
 	swizzleOff(h);
 	if (!h->residue) h->residue = HGT_NOBODY;               // what the units hold after it is anybody's guess
 	if (!reset(h)) { hgtPump(h); return HGT_ELOST; }
-	if (uint32_t cap = steady(h, RP_STATE_CAP) & 0xff) clock(h, cap);
+	if (uint32_t cap = steady(h, RP_STATE_CAP) & 0xff) if (!h->noClock) clock(h, cap);
 	h->startNs = h->issueNs = h->wakeNs = h->ops.now(h->ops.ctx);
 	h->waitNs = 0;
 	h->power = false;

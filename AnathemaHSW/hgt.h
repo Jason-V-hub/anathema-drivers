@@ -34,6 +34,7 @@ struct HgtOps {
 	bool (*read)(void *ctx, uint64_t bus, void *to);    // copies a client's 4 KB page into the kernel's memory
 	uint64_t (*random)(void *ctx);
 	void (*log)(void *ctx, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+	bool (*step)(void *ctx, uint32_t stage, const char *what) = nullptr;    // first starts on a new chip: asked before each stage, false = not this one. None: all of them
 };
 
 enum {
@@ -64,7 +65,7 @@ static const uint64_t HGT_VA_SIZE = 1ull << 31;       // addresses a client has
 static const uint32_t HGT_COPY_VA = 1u << 31;         // there it sees the copies of its own waiting and running jobs, and nobody can write them: page n of the copies' memory is page n of the window
 #endif
 
-enum { HGT_OK = 0, HGT_EINVAL = -1, HGT_ENOMEM = -2, HGT_EFULL = -3, HGT_EDEAD = -4, HGT_ELOST = -5, HGT_EREFUSED = -6, HGT_EAGAIN = -7 };
+enum { HGT_OK = 0, HGT_EINVAL = -1, HGT_ENOMEM = -2, HGT_EFULL = -3, HGT_EDEAD = -4, HGT_ELOST = -5, HGT_EREFUSED = -6, HGT_EAGAIN = -7, HGT_ESTAGE = -8 };     // ESTAGE: ended where HgtOps::step said so, nothing is wrong
 
 // The program behind a connection. A number is used again and a program can start itself anew: what stays is whose it is and its code
 struct HgtOwner { uint32_t pid, uid; uint8_t code[20]; };       // pid 0: nobody's. code: the signature's hash of the code
@@ -194,6 +195,7 @@ struct Hgt {
 	bool up, lost;                      // lost: the engine no longer works; nothing runs until the next hgtStart
 	bool awake;                         // the chip has acknowledged forcewake: only then registers below 0x40000 are touched
 	bool swizzled;                      // TILECTL's swizzle bit was on when we came: put back when we go
+	bool noClock;                       // HgtOps::step kept the clock step out
 	bool power;                         // from the start of the engine, or the way into sleep, until it is in use (again)
 	bool toSleep;                       // in hgtSleep: what runs has to end soon
 	bool slept;                         // between hgtSleep and hgtWake: the chip isn't touched, jobs wait

@@ -323,16 +323,42 @@ static void marks(bool taken, bool hole = false)
 	r.stop();
 }
 #endif
+// The stages of a first start: each writes only what it is there for, and a start that ends early leaves an engine nobody touched (1 to 3) or one that is off (4)
+static uint32_t stageMax, stageNow; static std::map<uint32_t, uint32_t> stageWrote; static void (*stageWr)(void *, uint32_t, uint32_t);
+[[maybe_unused]] static void stages()
+{
+	part = "stages";
+	for (const char *plant : {"", "dead", "frozen", "stuck"}) for (stageMax = 1; stageMax <= 6; stageMax++) {
+		Sim s; std::unique_ptr<Hgt> hp{new Hgt()}; Hgt &h = *hp; memset((void *)&h, 0, sizeof h); s.verbose = getenv("V"); s.drv = &h;
+		s.never = *plant == 'd'; s.frozen = *plant == 'f'; s.gdrstStuck = *plant == 's';
+		HgtOps o = s.ops();
+		stageWr = o.wr; stageNow = 1; stageWrote.clear();
+		o.wr = [](void *c, uint32_t r, uint32_t v) { stageWrote[r >= GSM ? GSM : r] = stageNow; stageWr(c, r, v); };
+		o.step = [](void *, uint32_t n, const char *) { if (n > stageMax) return false; stageNow = n; return true; };
+		const int e = hgtStart(&h, &o, 256ull << 20);
+		if (!*plant) OK(e == (stageMax < 5 ? HGT_ESTAGE : HGT_OK)); else OK(e == HGT_ESTAGE || e == HGT_ELOST || (e == HGT_OK && stageMax >= 5));
+		if (stageMax == 1) OK(stageWrote.empty());
+		if (stageMax == 2) OK(stageWrote.size() == 1 && stageWrote.count(FORCEWAKE_MT));
+		if (stageMax == 3) for (auto &w : stageWrote) OK(w.first == FORCEWAKE_MT || w.first == GSM || w.first == GFX_FLSH_CNTL);
+		if (stageMax == 4) for (uint32_t r : {(uint32_t)PAT_LO, (uint32_t)RING_START, (uint32_t)RP_UP_EI}) OK(!stageWrote.count(r) || (r == PAT_LO && s.reg[PAT_LO] == (uint32_t)h.patWas));
+		if (stageMax == 5) OK(!stageWrote.count(RP_UP_EI));
+		if (stageMax == 6 && e == HGT_OK) OK(stageWrote[RP_UP_EI] == 6);
+		if (e == HGT_OK && stageMax == 5) { hgtSleep(&h); OK(hgtWake(&h) == HGT_OK); OK(!stageWrote.count(RP_UP_EI)); }
+		OK(!s.violations);
+		if (getenv("V")) printf("stage %u, %s: %d, %zu registers written\n", stageMax, plant, e, stageWrote.size());
+		if (e == HGT_OK) hgtStop(&h);
+	}
+}
 int main(int argc, char **argv)
 {
 #ifdef REAL_CHECKER
 	real(); marks(true); marks(false, true); marks(false);
 #elif !HGT_CLEAR_PROVEN
-	alone(); readOnly();
+	alone(); readOnly(); stages();
 #else
 	readOnly();
 	for (int i = 0; i < 2; i++) { Sim::thin = !i; works(); pieces(); secrets(); clearing(); }      // first with a reset that clears no more than it must: it comes before every other client and would hide what the switch itself forgets
-	faults();
+	faults(); stages();
 #endif
 	printf("bdw: %d checks, %d failed\n", checks, failed);
 	return failed != 0;

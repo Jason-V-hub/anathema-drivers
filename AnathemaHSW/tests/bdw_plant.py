@@ -4,6 +4,9 @@ import os, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
 here = os.path.dirname(os.path.abspath(__file__)); out = os.environ["OUT"]; src = {f: open(here + "/../" + f).read() for f in ("hgt.cpp", "hgt_eu.cpp")}
 plants = [
+ ("stage 2 resets", "\th->up = false;\n\thgtStop(h);\n\treturn HGT_ESTAGE;", "\thgtStop(h);\n\treturn HGT_ESTAGE;"),
+ ("clock kept out, back after sleep", "if (!h->noClock) clock(h, cap);", "clock(h, cap);"),
+ ("stage 1 wakes", 'if (h->ops.step) look(h);', 'if (h->ops.step) { look(h); forcewake(h, true); }'),
  ("copy writable", "on ? pteRO(", "on ? pteOf("),
  ("copy stays mapped", "\tshow(h, j.s, j.copyPage, j.shown, false);\n", ""),
  ("ring's part shown", "j.shown = c->pages ? c->progAt / 1024 - c->at : 0;", "j.shown = c->pages ? c->progAt / 1024 - c->at + 1 : 0;"),

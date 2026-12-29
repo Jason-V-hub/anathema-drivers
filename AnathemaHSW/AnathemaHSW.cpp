@@ -110,7 +110,47 @@ HgtOwner hswSelf()
 
 static uint64_t nowNs(void *) { uint64_t t; absolutetime_to_nanoseconds(mach_absolute_time(), &t); return t; }
 static void logLine(void *, const char *f, ...) __attribute__((format(printf, 2, 3)));
-static void logLine(void *, const char *f, ...) { char b[256]; va_list a; va_start(a, f); vsnprintf(b, sizeof b, f, a); va_end(a); HLOG("%s", b); }
+#if HGT_GEN == 8
+// The first starts on a real chip, anbdw3dstage=1 to 7: each start goes one stage further than the last (hgt.cpp: look). What is about to
+// happen is told before it is done, in the property "AnathemaBDW start", and there is a pause for someone to read it over the network:
+// if the Mac then hangs, the last line read names the step. The kernel's own log forgets these lines within a minute
+static uint32_t gStage;
+static IOService *gTell;
+static char gSaid[7000];
+static uint32_t gSaidLen;
+static void tell(const char *line)
+{
+	if (!gTell || gSaidLen + strlen(line) + 16 >= sizeof gSaid) return;
+	gSaidLen += snprintf(gSaid + gSaidLen, sizeof gSaid - gSaidLen, "%llu %s\n", nowNs(nullptr) / 1000000, line);
+	gTell->setProperty("AnathemaBDW start", gSaid);
+}
+static bool step(void *, uint32_t stage, const char *what)
+{
+	char b[160];
+	const bool may = stage <= gStage;
+	snprintf(b, sizeof b, may ? "stage %u of %u begins: %s" : "stage %u is not for this start (%u): %s", stage, gStage, what);
+	HLOG("%s", b);
+	tell(b);
+	if (may) IOSleep(3000);
+	return may;
+}
+// Our table entries are physical addresses. Behind VT-d the chip would take them for others, and its status unit sits where GFXVTBAR says (Intel's datasheet, MCHBAR 5400h; only read)
+static bool translated(IOPCIDevice *d, volatile uint8_t *mmio)
+{
+	if (d->getProperty("iommu-parent")) return true;
+	const uint32_t lo = *(volatile uint32_t *)(mmio + 0x145400), hi = *(volatile uint32_t *)(mmio + 0x145404);
+	if (lo == ~0u || !(lo & 1) || hi || lo >> 20 != 0xFED) return false;
+	uint32_t st = 0;
+	IOMemoryDescriptor *m = IOMemoryDescriptor::withAddressRange((lo & ~4095u) + 0x1C, 4, kIODirectionIn | kIOMemoryMapperNone, nullptr);
+	IOMemoryMap *map = m ? m->map(kIOMapInhibitCache) : nullptr;
+	if (map) st = *(volatile uint32_t *)map->getVirtualAddress();
+	OSSafeReleaseNULL(map); OSSafeReleaseNULL(m);
+	return st != ~0u && st >> 31;
+}
+#else
+static void tell(const char *) {}
+#endif
+static void logLine(void *, const char *f, ...) { char b[256]; va_list a; va_start(a, f); vsnprintf(b, sizeof b, f, a); va_end(a); HLOG("%s", b); tell(b); }
 
 static bool dmaAlloc(void *, uint32_t pages, HgtMem *m)
 {
@@ -155,6 +195,9 @@ HgtOps AnathemaHSW::ops()
 	};
 	o.random = [](void *) { uint64_t v; read_random(&v, sizeof v); return v; };
 	o.log = logLine;
+#if HGT_GEN == 8
+	if (gStage) o.step = step;
+#endif
 	return o;
 }
 
@@ -192,7 +235,7 @@ bool AnathemaHSW::startOn(IOService *provider)
 	if (!IOService::start(provider)) return false;
 	pci = OSDynamicCast(IOPCIDevice, provider);
 	IODeviceMemory *aperture = pci->getDeviceMemoryWithRegister(kIOPCIConfigBaseAddress2);
-	pci->setMemoryEnable(true);
+	if (!(pci->configRead16(kIOPCIConfigCommand) & kIOPCICommandMemorySpace)) pci->setMemoryEnable(true);     // AnathemaFB has it on
 	bar = pci->mapDeviceMemoryWithRegister(kIOPCIConfigBaseAddress0, kIOMapInhibitCache);
 	lock = gLock ? gLock : IOLockAlloc();             // never freed: a program may still hold a connection
 	gLock = lock;
@@ -200,6 +243,11 @@ bool AnathemaHSW::startOn(IOService *provider)
 	h = (Hgt *)IOMallocZero(sizeof(Hgt));             // halt() reads it, also when something else is missing
 	if (!aperture || !bar || bar->getLength() < (HGT_GEN == 8 ? 0x1000000u : 0x400000u) || !lock || !h) { HLOG("BARs or memory missing"); halt(); IOService::stop(provider); return false; }
 	mmio = (volatile uint8_t *)bar->getVirtualAddress();
+#if HGT_GEN == 8
+	gTell = this;
+	PE_parse_boot_argn(HSW_ARG "stage", &gStage, sizeof gStage);
+	if (gStage && gStage < 4) HLOG("stage %u: the chip may not reach memory for us yet", gStage); else
+#endif
 	pci->setBusMasterEnable(true);
 	desktop = hswClientLevel() >= HSW_CLIENT_DESKTOP;
 	thread_t t;
@@ -319,6 +367,16 @@ bool AnathemaHSW::startEngine()
 	HgtOps o = ops();
 	int e = HGT_ELOST;
 	uint32_t cut = 0;
+#if HGT_GEN == 8
+	if (gStage) {                                           // the desktop, the network and whoever watches come first
+		uint32_t wait = 120;
+		PE_parse_boot_argn(HSW_ARG "wait", &wait, sizeof wait);
+		logLine(nullptr, "a first start up to stage %u, in %u s", gStage, wait);
+		for (uint32_t i = 0; i < wait * 10 && !ending; i++) IOSleep(100);
+	}
+	if (translated(pci, mmio)) { logLine(nullptr, "VT-d translates this chip's memory accesses: nothing touched"); return false; }
+	if (gStage && !ending) step(nullptr, 1, "registers are read, nothing is written");
+#endif
 	IOLockLock(lock);
 	if (!ending) {
 		e = hgtStart(h, &o, aperture->getLength());
@@ -326,7 +384,8 @@ bool AnathemaHSW::startEngine()
 		if (!e) hswAccelUse(h, pci->configRead16(kIOPCIConfigDeviceID));
 	}
 	IOLockUnlock(lock);
-	if (e && !ending) HLOG("the engine doesn't start (%d); left alone", e);
+	if (e == HGT_ESTAGE) logLine(nullptr, "done: this start ends here as asked, the engine is left alone");
+	else if (e && !ending) logLine(nullptr, "the engine doesn't start (%d); left alone", e);
 	if (e && desktop) hswDeskFailed("the chip's engine did not start");
 	return !e;
 }
@@ -420,10 +479,15 @@ bool AnathemaHSW::selfTest(uint32_t seconds)
 	IOLockLock(lock);
 	uint32_t dw[4]; putStore(dw, MI_GLOBAL_GTT, hgtHwsGGTT(h) + HGT_HWS_TEST * 4, 0x600df00d);
 	int e = hgtRunRing(h, dw, 4);
-	HLOG("store from the ring: %d, memory says %x (%s)", e, hgtHwsRead(h, HGT_HWS_TEST), hgtHwsRead(h, HGT_HWS_TEST) == 0x600df00d ? "right" : "WRONG");
+	logLine(nullptr, "store from the ring: %d, memory says %x (%s)", e, hgtHwsRead(h, HGT_HWS_TEST), hgtHwsRead(h, HGT_HWS_TEST) == 0x600df00d ? "right" : "WRONG");
 	bool stored = !e && hgtHwsRead(h, HGT_HWS_TEST) == 0x600df00d;
 #if HGT_GEN == 8
-	if (stored && hgtReadOnly(h) != HGT_RO_GOOD) { HLOG("read-only pages aren't shown to hold: nobody gets the engine"); stored = false; }
+	if (gStage && gStage < 7) { step(nullptr, 7, "read-only pages, the clearing job, programs may use it"); logLine(nullptr, "done: the engine stays up, nobody gets it"); IOLockUnlock(lock); return false; }
+	if (gStage) step(nullptr, 7, "read-only pages, the clearing job, programs may use it");
+	const int ro = stored ? hgtReadOnly(h) : HGT_RO_GOOD;
+	if (stored) logLine(nullptr, "read-only pages: %d (%s)", ro, ro == HGT_RO_GOOD ? "they hold" : "NOT shown to hold: nobody gets the engine");
+	if (ro != HGT_RO_GOOD) stored = false;
+	if (gStage) logLine(nullptr, "done: %s", stored ? "all stages" : "nobody gets the engine");
 #endif
 	HgtSpace *s[2] = {};
 	HgtMem code[2] = {}, data[2] = {}, tool[2] = {};
