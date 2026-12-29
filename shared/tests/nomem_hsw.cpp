@@ -78,6 +78,10 @@ uint32_t hswDeskScreens(IOService **) { return 0; }
 
 static bool anxOff(const char *) { return false; }
 #define private public
+struct kmod_info_t;
+#ifndef KERN_FAILURE
+#define KERN_FAILURE 5
+#endif
 #include "driver.inc"
 #undef private
 
