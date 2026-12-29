@@ -3,7 +3,9 @@
 set -e
 cd "$(dirname "$0")"; B=${OUT:-.}
 F="-std=gnu++17 -g -O1 -Wall -Wno-unused-parameter -DHGT_GEN=8 -fsanitize=address,undefined -fno-sanitize-recover=undefined"
-nice -n 39 ${CXX:-c++} $F ${X:-} bdw_test.cpp ${ENGINE:-../hgt.cpp} -I.. -o "$B/bdw_test"
-nice -n 39 ${CXX:-c++} $F -DREAL_CHECKER -Wno-unused-function -Wno-unused-variable bdw_test.cpp ../hgt.cpp ../hgt_parse.cpp -I.. -o "$B/bdw_real"
+nice -n 39 ${CXX:-c++} $F ${X:-} -DHGT_CLEAR_PROVEN=1 bdw_test.cpp ${ENGINE:-../hgt.cpp} ../hgt_eu.cpp -I.. -o "$B/bdw_test"
+nice -n 39 ${CXX:-c++} $F -DHGT_CLEAR_PROVEN=1 -DREAL_CHECKER -Wno-unused-function -Wno-unused-variable bdw_test.cpp ../hgt.cpp ../hgt_eu.cpp ../hgt_parse.cpp -I.. -o "$B/bdw_real"
+nice -n 39 ${CXX:-c++} $F -Wno-unused-function bdw_test.cpp ../hgt.cpp ../hgt_eu.cpp -I.. -o "$B/bdw_one"        # as shipped: for one program
+"$B/bdw_one"
 "$B/bdw_real"
 (ulimit -t 600; "$B/bdw_test" "$@")

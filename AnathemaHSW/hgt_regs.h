@@ -17,6 +17,8 @@ enum : uint32_t {
 	RENDER_HWS_PGA = 0x2080, RESET_CTL = 0x20d0, RESET_REQUEST = 1, RESET_READY = 2, PAT_LO = 0x40e0, PAT_HI = 0x40e4,
 	INSTPM_FORCE_ORDERING = 1 << 7, HDC_CHICKEN0 = 0x7300, HDC_FENCE_DEST_SLM_DISABLE = 1 << 14, HDC_DONOT_FETCH_MEM_WHEN_MASKED = 1 << 11,
 	HDC_FORCE_CONTEXT_SAVE_RESTORE_NON_COHERENT = 1 << 5, HDC_FORCE_NON_COHERENT = 1 << 4, STC_OPT_4x4_DISABLE = 1 << 6,
+	NP_PMA_FIX_ENABLE = 1 << 11, NP_EARLY_Z_FAILS_DISABLE = 1 << 13,     // of CACHE_MODE_1: a client may set these two (genxml/gen80.xml)
+	L3CNTLREG = 0x7034, FUSE2 = 0x9120, EU_DISABLE0 = 0x9134, EU_DISABLE1 = 0x9138,       // i915_reg.h of Linux v4.9:2034-2051
 	ROW_CHICKEN = 0xe4f0, PARTIAL_INSTRUCTION_SHOOTDOWN_DISABLE = 1 << 8, STALL_DOP_GATING_DISABLE = 1 << 5,
 	ROW_CHICKEN2 = 0xe4f4, DOP_CLOCK_GATING_DISABLE = 1, SAMPLER_POWER_BYPASS_DIS = 1 << 1,
 #else
@@ -64,12 +66,21 @@ enum : uint32_t {
 	PC_DC_FLUSH = 1 << 5, PC_FLUSH_ENABLE = 1 << 7, PC_TEX_INV = 1 << 10, PC_INSN_INV = 1 << 11, PC_RT_FLUSH = 1 << 12,
 	PC_QW_WRITE = 1 << 14, PC_MEDIA_CLEAR = 1 << 16, PC_TLB_INV = 1 << 18, PC_CS_STALL = 1 << 20, PC_GLOBAL_GTT = 1 << 24,
 };
+// One word into memory; a is a client's address, with MI_GLOBAL_GTT in flags the driver's. The one place that knows the order: Haswell wants the address last, and Broadwell given that order writes to address 0
+static inline uint32_t *putStore(uint32_t *p, uint32_t flags, uint32_t a, uint32_t v)
+{
+	*p++ = MI(OP_STORE_DW, 2) | flags; *p++ = HGT_GEN == 8 ? a : 0; *p++ = HGT_GEN == 8 ? 0 : a; *p++ = v;
+	return p;
+}
 enum : uint32_t {                                                         // for the execution units (hgt_eu.cpp)
 	STATE_BASE_ADDRESS = 0x61010000, PIPELINE_SELECT = 0x69040000, MEDIA_VFE_STATE = 0x70000000, MEDIA_CURBE_LOAD = 0x70010000,
 	MEDIA_INTERFACE_DESCRIPTOR_LOAD = 0x70020000, MEDIA_STATE_FLUSH = 0x70040000, MEDIA_OBJECT = 0x71000000, GPGPU_WALKER = 0x71050000,
 	// How the level 3 cache is shared out: 16 ways each for local memory, URB, read-only data and data. The same for everybody,
 	// as clients can't change it (values: Mesa's intel_l3_config.c and genxml/gen75.xml, MIT)
 	L3SQCREG1_VALUE = 0xc << 19 | 4 << 14, L3CNTLREG2_VALUE = 1 | 16 << 1 | 1 << 7 | 16 << 14 | 16 << 21, L3CNTLREG3_VALUE = 0,
+	// Broadwell: 24 ways for local memory, 16 URB, 16 data, 32 read-only. One of the splits in the manual (vol 7, "SLM Mode Allocation", row 2; ways of 8 KB there, 16 KB on GT3),
+	// fields: genxml/gen80.xml. The register is part of each client's image (vol 7, its table of the image)
+	L3CNTLREG_VALUE = 1 | 16 << 1 | 32 << 11 | 16 << 18,
 };
 #if HGT_GEN == 8
 // Linux v4.9 i915_gem_gtt.c (gen8_pte_encode, gen8_pde_encode, bdw_setup_private_ppat), MIT. What a client maps has caching index 4 (write-back), directories 0; the global table always uses index 0

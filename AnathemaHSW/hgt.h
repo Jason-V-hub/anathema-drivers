@@ -200,7 +200,8 @@ struct Hgt {
 #if HGT_GEN == 8
 	HgtSpace *chunkOf[HGT_COPY_PAGES / 256];            // whose copies lie there: never two clients', so an entry that the chip still remembers shows nobody another's
 	uint64_t patWas;                    // the caching table before us
-	bool unclean;                       // said that nothing clears the execution units
+	bool taken;                         // since the start somebody has opened a client: this program
+	HgtOwner only;
 #endif
 	bool noSplit;                       // the level 3 cache didn't take its split: atomics stay out of it
 	bool irq;                           // the engine says when a job is done: set with hgtIrq

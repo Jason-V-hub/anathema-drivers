@@ -1,11 +1,12 @@
 // The Gen8 engine on the simulated Broadwell. The command checker here only copies, so that jobs run; Broadwell's real one has its own tests. SPDX-License-Identifier: MIT
+#include <unistd.h>
 #include "bdw_sim.h"
 #include "../hgt_parse.h"
 #include <memory>
 
 static int checks, failed, evil;
 static const char *part = "";
-#define OK(x) do { checks++; if (!(x)) { failed++; printf("FAILED %s, line %d: %s\n", part, __LINE__, #x); } } while (0)
+#define OK(x) do { checks++; if (!(x)) { failed++; printf("FAILED %s, line %d: %s\n", part, __LINE__, #x); if (getenv("FIRST")) { fflush(stdout); _exit(1); } } } while (0)       // FIRST: one is enough (planted defects)
 
 #ifndef REAL_CHECKER
 // evil 1: without the client's space (privileged), 2: outside of the copy, 3: high half set
@@ -36,7 +37,7 @@ struct Rig {
 	HgtSpace *c[4] = {};
 	int e;
 	bool holes = false;             // the test itself broke a directory
-	Rig(void (*plant)(Sim &) = nullptr) { memset((void *)&h, 0, sizeof h); s.verbose = getenv("V"); if (plant) plant(s); HgtOps o = s.ops(); e = hgtStart(&h, &o, 256ull << 20); if (!e) hgtIrq(&h, true); }
+	Rig(void (*plant)(Sim &) = nullptr) { memset((void *)&h, 0, sizeof h); s.verbose = getenv("V"); s.drv = &h; if (plant) plant(s); HgtOps o = s.ops(); e = hgtStart(&h, &o, 256ull << 20); if (!e) hgtIrq(&h, true); }
 	bool open(int i) { int er; if (!s.alloc(8, &data[i])) return false; c[i] = hgtOpen(&h, &er, HgtOwner{(uint32_t)i + 10, 501, {}}); return c[i] && !hgtMap(&h, c[i], 0x40000000, data[i].bus, 8); }      // the second GB, too
 	uint32_t *word(int i, uint32_t n) { return (uint32_t *)data[i].cpu + n; }
 	int send(int i, std::vector<uint32_t> cmd, uint64_t *seq = nullptr) { uint64_t q; cmd.push_back(MI(OP_BATCH_END, 0)); if (cmd.size() & 1) cmd.push_back(0); memcpy(word(i, 4096), cmd.data(), cmd.size() * 4); HgtBatch b = {0x40004000, (uint32_t)cmd.size() * 4}; const int er = hgtSubmit(&h, c[i], &b, 1, seq ? seq : &q); audit(); return er; }
@@ -100,7 +101,7 @@ static void works()
 	clean(r);
 	part = "sleep";
 	OK(r.open(2)); OK(!r.send(2, store(0x40000000, 1)));
-	hgtSleep(&r.h); r.s.reset(); r.s.gtt.assign(HGT_GGTT_END, 0); r.s.reg[FORCEWAKE_ACK] = 0; OK(!hgtWake(&r.h));
+	hgtSleep(&r.h); r.s.reset(); r.s.own.assign(HGT_GGTT_END, 0); r.s.reg[FORCEWAKE_ACK] = 0; OK(!hgtWake(&r.h));
 	OK(!r.send(2, store(0x40000004, 2))); OK(r.settle()); OK(*r.word(2, 0) == 1 && *r.word(2, 1) == 2);
 	r.stop();
 	OK(!r.s.live && r.s.reg[PAT_LO] == 0x1234 && r.s.reg[PAT_HI] == 0x5678);
@@ -174,7 +175,7 @@ static void faults()
 	{ Rig r([](Sim &s) { s.never = true; }); OK(r.e == HGT_ELOST && !r.s.violations); }
 	{ Rig r([](Sim &s) { s.gdrstStuck = true; }); OK(r.e == HGT_ELOST && !r.s.violations); }
 	part = "no memory";
-	for (int n = 0, e = 1; e; n++) { Rig r; r.stop(); Sim s; Hgt *h = &r.h; memset((void *)h, 0, sizeof *h); s.failAt = n; HgtOps o = s.ops(); e = hgtStart(h, &o, 256ull << 20); OK(!e || e == HGT_ENOMEM); hgtStop(h); OK(!s.live && !s.violations); if (n > 40) { OK(!"never enough"); break; } }
+	for (int n = 0, e = 1; e; n++) { Rig r; r.stop(); Sim s; Hgt *h = &r.h; memset((void *)h, 0, sizeof *h); s.failAt = n; s.drv = h; HgtOps o = s.ops(); e = hgtStart(h, &o, 256ull << 20); OK(!e || e == HGT_ENOMEM); hgtStop(h); OK(!s.live && !s.violations); if (n > 40) { OK(!"never enough"); break; } }
 	for (int n = 0; n < 24; n++) { Rig r; r.s.allocs = 0; r.s.failAt = n; HgtMem &d = r.data[1]; int er; r.s.failAt = -1; r.s.alloc(8, &d); r.s.allocs = 0; r.s.failAt = n; r.c[1] = hgtOpen(&r.h, &er, HgtOwner{11, 501, {}});
 		if (r.c[1] && !hgtMap(&r.h, r.c[1], 0x40000000, d.bus, 8)) { const int e = r.send(1, store(0x40000000, 1)); OK(!e || e == HGT_ENOMEM); OK(r.settle()); }
 		if (r.c[1]) OK(hgtClose(&r.h, r.c[1]));
@@ -189,6 +190,69 @@ static void faults()
 		clean(r); r.stop();
 	}
 }
+// Nothing of a client is left in the units, in local memory or in the modes it may set when the next one runs: the simulator says so at each batch. Here: the job runs, all of it is checked, and
+// whatever isn't reached keeps the next client out
+static void clearing()
+{
+	part = "clearing";
+	const std::vector<uint32_t> mode = {MI(OP_LRI, 1), CACHE_MODE_1, 0x28002800}, look = {MI(OP_SRM, 2), CACHE_MODE_1, 0x40000020, 0, MI(OP_SRM, 2), L3CNTLREG, 0x40000024, 0};
+	{
+		Rig r; OK(!r.e && r.open(0) && r.open(1)); if (r.e) return;
+		OK(!r.send(0, mode + look)); OK(r.settle()); OK((*r.word(0, 8) & 0x2840) == 0x2840);
+		const int n = r.s.jobs;
+		OK(!r.send(1, look)); OK(r.settle()); OK((*r.word(1, 8) & 0x2840) == 0x40 && *r.word(1, 9) == 0x00410021);
+		OK(r.s.jobs == n + 1);
+		OK(!r.send(0, look)); OK(r.settle()); OK((*r.word(0, 8) & 0x2840) == 0x2840);         // its own mode is back
+		OK(r.s.jobs == n + 2 && r.h.st.clears == (uint64_t)r.s.jobs && !r.h.st.reclears);
+		// always at another place
+		std::map<uint32_t, int> at; uint32_t tables = 0; std::map<uint32_t, int> t;
+		for (int i = 0; i < 40; i++) { OK(!r.send(i & 1, look)); OK(r.settle()); at[r.h.euVa]++; t[r.h.euPde]++; }
+		tables = (uint32_t)t.size(); OK(at.size() > 38 && tables > 30);
+		OK(hgtClose(&r.h, r.c[0]) && hgtClose(&r.h, r.c[1])); OK(!hgtLeftovers(&r.h));
+		clean(r); r.stop(); OK(!r.s.live);
+	}
+	auto two = [&](const char *name, void (*plant)(Sim &), bool lives) {
+		part = name;
+		Rig r; OK(!r.e && r.open(0) && r.open(1)); if (r.e) return;
+		OK(!r.send(0, look)); OK(r.settle());
+		plant(r.s);
+		(void)r.send(1, store(0x40000040, 9)); OK(r.settle(30000));
+		OK(r.h.lost == !lives); OK((*r.word(1, 16) == 9) == lives); OK(!r.s.secondClient);
+		clean(r); r.stop(); OK(!r.s.live);
+	};
+	two("one thread is missed once", [](Sim &s) { s.lazyThread = 335; s.lazyTimes = 1; }, true);
+	two("the first thread is never reached", [](Sim &s) { s.lazyThread = 0; }, false);
+	two("a thread of the second slice is never reached", [](Sim &s) { s.lazyThread = 200; }, false);
+	two("a local memory is never reached", [](Sim &s) { s.lazySlm = 4; }, false);
+	two("a thread at a place that a GT3 doesn't have", [](Sim &s) { s.alsoAt = 3 << 7; }, false);
+	two("a ninth unit", [](Sim &s) { s.alsoAt = 8 << 3; }, false);
+	two("one missed and one too many", [](Sim &s) { s.lazyThread = 17; s.alsoAt = 7; }, false);
+	part = "fuses";
+	struct { uint32_t r, v; int e; } f[] = {{FUSE2, 1 << 25, HGT_EREFUSED}, {FUSE2, 7 << 25, HGT_EREFUSED}, {FUSE2, 3 << 25 | 1 << 21, HGT_EREFUSED}, {EU_DISABLE0, 1 << 23, HGT_EREFUSED}, {EU_DISABLE0, 1u << 31, HGT_EREFUSED}, {EU_DISABLE1, 0xffff8000, HGT_EREFUSED}, {EU_DISABLE1, 0x10000, 0}};
+	static uint32_t reg, val;
+	for (auto &x : f) { reg = x.r; val = x.v; Rig r([](Sim &s) { s.reg[reg] = val; }); OK(r.e == x.e); clean(r); r.stop(); OK(!r.s.live); }
+}
+#if !HGT_CLEAR_PROVEN
+// As shipped: the engine is the first program's, until the driver starts anew
+static void alone()
+{
+	part = "one program";
+	Rig r; OK(!r.e); if (r.e) return;
+	auto open = [&](uint32_t pid, uint32_t uid, uint8_t code, int *er) { HgtOwner o{pid, uid, {}}; o.code[19] = code; return hgtOpen(&r.h, er, o); };
+	auto refused = [&](uint32_t pid, uint32_t uid, uint8_t code) { int er = 0; return !open(pid, uid, code, &er) && er == HGT_EREFUSED; };
+	int er; HgtSpace *a = open(10, 501, 1, &er); OK(a); HgtSpace *b = open(10, 501, 1, &er); OK(b);          // the same one twice
+	OK(refused(11, 501, 1)); OK(refused(10, 502, 1)); OK(refused(10, 501, 2)); OK(refused(0, 501, 1));
+	OK(r.s.alloc(8, &r.data[0])); r.c[0] = a; OK(!hgtMap(&r.h, a, 0x40000000, r.data[0].bus, 8));
+	OK(!r.send(0, store(0x40000000, 5))); OK(r.settle()); OK(*r.word(0, 0) == 5);
+	OK(hgtClose(&r.h, a) && hgtClose(&r.h, b));
+	OK(refused(11, 501, 1));                                // also when the first has gone
+	hgtSleep(&r.h); r.s.reset(); r.s.own.assign(HGT_GGTT_END, 0); r.s.reg[FORCEWAKE_ACK] = 0; OK(!hgtWake(&r.h));
+	OK(refused(11, 501, 1));
+	a = open(10, 501, 1, &er); OK(a); OK(hgtClose(&r.h, a));
+	r.c[0] = nullptr; clean(r); r.stop(); OK(!r.s.live);
+	Rig n; OK(!n.e); HgtSpace *x = hgtOpen(&n.h, &er); OK(x); OK(!hgtOpen(&n.h, &er) && er == HGT_EREFUSED); clean(n); n.stop();         // nobody's: never the same
+}
+#endif
 #ifdef REAL_CHECKER
 // The engine with Broadwell's own checker: what it lets through runs, and what it writes on the ring is what the engine accepts
 static void real()
@@ -211,8 +275,10 @@ int main(int argc, char **argv)
 {
 #ifdef REAL_CHECKER
 	real();
+#elif !HGT_CLEAR_PROVEN
+	alone();
 #else
-	works(); pieces(); secrets(); faults();
+	works(); pieces(); secrets(); clearing(); faults();
 #endif
 	printf("bdw: %d checks, %d failed\n", checks, failed);
 	return failed != 0;

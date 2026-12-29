@@ -3,6 +3,8 @@
 #pragma once
 #include "../hgt.h"
 #include "../hgt_regs.h"
+#include "../hgt_eu.h"
+#include "../hgt_kernels8.h"
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -13,7 +15,8 @@
 enum : uint32_t { BORDER = 65536, GPR = 0x2600, OP_SPIN = 0x7e, OP_WORK = 0x7d, OP_LOOK = 0x7c, IMAGE_AT = 0x40 };       // OP_SPIN: never ends. OP_WORK: us in the next dword. OP_LOOK: GPR = what is at that address
 struct Sim {
 	std::map<uint32_t, uint32_t> reg;
-	std::vector<uint64_t> gtt = std::vector<uint64_t>(HGT_GGTT_END, 0);
+	std::vector<uint64_t> own = std::vector<uint64_t>(HGT_GGTT_END, 0);
+	uint64_t *gtt = own.data();
 	std::map<uint64_t, uint32_t *> mem;             // bus page -> memory
 	std::map<void *, uint64_t *> kept;              // what the driver has right now; what it keeps on purpose after a dead reset goes with the chip
 	std::map<uint32_t, uint64_t> tlb;               // va page -> entry
@@ -23,13 +26,16 @@ struct Sim {
 	bool hung = false, verbose = false, irq = false;
 	// planted
 	bool never = false, ones = false, loseIrq = false, gdrstStuck = false, frozen = false;
+	int lazyThread = -1, lazySlm = -1, lazyTimes = 1 << 30; uint32_t alsoAt = 0;       // a thread, a local memory that the clearing job doesn't reach; a mark more, at that dword
 	int failAt = -1; uint32_t oddIn = 0; uint32_t oddReg = 0, oddValue = 0; int oddTimes = 0; uint64_t seed = 1;
 	uint32_t writeCount = 0, loseWriteAt = 0;       // that one write to the global table gets lost
 	const char *last = "";
 
-	void bad(const char *why, uint64_t a = 0) { violations++; last = why; if (verbose) printf("  VIOLATION %s %llx\n", why, (unsigned long long)a); }
+	void bad(const char *why, uint64_t a = 0) { violations++; last = why; if (tell) tell(why, a); if (verbose) printf("  VIOLATION %s %llx\n", why, (unsigned long long)a); }
 	uint32_t rnd() { seed = seed * 6364136223846793005ull + 1442695040888963407ull; return (uint32_t)(seed >> 33); }
-	uint32_t *page(uint64_t bus) { auto i = mem.find(bus & PTE_ADDR); return i == mem.end() ? nullptr : i->second; }
+	uint32_t *(*ram)(void *, uint64_t) = nullptr; void *ramOf = nullptr;     // tests/qemu: the pages are a virtual machine's
+	void (*tell)(const char *, uint64_t) = nullptr;
+	uint32_t *page(uint64_t bus) { if (ram) return ram(ramOf, bus & PTE_ADDR); auto i = mem.find(bus & PTE_ADDR); return i == mem.end() ? nullptr : i->second; }
 	uint32_t *gg(uint32_t a)
 	{
 		const uint64_t e = a >> 12 < HGT_GGTT_END ? gtt[a >> 12] : 0;
@@ -69,20 +75,101 @@ struct Sim {
 	}
 	// lengths that this generation has: the engine reads on in the middle of a command otherwise
 	void size(uint32_t c, uint32_t n) { if (len(c) != n) { bad("command of a wrong length", c); hung = true; } }
+	// The units: whose data they hold (the low directory of that client), and what the clearing job has done
+	uint64_t units = 0; int jobs = 0, slms = 0, l3 = 0;     // l3: flushed, emptied, flushed again: then its split may change
+	bool secondClient = false;                              // a client's batch ran on units that hold another's data
+	const Hgt *drv = nullptr;
+	// The clearing job's commands, read from the global table. No unit's code runs here: the simulator knows both programs by their words and does what they are meant to do, so that they do it is
+	// for a real chip to show. What it does check is everything around them: lengths, addresses, sizes, which units and memories the job asks for
+	void clearing(uint32_t a)
+	{
+		uint64_t base[5] = {}; uint32_t curbe = 0, desc = 0; bool vfe = false, compute = false;
+		auto at = [&](uint64_t va) { const uint32_t *p = walk(va, false); if (!p) { bad("the clearing job reads where nothing is", va); static const uint32_t none = 0; return none; } return *p; };
+		auto is = [&](uint64_t va, const uint32_t *k, uint32_t n) { for (uint32_t i = 0; i < n; i++) if (at(va + i * 4) != k[i]) return false; return true; };
+		slms = 0;
+		for (int n = 0; !hung; n++) {
+			uint32_t c[16] = {*gg(a)};
+			const bool select = c[0] >> 16 == PIPELINE_SELECT >> 16;
+			const uint32_t l = select ? 1 : c[0] >> 23 == OP_BATCH_END ? 1 : c[0] >> 29 == 3 ? (c[0] & 0xff) + 2 : c[0] ? 99 : 1;
+			auto want = [&](uint32_t w) { if (l != w) { bad("a clearing command of a wrong length", c[0]); hung = true; } return l == w; };
+			if (l > 16 || n > 60) { bad("the clearing job goes astray", c[0]); hung = true; return; }
+			for (uint32_t i = 1; i < l; i++) c[i] = *gg(a + i * 4);
+			a += l * 4;
+			if (c[0] >> 23 == OP_BATCH_END) return;
+			if (select) compute = (c[0] & 3) == 2;
+			else switch (c[0] & 0xffff0000) {
+			case 0: break;
+			case PIPE_CONTROL & 0xffff0000: want(6); break;
+			case MEDIA_STATE_FLUSH: want(2); break;
+			case STATE_BASE_ADDRESS & 0xffff0000:
+				if (!want(16)) break;
+				for (int i = 0; i < 5; i++) { const int d = i ? 2 + i * 2 : 1; if (!(c[d] & 1)) bad("a base that isn't set", i); base[i] = (uint64_t)c[d + 1] << 32 | (c[d] & ~0xfffu); }      // general, surface, dynamic, indirect, instructions
+				for (int i = 12; i < 16; i++) if (c[i] != 0xfffff001) bad("a base with bounds", i);
+				break;
+			case MEDIA_VFE_STATE & 0xffff0000:
+				if (!want(9)) break;
+				if (c[3] >> 16 != 335) bad("not all threads", c[3] >> 16);
+				if (c[4] & 3) bad("a slice left out");
+				if (c[1] || c[2]) bad("scratch memory nobody asked for");
+				if (!(c[3] >> 8 & 0xff) || !(c[5] >> 16) || (c[5] & 0xffff) < 2) bad("no room in the URB");
+				vfe = true; break;
+			case MEDIA_CURBE_LOAD & 0xffff0000: want(4); if (c[2] != 64 || c[3] & 63) bad("constants"); curbe = c[3]; break;
+			case MEDIA_INTERFACE_DESCRIPTOR_LOAD & 0xffff0000: want(4); if (c[2] != 64 || c[3] & 63) bad("descriptors"); desc = c[3]; break;
+			case GPGPU_WALKER & 0xffff0000: {
+				if (!want(15)) break;
+				if (!vfe || !compute) { bad("a dispatch without its state"); hung = true; break; }
+				if (c[4] != 1u << 30 || c[2] || c[3] || c[5] || c[6] || c[8] || c[9] || c[11] || c[10] != 1 || c[12] != 1 || c[13] != 0xffff || c[14] != ~0u) bad("a dispatch of an odd form");
+				const uint64_t d = base[2] + desc + (c[1] & 63) * 32, code = base[4] + at(d), k = base[2] + curbe;
+				if (at(d + 4) || (at(d + 20) != 1 << 16) || (at(d + 24) & 0x3ff) != 1) bad("a descriptor of an odd form");
+				const uint64_t s = base[1] + at(base[1] + (at(d + 16) & 0xffe0));
+				if (s & 63) bad("a surface that isn't aligned");
+				if (at(s) >> 29 != 4 || (at(s) >> 18 & 0x1ff) != 0x1ff || at(s + 36)) bad("a surface of an odd form");
+				const uint64_t out = at(s + 32), bytes = ((at(s + 8) & 0x7f) | (at(s + 8) >> 16 & 0x3fff) << 7 | (uint64_t)(at(s + 12) >> 21) << 21) + 1;
+				if (bytes < 0x1080) bad("the marks don't fit", bytes);
+				if (reg[L3CNTLREG] != (1 | 16 << 1 | 32 << 11 | 16 << 18)) { bad("no local memory in the level 3 cache"); break; }
+				if ((reg[CACHE_MODE_1] & 0x2840) != 0x40 || reg[CACHE_MODE_0] & HIZ_RAW_STALL_OPT_DISABLE) bad("a client's mode is still set");
+				const uint32_t mark = at(k + 4);
+				auto leave = [&](uint32_t dw) { if (uint32_t *p = walk(out + dw * 4, true)) *p = mark; else bad("a mark that can't be written"); };
+				const uint32_t rest = 336 - 6;
+				if (at(k + 12) != rest - 1 || at(k) || !mark) bad("constants of the clearing job");
+				if (is(code, kClearSlm, sizeof kClearSlm / 4)) {
+					if ((at(d + 24) >> 16 & 31) != 16) bad("not all of a local memory");
+					if (c[7] != 6 || slms) bad("not every local memory", c[7]);
+					slms = 1;
+				} else if (is(code, kClear, sizeof kClear / 4)) {
+					if (at(d + 24) >> 16 & 31) bad("local memory for a thread that has none");
+					if (c[7] != rest || !slms) { bad("not every thread", c[7]); break; }
+					// all run at once now: each says its place as the program makes it from sr0 (slice 14-15, subslice 12-13, unit 8-11, thread 0-2)
+					int no = 0, sl = 0; bool all = true;
+					for (uint32_t slice = 0; slice < 2; slice++) for (uint32_t ss = 0; ss < 3; ss++) {
+						const uint32_t sr = slice << 14 | ss << 12;
+						if (sl++ == lazySlm && lazyTimes) all = false; else leave(0x410 + (sr >> 12 & 15));
+						for (uint32_t t = 0; t < 56; t++) if (no++ == lazyThread && lazyTimes) all = false; else { const uint32_t x = sr | (t / 7) << 8 | t % 7; leave((x >> 5 & 0x7f8) | (x & 7)); }
+					}
+					if (alsoAt) leave(alsoAt);
+					if (!all) lazyTimes--; else { units = 0; jobs++; }
+				} else bad("not the clearing programs");
+				break; }
+			default: bad("an unknown clearing command", c[0]); hung = true;
+			}
+		}
+	}
 	void masked(uint32_t r, uint32_t v) { reg[r] = (reg[r] & ~(v >> 16)) | (v & v >> 16 & 0xffff); }
 	void image(uint32_t a, bool save)
 	{
 		uint32_t at = a + 4096 + IMAGE_AT;
-		for (uint32_t i = 0; i < 9; i++, at += 8) {
-			const uint32_t r = i == 8 ? GPR : 0x2270 + (i ^ 1) * 4;
+		for (uint32_t i = 0; i < 11; i++, at += 8) {
+			const uint32_t r = i == 10 ? (uint32_t)L3CNTLREG : i == 9 ? (uint32_t)CACHE_MODE_1 : i == 8 ? (uint32_t)GPR : 0x2270 + (i ^ 1) * 4;
 			if (save) { *gg(at) = r; *gg(at + 4) = i == 8 ? gpr : reg[r]; }
 			else if (*gg(at) != r) { bad("register image without its form", a); }
 			else if (i == 8) gpr = *gg(at + 4); else reg[r] = *gg(at + 4);
 		}
 	}
-	void lri(const uint32_t *c, bool priv) { for (uint32_t i = 1; i + 1 < len(c[0]); i += 2) if (c[i] == GPR) gpr = c[i + 1]; else if (!priv) continue; else if (c[i] >= 0x2270 && c[i] < 0x2290) reg[c[i]] = c[i + 1]; else masked(c[i], c[i + 1]); }
+	void lri(const uint32_t *c, bool priv) { for (uint32_t i = 1; i + 1 < len(c[0]); i += 2) if (c[i] == GPR) gpr = c[i + 1]; else if (!priv) { if (c[i] == CACHE_MODE_1) masked(c[i], c[i + 1]); } else if (c[i] == L3CNTLREG) { if (l3 != 3) bad("the level 3 cache's split changes while it holds something"); reg[c[i]] = c[i + 1]; } else if (c[i] >= 0x2270 && c[i] < 0x2290) reg[c[i]] = c[i + 1]; else masked(c[i], c[i + 1]); }
 	void batch(uint32_t va)
 	{
+		if (units && units != pdp(0)) { secondClient = true; bad("a client finds another's data in the units"); }
+		units = pdp(0);
 		for (uint32_t n = 0; !hung; n++) {
 			uint32_t c[8] = {};
 			const uint32_t *p = walk(va, false);
@@ -107,14 +194,16 @@ struct Sim {
 	void run()
 	{
 		while (!hung && !frozen && t >= busyUntil && reg[RING_CTL] & 1 && !(reg[RING_MI_MODE] & STOP_RING) && reg[RING_HEAD] != reg[RING_TAIL]) {
-			uint32_t c[8] = {}, h = reg[RING_HEAD], bytes = HGT_RING_PAGES * 4096;
+			uint32_t c[32] = {}, h = reg[RING_HEAD], bytes = HGT_RING_PAGES * 4096;
 			auto dw = [&](uint32_t i) { return *gg(reg[RING_START] + (h + i * 4) % bytes); };
 			c[0] = dw(0);
 			const uint32_t n = len(c[0]);
-			for (uint32_t i = 1; i < n && i < 8; i++) c[i] = dw(i);
+			if (n > 32) { bad("a command too long for the test", c[0]); hung = true; return; }
+			for (uint32_t i = 1; i < n; i++) c[i] = dw(i);
 			reg[RING_IPEHR] = c[0];
 			if (c[0] >> 27 == PIPE_CONTROL >> 27) {
 				size(c[0], 6);
+				if (c[1] & PC_CS_STALL && c[1] & PC_DC_FLUSH) l3 = l3 == 2 ? 3 : 1; else if ((c[1] & (PC_STATE_INV | PC_CONST_INV | PC_TEX_INV | PC_INSN_INV)) == (PC_STATE_INV | PC_CONST_INV | PC_TEX_INV | PC_INSN_INV) && l3) l3 = 2; else l3 = 0;
 				if (c[1] & PC_TLB_INV) { if (!(c[1] & PC_CS_STALL)) bad("TLB invalidation without a stall"); tlb.clear(); }
 				if (c[1] & PC_QW_WRITE) { if (!(c[1] & PC_GLOBAL_GTT)) bad("write of the ring into a client's space"); uint32_t *q = gg(c[2]); q[0] = c[4]; q[1] = c[5]; }
 			} else switch (c[0] >> 23) {
@@ -132,16 +221,19 @@ struct Sim {
 			}
 			case OP_BATCH_START:
 				size(c[0], 3);
+				if (!(c[0] & MI_BATCH_PPGTT) && !c[2] && (ram || (drv && drv->euBatch.cpu && gg(c[1]) == drv->euBatch.cpu))) { clearing(c[1]); break; }
 				if (!(c[0] & MI_BATCH_PPGTT)) { bad("a privileged batch", c[1]); hung = true; break; }
 				if (c[2]) bad("batch above 4 GB");
 				batch(c[1]);
 				break;
 			default: bad("unknown command on the ring", c[0]); hung = true;
 			}
+			if (c[0] >> 27 != PIPE_CONTROL >> 27) l3 = 0;
 			reg[RING_HEAD] = (h + n * 4) % bytes;
 		}
 	}
 	void reset() { const uint32_t keep = reg[RESET_CTL]; for (uint32_t r : {RING_CTL, RING_HEAD, RING_TAIL, RING_START, GFX_MODE, RENDER_HWS_PGA}) reg[r] = 0; for (uint32_t i = 0; i < 8; i++) reg[0x2270 + i * 4] = 0;
+		for (uint32_t r : {CACHE_MODE_0, CACHE_MODE_1, L3CNTLREG, HDC_CHICKEN0, ROW_CHICKEN, GT_MODE}) reg[r] = 0;       // the units keep what they hold: nobody promises that a reset clears it
 		reg[RESET_CTL] = keep & ~3u; tlb.clear(); gpr = rnd(); ctx = 0; hung = false; busyUntil = 0; resets++; }
 	bool awake(uint32_t r) { return r >= GT_DOMAIN_END || r == GDRST || r == FORCEWAKE_MT || reg[FORCEWAKE_ACK] & 1; }
 	uint32_t rd(uint32_t r)
@@ -168,6 +260,7 @@ struct Sim {
 		case GDRST: if (!(v & GRDOM_RENDER)) return; if (!(reg[RESET_CTL] & RESET_READY)) bad("reset of an engine that isn't ready"); if (gdrstStuck) { reg[r] = v; return; } reset(); return;
 		case RING_MI_MODE: case GFX_MODE: case RING_INSTPM: case CACHE_MODE_0: case CACHE_MODE_1: case GT_MODE: case HDC_CHICKEN0: case ROW_CHICKEN: case ROW_CHICKEN2: case HALF_SLICE_CHICKEN3: masked(r, v); break;
 		case 0x4080: case 0x2220: case 0x2228: bad("a register of Haswell's", r); break;
+		case L3CNTLREG: if (reg[RING_CTL] & 1) bad("the level 3 cache's split changes while the ring runs"); reg[r] = v; break;
 		case RING_CTL: reg[r] = v; if (!(v & 1)) ctx = 0; break;
 		default: reg[r] = v;
 		}
@@ -178,9 +271,9 @@ struct Sim {
 		if (failAt >= 0 && allocs++ == failAt) return false;
 		m->cpu = aligned_alloc(4096, pages * 4096ull); memset(m->cpu, 0, pages * 4096ull);
 		m->bus = new uint64_t[pages]; m->pages = pages; m->handle = this;
-		// directories of all clients differ above 4 GB only: whoever compares the low half takes one for the other
-		uint64_t b = pages == 4 ? 0x7000 + (++nextDir % 120 << 32) : 0;
-		while (pages == 4 && mem.count(b)) b = 0x7000 + (++nextDir % 120 << 32);
+		// directories of all clients differ above 4 GB only: whoever compares the low half takes one for the other. Far above all other pages
+		uint64_t b = pages == 4 ? 0x7000 + ((++nextDir % 100 + 20) << 32) : 0;
+		while (pages == 4 && mem.count(b)) b = 0x7000 + ((++nextDir % 100 + 20) << 32);
 		for (uint32_t i = 0; i < pages; i++) { m->bus[i] = pages == 4 ? b + i * 4096 : (nextBus += 8192); mem[m->bus[i]] = (uint32_t *)((char *)m->cpu + i * 4096ull); }
 		kept[m->cpu] = m->bus;
 		live++;
@@ -189,7 +282,7 @@ struct Sim {
 	void free(HgtMem *m) { for (uint32_t i = 0; i < m->pages; i++) mem.erase(m->bus[i]); kept.erase(m->cpu); ::free(m->cpu); delete[] m->bus; live--; }
 	~Sim() { for (auto &k : kept) { ::free(k.first); delete[] k.second; } }
 	Sim(const Sim &) = delete;
-	Sim() { reg[LCPLL_CTL] = LCPLL_LOCK; reg[RP_STATE_CAP] = 0x040810; reg[FF_THREAD_MODE] = 0; reg[PAT_LO] = 0x1234; reg[PAT_HI] = 0x5678; }
+	Sim() { reg[LCPLL_CTL] = LCPLL_LOCK; reg[RP_STATE_CAP] = 0x040810; reg[FF_THREAD_MODE] = 0; reg[PAT_LO] = 0x1234; reg[PAT_HI] = 0x5678; reg[FUSE2] = 3 << 25; reg[EU_DISABLE1] = 0xffff0000; units = 0xdead; }       // the third slice's units: a GT3 has none
 	static void say(void *c, const char *f, ...) { if (!((Sim *)c)->verbose) return; va_list a; va_start(a, f); printf("  hgt: "); vprintf(f, a); puts(""); va_end(a); }
 	HgtOps ops()
 	{

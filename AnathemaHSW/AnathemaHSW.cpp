@@ -419,8 +419,9 @@ bool AnathemaHSW::selfTest(uint32_t seconds)
 	HgtSpace *s[2] = {};
 	HgtMem code[2] = {}, data[2] = {}, tool[2] = {};
 	bool ok = !e && seconds;
+	const HgtOwner self = {~0u, 0, {}};                     // both are ours. Broadwell's engine then stays ours until the next start (hgtOpen): a start with this test is for nothing else
 	for (int k = 0; ok && k < 2; k++)
-		ok = (s[k] = hgtOpen(h, &e)) && dmaAlloc(nullptr, 1, &code[k]) && dmaAlloc(nullptr, 2, &data[k]) && dmaAlloc(nullptr, 1, &tool[k]) && !hgtMap(h, s[k], 0x20000, tool[k].bus, 1) && !hgtMap(h, s[k], 0x10000, code[k].bus, 1) && !hgtMap(h, s[k], 0x400000, data[k].bus, 2);
+		ok = (s[k] = hgtOpen(h, &e, self)) && dmaAlloc(nullptr, 1, &code[k]) && dmaAlloc(nullptr, 2, &data[k]) && dmaAlloc(nullptr, 1, &tool[k]) && !hgtMap(h, s[k], 0x20000, tool[k].bus, 1) && !hgtMap(h, s[k], 0x10000, code[k].bus, 1) && !hgtMap(h, s[k], 0x400000, data[k].bus, 2);
 	for (int k = 0; ok && k < 2; k++) copyPair((uint32_t *)tool[k].cpu, 0, 0x400000, 0x401000);
 	uint64_t end = nowNs(nullptr) + seconds * 1000000000ull, rounds = 0, wrong = 0, seq;
 	uint32_t before[2] = {};

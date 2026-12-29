@@ -1,9 +1,17 @@
 #!/bin/bash
-# make.sh ELK_ASM LINUX_KERNEL: writes hgt_kernels.h. ELK_ASM: Mesa's assembler for old Intel chips (src/intel/compiler/elk,
-# meson -Dtools=intel -Dintel-elk=true). LINUX_KERNEL: i915's gt/hsw_clear_kernel.c. Needed only when a shader changes.
+# make.sh ELK_ASM LINUX_KERNEL: writes hgt_kernels.h and hgt_kernels8.h. ELK_ASM: Mesa's assembler for old Intel chips (src/intel/compiler/elk,
+# meson -Dtools=intel -Dintel-elk=true). LINUX_KERNEL: i915's gt/hsw_clear_kernel.c. Without it only the
+# Gen8 header is made. Needed only when a shader changes.
 set -e
 cd "$(dirname "$0")"; T=$(mktemp -d); O=../hgt_kernels.h
-one(){ "$1" -g hsw -t c_literal "$2" -o "$T/x"; echo "static const uint32_t $3[] = {"; grep -E '^\s0x' "$T/x"; echo "};"; }
+one(){ "$1" -g ${GEN:-hsw} -t c_literal "$2" -o "$T/x"; echo "static const uint32_t $3[] = {"; grep -E '^\s0x' "$T/x"; echo "};"; }
+cat clear8_slm.asm clear8.asm > "$T/s"
+{ echo "// Programs for Broadwell's execution units: made by shaders/make.sh, don't edit. SPDX-License-Identifier: MIT"
+echo "#pragma once"
+echo "#include <stdint.h>"
+echo "// shaders/clear8.asm"; GEN=bdw one "$1" clear8.asm kClear
+echo "// shaders/clear8_slm.asm and clear8.asm"; GEN=bdw one "$1" "$T/s" kClearSlm; } > ../hgt_kernels8.h
+[ -n "$2" ] || { rm "$T/x" "$T/s"; rmdir "$T"; echo "only the Gen8 header was made: no LINUX_KERNEL given" >&2; exit; }
 { echo "// Programs for Haswell's execution units: made by shaders/make.sh, don't edit. SPDX-License-Identifier: MIT"
 echo "#pragma once"
 echo "#include <stdint.h>"

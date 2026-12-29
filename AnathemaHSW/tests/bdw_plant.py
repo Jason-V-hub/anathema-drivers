@@ -2,7 +2,7 @@
 # Plants one defect after the other into a copy of the engine: bdw_test must fail with each. OUT = a folder for the copies and programs
 import os, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
-here = os.path.dirname(os.path.abspath(__file__)); out = os.environ["OUT"]; src = open(here + "/../hgt.cpp").read()
+here = os.path.dirname(os.path.abspath(__file__)); out = os.environ["OUT"]; src = {f: open(here + "/../" + f).read() for f in ("hgt.cpp", "hgt_eu.cpp")}
 plants = [
  ("copy writable", "on ? pteRO(", "on ? pteOf("),
  ("copy stays mapped", "\tshow(h, j.s, j.copyPage, j.shown, false);\n", ""),
@@ -16,22 +16,49 @@ plants = [
  ("reset although not ready", "\t\tif (!ok) { LOG(h, \"the engine isn't ready", "\t\tif (!ok) { ok = true; LOG(h, \"the engine isn't ready"),
  ("privileged batch", "cmd != (MI(OP_BATCH_START, 1) | MI_BATCH_PPGTT)", "false"),
  ("batch outside of the copy", "p.prog[i + 1] < HGT_COPY_VA + c->at * 4096", "false"),
- ("start's own client left in the global table", "\tif (!h->stuck) { for (uint32_t k = 0; k < HGT_CTX_PAGES", "\tif (false) { for (uint32_t k = 0; k < HGT_CTX_PAGES"),
+ ("start's own client left in the global table", "\tif (!h->stuck) {                                        // or place 1", "\tif (false) {                                        // or place 1"),
  ("pipe control of Haswell's length", "put(o, 0); put(o, v); put(o, 0); }\nvoid srm", "put(o, 0); put(o, v); }\nvoid srm"),
  ("client maps into the copies", "va >= HGT_VA_SIZE || pages > (HGT_VA_SIZE - va) >> 12) return HGT_EINVAL;\n\tfor (uint32_t i", "false) return HGT_EINVAL;\n\tfor (uint32_t i"),
+ ("no clearing between two clients", "if (s->idx && h->residue && h->residue != s", "if (false && h->residue && h->residue != s"),
+ ("marks not looked at", "seen = hgtClearSeen((const volatile uint32_t *)h->eu.cpu, h->mark);\n\t\tif (seen", "seen = EU_ALL;\n\t\tif (seen"),
+ ("clearing without the modes set", "\t\tstate8(o);\n\t\tput(o, MI(OP_BATCH_START", "\t\tput(o, MI(OP_BATCH_START"),
+ ("a client's mode stays on", " | mDis(NP_PMA_FIX_ENABLE | NP_EARLY_Z_FAILS_DISABLE)", ""),
+ ("no local memory in the level 3 cache", "\t{L3CNTLREG, L3CNTLREG_VALUE},", "\t"),
+ ("split of the level 3 cache without its flushes", "PC_CS_STALL | PC_SCOREBOARD, 0, 0);\n\tflush(o);", "PC_CS_STALL | PC_SCOREBOARD, 0, 0);"),
+ ("clearing in the last client's directories", "\t\tload(o, k);\n", "\t\tload(o, h->residue == HGT_NOBODY ? k : h->residue);\n"),      # leaving the line out is none: whoever leaves or starts the engine has loaded them already
+ ("clearing always at the same place", "h->euVa = (uint32_t)(((r & 0x3ff) % (HGT_PTS - 1) + 1) << TABLE | ((r >> 10 & 0x3ff) % (PT_MASK + 1 - EU_PAGES + 1)) << 12);", "h->euVa = 5u << TABLE;"),
+ ("another chip's fuses: slices", "(f2 >> 25 & 7) != 3", "false"),
+ ("another chip's fuses: subslices", "f2 >> 21 & 7 ||", "false ||"),
+ ("another chip's fuses: units, first slice", "|| d0 ||", "||"),
+ ("another chip's fuses: units, second slice", "d1 & 0xffff) {", "false) {"),
+ ("the third slice's fuses count", "d1 & 0xffff) {", "d1) {"),
+ ("half of the threads", "o.put((EU_THREADS - 1) << 16 | 2 << 8", "o.put((EU_THREADS / 2 - 1) << 16 | 2 << 8", "hgt_eu.cpp"),
+ ("half of the groups", "REST = EU_THREADS - SLM_GROUPS", "REST = EU_THREADS / 2 - SLM_GROUPS", "hgt_eu.cpp"),
+ ("one slice only", "| 1 << 7 | 1 << 6); o.put(0); o.put(2 << 16 | 2);", "| 1 << 7 | 1 << 6); o.put(1); o.put(2 << 16 | 2);", "hgt_eu.cpp"),
+ ("local memory of one slice", "SLM_GROUPS = EU_SLMS,", "SLM_GROUPS = 3,", "hgt_eu.cpp"),
+ ("a mark where no thread is counts", "(i >> 7 & 3) < 3 && (i >> 3 & 15) < 8 && (i & 7) < 7 ? n + 1 : n | EU_ODD", "true ? n + 1 : 0", "hgt_eu.cpp"),
+ ("local memories' marks not looked at", "n = i >> 2 < 2 && (i & 3) < 3 ? n + (1 << 16) : n | EU_ODD;\n", ";\n\tn += EU_SLMS << 16;\n", "hgt_eu.cpp"),
+ # as shipped, for one program
+ ("a second program gets in", "if (h->taken && (", "if (false && (", "one"),
+ ("the first program is forgotten", "\t\th->taken = true;\n", "", "one"),
+ ("nobody's program counts as the same", "(!owner.pid || h->only.pid != owner.pid", "(h->only.pid != owner.pid", "one"),
+ ("the user isn't compared", "h->only.uid != owner.uid", "false", "one"),
+ ("the code isn't compared", "__builtin_memcmp(h->only.code, owner.code, sizeof owner.code)))", "false))", "one"),
 ]
 def run(i):
-	name, a, b = plants[i]
-	if src.count(a) != 1: return name, "NOT PLANTED (%d places)" % src.count(a)
+	name, a, b, *more = plants[i]; one = more == ["one"]; file = more[0] if more and not one else "hgt.cpp"
+	if src[file].count(a) != 1: return name, "NOT PLANTED (%d places)" % src[file].count(a)
 	f = "%s/plant%d.cpp" % (out, i); exe = "%s/plant%d" % (out, i)
-	open(f, "w").write(src.replace(a, b))
-	c = subprocess.run(["nice", "-n", "39", "c++", "-std=gnu++17", "-g", "-O1", "-w", "-DHGT_GEN=8", "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", here + "/bdw_test.cpp", f, "-I" + here + "/..", "-o", exe], capture_output=True, text=True)
+	open(f, "w").write(src[file].replace(a, b))
+	other = here + ("/../hgt.cpp" if file == "hgt_eu.cpp" else "/../hgt_eu.cpp")
+	c = subprocess.run(["nice", "-n", "39", "c++", "-std=gnu++17", "-g", "-O1", "-w", "-DHGT_GEN=8", "-DHGT_CLEAR_PROVEN=%d" % (not one), "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", here + "/bdw_test.cpp", f, other, "-I" + here + "/..", "-o", exe], capture_output=True, text=True)
 	if c.returncode: return name, "NOT BUILT " + c.stderr[:300]
-	try: r = subprocess.run([exe], capture_output=True, text=True, timeout=300)
-	except subprocess.TimeoutExpired: return name, "caught (never ends)"
+	try: r = subprocess.run([exe], capture_output=True, text=True, timeout=1800, env=dict(os.environ, FIRST="1", ASAN_OPTIONS="quarantine_size_mb=8"))
+	except subprocess.TimeoutExpired: return name, "NOT CAUGHT: never ends, no check said so"
 	line = next((l for l in (r.stdout + r.stderr).splitlines() if "FAILED" in l or "ERROR" in l or "runtime error" in l), "")
 	return name, "caught: " + line[:110] if r.returncode else "MISSED"
 missed = 0
-with ThreadPoolExecutor(12) as p:
+if len(sys.argv) > 1: plants = [p for p in plants if any(w in p[0] for w in sys.argv[1:])]          # words of the names wanted
+with ThreadPoolExecutor(int(os.environ.get("JOBS", 12))) as p:
 	for name, r in p.map(run, range(len(plants))): print("%-45s %s" % (name, r)); missed += not r.startswith("caught")
 print("%d planted, %d missed" % (len(plants), missed)); sys.exit(missed != 0)

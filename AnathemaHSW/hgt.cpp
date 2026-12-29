@@ -134,6 +134,20 @@ bool resetEngine(Hgt *h)
 	return ok;
 }
 
+#if HGT_GEN == 8
+// What each register image begins with, and what the clearing job runs with whatever the client before has set. All of it is part of the image (Broadwell PRM vol 7, table of the image; vol 6)
+const uint32_t kState8[][2] = {
+	{ROW_CHICKEN, mEn(PARTIAL_INSTRUCTION_SHOOTDOWN_DISABLE | STALL_DOP_GATING_DISABLE)},
+	{ROW_CHICKEN2, mEn(DOP_CLOCK_GATING_DISABLE)},
+	{HALF_SLICE_CHICKEN3, mEn(SAMPLER_POWER_BYPASS_DIS)},
+	{HDC_CHICKEN0, mEn(HDC_DONOT_FETCH_MEM_WHEN_MASKED | HDC_FORCE_NON_COHERENT | HDC_FORCE_CONTEXT_SAVE_RESTORE_NON_COHERENT | HDC_FENCE_DEST_SLM_DISABLE)},
+	{CACHE_MODE_0, mDis(HIZ_RAW_STALL_OPT_DISABLE)},
+	{CACHE_MODE_1, mEn(STC_OPT_4x4_DISABLE) | mDis(NP_PMA_FIX_ENABLE | NP_EARLY_Z_FAILS_DISABLE)},   // the checker lets a client set these two
+	{GT_MODE, WIZ_HASHING_MASK << 16 | WIZ_HASHING_16x4},
+	{L3CNTLREG, L3CNTLREG_VALUE},                           // the only one without a mask in its high half
+};
+#endif
+
 // Lost by a reset of the render domain, so written after each one
 void workarounds(Hgt *h)
 {
@@ -141,11 +155,7 @@ void workarounds(Hgt *h)
 	wr(h, PAT_LO, (uint32_t)PAT_VALUE);
 	wr(h, PAT_HI, (uint32_t)(PAT_VALUE >> 32));
 	wr(h, RING_INSTPM, mEn(INSTPM_FORCE_ORDERING));
-	wr(h, ROW_CHICKEN, mEn(PARTIAL_INSTRUCTION_SHOOTDOWN_DISABLE | STALL_DOP_GATING_DISABLE));
-	wr(h, ROW_CHICKEN2, mEn(DOP_CLOCK_GATING_DISABLE));
-	wr(h, HALF_SLICE_CHICKEN3, mEn(SAMPLER_POWER_BYPASS_DIS));
-	wr(h, HDC_CHICKEN0, mEn(HDC_DONOT_FETCH_MEM_WHEN_MASKED | HDC_FORCE_NON_COHERENT | HDC_FORCE_CONTEXT_SAVE_RESTORE_NON_COHERENT | HDC_FENCE_DEST_SLM_DISABLE));
-	wr(h, CACHE_MODE_1, mEn(STC_OPT_4x4_DISABLE));
+	for (const auto &r : kState8) wr(h, r[0], r[1]);        // the ring is disabled and the engine was just reset: nothing in the level 3 cache that its new split could lose
 #else
 	rmw(h, GAC_ECO_BITS, 0, ECOBITS_PPGTT_CACHE64B);
 	rmw(h, GAM_ECOCHK, 0, ECOCHK_PPGTT_WB | ECOCHK_ARB_PRIO_SOL);
@@ -165,11 +175,11 @@ void workarounds(Hgt *h)
 	rmw(h, FF_THREAD_MODE, FF_VS_REF_CNT_FFME, 0);          // WaVSRefCountFullforceMissDisable
 	wr(h, HALF_SLICE_CHICKEN3, mEn(SAMPLE_C_PERFORMANCE));
 #endif
-	wr(h, CACHE_MODE_0, mDis(HIZ_RAW_STALL_OPT_DISABLE));
 #if HGT_GEN != 8
+	wr(h, CACHE_MODE_0, mDis(HIZ_RAW_STALL_OPT_DISABLE));
 	wr(h, GFX_MODE, mEn(TLB_INVALIDATE_EXPLICIT | REPLAY_MODE));
-#endif
 	wr(h, GT_MODE, WIZ_HASHING_MASK << 16 | WIZ_HASHING_16x4);
+#endif
 	wr(h, RING_MI_MODE, mEn(ASYNC_FLIP_PERF_DISABLE));
 	wr(h, RING_IMR, h->irq ? ~GT_RENDER_USER : ~0u);
 }
@@ -296,6 +306,16 @@ void load(Out &o, const HgtSpace *s)
 		put(o, MI(OP_LRI, 1)); put(o, PP_DIR_BASE + n * 8 + 4); put(o, (uint32_t)(ppDir(s, n) >> 32));
 		put(o, MI(OP_LRI, 1)); put(o, PP_DIR_BASE + n * 8); put(o, (uint32_t)ppDir(s, n));
 	}
+}
+// kState8, from the ring. The level 3 cache may get a split only while nothing is in it: a flush, the read-only parts emptied, and a second flush that waits for that (PRM vol 7, "L3 Allocation and Programming")
+void state8(Out &o)
+{
+	flush(o);
+	pipe(o, PC_STATE_INV | PC_CONST_INV | PC_TEX_INV | PC_INSN_INV | PC_CS_STALL | PC_SCOREBOARD, 0, 0);
+	flush(o);
+	const uint32_t n = sizeof kState8 / sizeof *kState8;
+	put(o, MI(OP_LRI, 2 * n - 1));
+	for (const auto &r : kState8) { put(o, r[0]); put(o, r[1]); }
 }
 #else
 __attribute__((always_inline)) inline void load(Out &, const HgtSpace *) {}
@@ -632,36 +652,42 @@ bool leave(Hgt *h, bool patient)
 	return ended;
 }
 
+void dirEntry(Hgt *h, HgtSpace *s, uint32_t n, uint64_t bus)
+{
+#if HGT_GEN == 8
+	(void)h;
+	barrier();
+	((volatile HgtPte *)s->pd.cpu)[n] = pdeOf(bus);
+	barrier();
+#else
+	ggtt(h, s->pdPage + n, pdeOf(bus));
+#endif
+}
+
 // Clears registers and shared local memory of the execution units and the URB, in the kernel's own space: no client can reach the
 // job. Its commands lie in the GGTT, where no thread can write; what its threads read and write lies at another place each time, and so do
 // the marks' value and table. Before: the ring is disabled and nobody's registers are live. After: the same.
 // tries: 1 the first time. A hardware thread that isn't reached has something of the client on it that didn't end with its job (never seen
 // on a real chip in 4 million clearings): the caller resets the engine, which ends it
-#if HGT_GEN == 8
-bool clearEU(Hgt *h, uint32_t)                              // MISSING: there are no programs for Broadwell's units yet. Until then a client can find what the last one left in their registers
-{
-	if (!h->unclean) LOG(h, "NOT SAFE for several users: nothing clears the execution units between two clients");
-	h->unclean = true;
-	h->residue = nullptr;
-	return true;
-}
-#else
+// Broadwell (never on a chip yet, HGT_CLEAR_PROVEN): a thread's stack pointer register isn't cleared: the chip writes it whenever it loads a thread (PRM vol 7, "Stack Pointer Register"), so a client reads its own.
+// Scratch memory isn't either: it lies in the client's own space, and only its page tables keep it there.
 bool clearEU(Hgt *h, uint32_t tries)
 {
+	enum { TABLE = PT_SHIFT + 12 };                         // what one page table covers
 	uint64_t t = h->ops.now(h->ops.ctx);
 	uint32_t seen = 0;
 	for (uint32_t i = 0; i < tries && seen != EU_ALL; i++) {
 		const uint64_t r = h->ops.random(h->ops.ctx);
 		do h->mark = (uint32_t)h->ops.random(h->ops.ctx); while (!h->mark);
 		if (h->euVa) hgtUnmap(h, &h->space[0], h->euVa, EU_PAGES);
-		h->euVa = (uint32_t)(((r & 0x3ff) % 511 + 1) << 22 | ((r >> 10 & 0x3ff) % (1024 - EU_PAGES + 1)) << 12);       // within one page table, which moves along
+		h->euVa = (uint32_t)(((r & 0x3ff) % (HGT_PTS - 1) + 1) << TABLE | ((r >> 10 & 0x3ff) % (PT_MASK + 1 - EU_PAGES + 1)) << 12);       // within one page table, which moves along
 		HgtSpace *k = &h->space[0];
 		HgtMem &pt = k->pt[h->euPde];
-		if ((h->euVa >> 22) != h->euPde) {
-			ggtt(h, k->pdPage + h->euPde, pdeOf(k->scratchPT.bus[0]));
-			k->pt[h->euVa >> 22] = pt; pt = HgtMem{};
-			h->euPde = h->euVa >> 22;
-			ggtt(h, k->pdPage + h->euPde, pdeOf(k->pt[h->euPde].bus[0]));
+		if ((h->euVa >> TABLE) != h->euPde) {
+			dirEntry(h, k, h->euPde, k->scratchPT.bus[0]);
+			k->pt[h->euVa >> TABLE] = pt; pt = HgtMem{};
+			h->euPde = h->euVa >> TABLE;
+			dirEntry(h, k, h->euPde, k->pt[h->euPde].bus[0]);
 			ggttFlush(h);
 			settle(h);
 		}
@@ -673,11 +699,19 @@ bool clearEU(Hgt *h, uint32_t tries)
 		if (!startEngine(h, &h->space[0])) return false;
 		part(h, 2);
 		Out o = begin(h, JOB_DW);
+#if HGT_GEN == 8
+		invalidate(o);
+		load(o, k);
+		invalidate(o);
+		state8(o);
+		put(o, MI(OP_BATCH_START, 1)); put(o, (h->border + P_EUBATCH) << 12); put(o, 0);      // from the global table: the only batch that is
+#else
 		invalidate(o);
 		put(o, MI(OP_LRI, 3));                              // the client may have changed these two
 		put(o, CACHE_MODE_0); put(o, 0xffff0000);
 		put(o, CACHE_MODE_1); put(o, 0xffff0000 | PIXEL_SUBSPAN_COLLECT_OPT_DISABLE);
 		put(o, MI(OP_BATCH_START, 0) | MI_BATCH_NON_SECURE); put(o, (h->border + P_EUBATCH) << 12);
+#endif
 		flush(o);
 		invalidate(o);
 		crumb(o, ++h->crumb);
@@ -686,20 +720,19 @@ bool clearEU(Hgt *h, uint32_t tries)
 		part(h, 3);
 		if (!ended || !stopEngine(h)) {
 			seen = hgtClearSeen((const volatile uint32_t *)h->eu.cpu, h->mark);
-			LOG(h, "clearing the execution units: no end, %u threads and %u half slices seen (acthd %x ipehr %x instdone %x)", seen & 0xffff, seen >> 16, rd(h, RING_ACTHD), rd(h, RING_IPEHR), rd(h, RING_INSTDONE));
+			LOG(h, "clearing the execution units: no end, %u threads and %u local memories seen%s (acthd %x ipehr %x instdone %x)", seen & 0xffff, seen >> 16 & 0x7fff, seen & EU_ODD ? ", and one at a place that this chip doesn't have" : "", rd(h, RING_ACTHD), rd(h, RING_IPEHR), rd(h, RING_INSTDONE));
 			return false;
 		}
 		part(h, 4);
 		seen = hgtClearSeen((const volatile uint32_t *)h->eu.cpu, h->mark);
 		if (seen != EU_ALL) h->st.reclears++;
 	}
-	if (seen != EU_ALL) { LOG(h, "clearing the execution units: reached %u of %u threads and %u of 2 half slices", seen & 0xffff, EU_THREADS, seen >> 16); return false; }
+	if (seen != EU_ALL) { LOG(h, "clearing the execution units: reached %u of %u threads and %u of %u local memories%s", seen & 0xffff, EU_THREADS, seen >> 16 & 0x7fff, EU_SLMS, seen & EU_ODD ? ", and one at a place that this chip doesn't have" : ""); return false; }
 	h->residue = nullptr;
 	h->st.clears++;
 	h->st.clearNs += h->ops.now(h->ops.ctx) - t;
 	return true;
 }
-#endif
 
 // A change of client is paid by whoever it is made for: a tiny job costs the others far more than it runs, and whoever sends many from many connections would always have had the least
 void charge(HgtProgram *p, uint64_t ns) { if (p) { p->used += ns; p->user->used += ns; } }
@@ -1130,16 +1163,17 @@ int hgtStart(Hgt *h, const HgtOps *ops, uint64_t aperture)
 	if (!forcewake(h, true)) { LOG(h, "forcewake: no answer (ack %x threads %x)", rd(h, FORCEWAKE_ACK), rd(h, THREAD_STATUS)); hgtStop(h); return HGT_ELOST; }
 	h->up = true;
 #if HGT_GEN == 8
+	// The clearing job counts on the 48 units of a GT3, 24 per slice, none switched off (fields: i915_reg.h of Linux v4.9:2034-2051): of any other chip it would miss some or never end
+	const uint32_t f2 = steady(h, FUSE2), d0 = steady(h, EU_DISABLE0), d1 = steady(h, EU_DISABLE1);
+	if ((f2 >> 25 & 7) != 3 || f2 >> 21 & 7 || d0 || d1 & 0xffff) { LOG(h, "not the 48 units this driver knows (fuses %x %x %x): the engine isn't started", f2, d0, d1); hgtStop(h); return HGT_EREFUSED; }
 	h->patWas = steady(h, PAT_LO) | (uint64_t)steady(h, PAT_HI) << 32;
 #endif
 	for (uint32_t p = h->border + HGT_GUARD; p < HGT_GGTT_END; p++) ggtt(h, p, pteOf(h->scratch.bus[0]));     // an empty entry is a fault behind VT-d
 	swizzleOff(h);
 	int e = newSpace(h, 0);
-#if HGT_GEN != 8
 	h->euPde = 1;
-	if (!e) e = hgtMap(h, &h->space[0], 1 << 22, h->eu.bus, EU_PAGES);
-	h->euVa = 1 << 22;
-#endif
+	h->euVa = 1u << (PT_SHIFT + 12);
+	if (!e) e = hgtMap(h, &h->space[0], h->euVa, h->eu.bus, EU_PAGES);
 	h->residue = HGT_NOBODY;                                // whoever used the chip before us
 	if (e) { hgtStop(h); return e; }
 	if (!reset(h)) { hgtStop(h); return HGT_ELOST; }
@@ -1154,6 +1188,10 @@ int hgtStart(Hgt *h, const HgtOps *ops, uint64_t aperture)
 			load(o, g);
 			setContext(o, g->ctxGGTT, MI_SAVE_EXT | MI_RESTORE_INHIBIT);
 			load(o, g);
+#if HGT_GEN == 8
+			invalidate(o);
+			state8(o);                                      // as i915 does behind its first MI_SET_CONTEXT
+#endif
 			end(h, o);
 			h->cur = g;
 			if (!enter(h, &h->space[0]) || !leave(h) || !startEngine(h, &h->space[0])) e = HGT_ELOST;
@@ -1429,6 +1467,16 @@ HgtSpace *hgtOpen(Hgt *h, int *err, const HgtOwner &owner)
 {
 	*err = h->lost || !h->up ? HGT_ELOST : HGT_EFULL;
 	if (*err == HGT_ELOST) return nullptr;
+#if HGT_GEN == 8 && !HGT_CLEAR_PROVEN
+	// Nobody has seen yet that the clearing job reaches everything on a real chip: whoever comes second might read what the first left in registers and local memory. So the engine belongs to the first
+	// program until the driver starts anew, also when that one has gone. "The same" is number, user and code: a later run of
+	// the same program by the same user that happens to get the same number gets in too. And a new start of the driver, which only root can cause, forgets the first: what was left on the chip then isn't cleared either
+	if (h->taken && (!owner.pid || h->only.pid != owner.pid || h->only.uid != owner.uid || __builtin_memcmp(h->only.code, owner.code, sizeof owner.code))) {
+		if (h->st.refused++ < 50) LOG(h, "program %u refused: the engine is program %u's until the driver starts anew (what clears it between two hasn't been proven on this chip)", owner.pid, h->only.pid);
+		*err = HGT_EREFUSED;
+		return nullptr;
+	}
+#endif
 	uint32_t mine = 0, users = 0;
 	HgtProgram *p = nullptr, *none = nullptr;
 	for (HgtProgram &x : h->program) {
@@ -1443,6 +1491,10 @@ HgtSpace *hgtOpen(Hgt *h, int *err, const HgtOwner &owner)
 	for (uint32_t i = 1; i < HGT_SPACES; i++) if (!h->space[i].open) {
 		if ((*err = newSpace(h, i))) return nullptr;
 		h->space[i].owner = p->who = owner;
+#if HGT_GEN == 8
+		h->taken = true;
+		h->only = owner;
+#endif
 		if (!p->refs) { p->user = userOf(h, owner); p->user->refs++; }
 		h->space[i].prog = p;
 		p->refs++;
