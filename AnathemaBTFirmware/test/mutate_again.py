@@ -33,6 +33,8 @@ A = [
     ('a->slows && now - a->slow < BTAGAIN_SOON_AFTER_MS', 'a->slows'),
     ('\t\ta->slow = now;', ''),
     ('{ a->left = false; a->had', '{ a->had'),
+    ('now - a->at < BTAGAIN_QUICK_FOR_MS', 'false'),
+    ('now - a->at < BTAGAIN_QUICK_FOR_MS', 'true'),
     ('< BTAGAIN_FIRST_MS ? BTAGAIN_SOON_MS : BTAGAIN_LATE_MS', '< BTAGAIN_FIRST_MS ? BTAGAIN_LATE_MS : BTAGAIN_SOON_MS'),
 ]
 S = [

@@ -639,6 +639,13 @@ static bool lives(int pid)
 }
 
 static enum btagain_end settleNow(IOUSBHostDevice *d);
+enum { kTakes = 10 };                   /* 5 ms apart */
+
+static void numberOf(IOUSBHostDevice *d, uint32_t to)
+{
+	d->setProperty("idVendor", to >> 16, 16);
+	d->setProperty("idProduct", to & 0xffff, 16);
+}
 
 static void again(IOUSBHostDevice *d)
 {
@@ -853,7 +860,7 @@ private:
 	uint32_t location, ids;
 	struct btfw core;
 
-	bool take(IOUSBHostDevice *d);
+	bool take(IOUSBHostDevice *d, bool again = false); /* again: the caller tries again, no word about it */
 	void letGo();
 	friend enum btagain_end settleNow(IOUSBHostDevice *d);
 	friend void breakOff();
@@ -1070,7 +1077,7 @@ IOService *AnathemaBTFirmware::probe(IOService *provider, SInt32 *score)
 }
 
 /* opens the device and its first interface; false: closed again */
-bool AnathemaBTFirmware::take(IOUSBHostDevice *d)
+bool AnathemaBTFirmware::take(IOUSBHostDevice *d, bool again)
 {
 	const StandardUSB::ConfigurationDescriptor *cd;
 	const StandardUSB::EndpointDescriptor *ep;
@@ -1117,7 +1124,8 @@ bool AnathemaBTFirmware::take(IOUSBHostDevice *d)
 	if (evtMax && evtMax <= kBuf)
 		return true;
 no:
-	LOG("the device has no first interface as Bluetooth controllers have it");
+	if (!again)
+		LOG("the device has no first interface as Bluetooth controllers have it");
 	giveBack();
 	return false;
 }
@@ -1190,15 +1198,22 @@ static enum btagain_end settleNow(IOUSBHostDevice *d)
 		gSettling = me;
 	IOLockUnlock(gPastLock);
 	enum btagain_end how = off ? BTAGAIN_BROKEN : BTAGAIN_TAKEN;
-	if (!off && me->take(d)) {
-		/* a service that finds it busy tries again and never comes to an end with it (26C62: opened once a second, given up after
-		 * 16). With a number nobody drives the launcher doesn't start the service, and waits for the adapter to be offered */
-		OSNumber *v = OSDynamicCast(OSNumber, d->getProperty("idVendor")), *p = OSDynamicCast(OSNumber, d->getProperty("idProduct"));
-		if (v && p) {
-			shown = v->unsigned32BitValue() << 16 | (p->unsigned32BitValue() & 0xffff);
-			hidden = true;
-			me->number(0xffffffff);
-		}
+	/* a service that finds it busy tries again and never comes to an end with it (26C62: opened once a second, given up after
+	 * 16). With a number nobody drives the launcher doesn't start the service, and waits for the adapter to be offered. Before
+	 * we open it: launchd starts the launcher in the same milliseconds */
+	OSNumber *v = OSDynamicCast(OSNumber, d->getProperty("idVendor")), *p = OSDynamicCast(OSNumber, d->getProperty("idProduct"));
+	if (!off && v && p) {
+		shown = v->unsigned32BitValue() << 16 | (p->unsigned32BitValue() & 0xffff);
+		hidden = true;
+		numberOf(d, 0xffffffff);
+	}
+	/* the interfaces of a process that just ended may still be on their way out */
+	bool have = false;
+	for (int n = 0; !off && !(have = me->take(d, n < kTakes - 1)) && n < kTakes - 1 && !openedBy(d, false) && !d->isInactive(); n++) {
+		me->giveBack();
+		IOSleep(5);
+	}
+	if (have) {
 		btfw_init(&me->core, &AnathemaBTFirmware::ops, me, BTFW_REALTEK, 0);     /* RESET is the same for every maker */
 		int e = btfw_settle_soon(&me->core);
 		IOLockLock(me->lock);
@@ -1217,7 +1232,7 @@ static enum btagain_end settleNow(IOUSBHostDevice *d)
 	IOLockUnlock(gPastLock);
 	me->giveBack();
 	if (hidden) {
-		me->number(shown);
+		numberOf(d, shown);
 		d->registerService();   /* probe() declines, but whoever waits for an adapter looks again */
 	}
 	me->release();
@@ -1392,8 +1407,7 @@ bool AnathemaBTFirmware::haveFiles()
 /* what the node says; the descriptor keeps the truth */
 void AnathemaBTFirmware::number(uint32_t to)
 {
-	dev->setProperty("idVendor", to >> 16, 16);
-	dev->setProperty("idProduct", to & 0xffff, 16);
+	numberOf(dev, to);
 }
 
 /* the adapter came back in a sleep before which we took it away. Nothing is asked of it yet, and the node says a number

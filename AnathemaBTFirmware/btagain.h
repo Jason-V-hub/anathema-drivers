@@ -11,6 +11,8 @@
 #include <stdint.h>
 
 enum {
+	BTAGAIN_QUICK_MS = 2,           /* a process that ends is gone at once, and launchd as quick */
+	BTAGAIN_QUICK_FOR_MS = 300,
 	BTAGAIN_SOON_MS = 20,           /* how often we look whether the old reader is gone, at first */
 	BTAGAIN_LATE_MS = 1000,         /* and after BTAGAIN_FIRST_MS: a service that is stopped in order closes first and may take its time */
 	BTAGAIN_FIRST_MS = 30000,
@@ -83,4 +85,4 @@ static inline void btagain_ended(struct btagain *a, enum btagain_end how, uint32
 		a->left = false;
 	a->next = now + (how == BTAGAIN_TAKEN ? 10u << a->tries : 0);
 }
-static inline uint32_t btagain_wait(const struct btagain *a, uint64_t now) { return now - a->at < BTAGAIN_FIRST_MS ? BTAGAIN_SOON_MS : BTAGAIN_LATE_MS; }
+static inline uint32_t btagain_wait(const struct btagain *a, uint64_t now) { return now - a->at < BTAGAIN_QUICK_FOR_MS ? BTAGAIN_QUICK_MS : now - a->at < BTAGAIN_FIRST_MS ? BTAGAIN_SOON_MS : BTAGAIN_LATE_MS; }

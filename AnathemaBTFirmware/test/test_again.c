@@ -25,7 +25,8 @@ int main(void)
 
 	btagain_closed(&a, 400, t);     /* closed, and still there: may open it again */
 	CHECK(look(true, false, false) == BTAGAIN_LATER);
-	CHECK(btagain_wait(&a, t) == BTAGAIN_SOON_MS);
+	CHECK(btagain_wait(&a, t) == BTAGAIN_QUICK_MS);         /* launchd starts the next one in the same milliseconds */
+	CHECK(btagain_wait(&a, t + BTAGAIN_QUICK_FOR_MS) == BTAGAIN_SOON_MS);
 	t += 60000;
 	CHECK(look(true, false, false) == BTAGAIN_LATER);
 	CHECK(btagain_wait(&a, t) == BTAGAIN_LATE_MS);
