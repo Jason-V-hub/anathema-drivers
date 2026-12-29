@@ -135,6 +135,11 @@ struct Chan {
     bool sharing;               // the thread is at it: pollRemove waits for it
     bool leaving;               // chanDestroy waits for its last job: neither buffers nor turns any more, but still asked who is on the card
     uint64_t turnAt;            // when it was last let on
+    // while such jobs come (NVC_RULE_NEW)
+    uint64_t born, turnDone;    // since when it is here; what it had finished when it was let on
+    bool good;                  // it finished a job WindowServer didn't wait long for, and none since that it did
+    bool suspect;               // it takes turns only until it has finished one more
+    uint64_t dearAt;            // its program's last long job
 };
 
 static IOLock *pollLock;
@@ -231,8 +236,42 @@ void nvc_card_busy(char *out, size_t n)
     if (more && at + 12 < n) snprintf(out + at, n - at, ", %u more", more);
     if (!at) strlcpy(out, "nobody", n);
 }
+// Taking turns only once caught is not enough: four programs with a job of 900 ms each had one of them on the card after the other before the
+// first pause, and whoever is ended by the limit comes back as someone new. So while there is trouble, for ten seconds after WindowServer last
+// waited long, everyone it isn't known of that its jobs are short takes turns too: who hasn't finished one, who came since the trouble began,
+// and once four programs that were there before had long jobs, all. One short job, and it is out of it again.
+static const uint64_t kTrouble = 10000 * kMsec;
+static const uint32_t kTroubleMany = 4;
+static uint64_t troubleFrom, troubleLast;
+static uint32_t troubleBy;
+static bool troubleOn(uint64_t now) { return troubleLast && now < troubleLast + kTrouble; }
+static void troubleLocked(uint64_t now)
+{
+    if (!nvc_accel_rule(NVC_RULE_NEW)) return;
+    if (!troubleOn(now)) { troubleFrom = now; troubleBy = 0; }
+    troubleLast = now;
+    for (Chan *c = liveChans; c; c = c->nextLive)
+        if (c->uid != kWindowServer && !c->blocks && !c->leaving && (!c->good || c->born >= troubleFrom || troubleBy >= kTroubleMany)) c->blocks = c->suspect = true;
+}
+static uint32_t takeTurns(const Chan *c);
+// c's long job is over, however it ended: the pause after it
+static void troublePause(Chan *c, uint64_t ns, uint64_t end)
+{
+    if (!nvc_accel_rule(NVC_RULE_NEW)) return;
+    troubleLocked(end);
+    bool counted = c->born >= troubleFrom;
+    for (Chan *x = liveChans; x; x = x->nextLive) {
+        if (memcmp(x->program.id, c->program.id, sizeof(c->program.id))) continue;
+        if (x->dearAt >= troubleFrom) counted = true;
+        x->dearAt = end;
+    }
+    if (!counted) troubleBy++;
+    c->good = false;
+    if (c->lost || c->leaving) offUntil = end + longTurns.pause(ns, end, takeTurns(c));       // else holdOver does it
+}
 static void blocksLocked(Chan *c)
 {
+    c->suspect = false;
     if (!c->blocks) mk_log("work: %s[%d] of user %u keeps WindowServer waiting: takes turns from now on", c->name, c->pid, c->uid);
     c->blocks = true;
     if (onTurn == c) onTurn = nullptr;
@@ -261,6 +300,7 @@ static void holdOver(uint64_t end, Chan *ended)
 {
     const uint64_t from = holdSure ? holderFrom : holdFrom, ns = end > from ? end - from : 0;
     Chan *c = holdSure ? holder : holdBlind && ns >= NVC_SHARE_LONG_MS * kMsec && !killing && killedAt < holdFrom ? ended : nullptr;
+    if (c && ns >= NVC_SHARE_LONG_MS * kMsec) troublePause(c, ns, end);
     if (c && !c->lost && ns >= NVC_SHARE_MS * kMsec) {
         const bool dear = ns >= NVC_SHARE_LONG_MS * kMsec;
         if (dear && c->jobSince > from) finishedLocked(c, ns);
@@ -311,7 +351,7 @@ static void pollThread(void *)
             if (done != c->jobDone) {
                 c->jobDone = done; c->jobSince = cardAt = now;
                 if (c->owes && !c->lost) { finishedLocked(c, c->owes); c->owes = 0; }
-                if (c->uid != kWindowServer) { ended = c; ends++; }
+                if (c->uid != kWindowServer) { ended = c; ends++; if (c != holder && !c->owes) c->good = true; }
             }
             if (c->uid == kWindowServer) { wsSubmitted += c->submitted; wsDone += done; }
             if (c->uid == kWindowServer && workOut(c)) {
@@ -429,14 +469,17 @@ static void shareThread(void *)
     for (;;) {
         if (holdFrom && !holdSure) shareLook();
         const uint64_t now = mk_now_ns();
+        // off already now, all of them: the next one's job must not start when this one's ends. Who has it is not known on every card
+        if (holdFrom && (holdSure ? holder != nullptr : holdBlind) && now >= (holdSure ? holderFrom : holdFrom) + NVC_SHARE_LONG_MS * kMsec) troubleLocked(now);
         if (now < offUntil && now < wsBusyAt + longTurns.idle()) onTurn = nullptr;
         else if (!holdFrom) {               // else it may be this one's job: wait and see
             if (onTurn && onTurn->leaving) onTurn = nullptr;
-            if (onTurn && now > onTurn->turnAt + 500 * kMsec) { onTurn->blocks = false; onTurn = nullptr; }
+            if (onTurn && onTurn->suspect && onTurn->jobDone != onTurn->turnDone) { onTurn->blocks = onTurn->suspect = false; onTurn = nullptr; }
+            if (onTurn && now > onTurn->turnAt + 500 * kMsec) { onTurn->blocks = onTurn->suspect = false; onTurn = nullptr; }
             if (!onTurn) {
                 for (Chan *c = liveChans; c; c = c->nextLive)
                     if (c->blocks && !c->leaving && workOut(c) && (!onTurn || c->turnAt < onTurn->turnAt)) onTurn = c;
-                if (onTurn) onTurn->turnAt = now;
+                if (onTurn) { onTurn->turnAt = now; onTurn->turnDone = onTurn->jobDone; }
             }
         }
         Chan *c = liveChans;
@@ -500,7 +543,9 @@ static void pollAdd(Chan *c, uint64_t interruptible, uint64_t videoLeft)
     // WindowServer's jobs are short, and to interrupt it helps nobody
     if (c->uid == kWindowServer || !nvc_accel_rule(NVC_RULE_PREEMPT)) c->yieldNext = ~0ull;
     else if (interruptible) c->early = earlyLocked(c->program, interruptible, videoLeft);
-    c->blocks = shareRunning && c->uid != kWindowServer && slowPrograms.has(c->program.id, mk_now_ns());
+    c->born = mk_now_ns();
+    c->blocks = shareRunning && c->uid != kWindowServer && slowPrograms.has(c->program.id, c->born);
+    if (shareRunning && c->uid != kWindowServer && !c->blocks && nvc_accel_rule(NVC_RULE_NEW) && troubleOn(c->born)) c->blocks = c->suspect = true;
     c->nextLive = liveChans;
     liveChans = c;
     IOLockUnlock(pollLock);
@@ -530,6 +575,7 @@ static bool pollRemove(Chan *c)
         if (holdSure && ns >= NVC_SHARE_LONG_MS * kMsec) {
             if (nvc_accel_chan_completed(c->nv) >= c->submitted) finishedLocked(c, ns);
             else if (!c->paid) chargeLocked(c, ns);
+            troublePause(c, ns, mk_now_ns());
         }
         holder = nullptr; holderSeen = 0;
     } else if (c->owes) {       // let on already, by the job's end or because the card ended it: who closes before that can be read pays as well
