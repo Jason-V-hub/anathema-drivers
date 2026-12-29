@@ -21,7 +21,8 @@ enum { kIOReturnSuccess = 0, kIOReturnUnsupported = 1 };
 enum { kIOPCIConfigBaseAddress0 = 0x10, kIOPCIConfigBaseAddress1 = 0x14, kIOPCIConfigBaseAddress2 = 0x18, kIOMapInhibitCache = 1, kIOMapWriteCombineCache = 2,
        kIODirectionOut = 2, kIODirectionInOut = 3, kIOMemoryPhysicallyContiguous = 16, kIOMemoryIncoherentIOFlush = 1, kIOMemoryMapperNone = 0 };
 static const task_t kernel_task = 0;
-static void IOLog(const char *, ...) {}
+static int saidTable;                    // lines about the colour table
+static void IOLog(const char *f, ...) { saidTable += strstr(f, "colour table %s") != nullptr; }
 static int asked, refuse;                               // requests for memory: the refuse-th is refused, negative: and all later ones, 0: none
 static bool no() { asked++; return refuse && (refuse < 0 ? asked >= -refuse : asked == refuse); }
 static void *memory(uint64_t n) { if (no()) return nullptr; void *p = malloc(n); memset(p, 0xa5, n); return p; }
@@ -427,6 +428,7 @@ static void testNoMonitor()
 	monitorIn[3] = 5;
 	CHECK(intelReplug(&h) == 3 && !intelNoMonitor(&h) && sets == 1 && I(&h)->d.on && h.ddi == 3 && h.edidLen == 128);
 	CHECK(h.modes[h.curMode].srcW == 2560);                 // its own size: nothing was on screen before
+	CHECK(!intelSocketsChanged(&h));                        // that was the news: no second look that lights it again 2 s later
 	intelStop(&h);
 	intelFree(&h);
 }
@@ -1274,9 +1276,12 @@ static void testColour()
 	CHECK(half == IntelColour::kLater && reg(DATA) == 7);
 	intelPower(&h, false); CHECK(intelColour(&h, &t, true) == IntelColour::kLater && reg(DATA) == 7);
 	intelPower(&h, true); CHECK(intelColour(&h, &t, true) == IntelColour::kTaken && reg(DATA) == 0x3fffffff);
-	CHECK(intelColour(&h, nullptr, true) == IntelColour::kTaken && !(reg(PLANE_CTL) & G) && reg(MODE) == 0);
+	saidTable = 0;                                                       // macOS says a dozen times that there is no table: one line
+	for (int i = 0; i < 12; i++) CHECK(intelColour(&h, nullptr, true) == IntelColour::kTaken && !(reg(PLANE_CTL) & G) && reg(MODE) == 0);
+	CHECK(saidTable == 1);
 	CHECK(!reg(CUR_CTL) && intelColour(&h, &t, true) == IntelColour::kTaken && !reg(CUR_CTL));      // no cursor on: none switched on
 	CHECK(intelColour(&h, nullptr, true) == IntelColour::kTaken && !(reg(PLANE_CTL) & G) && reg(MODE) == 0);
+	CHECK(saidTable == 2);                                               // but the next one after a table is news again
 	intelStop(&h); intelFree(&h);
 	CHECK(intelColour(&h, &t, true) == IntelColour::kNever);
 }

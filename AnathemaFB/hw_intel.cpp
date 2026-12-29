@@ -100,6 +100,7 @@ struct Intel {
 	AnaBusyMarks marks;                    // surfaces the 3D side still draws into
 	IntelColour colour;                    // the pipe's own colour table
 	uint32_t colourSaid; uint64_t colourAt; // lines about it, and when the last one came
+	bool colourNone;                       // the last one said there is no table
 	uint32_t changing;                     // under RegLock: an output is being set up or turned off, its colour table is not to be touched
 };
 Intel *I(FBHW *h) { return (Intel *)h->intel; }
@@ -1306,6 +1307,7 @@ int intelReplug(FBHW *h, bool probe)
 		seen |= in->plugSeen;
 		in->plugSeen = 0;
 	}
+	in->sockets = plugged;                         // this look has seen them: the next one of our own must not take it for news and light it again
 	in->live |= here;
 	if (here && !in->gone) in->awayAt = 0;
 	if (!plugged) { in->looks = 0; return pulled(h) ? 1 : 4; }
@@ -1490,11 +1492,14 @@ int intelColour(FBHW *h, const AnaRamp *t, bool all)
 	uint32_t v[3];
 	bool through;
 	const uint64_t now = nowNS();                                   // a fade is up to 60 tables a second
-	if (all && c.pipe >= 0 && I(h)->colourSaid < 200 && (!t || !I(h)->colourAt || now - I(h)->colourAt > 1000000000ull) && c.back(io, h->pipe, at, v, &through)) {
+	const bool news = t ? !I(h)->colourAt || now - I(h)->colourAt > 1000000000ull : !I(h)->colourNone;       // macOS sets "none" a dozen times in a row
+	if (all && c.pipe >= 0 && I(h)->colourSaid < 200 && news && c.back(io, h->pipe, at, v, &through)) {
 		I(h)->colourSaid++; I(h)->colourAt = now;
 		FB_LOG("intel: colour table %s: the chip's black %08x, middle %08x, white %08x, %s", !t ? "none" : r == IntelColour::kTaken ? "set" : "not taken",
 		       v[0], v[1], v[2], through ? "in use" : "passed by");
+		I(h)->colourNone = !t;
 	}
+	if (t) I(h)->colourNone = false;
 	return r;
 }
 PanelIO intelPanelIO(FBHW *h) { return PanelIO{h, ioRd, ioWr}; }
