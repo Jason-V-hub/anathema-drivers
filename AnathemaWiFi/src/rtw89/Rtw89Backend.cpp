@@ -53,7 +53,7 @@ enum {
 	kMaxScan = 256,           /* scan results kept: the one not heard for longest goes first */
 	kMaxIes = 2048,           /* elements kept of each */
 	kBssMaxAgeMs = 6000,      /* scan results older than this are not joined without a fresh scan */
-	kKeyingMs = 10000,        /* time for the 4-way handshake */
+	kExtKeyingMs = 10000,     /* external supplicant: time from association to setKey(pairwise) */
 	kScanMs = 40000,          /* 38 channels take about five seconds; joined eleven, in 33 pieces, and on a slow link each piece
 	                           * first waits up to half a second for the frames the card still has */
 	kScanHoldMs = 5000,       /* a scan keeps frames waiting this long at most */
@@ -1457,7 +1457,7 @@ int Rtw89Backend::shake()
 
 int Rtw89Backend::shakeHands()
 {
-	uint64_t deadline = nowMs() + kKeyingMs;
+	uint64_t deadline = nowMs() + kWiFiHandshakeMs;
 	while (nowMs() < deadline && !wpa.done) {
 		uint32_t got = waitEvents(EV_EAPOL | EV_DEAUTH | EV_FW_ERROR | EV_CSA | EV_QUIT | EV_REQUEST, 500);
 		if (got & (EV_FW_ERROR | EV_QUIT)) {
@@ -1465,7 +1465,7 @@ int Rtw89Backend::shakeHands()
 			doDisconnect(1, false);
 			return kWiFiErrIO;
 		}
-		if (!up) {      /* sleep: it waits for this join, and not the ten seconds an access point may be silent */
+		if (!up) {      /* sleep: it waits for this join, and not as long as an access point may be silent */
 			doDisconnect(1, false);
 			return kWiFiErrNotUp;
 		}
@@ -1915,8 +1915,8 @@ void Rtw89Backend::ctlLoop()
 			rekey();
 		if (linkState == kLinkUp && ((got & EV_BEACON_MISS) || (apAskAt && nowMs() >= apAskAt)))
 			checkAp(!(got & EV_BEACON_MISS));
-		if (linkState == kLinkKeying && externalSupplicant && nowMs() - keyingSince > kKeyingMs) {
-			LOG("external supplicant: no pairwise key after %u ms", (unsigned)kKeyingMs);
+		if (linkState == kLinkKeying && externalSupplicant && nowMs() - keyingSince > kExtKeyingMs) {
+			LOG("external supplicant: no pairwise key after %u ms", (unsigned)kExtKeyingMs);
 			doDisconnect(15 /* 4-way handshake timeout */, true);
 			client->wifiLinkChanged(kLinkDown, kWiFiErrTimeout);
 		}

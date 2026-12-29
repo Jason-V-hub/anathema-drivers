@@ -66,7 +66,6 @@ enum {
 	kMaxScan = 128,           /* scan results kept */
 	kMaxIes = 2048,           /* elements kept of each: a whole frame's */
 	kBssMaxAgeMs = 6000,      /* scan results older than this are not joined without a fresh scan */
-	kKeyingMs = 10000,        /* time for the 4-way handshake */
 	kSilentMs = 4000,         /* our message 2 is out and the access point says nothing more: it repeats its own for about three seconds */
 	kFourthMs = 1500,         /* message 4 has no acknowledgement: it asks again within a second, or it has the message all the same */
 	kExtKeyingMs = 10000,     /* external supplicant: time from association to setKey(pairwise) */
@@ -2422,8 +2421,7 @@ int QwxBackend::joinOnce(const WiFiJoinParams &p)
 	}
 
 	/* the 4-way handshake */
-	/* (as long as wpa_supplicant gives it: an AP says each of its messages again for three seconds or more) */
-	uint64_t deadline = nowMs() + kKeyingMs, heardAt = nowMs();
+	uint64_t deadline = nowMs() + kWiFiHandshakeMs, heardAt = nowMs();
 	int news = 0, ones = 0;
 	clearEvents(EV_FOURTH);
 	while (!joinCancelled()) {              /* (sleep too: it waits for this join) */
