@@ -1,21 +1,26 @@
 #!/bin/bash
 # plants one fault after the other into what is Broadwell's in idisp: idisp_bdw_test must fail on each, with a reason
+# PART=2/6 takes every sixth, from the second on: side by side, or on several machines
 set -euo pipefail
 cd "$(dirname "$0")"
 T=$(mktemp -d); trap 'rm -r "${T:?}"' EXIT
-n=0; missed=0
+n=0; missed=0; at=0; part=${PART:-1/1}
+mine() { at=$((at + 1)); (( (at - 1) % ${part#*/} == ${part%/*} - 1 )); }
 try() {        # FILE OLD NEW
-	cp idisp.h idisp_fence.h idisp_int.h idisp_gen9.h idisp_edid.cpp idisp.cpp idisp_gen9.cpp idisp_panel.cpp idisp_bdw_test.cpp fbmode.h "$T/"
+	cp idisp.h idisp_fence.h idisp_int.h idisp_gen9.h idisp_edid.cpp idisp.cpp idisp_gen9.cpp idisp_panel.cpp idisp_bdw_test.cpp idisp_bdw_two_test.cpp fbmode.h "$T/"
 	python3 -c 'import sys
 p,a,b=sys.argv[1:]; s=open(p).read()
 if s.count(a)<1: sys.exit("text not found: "+a)
 open(p,"w").write(s.replace(a,b,1))' "$T/$1" "$2" "$3"
-	if [[ -n ${ONLY:-} && $1 != "$ONLY" ]]; then return; fi
-	${CXX:-c++} -std=gnu++17 -O1 -I"$PWD" -I"$PWD/../shared" "$T/idisp_bdw_test.cpp" "$T/idisp.cpp" "$T/idisp_edid.cpp" "$T/idisp_gen9.cpp" "$T/idisp_panel.cpp" -o "$T/t"
+	if [[ -n ${ONLY:-} && $1 != "$ONLY" ]] || ! mine; then return 0; fi
+	${CXX:-c++} -std=gnu++17 -O1 -I"$PWD" -I"$PWD/../shared" "$T/$JUDGE.cpp" "$T/idisp.cpp" "$T/idisp_edid.cpp" "$T/idisp_gen9.cpp" "$T/idisp_panel.cpp" -o "$T/t"
 	n=$((n + 1))
 	if out=$(timeout 60 "$T/t" 2>&1) || [[ $out != FAILED* ]]; then echo "NOT CAUGHT: $2 -> $3 ($out)"; missed=$((missed + 1)); else echo "caught: $(sed 's/^FAILED [^:]*:/line /' <<< "$out" | cut -c1-100)"; fi
 }
-# without a fault it passes, else the rest says nothing
+# without a fault they pass, else the rest says nothing
+${CXX:-c++} -std=gnu++17 -O1 idisp_bdw_two_test.cpp idisp.cpp idisp_edid.cpp idisp_gen9.cpp idisp_panel.cpp -o "$T/t"
+"$T/t"
+JUDGE=idisp_bdw_test
 ${CXX:-c++} -std=gnu++17 -O1 idisp_bdw_test.cpp idisp.cpp idisp_edid.cpp idisp_gen9.cpp idisp_panel.cpp -o "$T/t"
 "$T/t"
 try idisp.cpp '{450000, 540000, 337500, 675000}' '{450000, 540000, 540000, 540000}'
@@ -75,7 +80,19 @@ try idisp_panel.cpp 'if (v == ~0u) return false;
 try idisp.cpp 'if (isPanel(d)) return (rd(d, tp)' 'if (false) return (rd(d, tp)'
 try idisp.cpp 'return (rd(d, tp) & 7u << 8) == TP_IDLE;' 'return true;'
 try idisp.cpp 'for (int i = 0; i < 2 && isPanel(d) &&' 'for (int i = 0; i < 0 && isPanel(d) &&'
-try idisp.cpp 'if (isPanel(d)) return !d->g9.armed || panelPower(d, on);' 'if (isPanel(d)) return panelPower(d, on);'
+try idisp.cpp 'const bool ok = !d->g9.armed || panelPower(d, on);' 'const bool ok = panelPower(d, on);'
+# a monitor beside the panel
+JUDGE=idisp_bdw_two_test
+try idisp.cpp 'if (idChip(d)->bdw) bdwSockets(d);' ''
+try idisp.cpp '		bdwSockets(d);
+' ''
+try idisp.cpp 'else raw = idChip(d)->rawMHz;' ''
+try idisp.cpp 'if (runs != ~0u) d->on = runs >> 30;' 'if (!(w >> 30 & 1)) d->on = false;'
+try idisp.cpp 'if (idChip(d)->bdw) wr(d, WELL_DRIVER, ON);' 'if (false) ;'
+try idisp.cpp 'if (idChip(d)->bdw && !was) bdwWellIrqs(d);' ''
+try idisp.cpp 'if (othersOn(d)) lpOff(d);' ''
+try idisp.cpp 'if (idChip(d)->bdw && !wellOn(d)) continue;' ''
+JUDGE=idisp_bdw_test
 # the firmware's tiled picture and its fence
 try idisp_fence.h 'if (ctl & 1 || arb & 1u << 13)' 'if (arb & 1u << 13)'
 try idisp_fence.h 'if (ctl & 1 || arb & 1u << 13)' 'if (ctl & 1)'
@@ -115,6 +132,7 @@ table() {      # OLD NEW
 p,a,b=sys.argv[1:]; s=open(p).read()
 if s.count(a)<1: sys.exit("text not found: "+a)
 open(p,"w").write(s.replace(a,b,1))' "$T/top/fb/hw_intel.cpp" "$1" "$2"
+	mine || return 0
 	n=$((n + 1))
 	hwBuild
 	if out=$(timeout 60 "$T/t" 30 2>&1) || ! [[ $out =~ ^hw_test.cpp:[0-9]+:\  ]]; then echo "NOT CAUGHT: $1 -> $2 ($out)"; missed=$((missed + 1)); else echo "caught: ${out:0:100}"; fi

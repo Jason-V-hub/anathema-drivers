@@ -99,6 +99,7 @@ struct IDChip {
 	bool bdw;                         // gen is kIDHaswell, but Broadwell: pipes, ports and planes are the same, clocks and interrupts not
 	bool ultULX;                      // Haswell ULT/ULX: other PLL references, lower limits: not proven, not set
 	uint32_t cdclkKHz;
+	uint32_t rawMHz;                  // Broadwell: the PCH's own clock as last read, for the other ports' AUX
 	uint32_t cdclkSeen;               // Gen9: the rate it last ran at, for a start after a sleep that lost it
 	uint16_t memLat[5];               // memory latency per watermark level, 0.1 us
 	int pipes;                        // how many were running at the start

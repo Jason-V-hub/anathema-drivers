@@ -6,6 +6,7 @@
 #include "idisp_fence.h"
 using idi::fenceBack;
 #include <map>
+#include <string.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -668,4 +669,5 @@ int main()
 	fenceComesBack();
 	trouble();
 	puts("idisp broadwell: ok");
+	return 0;
 }

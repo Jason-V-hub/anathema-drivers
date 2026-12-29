@@ -136,8 +136,15 @@ int auxXfer(IDisp *d, const uint8_t *tx, int txLen, uint8_t *rx, int rxMax)
 	uint32_t common = DONE | ERRS | (1u << 26) | ((uint32_t)txLen << 20);
 	if (idChip(d)->bdw) {
 		// 2 MHz from the display clock, or from the PCH's own, which isn't 125 MHz here (i915 intel_dp_aux.c ilk_get_aux_clock_divider, MIT)
-		const uint32_t raw = d->ddi ? rd(d, PCH_RAWCLK) & 0x3ff : idChip(d)->cdclkKHz / 1000, div = (raw + 1) / 2;
+		// The PCH's is remembered as i915 does: a sleep may forget the register, and nobody writes it again
+		uint32_t raw = idChip(d)->cdclkKHz / 1000;
+		if (d->ddi) {
+			raw = rd(d, PCH_RAWCLK) & 0x3ff;
+			if (raw && raw != 0x3ff) idChip(d)->rawMHz = raw;
+			else raw = idChip(d)->rawMHz;
+		}
 		if (!raw || raw == 0x3ff) return -1;
+		const uint32_t div = (raw + 1) / 2;
 		common |= (5u << 16) | div;
 	} else if (d->gen == kIDHaswell) {
 		uint32_t div = rd(d, ctl) & 0x7ff;
@@ -463,7 +470,8 @@ bool clockSafe(IDisp *d)
 bool wellOn(IDisp *d)
 {
 	const bool was = wellIs(d);
-	rmw(d, WELL_DRIVER, 0, ON);
+	if (idChip(d)->bdw) wr(d, WELL_DRIVER, ON);        // nothing else is in there: one wrong read must not be written back
+	else rmw(d, WELL_DRIVER, 0, ON);
 	if (!wait(d, WELL_DRIVER, 1u << 30, 1u << 30, 20000)) { LOG(d, "display power well doesn't come on"); return false; }
 	if (idChip(d)->bdw && !was) bdwWellIrqs(d);
 	return true;
@@ -958,6 +966,13 @@ static bool hswCold(IDisp *d)
 	return true;
 }
 
+// beside Broadwell's panel nothing else switches the sockets' detection on, and without it none ever has a monitor
+static void bdwSockets(IDisp *d)
+{
+	lpPch(d);
+	rmw(d, SHOTPLUG, 0, 0x101010);
+}
+
 // Skylake PRM vol. 12, display initialization sequence: after S3 all of it is due again, also well 2 and the data buffer
 bool idResume(IDisp *d)
 {
@@ -965,8 +980,12 @@ bool idResume(IDisp *d)
 		const uint32_t w = rd(d, WELL_DRIVER);
 		if (w == ~0u) return false;
 		// Without the well no pipe of these runs, whatever was known of it: a sleep that came before the output went off
-		if (!(w >> 30 & 1)) d->on = d->dead = false;
-		else if (!d->on && rd(d, CONF + T(d)) >> 30 && rd(d, CONF + T(d)) != ~0u) d->on = true;      // the firmware's: the next mode begins with it off
+		// With it (the firmware may have switched it on) the pipe itself says so; one that runs is the firmware's, and the next mode
+		// begins with it off
+		const uint32_t runs = w >> 30 & 1 ? rd(d, CONF + T(d)) : 0;
+		if (runs != ~0u) d->on = runs >> 30;
+		if (!d->on) d->dead = false;
+		bdwSockets(d);
 	}
 	if (d->gen != kIDGen9 || !d->cold || d->on) { d->asleep = false; return true; }
 	const bool dead = d->dead;
@@ -1022,6 +1041,7 @@ bool idJoin(IDisp *d, IDisp *lead)
 	d->cold = true;
 	lead->out[0] = lead;
 	lead->out[n] = d;
+	if (idChip(d)->bdw) bdwSockets(d);
 	return true;
 }
 
