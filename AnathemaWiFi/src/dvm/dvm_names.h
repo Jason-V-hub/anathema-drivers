@@ -9,6 +9,11 @@
 #define DVM_NAMES_H
 #define RTW_LOG_NAME "dvm"
 #define ANX_RTW_PROTECTS false			/* protected management frames and WPA3: not tried with these cards yet */
+#define rtw_sta_hush dv_rtw_sta_hush
+#define rtw_sta_move dv_rtw_sta_move
+#define rtw_sta_move_end dv_rtw_sta_move_end
+#define rtw_sta_moved dv_rtw_sta_moved
+#define rtw_sta_proof dv_rtw_sta_proof
 #define rtw_sta_protect dv_rtw_sta_protect
 #define rtw_sta_set_mgmt_key dv_rtw_sta_set_mgmt_key
 #define rtw89_fw_images dv_rtw89_fw_images

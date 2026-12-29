@@ -53,6 +53,10 @@ enum anx_pmf_verdict {
 enum anx_pmf_verdict anx_pmf_rx(struct anx_pmf *p, const uint8_t *f, size_t *len, int decrypted, uint64_t now_ms,
     uint16_t trid, uint8_t out[4]);
 
+/* ask the access point of our own accord, to see that it (still) has our keys: OUT goes out protected, then poll as above. It has answered
+ * once QUERY is 0 without a LOST. An answer to an earlier question doesn't count */
+void anx_pmf_ask(struct anx_pmf *p, uint64_t now_ms, uint16_t trid, uint8_t out[4]);
+
 enum anx_pmf_tick { ANX_PMF_IDLE = 0, ANX_PMF_WAIT, ANX_PMF_SEND, ANX_PMF_LOST };
 /* while a query runs, every 50 ms or so: SEND = send OUT again, LOST = no answer in time, the association is over */
 enum anx_pmf_tick anx_pmf_poll(struct anx_pmf *p, uint64_t now_ms, uint8_t out[4]);

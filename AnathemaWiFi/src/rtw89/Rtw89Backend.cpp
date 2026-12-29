@@ -59,7 +59,21 @@ enum {
 	kTxSlots = 128,           /* frames of the system on their way to the driver, which queues 512 more */
 	kTxFrame = 1600,
 	kNotes = 1 << 20,         /* bytes of received frames between two looks of the interrupt thread */
+	/* the AP goes to another channel, and we with it (followAp()) */
+	kQuietMaxMs = 3000,       /* an announcement that wants silence for longer: we leave (ten beacons, 1 s, is common) */
+	kQuietLateMs = 300,       /* ... or that says later than before by more than a late beacon explains */
+	kMoveAheadMs = 5000,      /* announced for later than this: we wait for a beacon that names a nearer time. A forged one far ahead holds up nothing */
+	kMoveHearMs = 2000,       /* how long we listen for it there: twenty beacons at the usual pace, and with the join that follows if it
+	                           * isn't there still less than losing it by silence takes */
+	kMoveProofMs = 1500,      /* for the proof that it has our keys: pmf.c asks five times within about a second */
+	kMovesMax = 3,            /* moves a minute. More is no access point that works */
 };
+
+#ifdef RTW_STA_MOVES
+constexpr bool kFollows = true;
+#else
+constexpr bool kFollows = false;
+#endif
 
 enum : uint32_t {
 	EV_SCAN_DONE = 1u << 0,
@@ -75,6 +89,7 @@ enum : uint32_t {
 	EV_RADIO = 1u << 10,      /* the machine's radio switch moved */
 	EV_WOKE = 1u << 11,       /* the machine slept, and the card with it */
 	EV_FORGOTTEN = 1u << 12,  /* protected management frames: the AP does not know us any more */
+	EV_AP_HERE = 1u << 13,    /* followAp(): the AP was heard on its new channel */
 	EV_QUIT = 1u << 31,
 };
 
@@ -256,8 +271,17 @@ private:
 	uint32_t eapolLen = 0;
 	uint8_t earlyEapol[14 + 512];
 	uint32_t earlyEapolLen = 0;
-	uint8_t csaChannel = 0;
-	bool csaQuiet = false;
+	uint8_t csaChannel = 0;         /* where the AP said it goes, 0: it said nothing */
+	bool csaQuiet = false;          /* ... and that nobody may send until then */
+	bool csaLeave = false;          /* ... and then something that doesn't fit: followAp() doesn't go on */
+	uint64_t csaAt = 0;             /* ... and when */
+	uint8_t moveTo = 0;             /* followAp() listens on this channel for the AP ... */
+	uint32_t moveLen = 0;
+	uint8_t moveIes[kMaxIes];       /* ... which says this there */
+	bool moveOther = false;         /* somebody with its address but another name or other security was heard there */
+
+	uint64_t movedAt[kMovesMax] = {};       /* the control thread's */
+	unsigned moves = 0;
 
 	thread_t ctlThread = nullptr;
 	volatile bool ctlRunning = false, quitting = false, ctlBusy = false;
@@ -287,6 +311,8 @@ private:
 	void handleMgmt(const uint8_t *f, uint32_t len, int rssi, uint8_t channel);
 	void handleData(const uint8_t *eth, uint32_t len);
 	void apSays(const uint8_t *ies, uint32_t len);
+	void apThere(const uint8_t *ies, uint32_t len, uint16_t cap);
+	bool followAp();
 	void pushTx();
 	void dropTx();
 	bool txDrained(uint32_t ms);
@@ -410,6 +436,24 @@ uint32_t wholeElements(const uint8_t *ies, uint32_t len, uint32_t max)
 	return n;
 }
 
+/* the first element ID, or null */
+const uint8_t *element(const uint8_t *ies, uint32_t n, uint8_t id)
+{
+	for (uint32_t i = 0; i + 2 <= n && i + 2 + ies[i + 1] <= n; i += 2 + ies[i + 1])
+		if (ies[i] == id)
+			return ies + i;
+	return nullptr;
+}
+
+/* the channel a beacon says it was sent on, 0: it doesn't say. A radio also hears its neighbour channels */
+uint8_t channelNamed(const uint8_t *ies, uint32_t n)
+{
+	const uint8_t *e = element(ies, n, 3);
+	if (!e || !e[1])
+		e = element(ies, n, 61);
+	return e && e[1] ? e[2] : 0;
+}
+
 uint32_t parseSecurity(const uint8_t *ies, uint32_t n, uint16_t cap)
 {
 	uint32_t sec = 0;
@@ -479,6 +523,7 @@ void Rtw89Backend::handleMgmt(const uint8_t *f, uint32_t len, int rssi, uint8_t 
 		if (ours) {
 			stats.beacons++;
 			cur->r.rssi = stats.rssi = (int8_t)rssi;
+			apThere(f + 36, len - 36, le16(f + 34));
 			apSays(f + 36, len - 36);
 			post(EV_AP_SEEN);
 			if (sub == 0x80)
@@ -563,19 +608,71 @@ void Rtw89Backend::handleMgmt(const uint8_t *f, uint32_t len, int rssi, uint8_t 
 	}
 }
 
-/* the AP we are with announces another channel: rtw89_sta.c cannot follow, so we leave at once (and never send where the AP
- * may have had to stop because of a radar); the front end joins again */
+/* the AP we are with announces another channel. followAp() goes there with it, or we leave and the front end joins again. Where the AP
+ * wants silence until then (it may have found a radar) we say nothing more, whichever it is. One announcement at a time: until it is dealt
+ * with, others don't count, but one that wants silence when none was wanted, or that prolongs the silence, ends it: then we leave. Beacons aren't protected, so whoever is near can send this in the AP's name: followAp() says what comes of that */
 void Rtw89Backend::apSays(const uint8_t *ies, uint32_t len)
 {
 	struct anx_bss_params p;
 	anx_bss_params_parse(&p, ies, len, cur->r.capability, cur->r.channel);
-	if (!p.csa || p.csaChannel == cur->r.channel)
+	if (!p.csa || p.csaChannel == cur->r.channel || p.csaChannel == moveTo)
 		return;
+	const uint32_t in = p.csaCount * (uint32_t)(cur->r.beaconInterval ? cur->r.beaconInterval : 100) * 1024 / 1000;
+	if (kFollows && !p.csaQuiet) {
+		if (in > kMoveAheadMs)
+			return;                 /* it says so again when it is nearer */
+		const uint8_t on = channelNamed(ies, len);
+		if (on && on != cur->r.channel)
+			return;                 /* not from the channel we are with it on */
+	}
 	IOLockLock(evLock);
-	csaChannel = p.csaChannel;
-	csaQuiet = p.csaQuiet;
+	const bool first = !csaChannel, before = csaLeave;
+	const uint64_t then = nowMs() + in + 5;
+	if (!first && p.csaQuiet) {
+		csaLeave |= !csaQuiet || p.csaChannel != csaChannel || then > csaAt + kQuietLateMs;
+		csaQuiet = true;                /* (no farewell either) */
+	}
+	if (first) {
+		csaLeave = p.csaQuiet && in > kQuietMaxMs;
+		csaChannel = p.csaChannel;
+		csaQuiet = p.csaQuiet;
+		csaAt = then;
+	}
 	IOLockUnlock(evLock);
-	post(EV_CSA);
+	if (first || csaLeave != before)
+		post(EV_CSA);
+}
+
+/* followAp() has gone to channel MOVETO: is this the AP we were with? It has its address; its name and its security have to be the same */
+void Rtw89Backend::apThere(const uint8_t *ies, uint32_t len, uint16_t cap)
+{
+	const uint8_t ch = moveTo;
+	if (!ch || channelNamed(ies, len) != ch)
+		return;
+	const uint32_t n = wholeElements(ies, len, kMaxIes);
+	const uint8_t *name = element(ies, n, 0);
+	bool hidden = !name || !name[1], same = hidden || (name[1] == cur->r.ssidLen && !memcmp(name + 2, cur->r.ssid, name[1]));
+	if (!same) {                            /* (a hidden name may also be sent as so many zeros) */
+		same = name[1] == cur->r.ssidLen;
+		for (uint8_t i = 0; i < name[1]; i++)
+			same &= !name[2 + i];
+	}
+	same = same && !((cap ^ cur->r.capability) & 0x10) && parseSecurity(ies, n, cap) == parseSecurity(cur->ies, cur->r.iesLen, cur->r.capability);
+	static const uint8_t protects[] = { 48, 244 };
+	for (uint8_t id : protects) {           /* how it protects, to the letter */
+		const uint8_t *a = element(ies, n, id), *b = element(cur->ies, cur->r.iesLen, id);
+		same = same && !a == !b && (!a || (a[1] == b[1] && !memcmp(a, b, 2u + a[1])));
+	}
+	IOLockLock(evLock);
+	if (!same) {
+		moveOther = true;
+	} else if (moveTo && !(events & EV_AP_HERE)) {
+		memcpy(moveIes, ies, n);
+		moveLen = n;
+		events |= EV_AP_HERE;
+		IOLockWakeup(evLock, &events, false);
+	}
+	IOLockUnlock(evLock);
 }
 
 /* an Ethernet frame from the AP, checked by rtw89_sta.c */
@@ -961,7 +1058,15 @@ int Rtw89Backend::doScan(const WiFiScanRequest &q)
 		LOG("scan refused (%d)", r);
 		return wifiErr(r);
 	}
-	uint32_t got = waitScan(EV_SCAN_DONE | EV_FW_ERROR | EV_QUIT, kScanMs);
+	uint32_t got = waitScan(EV_SCAN_DONE | EV_FW_ERROR | EV_QUIT | (kFollows && linkState == kLinkUp ? EV_CSA : 0), kScanMs);
+	if (got & EV_CSA) {                     /* no time for that now */
+		if (!(got & EV_SCAN_DONE)) {
+			abortScan();
+			got |= waitEvents(EV_SCAN_DONE | EV_FW_ERROR | EV_QUIT, 1000);
+		}
+		got &= ~EV_CSA;
+		post(EV_CSA);
+	}
 	if (got & (EV_FW_ERROR | EV_QUIT))
 		post(got & (EV_FW_ERROR | EV_QUIT));
 	if (!(got & EV_SCAN_DONE)) {
@@ -1160,6 +1265,8 @@ int Rtw89Backend::joinOnce(const WiFiJoinParams &p)
 	dropTx();
 	IOLockLock(evLock);
 	events &= ~(EV_AUTH | EV_ASSOC | EV_EAPOL | EV_DEAUTH | EV_BEACON_MISS | EV_CSA | EV_FORGOTTEN);
+	csaChannel = moveTo = 0;
+	csaQuiet = csaLeave = false;
 	earlyEapolLen = 0;
 	w3.listen(w3.wpa3);
 	IOLockUnlock(evLock);
@@ -1495,6 +1602,88 @@ void Rtw89Backend::checkAp()
 	doDisconnect(4 /* inactivity */, false);
 }
 
+/* The AP goes to another channel. False: we have to leave, as we always did; true: we are with it there, or something else ended the link.
+ *
+ * What was announced can be forged, with protected management frames too (only beacon protection would help, which we don't have). So we
+ * stay only if the AP is found there: a beacon with its address, name and security within kMoveHearMs, and where management frames are
+ * protected also an answer under our keys. Nothing of the system's is sent before. What somebody near can still do with one forged frame:
+ * an outage of kMoveHearMs and a new join (it was a new join before), and, new: draw us to a channel of his choice, if he plays the AP
+ * there; without the keys he can neither read nor send anything. kMovesMax a minute, then we leave */
+bool Rtw89Backend::followAp()
+{
+#ifdef RTW_STA_MOVES
+	const uint32_t over = EV_DEAUTH | EV_FW_ERROR | EV_QUIT | EV_FORGOTTEN;
+	const uint8_t ch = csaChannel, was = cur->r.channel;
+	const uint64_t at = csaAt, t0 = nowMs();
+	const bool quiet = csaQuiet;
+	if (csaLeave || linkState != kLinkUp || (!openNet && !keysSet) || (ch > 14) != (was > 14) || !rtw_sta_channel_rule(ch))
+		return false;
+	if (movedAt[moves % kMovesMax] && t0 - movedAt[moves % kMovesMax] < 60000) {
+		LOG("the AP announces one channel after the other");
+		return false;
+	}
+	movedAt[moves++ % kMovesMax] = t0;
+	uint32_t got = 0;
+	/* until then all goes on as ever. What is asked of us comes first: whoever has a request ends the link or can wait for a scan */
+	auto wait = [&](uint32_t mask, uint64_t end) {
+		for (got = 0; !got && nowMs() < end && up && !joinCancelled(); ) {
+			const uint64_t left = end - nowMs();
+			got = waitEvents(mask | over, left < 20 ? (uint32_t)left : 20);
+		}
+		if (got & over)
+			post(got & over);
+		return !(got & over) && up && !joinCancelled();
+	};
+	if (quiet && rtw_sta_hush())
+		return false;
+	do {                                    /* (in the silence no key is agreed on: its answer couldn't go out) */
+		if (!wait(quiet ? EV_CSA : EV_EAPOL | EV_CSA, at))
+			return true;
+		if (csaLeave)
+			return false;
+		if ((got & EV_EAPOL) && !externalSupplicant)
+			rekey();
+		if (linkState != kLinkUp)
+			return true;
+	} while (nowMs() < at);
+	IOLockLock(evLock);
+	events &= ~EV_AP_HERE;
+	moveOther = false;
+	moveTo = ch;
+	IOLockUnlock(evLock);
+	int r = rtw_sta_move(ch);
+	const uint64_t there = nowMs();
+	bool on = r || wait(EV_AP_HERE, there + kMoveHearMs), heard = !r && (got & EV_AP_HERE);
+	moveTo = 0;
+	if (!on)
+		return true;
+	const char *why = r ? "the card can't" : moveOther ? "another network is there" : "it is not there";
+	if (heard) {
+		r = rtw_sta_moved(moveIes, moveLen);
+		why = "the card can't";
+		if (r > 0) {
+			why = "it doesn't prove that it has our keys";
+			const uint64_t end = nowMs() + kMoveProofMs;
+			while (!(r = rtw_sta_proof()) && nowMs() < end)
+				if (!wait(0, nowMs() + 10))
+					return true;
+			r = r > 0 ? 0 : -1;
+		}
+	}
+	if (r || !heard) {
+		LOG("not with the AP to channel %u: %s after %llu ms", ch, why, nowMs() - there);
+		return false;
+	}
+	cur->r.channel = ch;
+	clearEvents(EV_BEACON_MISS);            /* (what was missed on the way) */
+	rtw_sta_move_end();
+	LOG("with the AP from channel %u to %u, heard there and going on after %llu ms", was, ch, nowMs() - there);
+	return true;
+#else
+	return false;
+#endif
+}
+
 /* EAPOL while the link is up: the AP's group key handshake, or a new 4-way handshake. The answers go out under the
  * pairwise key in place, that to a message 3 repeated in clear goes in clear (rtw89_sta.c, message3_again()) */
 void Rtw89Backend::rekey()
@@ -1680,6 +1869,17 @@ void Rtw89Backend::ctlLoop()
 		if ((got & EV_FORGOTTEN) && linkState == kLinkUp) {
 			LOG("the access point does not know us any more: leaving");
 			doDisconnect(2 /* authentication no longer valid */, true);
+		}
+		if ((got & EV_CSA) && linkState != kLinkDown && followAp()) {
+			IOLockLock(evLock);
+			if (!csaLeave) {
+				csaChannel = 0;
+				csaQuiet = false;
+			}
+			IOLockUnlock(evLock);
+			post(got & (EV_REQUEST | EV_EAPOL | EV_RADIO));         /* what came together with it: next time round */
+			ctlBusy = false;
+			continue;
 		}
 		if ((got & EV_CSA) && linkState != kLinkDown) {
 			LOG("the AP goes to channel %u%s: leaving", csaChannel, csaQuiet ? ", quiet until then" : "");
