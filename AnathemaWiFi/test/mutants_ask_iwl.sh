@@ -28,5 +28,27 @@ try 'a farewell into the silence' 'silent);
 		doDisconnect(4 /* inactivity */, false);' 'silent);
 		asking = false;
 		doDisconnect(4 /* inactivity */, true);'
+# what else shows that it lives (../src/mlme/ap_life.h): only what it alone can have sent
+try 'its data shows nothing' '			lastBeaconMs = now;' '			;'
+try 'data to everybody counts' '		if (!(f[4] & 1)) {
+			anx_clear4_keyed(&clear4);
+			lastBeaconMs = now;
+		}' '		if (!(f[4] & 1))
+			anx_clear4_keyed(&clear4);
+		lastBeaconMs = now;'
+try 'data in clear counts while the keys are agreed on' 'else if (openNet && !(f[4] & 1))' 'else if (!keysSet && !(f[4] & 1))'
+try 'data in clear counts, and what passes only as a message 3' 'else if (openNet && !(f[4] & 1))' 'else if (!(f[4] & 1))'
+try 'on an open network data shows nothing' '		lastBeaconMs = nowMs();         /* no keys at all' '		;	/* no keys at all'
+try 'on an open network data to everybody counts' 'else if (openNet && !(f[4] & 1))' 'else if (openNet)'
+try 'a replayed frame counts' '		if (lost)
+			post(EV_NUMBERS);' '		if (!(f[4] & 1)) lastBeaconMs = now;
+		if (lost)
+			post(EV_NUMBERS);'
+try 'what passes as a message 3 in clear counts' '		stats.dropClear++;
+		return;
+	}' '		stats.dropClear++;
+		return;
+	}
+	if (!(fc & 0x4000) && keysSet) lastBeaconMs = nowMs();'
 [ $bad = 0 ] && echo "mutants_ask_iwl: all $n caught"
 exit $bad

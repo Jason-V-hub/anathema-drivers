@@ -402,7 +402,7 @@ static void ownLife()
 	T(!clearThird(&B0->clear4, clear), "a message 3 in clear counts");
 	B0->keysSet = false; T(!clear(c), "with the keys not in yet: one in clear counts"); T(!clearThird(&B0->clear4, clear), "with the keys not in yet: a message 3 in clear counts");
 	B0->openNet = true; T(clear(c), "without keys: ours does not count"); T(!clear(g), "without keys: one to everybody counts"); B0->openNet = false; B0->keysSet = true;
-	B0->apAskAt = 1; leave(); T(!B0->apAskAt && !B0->apLife, "left over from the link before"); run(20);
+	B0->apAskAt = B0->apLife = 1; leave(); T(!B0->apAskAt && !B0->apLife, "left over from the link before"); run(20);
 }
 
 int main()

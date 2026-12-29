@@ -55,7 +55,10 @@ try $S 'any frame with its address counts' '	if ((fc & IEEE80211_FCTL_FTYPE) == 
 	if ((fc & IEEE80211_FCTL_FTYPE) == IEEE80211_FTYPE_CTL) {
 		if ((fc & IEEE80211_FCTL_STYPE) == 0x0080'
 try $S 'a card that reports nothing believes any frame, as before' '(!S.secure || ieee80211_is_beacon(fc) || ieee80211_is_probe_resp(fc))' 'true'
-try $S 'the life of the link before is kept' '	S.ap.life = 0;' ''
+try $S 'the life of the link before is kept' '	S.ap.life = 0;
+' '
+'
+try $S 'what came in clear while the keys were agreed on is kept' 'if (pairwise && !S.secure)' 'if (false)'
 try $B 'left without a look at the data' 'if (apAlive(life, apLifeFrom, now)) {' 'if (false) {'
 try $B 'the next round is never set' '		apAskAt = apAskNext(life, now);' ''
 try $B 'the next round never comes' ' || (apAskAt && nowMs() >= apAskAt)))' '))'

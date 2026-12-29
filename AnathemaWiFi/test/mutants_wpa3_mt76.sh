@@ -129,5 +129,28 @@ try $J 'WPA3 without protected management frames' 'anx_pmf_negotiate(rsn, len, p
 try $J 'WPA2 changes by itself' '!pmfWide && !anx_pmf_required(rsn, len)' 'false'
 try $J 'its own supplicant joins a protected network' 'pmfCan && !(p.flags & kJoinExternalSupplicant)' 'pmfCan'
 try $J 'WPA3 where it is not offered' '			if (!anx_sae_offered(rsn, len, &must)) {' '			if (false) {'
+# what shows that the access point lives (../src/mlme/ap_life.h): ONLY=life:
+try $B 'life: its data shows nothing' '			anx_clear4_keyed(&clear4);
+			lastBeaconMs = nowMs();' '			anx_clear4_keyed(&clear4);'
+try $B 'life: data to everybody counts' '		if (!multicast) {
+			anx_clear4_keyed(&clear4);
+			lastBeaconMs = nowMs();
+		}' '		if (!multicast)
+			anx_clear4_keyed(&clear4);
+		lastBeaconMs = nowMs();'
+try $B 'life: a replay counts' '		if (!fresh) {
+			stats.rxDropped++;
+			return;
+		}
+		if (!multicast) {' '		if (!fresh) {
+			stats.rxDropped++;
+			if (!multicast) lastBeaconMs = nowMs();
+			return;
+		}
+		if (!multicast) {'
+try $B 'life: data in clear counts while the keys are agreed on' 'else if (openNet && !multicast)' 'else if (!keysSet && !multicast)'
+try $B 'life: what passes as a message 3 in clear counts' 'else if (openNet && !multicast)' 'else if (!multicast)'
+try $B 'life: on an open network data shows nothing' 'else if (openNet && !multicast)' 'else if (false)'
+try $B 'life: on an open network data to everybody counts' 'else if (openNet && !multicast)' 'else if (openNet)'
 echo "mutants_wpa3_mt76 (${PART:-all}): $n in all, $([ $bad = 0 ] && echo ok || echo FAILED)"
 exit $bad

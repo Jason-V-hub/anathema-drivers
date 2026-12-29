@@ -156,5 +156,24 @@ try $J 'WPA3 without protected management frames' 'anx_pmf_negotiate(rsn, len, p
 try $J 'WPA2 changes by itself' '!pmfWide && !anx_pmf_required(rsn, len)' 'false'
 try $J 'its own supplicant joins a protected network' 'pmfCan && !(p.flags & kJoinExternalSupplicant)' 'pmfCan'
 try $J 'WPA3 where it is not offered' '			if (!anx_sae_offered(rsn, len, &must)) {' '			if (false) {'
+# what shows that the access point lives (../src/mlme/ap_life.h): ONLY=life:
+try $B 'life: its data shows nothing' '		} else {
+			apLife = nowMs();
+		}' '		}'
+try $B 'life: its protected management frames show nothing' '			mgmtRxPn = anx_ccmp_hdr_pn(f + 24);
+			apLife = nowMs();' '			mgmtRxPn = anx_ccmp_hdr_pn(f + 24);'
+try $B 'life: a replay or a frame under a group key counts' '			/* (under a group key, which everybody on the network has, or a replay; qwx_rxkey.h for the usual frames) */' '			apLife = nowMs();'
+try $B 'life: data to everybody counts' '		if (!(f[4] & 1))
+			anx_clear4_keyed(&clear4);' '		apLife = nowMs();
+		if (!(f[4] & 1))
+			anx_clear4_keyed(&clear4);'
+try $B 'life: data in clear counts while the keys are agreed on' 'else if (openNet && !(f[4] & 1))' 'else if (!keysSet && !(f[4] & 1))'
+try $B 'life: what is in clear counts' 'else if (openNet && !(f[4] & 1))' 'else if (!(f[4] & 1))'
+try $B 'life: what passes as a message 3 in clear counts' '	if (eapol && externalSupplicant && early) {' '	if (!(flags & kRxiHwDecrypted) && (keysSet || keyDue)) apLife = nowMs();
+	if (eapol && externalSupplicant && early) {'
+try $B 'life: on an open network data shows nothing' 'else if (openNet && !(f[4] & 1))' 'else if (false)'
+try $B 'life: on an open network data to everybody counts' 'else if (openNet && !(f[4] & 1))' 'else if (openNet)'
+try $B 'life: that of the link before is kept' '	apAskAt = apLife = 0;' '	apAskAt = 0;'
+try $B 'life: the next round is never set' '		apAskAt = apAskNext(life, now);' ''
 echo "mutants_wpa3_qwx (${PART:-all}): $n in all, $([ $bad = 0 ] && echo ok || echo FAILED)"
 exit $bad
