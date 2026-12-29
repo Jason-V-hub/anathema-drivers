@@ -1692,7 +1692,8 @@ int QwxBackend::sendAssoc(const WiFiJoinParams &p)
 	return sendMgmt(0x0000, body, o);
 }
 
-/* TYPEANDPAYLOAD: the ethertype and what follows it. Once the pairwise key is in, the chip encrypts what is marked as protected */
+/* TYPEANDPAYLOAD: the ethertype and what follows it. PROTECT is only the mark in the header: with
+ * the pairwise key in, the chip encrypts every frame, whatever its mark says (that is why the key waits for message 4: keyMayGoIn()) */
 int QwxBackend::sendData(const uint8_t *da, const uint8_t *typeAndPayload, size_t len, bool protect)
 {
 	uint8_t hdr[24 + 6];

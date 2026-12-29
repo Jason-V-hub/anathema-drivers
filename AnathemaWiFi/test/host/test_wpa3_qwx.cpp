@@ -30,7 +30,8 @@ struct qwx_softc {
 	bool key = false, joined = false, pmf = false; uint8_t k[16];
 	unsigned slowMs = 0, dropped = 0, gone = 0, nth = 0; int refuse = 0;
 	unsigned slowData = 0, watched = 0, sealed = 0, open = 0; int told = 0;         /* data frames that went out with a key, and without (not key messages) */
-	enum { kTrue, kNever, kNo } reports = kTrue;                                    /* of the watched frame: the truth, none, always "not acknowledged" */
+	enum { kTrue, kNever, kNo, kYes } reports = kTrue;                              /* of the watched frame: the truth, none, always "not acknowledged", always acknowledged */
+	bool mark = false;                                                              /* the last key message given to it was marked as protected */
 } card;
 /* the Kth thing asked of the card that needs memory is refused */
 static bool no() { if (card.refuse < 0) return true; return card.refuse > 0 && !--card.refuse; }
@@ -59,7 +60,7 @@ static void onAir()
 		const unsigned was = AP.loseM4 + AP.loseG2;
 		AP.heard(x.f, card.key);
 		if (x.nth != card.watched || card.reports == qwx_softc::kNever) continue;
-		card.told = card.reports == qwx_softc::kTrue && AP.loseM4 + AP.loseG2 == was ? 1 : -1;
+		card.told = card.reports == qwx_softc::kYes || (card.reports == qwx_softc::kTrue && AP.loseM4 + AP.loseG2 == was) ? 1 : -1;
 		qwx_glue_tx_watched(B0);
 	}
 }
@@ -89,6 +90,7 @@ int qwx_card_key(qwx_softc *c, int pairwise, uint8_t, const uint8_t *key, uint8_
 	T(len == 16, "a key of %u bytes", len);
 	/* as qwx_xnu.c: it waits up to 200 ms for the frames given before */
 	for (int i = 0; pairwise && i < 10 && qwx_card_tx_waiting(c); i++) { onAir(); if (qwx_card_tx_waiting(c)) kitNs += 20000000; }
+	T(pairwise || c->key, "the group key goes in before the pairwise one");
 	keysIn[!!pairwise]++;
 	if (pairwise) { memcpy(c->k, key, 16); c->key = true; }
 	return 0;
@@ -101,6 +103,7 @@ int qwx_card_tx_data(qwx_softc *c, const uint8_t *h, size_t hl, const uint8_t *b
 {
 	if (no()) return ENOBUFS;
 	c->nth++;
+	if (n > 2 && b[0] == 0x88 && b[1] == 0x8e) c->mark = h[1] & 0x40;
 	c->has.push_back({ Bytes((const char *)h, hl) + Bytes((const char *)b, n), kitNs / 1000000 + c->slowData, true, c->nth });
 	return 0;
 }
@@ -249,23 +252,32 @@ static void keyWaits(bool wpa3)
 	}
 	/* while it waits: nothing but message 3 of our access point is taken in clear, and no data leaves */
 	CASE("WPA%d, frames in clear while the key waits", v); AP.loseM4 = 1; card.slowData = 10;
-	static unsigned refused, asked, seen; refused = asked = seen = 0;
+	static unsigned refused, asked, seen, fours; refused = asked = seen = fours = 0;
 	AP.atLost = [] {
 		const Bytes three = caught([] { AP.three(); });
 		Bytes f;
 		AP.to(AP.bareData(kIp), false);
 		f = caught([] { uint8_t k[48]; memcpy(k, AP.ptk, 48); AP.kid ^= 1; AP.eapol(0x008a, true, {}); AP.kid ^= 1; memcpy(AP.ptk, k, 48); }); AP.to(f, false);
-		for (int at : { 4, 10, 24 + 8 + 40, 24 + 8 + 85 }) { f = three; f[(size_t)at + (at < 24 ? 5 : 0)] ^= 1; AP.to(f, false); }
+		for (int at : { 4, 10, 16, 24 + 8 + 40, 24 + 8 + 85 }) { f = three; f[(size_t)at + (at < 24 ? 5 : 0)] ^= 1; AP.to(f, false); }
 		AP.to(caught([] { AP.one(); }), false);
+		AP.in(50, [] { fours = AP.fours; });                    /* (message 3 comes again after a second) */
 		for (unsigned ms = 5; ms < 900; ms += 50) AP.in(ms, [] {
 			if (joined()) return;
 			seen++; asked++; refused += txData() != kWiFiOK; });
 	};
 	T(go() == kWiFiOK, "%s", kitLastLog);
+	T(fours == 1, "%u answers before message 3 came again", fours);
 	T(seen > 10 && refused == asked, "%u of %u data frames taken before there was a key", asked - refused, asked);
 	T(!CL.data, "%u data frames taken in clear", CL.data);
 	T(!AP.uncalled && !AP.unread && AP.fours == 2, "%u answers nobody asked for, %u sealed, %u in all", AP.uncalled, AP.unread, AP.fours);
 	card.slowData = 0; run(20); sameKey(); T(!CL.downs, "thrown out"); leave();
+	/* acknowledged on the air and lost inside the access point: the key is in when it asks again, and the chip seals the answer. Marked as
+	 * in clear all the same; the answer to a sealed message is marked as sealed */
+	CASE("WPA%d, message 4 acknowledged and not heard", v); card.reports = qwx_softc::kYes; AP.loseM4 = 1;
+	T(go() == kWiFiOK && took() < 1000, "%s, %llu ms", kitLastLog, took()); run(1200);
+	T(AP.unread && !card.mark, "%u answers nobody could read, the last one marked %d", AP.unread, card.mark); leave();
+	CASE("WPA%d, the mark of a group key's answer", v);
+	T(go() == kWiFiOK, "%s", kitLastLog); AP.rekeyGroup(); run(300); T(AP.twos == 1 && card.mark, "%u answers, marked %d", AP.twos, card.mark); leave();
 	/* it is called off meanwhile: no key goes in, none stays behind */
 	CASE("WPA%d, a leave while the key waits", v); AP.loseM4 = 9;
 	AP.atLost = [] { AP.atLost = nullptr; AP.in(300, [] { B0->disconnect(3); }); };
