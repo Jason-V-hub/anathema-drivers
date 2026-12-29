@@ -1212,7 +1212,15 @@ static enum btagain_end settleNow(IOUSBHostDevice *d)
 	for (int n = 0; !off && !(have = me->take(d, n < kTakes - 1)) && n < kTakes - 1 && !openedBy(d, false) && !d->isInactive(); n++) {
 		me->giveBack();
 		IOSleep(5);
+		IOLockLock(gPastLock);          /* breakOff() is called with it */
+		off = gDown || gSleep.asleep;
+		IOLockLock(me->lock);
+		me->gone = off;                 /* giveBack() had set it */
+		IOLockUnlock(me->lock);
+		IOLockUnlock(gPastLock);
 	}
+	if (off)
+		how = BTAGAIN_BROKEN;
 	if (have) {
 		btfw_init(&me->core, &AnathemaBTFirmware::ops, me, BTFW_REALTEK, 0);     /* RESET is the same for every maker */
 		int e = btfw_settle_soon(&me->core);
