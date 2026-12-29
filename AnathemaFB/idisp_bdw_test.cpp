@@ -30,7 +30,7 @@ struct Chip {
 	uint32_t up() { return (r[0xC7208] >> 16 & 0x1fff) * 100; }
 	uint32_t down() { return (r[0xC720C] >> 16 & 0x1fff) * 100; }
 	uint32_t cycle() { return ((r[0xC7210] & 0x1f) - 1) * 100000; }
-	bool clock() { return (get(0x130040) >> 30) == 1 && get(0x46100) >> 29 <= 2; }
+	bool clock() { return now >= lockAt && (get(0x130040) >> 30) == 1 && get(0x46100) >> 29 <= 2; }
 	uint32_t ppStatus()
 	{
 		if (power) return stuck ? 1u << 28 : now < powerAt + up() ? 1u << 31 | 1u << 28 | 1 : 1u << 31 | 8;
@@ -66,6 +66,7 @@ struct Chip {
 		if (!(v & 4) && was & 4) darkAt = now;
 		if (v & 4 && !(was & 4)) { rule(picture(), "light on without a picture"); rule(now >= powerAt + up() + (r[0xC7208] & 0x1fff) * 100 && now >= picAt + (r[0xC7208] & 0x1fff) * 100, "light on too early"); }
 		if (v & 1 && !power) {
+			rule(now >= lockAt, "power on before the display clock runs");
 			rule(!everOff || now >= offAt + down() + cycle(), "power on during the pause");
 			rule(r[0xC7208] && r[0xC720C] && r[0xC7210], "power on without its times");
 			rule(now >= lostOn, "power on right after a sleep");
