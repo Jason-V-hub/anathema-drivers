@@ -203,7 +203,10 @@ inline IOMemoryDescriptor *IOMemoryDescriptor::withAddressRange(uint64_t bus, si
     if (refused()) return nullptr;
     auto *d = new IOMemoryDescriptor; if (auto i = dmaPages->find(bus); i != dmaPages->end()) d->b.assign(i->second, i->second + n); return d;
 }
+struct IOWorkLoop;
 struct IOHIDDevice : IOService {
+    virtual bool init(OSDictionary * = nullptr) { return IOService::init(); }
+    virtual IOWorkLoop *getWorkLoop() const { return nullptr; }      // the provider's
     bool stopped; unsigned got, late;       // reports; those that came after it was stopped
     virtual IOReturn newReportDescriptor(IOMemoryDescriptor **) const = 0;
     bool start(IOService *) override { IOMemoryDescriptor *d = nullptr; if (refused()) return false; if (newReportDescriptor(&d)) return false; d->release(); return true; }
@@ -219,7 +222,6 @@ struct IOHIDDevice : IOService {
     IOReturn handleReport(IOMemoryDescriptor *d, IOHIDReportType, IOOptionBits) { last = d->b; got++; bare += last.size() == 12 && !(last[1] & 1); late += stopped; return 0; }
     void stop(IOService *p) override { stopped = true; IOService::stop(p); }
 };
-struct IOWorkLoop;
 struct IOEventSource : OSObject { IOWorkLoop *in; bool on; void enable() { on = true; } void disable() { on = false; } };
 struct IOWorkLoop : OSObject {
     typedef IOReturn (*Action)(OSObject *, void *, void *, void *, void *);

@@ -17,17 +17,23 @@ static int wrong, checks;
 #define CHECK(c) do { checks++; if (!(c)) { printf("  line %d: %s\n", __LINE__, #c); wrong++; } } while (0)
 #define NEVER(c) do { if (c) { printf("  line %d: never: %s\n", __LINE__, #c); ::abort(); } } while (0)
 
+static bool OSCompareAndSwap(UInt32 a, UInt32 b, volatile UInt32 *p) { return __sync_bool_compare_and_swap(p, a, b); }
 // ---- a thread for what may wait
 typedef void *thread_call_param_t;
-typedef struct Call { void (*f)(void *, void *); void *p; std::atomic<uint64_t> due{0}; std::mutex runs; } *thread_call_t;
+typedef struct Call { void (*f)(void *, void *); void *p; std::atomic<uint64_t> due{0}; std::mutex runs; int busy = 0; bool gone = false; } *thread_call_t;
 enum { kMillisecondScale = 1000000 };
 static std::vector<Call *> calls; static std::mutex callsLock; static std::atomic<int> inRun;
 static thread_local bool inHeard;
+// macOS holds the work loop of USB: who waits here for a thread that has a request to make waits for ever
+static thread_local int onLoop;
+struct Loop { Loop() { onLoop++; } ~Loop() { onLoop--; } };
 static thread_call_t thread_call_allocate(void (*f)(void *, void *), void *p) { if (refused()) return nullptr; Call *c = new Call; c->f = f; c->p = p; std::lock_guard<std::mutex> g(callsLock); calls.push_back(c); return c; }
 static void clock_interval_to_deadline(uint32_t n, uint32_t scale, uint64_t *when) { *when = clockNs + (uint64_t)n * scale; }
 static bool thread_call_enter_delayed(thread_call_t c, uint64_t when) { return c->due.exchange(when ? when : 1) != 0; }
-static bool thread_call_cancel_wait(thread_call_t c) { NEVER(inHeard); const bool w = c->due.exchange(0); std::lock_guard<std::mutex> g(c->runs); return w; }
-static bool thread_call_free(thread_call_t c) { std::lock_guard<std::mutex> g(callsLock); NEVER(c->due != 0); calls.erase(std::find(calls.begin(), calls.end(), c)); delete c; return true; }
+static bool thread_call_enter(thread_call_t c) { return c->due.exchange(1) != 0; }
+static bool thread_call_cancel(thread_call_t c) { return c->due.exchange(0) != 0; }
+static bool thread_call_cancel_wait(thread_call_t c) { NEVER(inHeard); NEVER(onLoop); const bool w = c->due.exchange(0); std::lock_guard<std::mutex> g(c->runs); return w; }
+static bool thread_call_free(thread_call_t c) { std::lock_guard<std::mutex> g(callsLock); NEVER(c->due != 0); calls.erase(std::find(calls.begin(), calls.end(), c)); if (c->busy) c->gone = true; else delete c; return true; }
 static bool runCalls() {
     std::unique_lock<std::mutex> g(callsLock);
     for (Call *c : calls) {
@@ -35,8 +41,11 @@ static bool runCalls() {
         if (!d || d > clockNs) continue;
         std::unique_lock<std::mutex> r(c->runs, std::try_to_lock);
         if (!r.owns_lock() || !c->due.compare_exchange_strong(d, 0)) continue;
+        c->busy++;
         g.unlock();
         inRun++; c->f(c->p, nullptr); inRun--;
+        r.unlock(); g.lock();
+        if (!--c->busy && c->gone) delete c;
         return true;
     }
     return false;
@@ -152,10 +161,11 @@ struct Rig {
             if (!pulled) { IOService::terminateMarks = true; d->terminate(); IOService::terminateMarks = false; }
             AnathemaUSBTrackpadDevice *dev = t(); dev->retain();
             bool defer = false;
-            if (pulled) { u->pipe->dead = true; d->willTerminate(u, 0); { std::lock_guard<std::recursive_mutex> g(u->pipe->gate); u->pipe->end(kIOReturnNotResponding, 0); } u->inactive = true; d->didTerminate(u, 0, &defer); CHECK(!u->by); }
+            if (pulled) { u->pipe->dead = true; { Loop l; d->willTerminate(u, 0); } { std::lock_guard<std::recursive_mutex> g(u->pipe->gate); u->pipe->end(kIOReturnNotResponding, 0); } u->inactive = true; { Loop l; d->didTerminate(u, 0, &defer); } while (u->by && runCalls()) {} CHECK(!u->by); }
             dev->stop(d); dev->detach(d);
             const unsigned got = dev->got;
-            for (int i = 0; i < stops; i++) d->stop(u);
+            CHECK(t()->getWorkLoop());         // its own, or macOS can stop it while its own note waits for the loop that is held
+            for (int i = 0; i < stops; i++) { Loop l; d->stop(u); }
             CHECK(!u->by && u->opened == u->closed && !u->pipe->c && !sleepNews && calls.empty());
             const int before = u->requests; pass(6000); CHECK(u->requests == before && dev->got == got && !dev->late);
             dev->release();
@@ -308,6 +318,15 @@ int main(int argc, char **argv) {
         Rig r; CHECK(r.begin()); r.multitouch(true); r.u->pipe->say({}, kIOReturnIOError); int n = 0; r.u->pipe->during = [&] { if (++n == at) news(kIOMessageSystemWillSleep); };
         r.pass(150); r.u->pipe->during = nullptr; CHECK(n == at && !r.u->pipe->c); const int q = r.u->requests; r.pass(9000); CHECK(r.u->requests == q && !r.u->pipe->c);
         news(kIOMessageSystemHasPoweredOn); r.pass(1000); CHECK(r.say(frame({{1, 5000, 3000}})) && r.fingers() == 1); r.finish(at & 1); leaks("sleep in the middle"); }
+    part("pulled out while it is still being set up");
+    for (int at = 1; at < 6; at++) for (int odd = 0; odd < 2; odd++) {
+        Rig r; r.u->pipe->refusesClear = odd; r.u->setting[0] &= ~1; int n = 0; std::thread end;
+        r.u->pipe->during = [&] { if (++n != at) return; std::thread([&] { bool defer = false; Loop l; r.d->willTerminate(r.u, 0); r.u->inactive = true; r.d->didTerminate(r.u, 0, &defer); }).join();
+            end = std::thread([&] { while (runCalls()) {} }); std::this_thread::sleep_for(std::chrono::milliseconds(20)); };
+        const bool ran = r.begin(); if (end.joinable()) end.join(); r.u->pipe->during = nullptr;
+        if (n >= at) { CHECK(!ran); while (r.u->by && runCalls()) {} CHECK(!r.u->by && !r.u->pipe->c && !sleepNews); }
+        if (ran && n >= at) { AnathemaUSBTrackpadDevice *dev = r.t(); dev->stop(r.d); dev->detach(r.d); { Loop l; r.d->stop(r.u); } r.d->detach(r.u); r.runs = false; }
+        r.finish(false); leaks("pulled in the start"); }
     part("everything that can be refused at the start");
     { int n = 0; for (int on = 0; on < 2; on++) for (int k = 1; k < 40; k++) { failOn = on; asked = 0; failAt = k; Rig r; const bool ok = r.begin(); failAt = 0; if (ok) { r.multitouch(true); r.say(frame({{1, 5000, 3000}})); CHECK(r.fingers() == 1); } else n++; r.finish(k & 1); leaks("refused"); } CHECK(n > 15); failOn = false; }
     part("all at once: reports, errors, sleep, switching on and off, and the end in the middle");
@@ -318,8 +337,9 @@ int main(int argc, char **argv) {
         std::thread c([&] { while (!stop) { news(kIOMessageSystemWillSleep); std::this_thread::yield(); news(kIOMessageSystemHasPoweredOn); std::this_thread::sleep_for(std::chrono::microseconds(300)); } });
         std::thread e([&] { IOBufferMemoryDescriptor *m = IOBufferMemoryDescriptor::withCapacity(2, 0); bool on = false; while (!stop) { on = !on; m->b = {2, on}; dev->setReport(m, kIOHIDReportTypeFeature, 2); std::this_thread::sleep_for(std::chrono::microseconds(100)); } m->release(); });
         std::this_thread::sleep_for(std::chrono::milliseconds(8)); bool defer; dev->retain();
-        if (round & 1) { u->inactive = true; r.d->didTerminate(u, 0, &defer); }
-        r.d->stop(u); CHECK(!u->by && !u->pipe->c); stop = true; a.join(); b.join(); c.join(); e.join();
+        if (round & 1) { u->inactive = true; { Loop l; r.d->didTerminate(u, 0, &defer); } while (u->by) std::this_thread::yield(); }
+        else { IOService::terminateMarks = true; r.d->terminate(); IOService::terminateMarks = false; }
+        { Loop l; r.d->stop(u); } CHECK(!u->by && !u->pipe->c); stop = true; a.join(); b.join(); c.join(); e.join();
         dev->stop(r.d); dev->release(); r.runs = false; r.finish(false); }
       CHECK(said > 1000); printf("  %d reports\n", (int)said); } leaks("all at once");
     printf("%d checks, %s\n", checks, wrong ? "WRONG" : "ok");

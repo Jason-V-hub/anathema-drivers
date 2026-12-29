@@ -32,7 +32,21 @@ public:
     void (*fingers)(IOHIDDevice *pad);      // asks the pad for fingers or for a mouse, as "on" says
     IOHIDDevice *device;                    // the pad, retained: Apple's driver may still ask when it is gone
 
-    void free() override { OSSafeReleaseNULL(device); IOHIDDevice::free(); }
+    /* Its own work loop, never the pad's. macOS stops this device with the work loop of its provider held, and waits there for the
+     * note about its publishing to end; that note takes this device's work loop. One and the same (a pad set up and gone within a
+     * millisecond, seen after a sleep on 2026-12-29) and both wait for ever: the pad never comes back, ioreg hangs */
+    IOWorkLoop *loop = nullptr;
+    bool init(OSDictionary *properties = nullptr) override {
+        return IOHIDDevice::init(properties) && (loop || (loop = IOWorkLoop::workLoop()));
+    }
+    IOWorkLoop *getWorkLoop() const override { return loop ? loop : IOHIDDevice::getWorkLoop(); }
+
+    void free() override {
+        IOWorkLoop *last = loop;            // IOHIDDevice's own things still hang on it
+        OSSafeReleaseNULL(device);
+        IOHIDDevice::free();
+        OSSafeReleaseNULL(last);
+    }
 
     IOReturn newReportDescriptor(IOMemoryDescriptor **descriptor) const override {
         *descriptor = IOBufferMemoryDescriptor::withBytes(AppleTrackpad::kDescriptor, sizeof(AppleTrackpad::kDescriptor), kIODirectionOut);
