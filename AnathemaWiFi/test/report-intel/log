@@ -19,3 +19,7 @@
 [    1.000000]: AnathemaWiFi: so far 74276 frames received, 1298 not taken: 1290 sent twice, 8 replayed, 0 unencrypted, 0 in pieces
 [    1.000000]: AnathemaWiFi: firmware iwlwifi-"Geheim Nachbar": release/core74::3cda2a2c, 4 sections
 [    1.000000]: AnathemaWiFi: the AP's network: "Nachbar" 02:aa:bb:cc:dd:ee protection off
+[    1.000000]: AnathemaWiFi: cipher report: 9000 card, data frame to all opened under cipher 5, our keys are 2: taken
+[    1.000000]: AnathemaWiFi: cipher report: 9000 card, data frame to all opened under cipher 5, our keys are 2: taken
+[    1.000000]: AnathemaWiFi: cipher report: AX210 or newer card, management frame to us opened under cipher 3, our keys are 2: not taken
+[    1.000000]: AnathemaWiFi: cipher report: 9000 card, data frame to all opened under cipher 5, our keys are 2: taken from 02:00:5e:Geheim

@@ -59,6 +59,7 @@ facts() { awk '
 /^(firmware ALIVE|no ALIVE from the firmware|firmware error|power on: |[0-9]+ channels may be used|scan done)[^"]*$/ { say(substr($0, 1, 170)); next }
 /^(no answer|firmware command|firmware refused|firmware download|firmware start|the firmware|the host|power on|power off|regulatory|transmit power|scan [0-9]+: no|join: the|join: firmware|no frame|an MT7920|this is|DMA|the machine|reset|(pairwise|group) key)[^"]*$/ {
 	gsub(/([0-9a-fA-F][0-9a-fA-F]:)+[0-9a-fA-F][0-9a-fA-F]/, "(address)"); if ($0 ~ /^firmware assert/) $0 = "firmware assert"; say(substr($0, 1, 170)); next }
+/^cipher report: (9000|AX200|AX210 or newer) card, (data|management) frame to (all|us) opened under cipher [0-7], our keys are 2: (not )?taken$/ { say($0); next }
 { other++ }
 function say(s) { if (seen[s]++) return; if (++k <= 120) print s }
 END { print "scans finished: " scans + 0 ", networks found: " last + 0 " in the last" strong ", " most + 0 " at most"

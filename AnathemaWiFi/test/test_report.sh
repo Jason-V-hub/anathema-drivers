@@ -13,7 +13,8 @@ if grep -niE 'Familie|Beispiel|Geheim|Nachbar|([0-9a-f]{2}:){2}[0-9a-f]{2}' "$o"
 WIFI_REPORT_TEST=report-intel sh ../../wifi-report.sh "$o" >/dev/null || f=1
 has '8086:06f0 rev 00 subsystem 1a56:1652'; has 'card found: Killer Wi-Fi 6 AX1650i (8086:06f0/1652, integrated CNVi) hw_rev 0x00000351 rf_id 0x0010a100, BAR0 16 KiB, interrupt MSI-X'
 has 'firmware iwlwifi-QuZ-a0-hr-b0-77.ucode: release/core74::3cda2a2c'; has 'NVM version 0x1227, SKU 0x1f, tx/rx antennas 0x3/0x3, 51 channels, LAR on'; has 'joins tried: 1, worked: 1'; has 'joined, channel 40'
-has '4-way handshake: MIC check failed (wrong password?)'; has 'so far 74276 frames received, 1298 not taken: 1290 sent twice, 8 replayed, 0 unencrypted, 0 in pieces'; has 'driver lines: 21, of them not shown: 3'
+has '4-way handshake: MIC check failed (wrong password?)'; has 'so far 74276 frames received, 1298 not taken: 1290 sent twice, 8 replayed, 0 unencrypted, 0 in pieces'; has 'driver lines: 25, of them not shown: 4'
+has '2 times: cipher report: 9000 card, data frame to all opened under cipher 5, our keys are 2: taken'; has 'cipher report: AX210 or newer card, management frame to us opened under cipher 3, our keys are 2: not taken'
 if grep -niE 'Geheim|Nachbar|([0-9a-f]{2}:){2}[0-9a-f]{2}' "$o"; then echo "FAIL a name or an address is in the report"; f=1; else echo "ok   no name, no address"; fi
 # Realtek's, from the model of the card (names made up)
 WIFI_REPORT_TEST=report-realtek sh ../../wifi-report.sh "$o" >/dev/null || f=1
