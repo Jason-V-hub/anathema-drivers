@@ -194,6 +194,8 @@ bool off(IDisp *d)
 	p.well = rd(d, WELL) & ON;
 	for (int i = 0; i < 3; i++) p.cursor[i] = rd(d, CURSOR[i]);
 	d->panel = p;
+	// beside another output the low power watermarks are off, and are the panel's again once it is alone
+	if (othersOn(d)) for (int i = 0; i < 3; i++) { now.wmLP[i] = d->cur.wmLP[i]; now.wmSpr[i] = d->cur.wmSpr[i]; }
 	d->cur = now;
 	if (!lightOff(d)) { d->g9.offFails++; LOG(d, "panel: its light doesn't go off: it stays on"); return false; }
 	pipeOff(d);

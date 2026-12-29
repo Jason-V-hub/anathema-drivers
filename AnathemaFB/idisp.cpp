@@ -43,6 +43,7 @@ const uint32_t LCPLL = 0x130040, FUSE_STRAP = 0x42014, WRPLL[2] = {0x46040, 0x46
                TRANS_CLK_SEL = 0x46140, WELL_DRIVER = 0x45404, FBC_CTL = 0x43208, VGA_CTL = 0x41000,
                SPLL = 0x46020;
 const uint32_t PCH_RAWCLK = 0xC6204;
+const uint32_t PCH_CLKGATE = 0xC2020, PCH_LP_AWAKE = 1u << 12, PIPE_MISC = 0x70030;          // Broadwell's: low power PCH; bits a colour, +0x1000 a pipe
 const uint32_t CLK_NONE = 7u << 29, CLK_WRPLL1 = 4u << 29;
 // per port
 const uint32_t BUF_CTL = 0x64000, TP_CTL = 0x64040, TP_STATUS = 0x64044, BUF_TRANS = 0x64E00;
@@ -63,6 +64,13 @@ const uint32_t kDPTrans[9][2] = {
 const uint8_t kDPIndex[4][4] = {{0, 1, 2, 3}, {4, 5, 6, 6}, {7, 8, 8, 8}, {7, 8, 8, 8}};   // [swing][pre-emphasis]
 const uint8_t kMaxPre[4] = {3, 2, 1, 0};
 const uint32_t kHDMITrans[2] = {0x00FFFFFF, 0x00040006};                                   // 800 mV, no pre-emphasis
+// Broadwell's, bdw_trans_dp and the default entry of bdw_trans_hdmi there: the same steps, other values
+const uint32_t kBdwDPTrans[9][2] = {
+	{0x00FFFFFF, 0x0007000E}, {0x00D75FFF, 0x000E000A}, {0x00BEFFFF, 0x00140006}, {0x80B2CFFF, 0x001B0002},
+	{0x00FFFFFF, 0x000E000A}, {0x00DB6FFF, 0x00160005}, {0x80C71FFF, 0x001A0002},
+	{0x00F7DFFF, 0x00180004}, {0x80D75FFF, 0x001B0002},
+};
+const uint32_t kBdwHDMITrans[2] = {0x00FFFFFF, 0x00140006};
 
 // ---- monitor: GMBUS and DP AUX
 const uint32_t GMBUS0 = 0xC5100, GMBUS1 = 0xC5104, GMBUS2 = 0xC5108, GMBUS3 = 0xC510C;
@@ -450,6 +458,26 @@ bool clockSafe(IDisp *d)
 	return false;
 }
 
+// Broadwell: all but the panel's transcoder and pipe A lie in the display power well, the pipes' interrupt masks too (i915
+// intel_display_power_well.c, intel_display_irq.c gen8_irq_power_well_post_enable(), MIT). Off, they can't be read, and have forgotten all
+bool wellOn(IDisp *d)
+{
+	const bool was = wellIs(d);
+	rmw(d, WELL_DRIVER, 0, ON);
+	if (!wait(d, WELL_DRIVER, 1u << 30, 1u << 30, 20000)) { LOG(d, "display power well doesn't come on"); return false; }
+	if (idChip(d)->bdw && !was) bdwWellIrqs(d);
+	return true;
+}
+
+// the PCH of a laptop's chip saves power by a part of itself that GMBUS, AUX and hot plug need: i915 intel_clock_gating.c
+// lpt_init_clock_gating() (MIT). All ones, no chip, has the bit too: no write
+void lpPch(IDisp *d)
+{
+	if (!idChip(d)->bdw) return;
+	const uint32_t v = rd(d, PCH_CLKGATE);
+	if (!(v & PCH_LP_AWAKE)) wr(d, PCH_CLKGATE, v | PCH_LP_AWAKE);
+}
+
 // ---- off and on
 void linkOff(IDisp *d)
 {
@@ -506,10 +534,11 @@ bool hswFits(IDisp *d, IDState *s)
 	const char *why = nullptr;
 	uint64_t sum = readsKHz(*s);
 	if (othersOn(d)) {
-		const uint32_t wm = up(up(sum * 4 * idChip(d)->memLat[0], 10000), 64) + 2;       // as idHswWatermarks(), which cuts it off at 127
+		const uint32_t wm = up(up(sum * 4 * idChip(d)->memLat[0], 10000), 64) + 2;       // as idHswWatermarks(), which cuts it off at most
+		const uint32_t most = idChip(d)->bdw ? 255 : 127;
 		for (uint32_t i = 0; i < kIDOuts; i++) if (const IDisp *o = other(d, i)) if (o->on) sum += readsKHz(o->cur);
 		if (!pickPll(d, s)) why = "both PLLs run at other rates";
-		else if (sum > kHswPixelsKHz || wm > 127) why = "its pixels and the other monitors' are more than the memory is sure to give";
+		else if (sum > kHswPixelsKHz || wm > most) why = "its pixels and the other monitors' are more than the memory is sure to give";
 	}
 	if (why && !d->tight) LOG(d, "output %u stays as it is: %u kHz: %s", d->num, s->pclkKHz, why);
 	d->tight = why;
@@ -620,8 +649,8 @@ bool outputOn(IDisp *d, IDState *s)
 {
 	uint32_t t = T(d), p = P(d), b = BUF_CTL + D(d), sel = s->clkSel >> 29;
 	const bool well = !isPanel(d) || d->panel.well;      // the panel on pipe A runs without it
-	if (well) rmw(d, WELL_DRIVER, 0, ON);
-	if (well && !wait(d, WELL_DRIVER, 1u << 30, 1u << 30, 20000)) { LOG(d, "display power well doesn't come on"); return false; }
+	if (well && !wellOn(d)) return false;
+	if (!isPanel(d)) lpPch(d);
 	if (!(rd(d, VGA_CTL) & ON)) wr(d, VGA_CTL, ON);
 	// right after a system sleep the display PLL may still be locking. If it doesn't get there, clockFor() refuses below
 	wait(d, LCPLL, 3u << 30 | 1u << 21, 1u << 30, 5000);
@@ -673,6 +702,7 @@ bool outputOn(IDisp *d, IDState *s)
 	wr(d, VTOTAL + t, s->vtotal); wr(d, VBLANK + t, s->vblank); wr(d, VSYNC + t, s->vsync);
 	if (!isPanel(d)) wr(d, MULT + t, s->mult);
 	wr(d, CONF + t, s->conf);
+	if (idChip(d)->bdw && !isPanel(d)) wr(d, PIPE_MISC + p, 0);        // 8 bits a colour, no dither: here, no longer in CONF. The panel's stays the firmware's
 	wr(d, PF_CTL + PF(d), s->pfCtl); wr(d, PF_POS + PF(d), s->pfPos); wr(d, PF_SIZE + PF(d), s->pfSize);
 	wr(d, LINETIME + 4 * d->pipe, s->linetime);
 	wr(d, WM_PIPE[d->pipe], s->wmPipe);
@@ -769,9 +799,11 @@ void idHswLatencies(uint32_t lo, uint32_t hi, uint16_t lat[5])
 	lat[4] = (uint16_t)((hi & 0x1ff) * 5);
 }
 
-// one pipe, one 32 bpp plane and, if asked, a 64 pixel cursor; the whole FIFO (768 lines of 64 bytes) is that pipe's
-void idHswWatermarks(uint32_t pclk, uint32_t htotal, uint32_t width, const uint16_t lat[5], bool cursor, IDWm *out)
+// one pipe, one 32 bpp plane and, if asked, a 64 pixel cursor; the whole FIFO (768 lines of 64 bytes, Broadwell 3072, of which its
+// registers can name 2047) is that pipe's. Broadwell's numbers: i915 i9xx_wm.c ilk_plane_wm_reg_max() and what follows it (MIT)
+void idHswWatermarks(uint32_t pclk, uint32_t htotal, uint32_t width, const uint16_t lat[5], bool cursor, IDWm *out, bool bdw)
 {
+	const uint32_t most0 = bdw ? 255 : 127, most = bdw ? 2047 : 768, fbcMost = bdw ? 31 : 15, fbcAt = bdw ? 19 : 20;
 	uint32_t pri[5], cur[5], fbc[5];
 	bool ok[5], fbcOK = true, run = true;
 	for (int l = 0; l < 5; l++) {
@@ -781,17 +813,17 @@ void idHswWatermarks(uint32_t pclk, uint32_t htotal, uint32_t width, const uint1
 		pri[l] = l ? smaller(byRate, byLine) : byRate;
 		cur[l] = cursor ? up((uint64_t)lines * 64 * 4, 64) + 2 : 0;
 		fbc[l] = up((uint64_t)pri[l] * 64, width * 4) + 2;
-		ok[l] = lat[l] && pri[l] <= (l ? 768u : 127u) && cur[l] <= (l ? 255u : 63u);
+		ok[l] = lat[l] && pri[l] <= (l ? most : most0) && cur[l] <= (l ? 255u : 63u);
 		if (!l) continue;
 		run = run && ok[l];                        // a level is only usable if all below it are
 		ok[l] = run;
-		if (fbc[l] > 15) { if (run) fbcOK = false; fbc[l] = 0; }
+		if (fbc[l] > fbcMost) { if (run) fbcOK = false; fbc[l] = 0; }
 	}
 	(void)fbcOK;                                   // frame buffer compression is never on
-	out->pipe = smaller(pri[0], 127) << 16 | smaller(cur[0], 63);
+	out->pipe = smaller(pri[0], most0) << 16 | smaller(cur[0], 63);
 	for (int i = 1; i <= 3; i++) {
 		int l = i + (i >= 2 && ok[4] ? 1 : 0);     // levels 1, 2, 3 or, with level 4 usable, 1, 3, 4
-		out->lp[i - 1] = (ok[l] ? ON | (uint32_t)(2 * l) << 24 | fbc[l] << 20 | pri[l] << 8 | cur[l] : 0);
+		out->lp[i - 1] = (ok[l] ? ON | (uint32_t)(2 * l) << 24 | fbc[l] << fbcAt | pri[l] << 8 | cur[l] : 0);
 	}
 }
 
@@ -929,6 +961,13 @@ static bool hswCold(IDisp *d)
 // Skylake PRM vol. 12, display initialization sequence: after S3 all of it is due again, also well 2 and the data buffer
 bool idResume(IDisp *d)
 {
+	if (idChip(d)->bdw && d->lead) {
+		const uint32_t w = rd(d, WELL_DRIVER);
+		if (w == ~0u) return false;
+		// Without the well no pipe of these runs, whatever was known of it: a sleep that came before the output went off
+		if (!(w >> 30 & 1)) d->on = d->dead = false;
+		else if (!d->on && rd(d, CONF + T(d)) >> 30 && rd(d, CONF + T(d)) != ~0u) d->on = true;      // the firmware's: the next mode begins with it off
+	}
 	if (d->gen != kIDGen9 || !d->cold || d->on) { d->asleep = false; return true; }
 	const bool dead = d->dead;
 	d->dead = false;
@@ -954,11 +993,19 @@ bool idColdStart(IDisp *d)
 	return true;
 }
 
+// Broadwell's own panel as the first of several: it keeps the firmware's mode, and must be one that idisp_panel.cpp can switch
+static bool panelKnown(const IDisp *d)
+{
+	const IDChip *c = idChip(d);
+	return isPanel(d) && !d->pipe && !d->ddi && c->pipes < 2 && c->cdclkKHz && c->memLat[0];
+}
+static bool panelLeads(const IDisp *d) { return panelKnown(d) && d->g9.armed; }
+
 bool idJoin(IDisp *d, IDisp *lead)
 {
 	uint32_t n = 1;
 	// Haswell's pipes share no buffer that a running one would have to give up: there the first output may run already
-	const bool hsw = lead->gen == kIDHaswell && idCanSetModes(lead) && lead->pipe == lead->trans;
+	const bool hsw = lead->gen == kIDHaswell && ((idCanSetModes(lead) && lead->pipe == lead->trans) || panelLeads(lead));
 	if (lead->lead || lead->dead || !(hsw || (lead->gen == kIDGen9 && lead->cold && !lead->on))) return false;
 	while (n < kIDOuts && lead->out[n]) n++;
 	if (n == kIDOuts) return false;
@@ -988,16 +1035,17 @@ uint32_t idTaken(const IDisp *d)
 
 bool idFwOnly(IDisp *d, IDisp *o)
 {
-	if (d->gen != kIDHaswell || idChip(d)->out[0] || d->cold || !d->on || d->pipes < 2 || d->pipe != d->trans || !d->sink.edidLen) return false;
-	if (rd(d, CONF + 0xF000) & ON || rd(d, BUF_CTL) & ON || rd(d, BUF_CTL + 0x400) & ON || rd(d, SPLL) & ON) return false;      // a laptop panel or VGA
+	const bool panel = isPanel(d);                     // Broadwell's own stays, the monitors beside it start anew
+	if (d->gen != kIDHaswell || idChip(d)->out[0] || d->cold || !d->on || d->pipes < 2 || (!panel && (d->pipe != d->trans || !d->sink.edidLen))) return false;
+	if ((!panel && (rd(d, CONF + 0xF000) & ON || rd(d, BUF_CTL) & ON)) || rd(d, BUF_CTL + 0x400) & ON || rd(d, SPLL) & ON) return false;      // a laptop panel or VGA
 	const int had = d->pipes;
 	d->pipes = 1;
-	const char *why = idCanSetModes(d) ? nullptr : "the first can't be";
+	const char *why = panel ? panelKnown(d) ? nullptr : "the panel's state isn't known" : idCanSetModes(d) ? nullptr : "the first can't be";
 	d->out[0] = d;                                     // for as long as this takes, so that the other's PLL is known to be ours too
 	for (int go = 0; go < 2 && !why; go++)             // looks at all of them before the first goes off
 		for (int t = 0; t < 3 && !why; t++) {
 			const uint32_t to = (uint32_t)t * 0x1000, func = rd(d, FUNC_CTL + to);
-			if (t == d->trans || !(func & ON) || !(rd(d, CONF + to) & ON)) continue;
+			if (t == d->trans || (panel && !wellIs(d)) || !(func & ON) || !(rd(d, CONF + to) & ON)) continue;
 			*o = IDisp{};
 			o->io = d->io;
 			o->gen = d->gen;
@@ -1026,6 +1074,7 @@ void idDrop(IDisp *d) { d->sink = IDSink{}; }
 bool idFindMonitor(IDisp *d, uint32_t sockets)
 {
 	sockets &= ~idTaken(d);
+	if (sockets) lpPch(d);
 	const int ddi = d->ddi, link = d->link;
 	const uint32_t keep = d->lanesKeep;
 	const IDSink sink = d->sink;
@@ -1036,6 +1085,7 @@ bool idFindMonitor(IDisp *d, uint32_t sockets)
 		for (int l : links) {
 			d->link = l;
 			if (!idReadSink(d) || d->sink.otherPin) continue;
+			if (idChip(d)->bdw && !wellOn(d)) continue;        // the port's own registers
 			d->lanesKeep = rd(d, BUF_CTL + D(d)) & BUF_BOARD;
 			for (int i = 0; i < 20; i++) d->fw.trans[i] = rd(d, BUF_TRANS + 0x60 * port + 4 * i);
 			LOG(d, "monitor on port %c, %s", 'A' + port, l == kIDDP ? "DisplayPort" : "HDMI or DVI");
@@ -1161,7 +1211,7 @@ bool idReadSink(IDisp *d)
 
 bool idCanSetModes(const IDisp *d)
 {
-	if (idChip(d)->bdw) return false;                  // its port tables and watermarks aren't here yet
+	if (idChip(d)->bdw && !d->lead) return false;      // only beside its own panel (idJoin): a monitor the firmware runs alone stays as it is
 	return (d->gen == kIDHaswell ? !d->ultULX && idChip(d)->memLat[0] : d->cold) && idChip(d)->pipes < 2 && !d->sink.otherPin && d->trans >= 0 && d->trans < 3 && d->ddi >= 1 && d->ddi <= 3 &&
 	       (d->link == kIDHDMI || d->link == kIDDVI || d->link == kIDDP) && idChip(d)->cdclkKHz;
 }
@@ -1206,7 +1256,8 @@ bool idCompute(const IDisp *d, const FBMode &m, const IDSurface &surf, IDState *
 		s->funcCtl |= (uint32_t)kIDDP << 24;
 		s->msa = 1u | 1u << 5;                     // clocks from one source, 8 bpc
 		s->enhanced = d->sink.dpcd[2] & 0x80;
-		for (int i = 0; i < 9; i++) { s->trans[2 * i] = kDPTrans[i][0]; s->trans[2 * i + 1] = kDPTrans[i][1]; }
+		const auto &t = idChip(d)->bdw ? kBdwDPTrans : kDPTrans;
+		for (int i = 0; i < 9; i++) { s->trans[2 * i] = t[i][0]; s->trans[2 * i + 1] = t[i][1]; }
 		dpLink(const_cast<IDisp *>(d), s, l);
 	} else {
 		IDPll pll = {0, m.pclkKHz};
@@ -1217,7 +1268,8 @@ bool idCompute(const IDisp *d, const FBMode &m, const IDSurface &surf, IDState *
 		s->pclkKHz = pll.kHz;
 		s->clkSel = CLK_WRPLL1 + ((uint32_t)d->wrpll << 29);
 		s->bufCtl = d->lanesKeep;
-		if (d->gen == kIDHaswell) { s->trans[18] = kHDMITrans[0]; s->trans[19] = kHDMITrans[1]; }
+		const uint32_t *t = idChip(d)->bdw ? kBdwHDMITrans : kHDMITrans;
+		if (d->gen == kIDHaswell) { s->trans[18] = t[0]; s->trans[19] = t[1]; }
 		s->funcCtl |= (uint32_t)(d->sink.hdmi ? kIDHDMI : kIDDVI) << 24;
 		if (d->sink.hdmi) {
 			s->dipCtl = 1u << 12;                  // the AVI infoframe, every frame
@@ -1233,7 +1285,7 @@ bool idCompute(const IDisp *d, const FBMode &m, const IDSurface &surf, IDState *
 	s->planeStride = surf.stride;
 	s->planeSurf = surf.ggtt;
 	IDWm wm;
-	idHswWatermarks(s->pclkKHz, ht, m.srcW, idChip(d)->memLat, d->cursor, &wm);
+	idHswWatermarks(s->pclkKHz, ht, m.srcW, idChip(d)->memLat, d->cursor, &wm, idChip(d)->bdw);
 	s->wmPipe = wm.pipe;
 	// scaled: the pipe reads faster than the formulas assume, so no self refresh
 	for (int i = 0; i < 3; i++) s->wmLP[i] = s->pfCtl ? 0 : wm.lp[i];
@@ -1245,7 +1297,7 @@ bool idCompute(const IDisp *d, const FBMode &m, const IDSurface &surf, IDState *
 bool idClockOn(IDisp *d)
 {
 	if (d->gen != kIDHaswell) return !d->dead && gen9ClockOn(d);
-	return !d->dead && clockFor(d, rd(d, PORT_CLK_SEL + 4 * d->ddi));
+	return !d->dead && powered(d) && clockFor(d, rd(d, PORT_CLK_SEL + 4 * d->ddi));
 }
 
 bool idRunning(IDisp *d, uint32_t *milliHz)
@@ -1337,7 +1389,11 @@ bool idRestoreFirmware(IDisp *d)
 bool idSetPower(IDisp *d, bool on)
 {
 	if (on && d->asleep && !idResume(d)) return false;
-	if (isPanel(d)) return !d->g9.armed || panelPower(d, on);
+	if (isPanel(d)) {
+		const bool ok = !d->g9.armed || panelPower(d, on);
+		lpAlone(d);                                // does nothing unless the panel is off and one other runs
+		return ok;
+	}
 	if (d->dead && !(on && d->gen == kIDGen9 && gen9Back(d))) return false;
 	if (d->gen != kIDHaswell && !idCanSetModes(d)) return !d->g9.armed || gen9Power(d, on);
 	if (!idCanSetModes(d) || on == d->on) return true;

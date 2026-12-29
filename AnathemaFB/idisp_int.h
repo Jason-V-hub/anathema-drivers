@@ -23,6 +23,8 @@ inline uint32_t smaller(uint32_t a, uint32_t b) { return a < b ? a : b; }
 
 inline bool gen8Irq(const IDisp *d) { return d->gen == kIDGen9 || idChip(d)->bdw; }      // a master and a set of registers for each pipe: Broadwell on
 inline bool isPanel(const IDisp *d) { return idChip(d)->bdw && d->trans == 3; }        // its transcoder has no clock select, no MULT, and AUX needs the panel's power
+inline bool wellIs(const IDisp *d) { const uint32_t v = rd(d, 0x45404); return v != ~0u && v >> 30 & 1; }      // the display power well is on
+inline bool powered(const IDisp *d) { return !idChip(d)->bdw || isPanel(d) || wellIs(d); }   // this output's registers can be read
 inline bool shared(const IDisp *d) { return idChip(d)->out[0]; }              // more than one output
 // By number: a copy of an output (idFindMonitor's) is no other one
 inline IDisp *other(const IDisp *d, uint32_t i) { IDisp *o = idChip(d)->out[i]; return o && o->num != d->num ? o : nullptr; }
@@ -52,6 +54,9 @@ void readBack(IDisp *d, IDState *s);               // the running output's regis
 void readClock(IDisp *d);                          // the display clock, once more
 void pipeOff(IDisp *d);                            // plane, pipe, port and its clock
 bool pipeOn(IDisp *d, IDState *s);                 // false: what was started runs on, pipeOff() ends it
+
+// idisp_gen9.cpp
+void bdwWellIrqs(IDisp *d);                        // Broadwell's power well has just come on: the interrupt masks of pipes B and C anew
 
 // idisp_panel.cpp
 bool panelPower(IDisp *d, bool on);

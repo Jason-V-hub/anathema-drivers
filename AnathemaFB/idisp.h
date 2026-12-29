@@ -159,7 +159,7 @@ uint32_t idBdwCdclk(uint32_t lcpll, uint32_t fuse);                     // Broad
 struct IDPll { uint32_t ctl, kHz; };
 bool idHswWrpll(uint32_t clockHz, IDPll *out, uint32_t maxPpm = 5000);
 struct IDWm { uint32_t pipe, lp[3]; };
-void idHswWatermarks(uint32_t pclkKHz, uint32_t htotal, uint32_t width, const uint16_t lat[5], bool cursor, IDWm *out);
+void idHswWatermarks(uint32_t pclkKHz, uint32_t htotal, uint32_t width, const uint16_t lat[5], bool cursor, IDWm *out, bool bdw = false);
 void idHswLatencies(uint32_t sskpdLo, uint32_t sskpdHi, uint16_t lat[5]);
 struct IDDpLink { uint32_t rateKHz, lanes; };
 bool idDpPick(uint32_t pclkKHz, uint32_t maxRateKHz, uint32_t maxLanes, uint32_t skip, IDDpLink *out);
@@ -184,7 +184,7 @@ bool idColdStart(IDisp *d);                // no usable output runs (after anoth
                                            // true with sink.edidLen 0: no monitor now. false: the chip can't be used
 bool idJoin(IDisp *d, IDisp *lead);        // d becomes the chip's next output, without a monitor. Gen9: only after idColdStart(lead)
                                            // and before its first mode. Haswell: whenever idCanSetModes(lead), also beside the firmware's
-                                           // picture. false: this chip drives one. Calls for outputs of one chip must not overlap,
+                                           // picture. Broadwell: beside its own panel, once idPanelArm(lead) said yes. false: this chip drives one. Calls for outputs of one chip must not overlap,
                                            // idIrq() excepted
 bool idFwOnly(IDisp *d, IDisp *work);      // Haswell, the firmware lit several monitors, and d is one of them with its EDID read: the others
                                            // go off if all could be ours, and idCanSetModes(d) can be true. false: nothing has changed on
