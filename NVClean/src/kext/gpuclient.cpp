@@ -210,6 +210,7 @@ static uint64_t killedAt;       // when a channel was last ended with its job on
 static uint32_t killing;        // and so many are just being ended
 static bool holdSure;           // it is that one: no more questions
 static bool holdBlind;          // this card doesn't show who is on it
+static bool holdMany;           // nor can it be told: another one had work on the runlist as well
 static uint64_t offUntil;       // the group is off until then
 static LongTurns longTurns;
 static SlowPrograms slowPrograms;
@@ -315,7 +316,7 @@ static void holdOver(uint64_t end, Chan *ended)
         else if (dear) c->owes = ns;    // its end isn't seen yet: it was interrupted, or the card has ended it, which its error will say
         if (!c->yielding) { blocksLocked(c); offUntil = end + (dear ? longTurns.pause(ns, end, takeTurns(c)) : ns); }    // yielding: it is about to get buffers
     }
-    holdFrom = 0; holder = nullptr; holderSeen = 0; holdSure = holdBlind = looked = false;
+    holdFrom = 0; holder = nullptr; holderSeen = 0; holdSure = holdBlind = holdMany = looked = false;
 }
 static uint64_t limitNs(void) { return (limitNow ? limitNow : nvc_accel_limit_ms()) * 1000000ull; }
 
@@ -453,7 +454,10 @@ static void shareLook(void)
     }
     if (holdFrom != hold) return;
     if (holdBlind) {            // then the one whose turn it is: it did so before
-        if (!onTurn || !workOut(onTurn) || mk_now_ns() < holdFrom + NVC_SHARE_MS * kMsec) return;
+        // Not one that only waits its first turns out while another's job may be the long one: then all take turns, and the next time it is known.
+        // Kept for as long as this one waits: soon all are off the runlist
+        if (onTurn && onTurn->suspect) for (Chan *x = liveChans; x; x = x->nextLive) if (x != onTurn && x->uid != kWindowServer && !x->off && workOut(x)) holdMany = true;
+        if (holdMany || !onTurn || !workOut(onTurn) || mk_now_ns() < holdFrom + NVC_SHARE_MS * kMsec) return;
         holder = onTurn; holderFrom = holdFrom; holdSure = true;
         blocksLocked(holder);
         return;
