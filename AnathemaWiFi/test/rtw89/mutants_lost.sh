@@ -28,6 +28,7 @@ grep -q '^NOT caught: nothing$' "$r/control" && n=0 bad=0 || { echo "mutants_los
 A=message4
 try $S 'message 3 in clear is dropped' 'if (message3_again(s))' 'if (false)' $A
 try $S 'its answer goes under the key' 'S.secure && anx_clear4_tx(&S.clear4, eth + 14, len - 14)' 'false' $A
+try $S 'any answer leaves in clear' 'S.secure && anx_clear4_tx(&S.clear4, eth + 14, len - 14)' 'S.secure && S.clear4.asked' $A
 try $S 'its answer behind a scan goes under the key' 'clear ? RTW_TX_CTRL_IN_CLEAR : 0' '0' $A
 try $B 'the keys are put in again' 'have.set = true;' '' $A
 try $R 'a data frame in clear' 'eth[12] != 0x88 || eth[13] != 0x8e ||' '' $A

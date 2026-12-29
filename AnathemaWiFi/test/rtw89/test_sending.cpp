@@ -44,11 +44,15 @@ bool rtw_xnu_attach(IOPCIDevice *, void (*)(void *), void *) { return true; }
 void rtw_xnu_counts(struct rtw_xnu_counts *c) { memset(c, 0, sizeof *c); }
 
 static int bad, wpaSays;
-int testWpaInput(struct anx_wpa *w, const uint8_t *, size_t, uint8_t *out, size_t *n)
+static bool keyData;                     /* the answer is no message 4: it has key data */
+int testWpaInput(struct anx_wpa *w, const uint8_t *in, size_t len, uint8_t *out, size_t *n)
 {
 	if (wpaSays & ANX_WPA_EV_INSTALL_PTK)
 		for (unsigned i = 0; i < 16; i++) w->ptk[32 + i] = (uint8_t)rand();
 	memset(out, 0x11, 99); *n = 99;
+	static const uint8_t head[7] = { 2, 3, 0, 95, 2, 0x03, 0x0a };    /* message 4: only that may leave in clear once the keys are set */
+	memcpy(out, head, 7); out[97] = 0; out[98] = keyData;
+	if (len >= 17) memcpy(out + 9, in + 9, 8);
 	return wpaSays;
 }
 int testWpaWants(const struct anx_wpa *, const uint8_t *, size_t) { return 0; }
@@ -260,6 +264,9 @@ static void message4Lost()
 	T(b->setKey(first) == kWiFiOK, "the key once more");    /* macOS's own handshake puts it in again */
 	card_numbers(&k, &o, &i, false);
 	T(k == k0 && o == ours && i == 77, "the key was put in again: packet numbers %llu (was %llu), %llu (was 77)", o, ours, i);
+	keyData = true;
+	card_airs(me, ap, ap, 7, false, 0, m3, sizeof m3); came(); sent(1, 0, "an answer that is not message 4");
+	keyData = false;
 	auto refused = [&](const char *what, const uint8_t *to, const uint8_t *from, const uint8_t *net, unsigned qos, const uint8_t *body, unsigned n) {
 		card_airs(to, from, net, qos, false, 0, body, n);
 		T(!came(), "in clear, and let through: %s", what);
