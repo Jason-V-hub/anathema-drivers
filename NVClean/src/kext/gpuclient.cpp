@@ -138,7 +138,7 @@ struct Chan {
     uint64_t turnAt;            // its place in the queue: when it came, or when the pause after its last turn was over; on its turn: since when
     bool hadTurn;               // and hasn't queued up again yet
     uint64_t cameAt;            // its place before that turn
-    bool passed;                // another program's long job had the card on its turn
+    bool passed;                // another process's long job had the card on its turn
     uint32_t asks;              // EXECs that want to queue something behind the job it has out
     bool pieces;                // seen at work in its own pause: its job has several long pieces, and the gate is only before the first
     uint64_t atWork;            // seen at work then, when it was to go off the runlist
@@ -343,7 +343,7 @@ static void holdOver(uint64_t end, Chan *ended)
         else if (dear) c->owes = ns;    // its end isn't seen yet: it was interrupted, or the card has ended it, which its error will say
         if (!c->yielding) {             // else it is about to get buffers
             blocksLocked(c);
-            if (onTurn && memcmp(onTurn->program.id, c->program.id, sizeof(c->program.id))) onTurn->passed = true;
+            if (onTurn && onTurn->pid != c->pid) onTurn->passed = true;
             if (!dear) offUntil = end + ns;
             else if (!c->leaving || !nvc_accel_rule(NVC_RULE_NEW)) offUntil = end + longTurns.pause(ns, end, takeTurns(c));     // troublePause has done it: one job counts once
         }

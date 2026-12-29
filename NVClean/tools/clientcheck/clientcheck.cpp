@@ -2136,13 +2136,16 @@ static void passedOver(int)
     Party ws = party(88, (task_t)99), p[2];
     auto next = [](Party &q) { agpu_sync s = { AGPU_SYNC_TIMELINE, q.sync, ++q.n }; C = q.c; CHECK(!execN((uint32_t)q.ch, nullptr, 0, nullptr, 0, &s, 1)); };
     auto chan = [](int pid) { Chan *c = liveChans; while (c && c->pid != pid) c = c->nextLive; return c; };
-    test_pid = 5; programAdd = 5; Party stranger = slowParty(1, 0);
-    for (int i = 0; i < 2; i++) { test_pid = 2 + i; programAdd = (uint32_t)i + 2; p[i] = slowParty(1, 0); }
+    // Three runs of one program: they are told apart by the process. Two are there before the first long job, the third comes after it
+    programAdd = 5;
+    test_pid = 5; Party stranger = slowParty(1, 0);
+    test_pid = 2; p[0] = slowParty(1, 0);
     model_slow_all(1, 600);
     auto draw = [&](auto until) { const uint64_t t = msNow(); while (!until() && msNow() - t < 40000) { test_pid = 1; CHECK(turn(ws, 20000) != ~0ull); usleep(2000); } CHECK(until()); };
-    for (int i = 0; i < 2; i++) { test_pid = 2 + i; next(p[i]); }               // so that the driver knows both
-    draw([&] { return finished(p[0], 0) && finished(p[1], 0); });
-    for (int i = 0; i < 2; i++) { test_pid = 2 + i; next(p[i]); }
+    test_pid = 2; next(p[0]);
+    draw([&] { return finished(p[0], 0); });
+    test_pid = 2; next(p[0]);
+    test_pid = 3; p[1] = slowParty(600, 1, false); model_slow_all(1, 600);
     IOLockLock(pollLock);
     Chan *a = chan(2), *b = chan(3); CHECK(a && b && a->blocks && b->blocks);
     const uint64_t till = offUntil;
