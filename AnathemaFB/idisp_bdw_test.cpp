@@ -94,7 +94,7 @@ struct Chip {
 		for (int p = 0; p < 5; p++) r[0x46100 + 4 * p] = 7u << 29;
 		power = everOff = false; dpcd.erase(dpcd.lower_bound(0x100), dpcd.end());
 		lostOn = now + 400000;
-		lockAt = now + 5000;                                                                     // the display clock comes a little later
+		lockAt = now + 15000;                                                                    // the display clock comes later, within the 20 ms the driver waits
 	}
 	uint32_t get(uint32_t a) { auto i = r.find(a); return i == r.end() ? 0 : i->second; }
 	void check(uint32_t a)
@@ -369,6 +369,37 @@ void sleeps()
 	KEPT(c);
 }
 
+// after a sleep the display clock stays away: no power for the panel, no light, and the next wake with a clock is as any other
+void noClock()
+{
+	Chip c; IDisp d;
+	ready(&c, &d);
+	CHECK(idSetPower(&d, false), "not off");
+	c.sleepLoses();
+	c.lockAt = ~0ull;
+	CHECK(!idSetPower(&d, true), "on without a display clock");
+	CHECK(!c.power && !(c.get(0xC7204) & 5) && !c.foul && !c.broke, "without a display clock: power %d, control %08x", c.power, c.get(0xC7204));
+	c.sleepLoses();
+	CHECK(idSetPower(&d, true) && c.power && c.good(), "dark although the display clock is back");
+}
+
+// a display clock that comes late is waited for: it costs what it is late, not a whole failed try with the panel's power
+void lateClock()
+{
+	uint64_t took[2];
+	for (int late = 0; late < 2; late++) {
+		Chip c; IDisp d;
+		ready(&c, &d);
+		CHECK(idSetPower(&d, false), "not off");
+		c.sleepLoses();
+		c.lockAt = c.now + (late ? 15000 : 0);
+		const uint64_t t = c.now;
+		CHECK(idSetPower(&d, true) && c.good(), "dark after a sleep, clock late %d", late);
+		took[late] = c.now - t;
+	}
+	CHECK(took[1] <= took[0] + 25000, "a clock 15 ms late costs %d us", (int)(took[1] - took[0]));
+}
+
 void refuses()
 {
 	static const struct { uint32_t reg, val; } t[] = {
@@ -501,6 +532,8 @@ int main()
 	offOn(false);
 	offOn(true);
 	sleeps();
+	noClock();
+	lateClock();
 	refuses();
 	trouble();
 	puts("idisp broadwell: ok");

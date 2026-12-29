@@ -31,6 +31,7 @@ try idisp_gen9.cpp 'if (is != ~0u && is & UNDERRUN) o->dry++;' ''
 try idisp_gen9.cpp 'if (m == ~0u) return false; ' ''
 try idisp.cpp 'if (idChip(d)->bdw && t != 3 && !(rd(d, WELL_DRIVER) >> 30 & 1)) continue;' ''
 # the panel's power, light and picture
+try idisp_panel.cpp 'if (!waitSlow(d, LCPLL, 3u << 30 | 3u << 21, 1u << 30, 20000))' 'if (false)'
 try idisp_panel.cpp 'rest(d, lo(d->panel.off) * 100);                           //' '//'
 try idisp_panel.cpp '	pipeOff(d);
 	const bool dark = powerOff(d);' '	const bool dark = powerOff(d);
