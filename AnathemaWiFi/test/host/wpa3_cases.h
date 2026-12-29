@@ -334,7 +334,8 @@ static void frames(bool cardOpens)
 	up(); leave(); AP.refuse = 1; AP.refuseIes = B({ 56, 5, 3, 0xe8, 3, 0, 0 });
 	{ unsigned n = AP.count(0x00); int r = go(); T(r == kWiFiOK && AP.count(0x00) == n + 2 && took() > 1000 && took() < 2500, "its comeback time: %d, %llu ms", r, took()); } leave();
 	AP.refuse = 9; { int r = go(); T(r != kWiFiOK && !joined() && took() < 6000, "refused again and again: %d, %llu ms", r, took()); } AP.refuse = 0; clean();
-	AP.refuse = 1; AP.refuseIes = B({ 56, 5, 3, 0xff, 0xff, 0xff, 0x7f }); { int r = go(); T(r == kWiFiOK && took() < 3500, "a comeback in years: %d, %llu ms", r, took()); } leave();
+	/* (a driver that waits as long as it is told is called off after ten simulated seconds, or this waits for weeks) */
+	AP.refuse = 1; AP.refuseIes = B({ 56, 5, 3, 0xff, 0xff, 0xff, 0x7f }); rigIn(10000, [] { B0->post(EV_QUIT); }); { int r = go(); T(r == kWiFiOK && took() < 3500, "a comeback in years: %d, %llu ms", r, took()); } B0->events = 0; leave();
 	AP.refuse = 1; rigIn(200, [] { B0->post(EV_QUIT); }); { int r = go(); T(r != kWiFiOK && took() < 1000 && (B0->events & EV_QUIT), "unloading while it waits: %d, %llu ms", r, took()); } B0->events = 0; AP.refuse = 0;
 	T(go() == kWiFiOK, "after that: %s", kitLastLog); leave(); clean();
 }
