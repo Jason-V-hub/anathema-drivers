@@ -19,7 +19,8 @@ int cez_mutant;
 #define UF_CLEAR 0x80000000u
 
 static const char *const names[P_N] = { "noflip", "nocount", "gone", "goneflip", "gonehalf", "underflow", "nobl", "inuse", "s3", "s3bl", "wake", "screens",
-	"odd", "oddreg", "oddn", "irqlost", "irqlate", "irqtwice", "irqflood", "irqunasked", "irqkind", "clk", "clkreg", "clkpct", "clkdrop", "dark",
+	"odd", "oddreg", "oddn", "irqlost", "irqlate", "irqtwice", "irqflood", "irqunasked", "irqkind", "clk", "clkreg", "clkpct", "clkdrop",
+	"hpd", "hpdbounce", "hpdbouncems", "hpddeaf", "hpdones", "hpdstart", "dark",
 	"hz", "vstartup", "fbbase", "count", "immediate", "blframe", "blaux", "blus", "pitch", "panel" };
 
 /* 0: a real laptop's, read from its chip on 2026-12-27; what else it held is in cez_dcn_real.h. All others are invented, so that nobody gets used to the
@@ -742,6 +743,8 @@ dcn_read(struct cez *c, uint32_t reg)
 	uint32_t v = c->r[reg], line = (uint32_t)(p % t.frame / t.ht), x = (uint32_t)(p % t.ht), sync;
 	int vblank = line >= t.vbs || line < t.vbe, hblank = x >= t.hbs || x < t.hbe, quiet, k;
 
+	if (cez_out_read(c, reg, &v))
+		return (v);
 	switch (reg) {
 	case DCN_OTG0_OTG_STATUS_FRAME_COUNT:	/* one more at each vsync: amdgpu_kms.c */
 		if (d->set[P_NOCOUNT])
@@ -971,7 +974,7 @@ dcn_write(struct cez *c, uint32_t reg, uint32_t v)
 	uint32_t old = c->r[reg];
 	int rest = flip_rest(c, reg, v);
 
-	if (rest >= 0)
+	if (rest >= 0 || (rest = cez_out_write(c, reg, v)) >= 0)
 		return (rest);
 	if (M(ODD_WRITES_LOST) && d->set[P_ODD])
 		return (1);
@@ -1148,6 +1151,7 @@ cez_dcn_start(struct cez *c, int darkness)
 	d->dark = darkness;
 	d->nev[EV_VSTARTUP] = d->nev[EV_VUPDATE] = d->flood_at = 0;
 	d->nq = 0;
+	cez_out_start(c);
 }
 
 void
@@ -1201,7 +1205,8 @@ cez_panel_set(struct cez *c, const char *text)
 		    ((i == P_IRQTWICE || i == P_IRQUNASKED || i == P_INUSE) && (v < 0 || v > 1)) || (i == P_PANEL && (v < 0 || v >= NMODE)) ||
 		    (i == P_PITCH && (v < 0 || ((v + 1) & ~63) < (M(PITCH_TOO_SMALL) ? 1280 : (int64_t)m->w) || v > 0x3fff)) || (i == P_ODD && (v < 0 || v > 5)) || (i == P_ODDREG && (v < 0 || v > 255)) ||
 		    ((i == P_ODDN || i == P_IRQLOST) && v < -1) || (i == P_IRQLATE && (v < 0 || v > 5000000)) || (i == P_IRQFLOOD && (v < 0 || v > 100000)) || (i == P_IRQKIND && (v < 0 || v > 7)) || (i == P_CLK && (v < 0 || v > 2)) || (i == P_CLKREG && (v < 0 || v > 15)) ||
-		    (i == P_CLKPCT && (v < 0 || v > 99)) || (i == P_CLKDROP && (v < 0 || v > 86400)) || (i == P_FBBASE && (v < 0 || v > 0xffffff - (CEZ_VRAM >> 24))))
+		    (i == P_CLKPCT && (v < 0 || v > 99)) || (i == P_CLKDROP && (v < 0 || v > 86400)) || ((i == P_HPD || i == P_HPDDEAF || i == P_HPDONES) && (v < 0 || v > 1)) || (i == P_HPDBOUNCE && (v < 0 || v > 1000)) ||
+		    (i == P_HPDBOUNCEMS && (v < 0 || v > 10000)) || (i == P_HPDSTART && (v < 0 || v > 2)) || (i == P_FBBASE && (v < 0 || v > 0xffffff - (CEZ_VRAM >> 24))))
 			return (-1);
 		advance(c);
 #ifdef CEZ_MUTANTS
@@ -1236,6 +1241,8 @@ cez_panel_set(struct cez *c, const char *text)
 		}
 		if (i == P_CLK || i == P_CLKDROP)
 			d->clk_t = c->op.now_ns(c->ctx);
+		if (i == P_HPD)
+			cez_hpd_hand(c);
 		if (i == P_GONE)
 			c->gone = v != 0;
 		else if (i == P_UNDERFLOW)
@@ -1303,7 +1310,7 @@ cez_panel_text(struct cez *c, char *buf, unsigned int len)
 	struct cez_panel o;
 
 	cez_panel(c, &o);
-	snprintf(buf, len, "lit=%d vram=%#x frames=%u flips=%u latched=%u pending=%d level=%u.%u%% lamp=%d screens=%u gone=%d torn=%u unchecked=%u errors=%u kinds=%u irqs=%u noirq=%u clkreads=%u clkbad=%u", o.lit, o.offset, o.frames,
+	snprintf(buf, len, "lit=%d vram=%#x frames=%u flips=%u latched=%u pending=%d level=%u.%u%% lamp=%d screens=%u gone=%d torn=%u unchecked=%u errors=%u kinds=%u irqs=%u noirq=%u clkreads=%u clkbad=%u hpd=%d hpdreads=%u", o.lit, o.offset, o.frames,
 	    o.flips, o.latched, o.pending, o.level * 100 / 65536, o.level * 1000 / 65536 % 10, o.lamp, places(&c->dcn), o.gone, o.torn, o.unchecked, c->st.errors, c->st.kinds, c->dcn.irq_sent, c->dcn.irq_lost,
-	    c->dcn.clk_reads, c->dcn.clk_bad);
+	    c->dcn.clk_reads, c->dcn.clk_bad, c->dcn.hpd_in, c->dcn.hpd_reads);
 }

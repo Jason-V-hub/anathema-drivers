@@ -1292,6 +1292,91 @@ t_sizes(void)
 	CHECK(cez_panel_set(chip, "panel=5") == -1 && cez_panel_set(chip, "panel=-1") == -1);
 }
 
+/* the socket of the second output: the sensor HPD2 */
+#define SENSOR rd(DCN_HPD2_DC_HPD_INT_STATUS)
+#define MS(n) (now += (n) * 1000000ull)
+
+static void
+t_plug(void)
+{
+	uint32_t v, seen_[2] = { 0, 0 };
+	int i;
+
+	/* an empty socket; the sensor is off after the start, and then it says nothing even with a plug in */
+	lit(NULL);
+	CHECK(SENSOR == 0 && rd(DCN_HPD2_DC_HPD_CONTROL) == 0 && !(rd(DCN_DC_GPIO_HPD_Y) & 0x10000));
+	wr(DCN_HPD2_DC_HPD_CONTROL, 0x10000000);
+	CHECK(rd(DCN_HPD2_DC_HPD_CONTROL) == 0x10000000 && errs == 0);
+	for (i = 0; i < 20; i++, MS(1000))
+		CHECK(SENSOR == 0);
+	wr(DCN_HPD2_DC_HPD_CONTROL, 0);
+	CHECK(cez_panel_set(chip, "hpd=1") == 0 && SENSOR == 0 && (rd(DCN_DC_GPIO_HPD_Y) & 0x10000));
+	wr(DCN_HPD2_DC_HPD_CONTROL, 0x10000000);
+	CHECK(SENSOR == 0x12);
+	CHECK(cez_panel_set(chip, "hpd=0") == 0 && (SENSOR & 0x12) == 0);
+
+	/* the mark of a change: set by the level the polarity names, stands until it is acknowledged */
+	CHECK(SENSOR == 1);
+	wr(DCN_HPD2_DC_HPD_INT_CONTROL, 1);
+	CHECK(SENSOR == 0 && rd(DCN_HPD2_DC_HPD_INT_CONTROL) == 0);
+	wr(DCN_HPD2_DC_HPD_INT_CONTROL, 0x100);
+	CHECK(SENSOR == 0 && cez_panel_set(chip, "hpd=1") == 0 && SENSOR == 0x13);
+
+	/* the filter: 500 ms in, 100 ms out, as link_hpd.c sets it */
+	wr(DCN_HPD2_DC_HPD_TOGGLE_FILT_CNTL, 10 << 20 | 50);
+	CHECK(cez_panel_set(chip, "hpd=0") == 0 && (SENSOR & 0x12) == 0x10);
+	MS(99);
+	CHECK((SENSOR & 0x12) == 0x10);
+	MS(1);
+	CHECK((SENSOR & 0x12) == 0);
+	CHECK(cez_panel_set(chip, "hpdbounce=3,hpdbouncems=20,hpd=1") == 0);
+	for (i = 0; i < 60; i++, MS(2)) {	/* 6 phases of 20 ms, not one long enough */
+		v = SENSOR;
+		seen_[v >> 1 & 1]++;
+		CHECK((v & 0x10) == 0);
+	}
+	CHECK(seen_[0] == 30 && seen_[1] == 30);
+	MS(499);
+	CHECK((SENSOR & 0x12) == 2);
+	MS(1);
+	CHECK((SENSOR & 0x12) == 0x12);
+	/* without a filter the bounce comes through; looked at only afterwards, it is over */
+	wr(DCN_HPD2_DC_HPD_TOGGLE_FILT_CNTL, 0);
+	CHECK(cez_panel_set(chip, "hpd=0") == 0 && (SENSOR & 0x12) == 0);
+	MS(20);
+	CHECK((SENSOR & 0x12) == 0x12);
+	MS(20);
+	CHECK((SENSOR & 0x12) == 0);
+	MS(1000);
+	CHECK((SENSOR & 0x12) == 0);
+
+	/* refusals */
+	REFUSED("bits the register does not have", wr(DCN_HPD2_DC_HPD_CONTROL, 0xffffffff));
+	REFUSED("bits the register does not have", wr(DCN_HPD2_DC_HPD_TOGGLE_FILT_CNTL, 0x100));
+	REFUSED("sends no interrupt", wr(DCN_HPD2_DC_HPD_INT_CONTROL, 0x10000));
+	REFUSED("write to the display", wr(DCN_HPD2_DC_HPD_INT_STATUS, 0));
+	REFUSED("write to the display", wr(DCN_HPD1_DC_HPD_CONTROL, 0x10000000));
+	CHECK(rd(DCN_HPD2_DC_HPD_CONTROL) == 0x10000000);
+
+	/* a sensor that takes no writes; one that answers ones; the plug stays through a restart, the registers do not */
+	lit("hpddeaf=1,hpd=1");
+	wr(DCN_HPD2_DC_HPD_CONTROL, 0x10000000);
+	CHECK(rd(DCN_HPD2_DC_HPD_CONTROL) == 0 && SENSOR == 0 && errs == 0);
+	lit("hpdones=1");
+	CHECK(SENSOR == 0xffffffff && rd(DCN_HPD2_DC_HPD_CONTROL) == 0xffffffff && rd(DCN_HPD3_DC_HPD_CONTROL) == 0);
+	lit("hpd=1");
+	wr(DCN_HPD2_DC_HPD_CONTROL, 0x10000000);
+	CHECK(SENSOR == 0x12 && cez_panel_set(chip, "wake=1") == 0 && rd(DCN_HPD2_DC_HPD_CONTROL) == 0 && SENSOR == 0);
+	wr(DCN_HPD2_DC_HPD_CONTROL, 0x10000000);
+	CHECK(SENSOR == 0x12);
+	lit("hpdstart=1 dark=0");
+	CHECK(rd(DCN_HPD2_DC_HPD_CONTROL) == 0x10000000 && SENSOR == 0);
+	lit("hpdstart=2 dark=0");
+	CHECK(rd(DCN_HPD2_DC_HPD_CONTROL) == 0x10fa09c4);
+	CHECK(cez_panel_set(chip, "hpd=2") == -1 && cez_panel_set(chip, "hpdstart=3") == -1 && cez_panel_set(chip, "hpdbounce=-1") == -1 && cez_panel_set(chip, "hpdbouncems=-1") == -1);
+	CHECK(errs == 0);
+}
+
 static void
 all(void)
 {
@@ -1313,6 +1398,7 @@ again:
 	t_backlight();
 	t_odd();
 	t_irqs();
+	t_plug();
 	if (pan++ == panels)
 		goto again;
 	pan = panels;

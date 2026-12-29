@@ -46,7 +46,8 @@ enum { NRING = 11 };		/* graphics, the kernel's own queue, eight compute, the co
 
 /* the display (cez_dcn.c): pipe 0. Times are in pixels since the timing generator started, line 0 of a frame is the start of its vsync */
 enum { P_NOFLIP, P_NOCOUNT, P_GONE, P_GONEFLIP, P_GONEHALF, P_UNDERFLOW, P_NOBL, P_INUSE, P_S3, P_S3BL, P_WAKE, P_SCREENS,
-	P_ODD, P_ODDREG, P_ODDN, P_IRQLOST, P_IRQLATE, P_IRQTWICE, P_IRQFLOOD, P_IRQUNASKED, P_IRQKIND, P_CLK, P_CLKREG, P_CLKPCT, P_CLKDROP, P_DARK,
+	P_ODD, P_ODDREG, P_ODDN, P_IRQLOST, P_IRQLATE, P_IRQTWICE, P_IRQFLOOD, P_IRQUNASKED, P_IRQKIND, P_CLK, P_CLKREG, P_CLKPCT, P_CLKDROP,
+	P_HPD, P_HPDBOUNCE, P_HPDBOUNCEMS, P_HPDDEAF, P_HPDONES, P_HPDSTART, P_DARK,
 	/* from here on: how the firmware left it; setting one lights the panel anew */
 	P_HZ, P_VSTARTUP, P_FBBASE, P_COUNT, P_IMMEDIATE, P_BLFRAME, P_BLAUX, P_BLUS, P_PITCH, P_PANEL, P_N };
 
@@ -84,6 +85,10 @@ struct dcn {
 	uint64_t nev[3], flood_at;	/* how often VSTARTUP and VUPDATE have come; ns of the flood's next message, 0: it has not begun */
 	struct { uint64_t due; uint32_t kind, n; } q[QUEUE];	/* messages on their way, ns */
 	uint32_t nq, irq_sent, irq_lost;
+	/* the second output's socket (cez_out.c), ns: the last hand on the plug, how it bounces, how far the filter has got, since when the sensor is on */
+	uint64_t hpd_t, hpd_phases, hpd_len, hpd_done, hpd_on;
+	int hpd_in, hpd_seen;		/* the plug is in; what the filter lets through */
+	uint32_t hpd_reads;		/* of its status register */
 	int64_t set[P_N];
 };
 
@@ -136,6 +141,11 @@ void cez_dcn_woke(struct cez *c);
 uint32_t cez_dcn_read(struct cez *c, uint32_t reg);
 uint32_t cez_clk_read(struct cez *c, uint32_t reg);
 int cez_dcn_write(struct cez *c, uint32_t reg, uint32_t v);	/* 0: refused */
+/* cez_out.c */
+void cez_out_start(struct cez *c);
+void cez_hpd_hand(struct cez *c);
+int cez_out_read(struct cez *c, uint32_t reg, uint32_t *v);	/* 0: not its register */
+int cez_out_write(struct cez *c, uint32_t reg, uint32_t v);	/* -1: not its register */
 /* cez_cp.c */
 void cez_ring_doorbell(struct cez *c, uint32_t off, uint64_t v);
 void cez_queue_map(struct cez *c, int me, int pipe, int q, int on);
