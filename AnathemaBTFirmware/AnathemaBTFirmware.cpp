@@ -749,8 +749,9 @@ static void guard(void *arg, wait_result_t)
 			IOLockUnlock(gPastLock);
 			if (hear)
 				hear->remove();         /* waits for closeHeard(), which wants the lock */
+			if (heard)
+				show(heard);    /* could not be taken away before a sleep: still there, and nobody else would show it */
 			OSSafeReleaseNULL(heard);
-			gShown = 0;             /* another node, with its own number */
 			heard = d;
 			hear = d && !anxOff("btagain") ? d->registerInterest(gIOGeneralInterest, closeHeard, nullptr) : nullptr;
 			IOLockLock(gPastLock);
