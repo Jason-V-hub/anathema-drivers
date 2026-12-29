@@ -245,13 +245,15 @@ static const uint32_t kTroubleMany = 4;
 static uint64_t troubleFrom, troubleLast;       // pollLock, as troubleBy
 static uint32_t troubleBy;
 static bool troubleOn(uint64_t now) { return troubleLast && now < troubleLast + kTrouble; }
-static void troubleLocked(uint64_t now)
+// blind: one has the card for long and this card doesn't show who (Turing). Then all that have work take turns, also those with short jobs
+// before: from the next long job on it is the one whose turn it is
+static void troubleLocked(uint64_t now, bool blind = false)
 {
     if (!nvc_accel_rule(NVC_RULE_NEW)) return;
     if (!troubleOn(now)) { troubleFrom = now; troubleBy = 0; }
     troubleLast = now;
     for (Chan *c = liveChans; c; c = c->nextLive)
-        if (c->uid != kWindowServer && !c->blocks && !c->leaving && (!c->good || troubleBy >= kTroubleMany)) c->blocks = c->suspect = true;
+        if (c->uid != kWindowServer && !c->blocks && !c->leaving && (!c->good || troubleBy >= kTroubleMany || (blind && workOut(c)))) c->blocks = c->suspect = true;
 }
 static uint32_t takeTurns(const Chan *c);
 // c's long job is over, however it ended: the pause after it
@@ -472,7 +474,7 @@ static void shareThread(void *)
         // While one has the card for long all others stay off the runlist, whatever is known of them, and WindowServer is next when that job
         // ends. It costs them nothing: they had to wait anyway. Who has it is not known on every card
         const bool aside = nvc_accel_rule(NVC_RULE_NEW) && holdFrom && (holdSure ? holder != nullptr : holdBlind) && now >= (holdSure ? holderFrom : holdFrom) + NVC_SHARE_LONG_MS * kMsec;
-        if (aside) troubleLocked(now);
+        if (aside) troubleLocked(now, !holdSure);
         auto shut = [&](const Chan *x) { return (x->blocks && x != onTurn) || (aside && x->uid != kWindowServer && (x->off || workOut(x))); };
         if (now < offUntil && now < wsBusyAt + longTurns.idle()) onTurn = nullptr;
         else if (!holdFrom) {               // else it may be this one's job: wait and see
