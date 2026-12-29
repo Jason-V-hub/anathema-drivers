@@ -221,6 +221,12 @@ int main()
 #ifdef CARD
 	if (getenv("PULL_LINK") && *getenv("PULL_LINK")) { pulled(true); printf("test_wpa3: %s\n", bad ? "FAILED" : "ok"); return !!bad; }
 #endif
+#ifndef LOST_ANSWERS_NOT_CURED
+	if (getenv("LOST")) {           /* only our answers to key messages that get lost */
+		for (unsigned i = 0; i < 6; i++) lostAnswers(i / 3, i % 3);
+		printf(bad ? "test_wpa3, lost answers: %d FAILED\n" : "test_wpa3, lost answers: ok\n", bad); fflush(stdout); _exit(bad != 0);
+	}
+#endif
 	if (getenv("LEAVE")) {
 		allLeaves();
 		printf(bad ? "test_wpa3, leaves: %d FAILED\n" : "test_wpa3, leaves: ok, the next join began after %llu ms at most\n", bad ? (unsigned long long)bad : (unsigned long long)slowest);
