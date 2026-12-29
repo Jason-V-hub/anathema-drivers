@@ -10,7 +10,6 @@
 #include "mlme/card_back.h"
 #include "rtw89/rtw89_cards.h"
 #ifdef ANX_HAVE_USB
-#include <IOKit/usb/IOUSBHostInterface.h>
 #include "rtw88/rtw88_usb_xnu.h"
 anxwifi::WiFiBackend *anxwifi_rtw88_usb_create(IOUSBHostInterface *dev, anxwifi::WiFiBackendClient *client);
 #endif

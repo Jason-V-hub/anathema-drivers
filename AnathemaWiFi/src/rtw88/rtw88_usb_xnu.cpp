@@ -6,7 +6,6 @@
  */
 #include <IOKit/IOLib.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
-#include <IOKit/usb/IOUSBHostInterface.h>
 #include <IOKit/usb/IOUSBHostPipe.h>
 #include <sys/errno.h>
 #include "rtw88_usb_os.h"

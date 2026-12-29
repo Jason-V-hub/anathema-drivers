@@ -9,7 +9,7 @@
 #define RTW_OTHER_CARDS
 #include "../rtw89/Rtw89Backend.cpp"
 #ifdef RTW88_USB
-#include <IOKit/usb/IOUSBHostInterface.h>
+#include "rtw88_usb_xnu.h"
 extern "C" const char *rtw88_usb_firmware(uint16_t vendor, uint16_t device);
 #endif
 

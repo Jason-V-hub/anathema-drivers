@@ -229,10 +229,11 @@ public:
 	volatile bool txSpace = false;
 	void service();
 
-private:
-	IOPCIDevice *pci;                       /* or none: */
+protected:
 	IOUSBHostInterface *usb = nullptr;
 	uint16_t usbVendor = 0, usbProduct = 0;
+private:
+	IOPCIDevice *pci;                       /* or none: */
 	WiFiBackendClient *client;
 	const struct rtw89_card *card;
 	bool osUp = false, probed = false;
