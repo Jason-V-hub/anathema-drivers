@@ -194,6 +194,7 @@ static void severalScreens(const void *server)
     give(p[2], 12, 0x42);
     CHECK(onIt(2) == 0x42 && screens[2].flips == 1 && !screens[0].flips && !screens[1].flips && onIt(0) == 0x11 && onIt(1) == 0x22 && !pictureOver);
     give(p[0], 10, 0x40);
+    for (int i = 0; i < 1000 && !pictureOver; i++) usleep(1000);    // the pipe says so after the frame counts as shown, without its lock
     CHECK(onIt(0) == 0x40 && onIt(2) == 0x42 && pictureOver == 1);
     for (int i = 0; i < 4; i++) { give(p[i], 20 + i, 0x50 + i); give(p[i], 30 + i, 0x60 + i); }
     for (int i = 0; i < 4; i++) CHECK(onIt(i) == 0x60 + i && scan_shown(p[i]) == (i == 0 || i == 2 ? 3 : 2));
