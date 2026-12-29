@@ -20,6 +20,7 @@
 #include "AnaScanout.h"
 #include "intel_colour.h"
 #include "idisp.h"
+#include "idisp_fence.h"
 #include <libkern/OSAtomic.h>
 #include <stdarg.h>
 
@@ -77,6 +78,7 @@ struct Intel {
 	uint32_t looks;                        // at sockets with something in them that says nothing, in a row
 	uint32_t late;                         // looks at a chip that hasn't come up after a system sleep
 	uint64_t fwSurf, fwMax;                // its surface in the aperture
+	uint64_t fwBytes;                      // of the firmware's picture in the table: a tiled one ends with a whole row of tiles
 	uint32_t fwHoles;                      // pages of it without memory of their own
 	uint32_t fwStride;
 	bool ours;                             // our memory is on screen
@@ -332,12 +334,21 @@ bool intelProbe(FBHW *h)
 	uint32_t surf = iRd(h, PLANE_SURF + po) & ~0xfffu;
 	if (h->kind == kFBIntelHSW) {
 		uint32_t fmt = (cntl >> 26) & 0xf;
-		if (fmt != 6 || (cntl & (1u << 10))) {   // BGRX8888, linear
+		const bool tiled = cntl & idi::TILED;
+		if (fmt != 6 || (tiled && !h->bdw)) {   // BGRX8888, linear
 			FB_LOG("intel: firmware plane is not linear 32 bpp (ctl 0x%x)", cntl);
 			return false;
 		}
 		h->stride = iRd(h, PLANE_STRIDE + po) & 0xffc0;
-		h->surfOffset = (uint64_t)surf + iRd(h, PLANE_LINOFF + po);
+		h->surfOffset = (uint64_t)surf + (tiled ? 0 : iRd(h, PLANE_LINOFF + po));
+		if (tiled) {
+			const char *why = idi::fenceFor(in->d.io, surf, h->stride, iRd(h, PLANE_OFFSET + po), m.srcH, &in->d.fence);
+			if (why) { FB_LOG("intel: %s (ctl 0x%x surface 0x%x stride %u)", why, cntl, surf, h->stride); return false; }
+			FB_LOG("intel: a tiled picture under fence %u (%08x %08x)", in->d.fence.num, in->d.fence.hi, in->d.fence.lo);
+		} else if (h->bdw && idi::fenceOver(in->d.io, h->surfOffset, (uint64_t)h->stride * m.srcH)) {
+			FB_LOG("intel: a fence lies over the firmware's linear picture");
+			return false;
+		}
 	} else {
 		uint32_t fmt = (cntl >> 24) & 0xf;
 		if (fmt != 4 || ((cntl >> 10) & 7)) {    // XRGB8888, linear
@@ -347,17 +358,18 @@ bool intelProbe(FBHW *h)
 		h->stride = (iRd(h, PLANE_STRIDE + po) & 0x3ff) * 64;
 		h->surfOffset = surf;
 	}
-	if (h->stride < m.srcW * 4 || h->surfOffset + (uint64_t)h->stride * m.srcH > h->apertureLen) {
+	in->fwBytes = in->d.fence.used ? idi::tiledBytes(h->stride, m.srcH) : (uint64_t)h->stride * m.srcH;
+	if (h->stride < m.srcW * 4 || h->surfOffset + in->fwBytes > h->apertureLen) {
 		FB_LOG("intel: firmware surface outside the aperture (off 0x%llx stride %u)", h->surfOffset, h->stride);
 		return false;
 	}
 	// only the firmware's own allocation is known to be mapped in the GGTT
 	h->surfMax = (uint64_t)h->stride * m.srcH;
 	uint32_t at = 0;
-	I(h)->fwHoles = holesIn(h, h->surfOffset, h->surfMax, &at);
+	I(h)->fwHoles = holesIn(h, h->surfOffset, in->fwBytes, &at);
 	if (I(h)->fwHoles)
 		FB_LOG("intel: %u of the %llu pages of the firmware's picture have no memory of their own, the first is page %u",
-		       I(h)->fwHoles, (h->surfOffset % 4096 + h->surfMax + 4095) / 4096, at);
+		       I(h)->fwHoles, (h->surfOffset % 4096 + in->fwBytes + 4095) / 4096, at);
 	h->native = m;
 	FB_LOG("intel: %s %04x, pipe %c transcoder %d ddi %c mode %d, timing %ux%u (total %ux%u), source %ux%u, "
 	       "surface 0x%llx stride %u", h->kind == kFBIntelHSW ? "haswell" : "gen9", h->deviceID, 'A' + h->pipe,
@@ -489,6 +501,8 @@ static bool startModeSets(FBHW *h)
 	in->fbGGTT = (uint32_t)screenAt(h, in->d.num);
 	if (in->lead->more[0] && in->fbBytes + 2 * SCREEN_GUARD * 4096 > screenRoom(h)) { FB_LOG("intel: no room for a screen of %llu bytes", in->fbBytes); return false; }
 	if (h->surfOffset + h->surfMax > in->fbGGTT - SCREEN_GUARD * 4096) return false;
+	// this screen is linear, and a fence takes the CPU's writes for a tiled one
+	if (h->bdw && idi::fenceOver(in->d.io, in->fbGGTT - SCREEN_GUARD * 4096, in->fbBytes + 2 * SCREEN_GUARD * 4096)) { FB_LOG("intel: a fence lies over the place for our screen"); return false; }
 	in->fb = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task, kIOMapInhibitCache, in->fbBytes, 0x7FFFFFF000ULL);
 	if (!in->fb) { FB_LOG("intel: no memory for the screen (%llu bytes)", in->fbBytes); return false; }
 	// the CPU only writes it through the aperture from here on: nothing of it may stay in the caches
@@ -753,7 +767,7 @@ static bool startOutput(FBHW *h, bool taken)
 		}
 		h->modeCount = 0;
 		h->modes[h->modeCount++] = h->native;          // mode 1: exactly what the firmware set
-		if (h->flags & kANFBScaled)
+		if (h->flags & kANFBScaled && !in->d.fence.used)        // the fence knows one row length
 			addStdModes(h, h->native, true, h->native.srcW, h->native.srcH, h->surfMax);
 		h->curMode = 0;
 	}
@@ -763,7 +777,7 @@ static bool startOutput(FBHW *h, bool taken)
 
 	if (h->bdw && idPanelArm(&in->d)) {
 		FB_LOG("intel: the panel goes off while the display sleeps");
-		const uint32_t n = (uint32_t)(((uint64_t)h->stride * h->native.srcH + 4095) / 4096);
+		const uint32_t n = (uint32_t)((h->surfOffset % 4096 + in->fwBytes + 4095) / 4096);
 		if (!in->fwPTE && (in->fwPTE = (uint64_t *)IOMalloc(n * sizeof(uint64_t)))) {
 			in->fwPTEs = n;
 			for (uint32_t i = 0; i < n; i++) in->fwPTE[i] = ggttRead(h, (uint32_t)(h->surfOffset / 4096) + i);
@@ -834,6 +848,8 @@ static bool flipMake(FBHW *h)          // flipLock held
 	Intel *in = I(h);
 	if (in->stopped) return false;
 	if (in->flip.n) return true;
+	// a tiled plane would read the screens made here, which are linear, as tiles
+	if (in->d.fence.used && !in->setsModes) return false;
 	if (h->kind != kFBIntelHSW || in->flipBytes || in->d.num) return false;            // tried since the last mode set; there is room for the first output's only
 	if (!in->flipLine && !(in->flipLine = (uint32_t *)IOMalloc(FLIP_LINE))) return false;
 	// as large as this monitor's largest mode (4K fits twice, anything up to 3840x1600 three times); for one plugged in later that
@@ -1140,11 +1156,23 @@ static void panelPages(FBHW *h)
 	if (h->hwCursor) ggttBind(h, h->curGGTT, h->curBuf, CUR_PAGES, curGuard(h));
 }
 
+// A tiled picture's fence. Also for the 3D driver, after each reset of its engines and before anyone draws again
+bool intelFenceBack(FBHW *h)
+{
+	Intel *in = I(h);
+	if (!in) return true;
+	ChipLock c(h);
+	if (idi::fenceBack(idChip(&in->d)->io, idChip(&in->d)->fence)) return true;
+	FB_LOG("intel: the picture's fence doesn't hold");
+	return false;
+}
+
 bool intelWake(FBHW *h)
 {
 	Intel *in = I(h);
 	ChipLock c(h);
 	Changing ch(h);
+	intelFenceBack(h);
 	// go on all the same: turning it on tries once more, and so does every later look at the sockets
 	if (in && in->setsModes && !idResume(&in->d)) FB_LOG("intel: the display engine doesn't start after the sleep");
 	if (in && intelPanel(h)) panelPages(h);
@@ -1369,6 +1397,13 @@ bool intelSetMode(FBHW *h, uint32_t idx)
 	if (I(h)->setsModes) return setReal(h, idx);
 	if (!I(h)->d.on && !intelPower(h, true)) return false;         // else the output would come back with the old mode's registers
 	const FBMode &m = h->modes[idx];
+	// under a fence the plane keeps the firmware's row bytes, longer than the picture's: there is this one mode
+	if (I(h)->d.fence.used) {
+		if (idx) return false;
+		fbClearSurface(h, h->surfMax);
+		h->curMode = 0;
+		return true;
+	}
 	uint32_t po = pipeOff(h->pipe), pf = (uint32_t)h->pipe * 0x800;
 	uint32_t stride = idx == 0 ? h->modes[0].srcW * 4 : m.srcW * 4;
 	stride = (stride + 63) & ~63u;

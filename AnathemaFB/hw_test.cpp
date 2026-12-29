@@ -1793,35 +1793,83 @@ static void testBroadwellTable()
 	for (uint32_t id = 0; id < 0x10000; id++) if (intelBroadwell((uint16_t)id)) CHECK(id == 0x1626 && intelKind((uint16_t)id) == kFBNone);
 }
 
-// Broadwell's own panel: armed at the start, off and on, and after a sleep its picture lies where it was
+// Broadwell's own panel: armed at the start, off and on, and after a sleep its picture lies where it was. Tiled as a MacBook's firmware
+// leaves it: 6144 bytes a row under a fence from 0 to 34 MB, and 113 rows of tiles are 1356 pages, not the 1350 of 900 lines
+enum BdwPicture { kTiled, kLinear, kNoPanel };
+static uint32_t broadwell(FBHW *h, BdwPicture as)
+{
+	const uint32_t row = as == kTiled ? 6144 : 5760, pages = as == kTiled ? 1356 : 1266;
+	firmware(h, 1440, 900, row);
+	h->kind = kFBIntelHSW;
+	h->bdw = true;
+	h->deviceID = 0x1626;
+	h->flags = kANFBEnable;
+	if (as == kTiled) { reg(PLANE_CTL) = 0x98000400; reg(0x45000) = 0x16661056; reg(0x100000) = 1; reg(0x100004) = 0x021ff02f; }
+	if (as != kNoPanel) { reg(0x7F008) = 3u << 30; reg(0x6F400) = 0x82120002; reg(0x70008) = 0; }
+	armed = powers = 0;
+	const uint32_t first = (uint32_t)(regs.size() * 2);          // the upper half; the picture lies at 0
+	for (uint32_t i = 0; i < pages; i++) { reg(first + i * 8) = 0xC0000001 + i * 4096; reg(first + i * 8 + 4) = 1; }
+	return pages;
+}
+
 static void testBroadwellPanel()
 {
-	for (bool panel : {true, false}) {
+	for (BdwPicture as : {kTiled, kLinear, kNoPanel}) {
+		const bool panel = as != kNoPanel;
 		FBHW h;
-		firmware(&h, 1440, 900, 1440 * 4);
-		h.kind = kFBIntelHSW;
-		h.bdw = true;
-		h.deviceID = 0x1626;
-		h.flags = kANFBEnable;
-		if (panel) { reg(0x7F008) = 3u << 30; reg(0x6F400) = 0x82120002; reg(0x70008) = 0; }
-		armed = powers = 0;
-		const uint32_t first = (uint32_t)(regs.size() * 2);          // the upper half; the picture lies at 0
-		for (uint32_t i = 0; i < 1266; i++) { reg(first + i * 8) = 0xC0000001 + i * 4096; reg(first + i * 8 + 4) = 1; }
-		CHECK(intelProbe(&h) && !h.surfOffset);
+		const uint32_t pages = broadwell(&h, as), first = (uint32_t)(regs.size() * 2), last = pages - 1;
+		CHECK(intelProbe(&h) && !h.surfOffset && !I(&h)->fwHoles);
+		CHECK(h.stride == (as == kTiled ? 6144u : 5760u) && h.surfMax == h.stride * 900u && I(&h)->d.fence.used == (as == kTiled));
 		I(&h)->d.trans = panel ? 3 : 0;
+		h.flags |= kANFBScaled;
 		CHECK(intelStart(&h) && !intelSetsModes(&h) && armed == 1);
 		CHECK(intelPanel(&h) == panel && intelSwitches(&h) == panel);
+		if (as == kTiled) {
+			// the plane stays as it was, whatever macOS sets, and nothing linear is ever shown on it
+			const uint32_t ctl = reg(PLANE_CTL);
+			CHECK(h.modeCount == 1 && intelSetMode(&h, 0) && !intelSetMode(&h, 1));
+			CHECK(h.stride == 6144 && reg(PLANE_STRIDE) == 6144 && reg(PLANE_CTL) == ctl && reg(PIPESRC) == 0x059f0383);
+			CHECK(!intelFlipMemory(&h) && !I(&h)->flip.n);
+			reg(0x100000) = 0;                                   // a reset of the 3D engine
+			CHECK(intelFenceBack(&h) && reg(0x100000) == 1 && reg(0x100004) == 0x021ff02f);
+		}
 		CHECK(intelPower(&h, false) && I(&h)->d.on == !panel);
 		if (panel) {
-			reg(first + 5 * 8) = 0; reg(first + 1265 * 8 + 4) = 0; reg(first + 1266 * 8) = 0x55;
+			reg(first + 5 * 8) = 0; reg(first + last * 8 + 4) = 0; reg(first + pages * 8) = 0x55;
+			reg(0x100000) = reg(0x100004) = 0;
 			CHECK(intelWake(&h) && I(&h)->d.on);
-			CHECK(reg(first + 5 * 8) == 0xC0000001 + 5 * 4096 && reg(first + 1265 * 8 + 4) == 1 && reg(first + 1266 * 8) == 0x55);
+			CHECK(reg(first + 5 * 8) == 0xC0000001 + 5 * 4096 && reg(first + last * 8 + 4) == 1 && reg(first + pages * 8) == 0x55);
+			CHECK(reg(0x100000) == (as == kTiled ? 1u : 0u) && reg(0x100004) == (as == kTiled ? 0x021ff02fu : 0u));
 			CHECK(intelPower(&h, false));
 		} else CHECK(!powers);
 		intelStop(&h);
 		CHECK(I(&h)->d.on);                                  // whoever draws next expects a picture
 		intelFree(&h);
 	}
+	// what isn't surely covered isn't taken (idisp_bdw_test has every case), and neither is a linear picture a fence lies over
+	static const struct { BdwPicture as; uint32_t reg, val; } no[] = {
+		{kTiled, 0x100000, 0}, {kTiled, 0x100000, 3}, {kTiled, 0x100004, 0x021ff02b}, {kTiled, 0x100004, 0x0054502f}, {kTiled, 0x701A4, 8},
+		{kTiled, 0x101000, 1}, {kTiled, 0x100008, 1}, {kLinear, 0x100000, 1},
+	};
+	for (auto &e : no) {
+		FBHW h;
+		broadwell(&h, e.as);
+		reg(e.reg) = e.val;
+		const auto was = regs;
+		CHECK(!intelProbe(&h) && regs == was);
+		intelFree(&h);
+	}
+	// the last six pages count too: one without memory is seen; and the picture's end in the aperture is its last row of tiles
+	FBHW h;
+	broadwell(&h, kTiled);
+	reg((uint32_t)(regs.size() * 2) + 1355 * 8) = 0;
+	CHECK(intelProbe(&h) && I(&h)->fwHoles == 1);
+	intelFree(&h);
+	// Haswell keeps refusing a tiled picture, fence or not
+	broadwell(&h, kTiled);
+	h.bdw = false; h.deviceID = 0x0412;
+	CHECK(!intelProbe(&h));
+	intelFree(&h);
 }
 
 int main(int argc, char **argv)

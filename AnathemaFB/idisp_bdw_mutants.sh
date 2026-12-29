@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 T=$(mktemp -d); trap 'rm -r "${T:?}"' EXIT
 n=0; missed=0
 try() {        # FILE OLD NEW
-	cp idisp.h idisp_int.h idisp_gen9.h idisp_edid.cpp idisp.cpp idisp_gen9.cpp idisp_panel.cpp idisp_bdw_test.cpp fbmode.h "$T/"
+	cp idisp.h idisp_fence.h idisp_int.h idisp_gen9.h idisp_edid.cpp idisp.cpp idisp_gen9.cpp idisp_panel.cpp idisp_bdw_test.cpp fbmode.h "$T/"
 	python3 -c 'import sys
 p,a,b=sys.argv[1:]; s=open(p).read()
 if s.count(a)<1: sys.exit("text not found: "+a)
@@ -21,7 +21,7 @@ ${CXX:-c++} -std=gnu++17 -O1 idisp_bdw_test.cpp idisp.cpp idisp_edid.cpp idisp_g
 try idisp.cpp '{450000, 540000, 337500, 675000}' '{450000, 540000, 540000, 540000}'
 try idisp.cpp 'fuse & (1u << 24) ? 450000 : kHz' 'false ? 450000 : kHz'
 try idisp.cpp 'idChip(d)->bdw ? idBdwCdclk(lc, rd(d, FUSE_STRAP)) :' ''
-try idisp.cpp 'if (idChip(d)->bdw) return false; ' ''
+try idisp.cpp 'if (idChip(d)->bdw && !d->lead) return false; ' ''
 try idisp.cpp 'if (idChip(d)->bdw || !(d->gen' 'if (!(d->gen'
 try idisp_int.h 'd->gen == kIDGen9 || idChip(d)->bdw;' 'd->gen == kIDGen9;'
 try idisp_gen9.cpp 'want ? want | UNDERRUN : 0));
@@ -76,6 +76,34 @@ try idisp.cpp 'if (isPanel(d)) return (rd(d, tp)' 'if (false) return (rd(d, tp)'
 try idisp.cpp 'return (rd(d, tp) & 7u << 8) == TP_IDLE;' 'return true;'
 try idisp.cpp 'for (int i = 0; i < 2 && isPanel(d) &&' 'for (int i = 0; i < 0 && isPanel(d) &&'
 try idisp.cpp 'if (isPanel(d)) return !d->g9.armed || panelPower(d, on);' 'if (isPanel(d)) return panelPower(d, on);'
+# the firmware's tiled picture and its fence
+try idisp_fence.h 'if (ctl & 1 || arb & 1u << 13)' 'if (arb & 1u << 13)'
+try idisp_fence.h 'if (ctl & 1 || arb & 1u << 13)' 'if (ctl & 1)'
+try idisp_fence.h 'if (ctl == ~0u || arb == ~0u) return "the chip' 'if (false) return "the chip'
+try idisp_fence.h 'if (tileOff) return' 'if (false) return'
+try idisp_fence.h '!stride || stride % 512 ||' '!stride ||'
+try idisp_fence.h '(rows + 7) & ~7u' 'rows'
+try idisp_fence.h '!(lo & FENCE_VALID) || from > surf ||' 'from > surf ||'
+try idisp_fence.h 'from > surf || ' ''
+try idisp_fence.h '|| (uint64_t)(hi & ~0xfffu) + 4096 < surf + len) continue' ') continue'
+try idisp_fence.h '(uint64_t)(hi & ~0xfffu) + 4096 < surf + len' '(uint64_t)(hi & ~0xfffu) + 8192 < surf + len'
+try idisp_fence.h 'if (lo & FENCE_Y) {' 'if (false) {'
+try idisp_fence.h 'if (((hi & 0xfff) + 1) * 128 != stride)' 'if (false)'
+try idisp_fence.h 'if ((surf - from) % (stride * 8))' 'if (false)'
+try idisp_fence.h 'if (fenceOver(io, surf, len, n)) return' 'if (false) return'
+try idisp_fence.h 'if (lo == ~0u || hi == ~0u) return "the' 'if (false) return "the'
+try idisp_fence.h 'f->all |= 1u << k' 'f->all |= 0'
+try idisp_fence.h '!(lo & FENCE_VALID) || f.all >> n & 1' 'true'
+try idisp_fence.h 'if (lo == ~0u) return false;
+			if (mine' 'if (mine'
+try idisp_fence.h 'if (i == 3) return false;' 'if (i == 1) return false;'
+try idisp_fence.h 'io.wr(io.ctx, at, 0);                      //' '//'
+try idisp_fence.h ' && fenceRd(io, n, true) == f.hi' ''
+try idisp_panel.cpp 'if (!fenceBack(d->io, idChip(d)->fence)) LOG' 'if (false) LOG'
+try idisp_panel.cpp '	idChip(d)->fence = f;
+' ''
+try idisp_panel.cpp ' || !(now.planeCtl & TILED) != !idChip(d)->fence.used' ''
+try idisp_panel.cpp 'else if (fenceOver(d->io,' 'else if (false && fenceOver(d->io,'
 # the table's entries, in the test of the whole hardware side
 mkdir -p "$T/kit" "$T/top/fb"; ln -s "$(cd ../shared && pwd)" "$T/top/shared"; cp ./*.cpp ./*.h "$T/top/fb/"
 for f in $(sed -n 's/^for f in \(.*\); do.*/\1/p' test.sh); do mkdir -p "$T/kit/${f%/*}"; : > "$T/kit/$f"; done
@@ -97,5 +125,18 @@ table 'h->bdw ? pa | 1' 'h->bdw ? pa'
 table 'page * 8 + 4, (uint32_t)(pte >> 32)' 'page * 8 + 4, 0'
 table 'if (in && intelPanel(h)) panelPages(h);' ''
 table 'return did == 0x1626;' 'return did == 0x1626 || did == 0x0412;'
+table '(tiled && !h->bdw)' 'tiled'
+table '(tiled && !h->bdw)' 'false'
+table '(tiled ? 0 : iRd(h, PLANE_LINOFF + po))' 'iRd(h, PLANE_LINOFF + po)'
+table 'if (why) { FB_LOG("intel: %s (ctl' 'if (false) { FB_LOG("intel: %s (ctl'
+table '} else if (h->bdw && idi::fenceOver(' '} else if (false && idi::fenceOver('
+table 'in->d.fence.used ? idi::tiledBytes(h->stride, m.srcH) :' ''
+table 'holesIn(h, h->surfOffset, in->fwBytes, &at)' 'holesIn(h, h->surfOffset, h->surfMax, &at)'
+table 'h->surfOffset % 4096 + in->fwBytes + 4095) / 4096);' 'h->surfOffset % 4096 + h->surfMax + 4095) / 4096);'
+table 'h->flags & kANFBScaled && !in->d.fence.used' 'h->flags & kANFBScaled'
+table 'if (in->d.fence.used && !in->setsModes) return false;' ''
+table 'if (I(h)->d.fence.used) {' 'if (false) {'
+table '	intelFenceBack(h);
+' ''
 echo "$n faults planted, $missed not caught"
 exit $((missed != 0))

@@ -189,6 +189,7 @@ void intelFree(FBHW *h);
 bool intelSetsModes(FBHW *h);      // real mode sets, power and interrupts (Haswell with an external monitor)
 bool intelPower(FBHW *h, bool on);
 struct PanelIO intelPanelIO(FBHW *h);  // the display registers, for the panel's light (panel_light.h)
+bool intelFenceBack(FBHW *h);     // Broadwell's tiled picture: true where there is none
 bool intelWake(FBHW *h);          // intelPower(on) out of a system sleep
 bool intelInterrupts(FBHW *h);    // a vertical blank from the chip; hot plug only with real mode sets
 bool intelPanel(FBHW *h);         // Broadwell's own panel, and it can be switched

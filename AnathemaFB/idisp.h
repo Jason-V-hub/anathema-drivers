@@ -83,6 +83,14 @@ struct IDPanel {
 const uint32_t kIDOuts = 3;        // outputs driven at once: both have three pipes. Gen9 has a PLL for each beside the display clock's,
                                    // Haswell two for HDMI and DVI and one for all of DisplayPort
 
+// Broadwell: the fence the firmware's tiled picture lies under (idisp_fence.h)
+struct IDFence {
+	uint32_t lo, hi;                  // the register's halves
+	uint32_t all;                     // the fences that were valid at the start
+	uint8_t num;
+	bool used;                        // the picture is tiled
+};
+
 struct IDisp;
 // what the chip has once, however many outputs run. The first output (its lead) holds it for the others
 struct IDChip {
@@ -94,6 +102,7 @@ struct IDChip {
 	uint32_t cdclkSeen;               // Gen9: the rate it last ran at, for a start after a sleep that lost it
 	uint16_t memLat[5];               // memory latency per watermark level, 0.1 us
 	int pipes;                        // how many were running at the start
+	IDFence fence;
 	IDisp *out[kIDOuts];              // all outputs, by their number, once there is more than one (idJoin); else empty
 	uint32_t ctrl2;                   // Gen9 with several outputs: DPLL_CTRL2 as it should be, a word with bits of every port
 	bool sagvOff;                     // Gen9: the memory's clock is told not to change while more than one pipe runs

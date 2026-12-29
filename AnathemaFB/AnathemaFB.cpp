@@ -1176,7 +1176,8 @@ void AnathemaFB::hardwareWake()
 	// Intel: the firmware does not light the display on an S3 resume, and this driver only takes over a running pipe
 	// unless it sets modes itself (idisp); otherwise the picture does not come back
 	bool ok = hw.kind == kFBBochs ? bochsWake(&hw) : hw.kind == kFBVirtio ? virtioWake(&hw) : hw.kind == kFBSvga ? svgaWake(&hw) : hw.kind == kFBAmd ? amdWake(&hw) :
-	          (intelSetsModes(&hw) || intelSwitches(&hw)) && intelWake(&hw);     // Gen9: if its clocks are still there
+	          intelSetsModes(&hw) || intelSwitches(&hw) ? intelWake(&hw) :     // Gen9: if its clocks are still there
+	          intelFenceBack(&hw) && false;                                    // the firmware's picture, should it come back by itself
 	if (hw.intel && (ok || intelSetsModes(&hw))) intelIrqEnable(&hw, true);       // the firmware's output: only with its power there
 	poweredOff = false;
 	panelLightAgain(light);

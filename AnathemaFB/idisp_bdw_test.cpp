@@ -3,6 +3,8 @@
 // registers, the clock select the panel's transcoder doesn't have, and any write while only looking are failures.
 //   c++ -std=gnu++17 idisp_bdw_test.cpp idisp.cpp idisp_edid.cpp idisp_gen9.cpp idisp_panel.cpp; idisp_bdw_mutants.sh plants faults
 #include "idisp.h"
+#include "idisp_fence.h"
+using idi::fenceBack;
 #include <map>
 #include <stdarg.h>
 #include <stdio.h>
@@ -11,6 +13,8 @@
 #define CHECK(c, ...) do { if (!(c)) { printf("FAILED %s:%d: %s: ", __FILE__, __LINE__, #c); printf(__VA_ARGS__); puts(""); exit(1); } } while (0)
 
 namespace {
+const uint32_t FENCE_LO = 0x00000001, FENCE_HI = 0x021ff02f;             // the real one: 0 to 34 MB, 6144 bytes a row
+
 struct Chip {
 	std::map<uint32_t, uint32_t> r;
 	uint32_t second[3] = {};               // IIR keeps one more event behind the one it shows
@@ -20,7 +24,7 @@ struct Chip {
 	// the panel, its power sequencer and its AUX channel. Time passes only in delays
 	bool strict = false, deaf = false, stuck = false;      // rules below; the panel doesn't answer; its power never comes
 	uint64_t now = 0, powerAt = 0, offAt = 0, darkAt = 0, lostOn = 0, picAt = 0, lockAt = 0;
-	bool power = false, everOff = false, idle = false, stuckLight = false, stuckPower = false;
+	bool power = false, everOff = false, idle = false, stuckLight = false, stuckPower = false, stuckFence = false;
 	const char *broke = nullptr;
 	std::map<uint32_t, uint8_t> dpcd;
 	uint64_t goneTime = 0;
@@ -37,9 +41,11 @@ struct Chip {
 		if (!everOff) return 0;
 		return now < offAt + down() ? 1u << 31 | 2u << 28 | 2 : now < offAt + down() + cycle() ? 1u << 27 : 0;
 	}
+	// what the CPU draws through the aperture lands in this tiled picture as rows only with its fence
+	bool fenced() { return !(get(0x70180) >> 10 & 1) || (get(0x100000) == FENCE_LO && get(0x100004) == FENCE_HI); }
 	bool lit() { return get(0xC7204) & 4 && get(0xC8250) >> 31 && (get(0xC8250) >> 30 & 1 ? get(0xC8254) & 0xffff : get(0xC8254) >> 16 && get(0x48250) >> 31 && get(0x48254)); }
 	bool picture() { return power && !stuck && now >= powerAt + up() && clock() && get(0x7F008) >> 31 && get(0x6F400) >> 31 && get(0x70180) >> 31 && get(0x64000) >> 31 && (get(0x64040) >> 8 & 7) == 3 && dpcd[0x202] == 0x77; }
-	bool good() { return picture() && lit(); }
+	bool good() { return picture() && lit() && fenced(); }
 	void aux(uint32_t ctl)
 	{
 		const uint32_t w0 = get(0x64014), cmd = w0 >> 28, addr = w0 >> 8 & 0xfffff, len = (w0 & 0xff) + 1;
@@ -82,6 +88,8 @@ struct Chip {
 	{
 		if (a == 0x7F008 && v >> 31 && !(get(a) >> 31)) rule((get(0x64040) >> 8 & 7) == 2, "the pipe starts without idle patterns");
 		if ((a == 0x70180 || a == 0x7F008) && !(v >> 31) && get(a) >> 31) { rule(!(get(0xC7204) & 4), "the picture goes before the light"); rule(now >= darkAt + (r[0xC720C] & 0x1fff) * 100, "the picture goes too early after the light"); }
+		if (a == 0x70180 && v >> 31 && v >> 10 & 1) rule(get(0x100000) == FENCE_LO && get(0x100004) == FENCE_HI, "a tiled picture without its fence");
+		if (a >= 0x100000 && a < 0x100100 && a & 4) rule(!(get(a - 4) & 1), "a valid fence changed in halves");
 		if (a == 0x64040 && (v >> 8 & 7) == 3 && (get(a) >> 8 & 7) != 3) picAt = now;
 		if ((a == 0xC7208 || a == 0xC720C || a == 0xC7210) && v != get(a)) rule(!power, "times changed while the panel has power");
 	}
@@ -139,6 +147,7 @@ struct Chip {
 		if (gone) return;
 		if (goneAt && !--goneAt) { gone = true; goneTime = now; return; }
 		if (loseAt && !--loseAt) return;
+		if (stuckFence && a >= 0x100000 && a < 0x100100) return;
 		if (strict) panelRules(a, v);
 		if (strict && a == 0xC7204) { ppControl(v); return; }
 		if (strict && a == 0x64010 && v >> 31) { aux(v); return; }
@@ -162,8 +171,8 @@ void quiet(void *, const char *f, ...)
 }
 
 // 1440x900 at 60 Hz on pipe A, port A, 1 lane of 2.7 GHz, 6 bit colour: what bdw_look read on a MacBookAir7,2 as its firmware left it.
-// One bit is not as there: that firmware's picture is tiled (REAL_PLANE). This driver doesn't take such a one yet: tiled()
-const uint32_t REAL_PLANE = 0x98000400, TILED = 1u << 10;
+// Its picture is tiled, 1536 pixels a row, under a fence of 34 MB from address 0.
+const uint32_t REAL_PLANE = 0x98000400;
 void panel(Chip *c)
 {
 	auto &r = c->r;
@@ -178,7 +187,8 @@ void panel(Chip *c)
 	r[0x6F400] = 0x82200000; r[0x7F008] = 0xC0000000;
 	for (uint32_t t : {0x60400u, 0x61400u, 0x62400u}) r[t] = 0x00030000;
 	r[0x6001C] = 0x059f0383; r[0x70030] = 0x58;
-	r[0x70180] = REAL_PLANE & ~TILED; r[0x70188] = 0x1800;
+	r[0x70180] = REAL_PLANE; r[0x70188] = 0x1800; r[0x45000] = 0x16661056;
+	r[0x100000] = FENCE_LO; r[0x100004] = FENCE_HI;
 	r[0x68074] = 0x05a00384; r[0x45100] = 0x00787838;
 	r[0x64000] = 0x80000011; r[0x64040] = 0x80040340;
 	r[0x6F800] = 0x00100001; r[0x6F840] = 0x04000000;
@@ -201,7 +211,7 @@ void laptop(Chip *c)
 		0x80c71fff, 0x001a0002, 0x80b2cfff, 0x001b0002, 0x80d75fff, 0x001b0002, 0x80c71fff, 0x001a0002, 0x00ffffff, 0x0006000e,
 	};
 	for (int i = 0; i < 20; i++) r[0x64E00 + 4 * i] = buf[i];
-	r[0x7019C] = 0x100000; r[0x70080] = 0x27; r[0x70084] = 0x700000; r[0x70088] = 0x100010;
+	r[0x70080] = 0x27; r[0x70084] = 0x700000; r[0x70088] = 0x100010;
 	// what the panel says of itself wasn't read there: made up to fit the link
 	c->dpcd = {{0, 0x11}, {1, 0x0A}, {2, 0x81}, {0x100, 0x0A}, {0x101, 0x81}, {0x10A, 1}, {0x202, 0x77}, {0x204, 1}};
 	c->now = 10000000; c->power = true; c->strict = true;
@@ -419,7 +429,7 @@ void refuses()
 	static const struct { uint32_t reg, val; } t[] = {
 		{0xC7208, 0}, {0xC7208, 2000u << 16 | 1}, {0xC7208, 700}, {0xC720C, 500u << 16 | 1}, {0xC720C, 900}, {0xC7210, 0x4AF00}, {0xC7210, 0x4AF01}, {0xC7210, 5},
 		{0xC7204, 3}, {0xC8250, 0}, {0xC8250, ~0u}, {0xC8254, 600}, {0xC8254, 1000u << 16}, {0xC8250, 1u << 31}, {0x6F800, 1u << 31}, {0x43408, 1u << 31},
-		{0x64E00, 0}, {0x70180, 0x98000400}, {0x6F044, 0}, {0x46100, 7u << 29},
+		{0x64E00, 0}, {0x70180, 0x18000400}, {0x70180, 0x98000000}, {0x6F044, 0}, {0x46100, 7u << 29},
 	};
 	for (auto &e : t) {
 		Chip c;
@@ -465,14 +475,105 @@ void refuses()
 // As the real one starts: tiled. NOT how it should end: the driver leaves the panel alone, and hw_intel.cpp the whole card
 void tiled()
 {
+	// what the firmware left on the real machine is taken; everything that isn't surely the same is refused, without a write
+	static const struct { const char *what; uint32_t reg, val, reg2, val2; bool ok; } t[] = {
+		{"as it is", 0, 0, 0, 0, true},
+		{"a linear picture without a fence", 0x70180, 0x98000000, 0x100000, 0, true},
+		{"no fence", 0x100000, 0, 0, 0, false},
+		{"a fence that isn't valid", 0x100000, 0, 0x100004, FENCE_HI, false},
+		{"Y tiles", 0x100000, 3, 0, 0, false},
+		{"other row bytes", 0x100004, 0x021ff02b, 0, 0, false},
+		{"the plane's row bytes differ", 0x70188, 0x1600, 0, 0, false},
+		{"rows that end inside a tile", 0x70188, 0x1880, 0x100004, 0x021ff030, false},
+		{"exactly 113 rows of tiles", 0x100004, 0x0054b02f, 0, 0, true},
+		{"a page short", 0x100004, 0x0054a02f, 0, 0, false},
+		{"as long as a linear picture: 1350 pages", 0x100004, 0x0054502f, 0, 0, false},
+		{"it begins behind the picture's start", 0x100000, 0x00001001, 0, 0, false},
+		{"it lies elsewhere", 0x100000, 0x04000001, 0x100004, 0x061ff02f, false},
+		{"a second fence over the end", 0x100008, 0x00547001, 0x10000C, 0x0060002f, false},
+		{"a second fence behind the picture", 0x100008, 0x02200001, 0x10000C, 0x0230002f, true},
+		{"the picture 8 lines down", 0x7019C, 0xC000, 0, 0, true},
+		{"the picture 4 KB in", 0x7019C, 0x1000, 0, 0, false},
+		{"the picture begins inside a tile", 0x701A4, 0x00040000, 0, 0, false},
+		{"swizzled by the memory", 0x101000, 1, 0, 0, false},
+		{"swizzled by the display", 0x45000, 0x16663056, 0, 0, false},
+		{"fence reads all ones", 0x100000, ~0u, 0, 0, false},
+		{"its end reads all ones", 0x100004, ~0u, 0, 0, false},
+		{"the swizzle bits read all ones", 0x101000, ~0u, 0, 0, false},
+	};
+	for (auto &e : t) {
+		Chip c;
+		IDisp d;
+		laptop(&c);
+		if (e.reg) c.r[e.reg] = e.val;
+		if (e.reg2) c.r[e.reg2] = e.val2;
+		open(&d, &c);
+		CHECK(idProbe(&d), "no panel (%s)", e.what);
+		CHECK(idPanelArm(&d) == e.ok && !c.writes, "%s: %s, %d writes", e.what, e.ok ? "refused" : "taken", c.writes);
+		if (!e.ok) CHECK(idSetPower(&d, false) && !c.writes && !d.fence.used, "%s: refused, and %d writes", e.what, c.writes);
+		KEPT(c);
+	}
+	// any of the 32 will do
+	for (uint32_t n = 1; n < 32; n++) {
+		Chip c;
+		IDisp d;
+		laptop(&c);
+		c.r[0x100000] = 0; c.r[0x100000 + 8 * n] = FENCE_LO; c.r[0x100004 + 8 * n] = FENCE_HI;
+		open(&d, &c);
+		CHECK(idProbe(&d) && idPanelArm(&d) && d.fence.num == n, "fence %u", n);
+	}
+}
+
+// the fence goes in a sleep and in a reset of the 3D engine
+void fenceComesBack()
+{
 	Chip c;
 	IDisp d;
-	laptop(&c);
-	c.r[0x70180] = REAL_PLANE;
-	open(&d, &c);
-	CHECK(idProbe(&d) && c.good(), "no panel");
-	CHECK(!idPanelArm(&d) && idSetPower(&d, false) && c.good() && !c.writes, "took a tiled picture, or %d writes", c.writes);
+	ready(&c, &d);
+	CHECK(d.fence.used && fenceBack(d.io, d.fence) && !c.writes, "%d writes to a fence that is right", c.writes);
+	for (uint32_t a : {0x100000u, 0x100004u}) for (uint32_t v : {0u, 0x07fff003u}) {
+		c.r[a] = v;
+		CHECK(!c.good() && idSetPower(&d, true) && c.good(), "%05x = %08x stays under a running picture", a, v);
+		KEPT(c);
+	}
+	// each of its writes lost, and one that is lost for ever
+	for (int n = 1; n < 4; n++) {
+		c.r[0x100000] = c.r[0x100004] = 0;
+		c.loseAt = n;
+		CHECK(fenceBack(d.io, d.fence) && c.good(), "write %d lost", n);
+		c.loseAt = 0;
+	}
+	// the firmware sets one of its own after a sleep
+	c.r[0x100000 + 8 * 5] = 0x08000001; c.r[0x100004 + 8 * 5] = 0x0a00002f;
+	CHECK(fenceBack(d.io, d.fence) && !c.r[0x100000 + 8 * 5] && c.good(), "a new fence stays");
+	// off and a sleep, then the first thing drawn needs it
+	CHECK(idSetPower(&d, false), "not off");
+	c.sleepLoses();
+	CHECK(fenceBack(d.io, d.fence) && c.get(0x100000) == FENCE_LO && c.get(0x100004) == FENCE_HI, "not back before the picture");
+	c.r[0x100000] = c.r[0x100004] = 0;
+	CHECK(idSetPower(&d, true) && c.good(), "not on");
 	KEPT(c);
+	// a chip that goes in the middle, or doesn't take it: an end
+	for (int n = 1; n < 4; n++) {
+		Chip g;
+		IDisp e;
+		ready(&g, &e);
+		g.r[0x100000] = 0;
+		g.goneAt = n;
+		CHECK(!fenceBack(e.io, e.fence) && g.writes == 3, "gone at write %d: %d writes", n, g.writes);
+	}
+	c.stuckFence = true; c.r[0x100000] = 0;
+	const int w = c.writes;
+	CHECK(!fenceBack(d.io, d.fence) && c.writes - w == 9, "a fence that doesn't hold: %d writes", c.writes - w);
+	c.gone = true;
+	CHECK(!fenceBack(d.io, d.fence) && c.writes - w == 9, "writes to no chip");
+	// one that was there at the start and lies elsewhere stays
+	Chip o;
+	IDisp e;
+	laptop(&o);
+	o.r[0x100008] = 0x02200001; o.r[0x10000C] = 0x0230002f;
+	open(&e, &o);
+	CHECK(idProbe(&e) && idPanelArm(&e) && fenceBack(e.io, e.fence) && !o.writes, "the firmware's other fence is gone");
 }
 
 void trouble()
@@ -564,6 +665,7 @@ int main()
 	lateClock();
 	refuses();
 	tiled();
+	fenceComesBack();
 	trouble();
 	puts("idisp broadwell: ok");
 }

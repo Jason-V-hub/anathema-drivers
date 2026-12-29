@@ -11,6 +11,7 @@
 //  - the panel is asked over AUX before its picture goes: a link that couldn't be trained again isn't given up
 //  - power goes up and down only as a whole. If the picture doesn't come, the panel is switched off in order, then tried again
 #include "idisp_int.h"
+#include "idisp_fence.h"
 using namespace idi;
 
 namespace {
@@ -54,7 +55,7 @@ const char *odd(const IDState &s)
 	for (uint32_t v : all) if (!v || v == ~0u) return "its timing isn't all there";
 	if (!s.rateKHz || !s.lanes || s.lanes == 3 || !s.pclkKHz) return "its link isn't known";
 	if (!s.trans[0] || s.trans[0] == ~0u) return "its voltage table is empty";
-	if (!(s.planeCtl & ON) || s.planeCtl & 1u << 10) return "its picture isn't a linear one";
+	if (!(s.planeCtl & ON)) return "its picture is off";
 	return nullptr;
 }
 
@@ -185,7 +186,7 @@ bool off(IDisp *d)
 	if (!idClockOn(d)) why = "its clock is off";
 	else if (!(why = readPanel(d, &p))) {
 		readBack(d, &now);
-		if (!(why = odd(now)) && !same(now, d->fw)) why = "somebody else has set it";
+		if (!(why = odd(now)) && (!same(now, d->fw) || !(now.planeCtl & TILED) != !idChip(d)->fence.used)) why = "somebody else has set it";
 		else if (!why && !panelAnswers(d, now, &scramble)) why = "it doesn't confirm its link";
 	}
 	if (why) { d->g9.offFails++; LOG(d, "panel: %s: it stays on", why); return false; }
@@ -242,6 +243,8 @@ bool up(IDisp *d, bool last)
 bool on(IDisp *d)
 {
 	if (rd(d, LCPLL) == ~0u) return false;
+	// also under a running pipe: whoever is told yes draws
+	if (!fenceBack(d->io, idChip(d)->fence)) LOG(d, "panel: the picture's fence doesn't hold");
 	if (d->on && running(d)) return true;
 	for (int i = 0; i < 2; i++) {
 		if (up(d, i)) { d->on = true; d->g9.onFails = 0; return true; }
@@ -265,13 +268,19 @@ bool idPanelArm(IDisp *d)
 	if (!isPanel(d)) return false;
 	const char *why = nullptr;
 	IDPanel p = {};
+	IDFence f = {};
 	if (d->ddi || d->pipe) why = "it isn't on pipe A";
 	else if (d->link != kIDDP) why = "its link isn't known";
 	else if (idChip(d)->pipes != 1) why = "another pipe runs beside it";
 	else if (!idChip(d)->cdclkKHz || !idClockOn(d)) why = "its clock isn't known";
 	else if (!(why = odd(d->fw)) && !(why = readPanel(d, &p)) && !dutyOf(p)) why = "it is lit without this chip's light control";
+	const uint32_t surf = d->fw.planeSurf & ~0xfffu, rows = (d->fw.pipesrc & 0x1fff) + 1;
+	if (why) {}
+	else if (d->fw.planeCtl & TILED) why = fenceFor(d->io, surf, d->fw.planeStride, d->fw.planeOff, rows, &f);
+	else if (fenceOver(d->io, (uint64_t)surf + d->fw.planeLinOff, (uint64_t)d->fw.planeStride * rows)) why = "a fence lies over its linear picture";
 	if (why) { LOG(d, "panel: %s: it isn't switched off", why); return false; }
 	d->panel = p;
+	idChip(d)->fence = f;
 	d->cur = d->fw;
 	LOG(d, "panel: power up %u, light on %u, light off %u, power down %u (100 us), pause %u ms, light 1:%u", hi(p.on), lo(p.on), lo(p.off), hi(p.off),
 	    cycleUs(p.divisor) / 1000, p.pwm2 >> 16);
