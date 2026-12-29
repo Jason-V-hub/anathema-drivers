@@ -27,7 +27,7 @@ run() {         # WHAT: 0, the test has noticed. A change to ccmp.c shows in its
 for f in $C $S $B; do build "$f" || exit 1; done
 link && run nothing > "$d/said"; [ "$(cat "$d/said")" = 'NOT caught: nothing' ] || { echo "mutants_wpa3_rtw89: the unchanged driver fails"; tail -3 "$d/said" "$d/out"; exit 1; }
 try() {         # FILE, WHAT, the text, what it becomes
-	grep -qF -- "$3" "$1" || { echo "mutants_wpa3_rtw89: '$3' is not in $1"; bad=1; return; }
+	F=$3 perl -0777 -ne 'BEGIN { $f = $ENV{F} } exit(index($_, $f) < 0)' "$1" || { echo "mutants_wpa3_rtw89: '$3' is not in $1"; bad=1; return; }
 	case $2 in *"${ONLY:-}"*) ;; *) return ;; esac
 	n=$((n + 1)); [ $((n % ${part#*/})) = $((${part%/*} - 1)) ] || return
 	F=$3 T=$4 perl -0777 -pe 'BEGIN { $f = $ENV{F}; $t = $ENV{T} } $i = index($_, $f); substr($_, $i, length $f) = $t if $i >= 0' "$1" > "$t/$1"
@@ -73,9 +73,8 @@ try $B 'the key for all is not installed at the join' '		if (ev & ANX_WPA_EV_INS
 			installIgtk();' ''
 try $B 'nor at a new group key' '	if (ev & ANX_WPA_EV_INSTALL_IGTK)
 		installIgtk();' ''
-try $B 'macOS hears of each try' '	if (!w3.hold(state, reason))
-' ''
-try $B 'macOS hears of none' 'void say(int reason) { b->client->wifiLinkChanged(kLinkDown, reason); }' 'void say(int) {}'
+try $B 'macOS hears of each try' 'if (!w3.hold(state, reason) && (' 'if ((w3.hold(state, reason), true) && ('
+try $B 'macOS hears of none' 'void say(int reason) { if (!b->joinWaits()) b->client->wifiLinkChanged(kLinkDown, reason); }' 'void say(int) {}'
 try $B 'its scan entry is dropped between two tries' '					b->bss[i].valid = true;' ''
 try $B 'the frames of WPA3 are not waited for' '		if (sub == 0xb0 && w3.heard(f + 24, len - 24)) {' '		if (false) {'
 try $B 'the join does not end with the driver (hangs)' 'return e & (EV_FW_ERROR | EV_QUIT) ? Wpa3Join::kEnd : ' 'return '

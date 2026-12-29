@@ -16,6 +16,9 @@ try() {         # WHAT, the line taken out
 	else ASAN_OPTIONS=detect_leaks=0:detect_stack_use_after_return=0 judge "$1, $def" "$t/out" 100 "$t/m" || bad=1; fi
 	cp "$F" "$t/$F"
 }
+# a test that fails anyway would notice everything
+clang++ -std=gnu++17 -O1 -w -fsanitize=address,undefined -fno-access-control -D$def -I"$d/inc" $FLAGS -I"$t/src/crypto" -I"$t/src/iwl" -I"$t/src/$dir" "$t/test/host/test_secrets.cpp" "$@" $LINK -o "$t/m" &&
+	ASAN_OPTIONS=detect_leaks=0:detect_stack_use_after_return=0 "$t/m" > "$t/out" 2>&1 || { echo "mutants_secrets, $def: the unchanged driver fails"; tail -n 3 "$t/out"; exit 1; }
 try 'the request keeps it' '		dropSecret();
 ' "$@"
 try 'the stack keeps it' 'anxWipe(&jp, sizeof jp);' "$@"

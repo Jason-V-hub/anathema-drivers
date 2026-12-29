@@ -7,9 +7,11 @@
 #include "../host/kit.h"
 #define anx_wpa_input testWpaInput                      /* the handshake says what the test wants */
 #define anx_wpa_wants_snonce testWpaWants
+#ifndef REALTEK                                         /* (test_secrets.cpp takes this file in, and needs the real ones) */
 #define anx_wpa_default_ie testWpaIe
 #define anx_wpa_reset testWpaReset
 #define anx_wpa_pmk_from_passphrase testWpaPmk
+#endif
 #include "../../src/rtw89/Rtw89Backend.cpp"
 #ifdef CARD_8852A
 enum { DEVICE = 0x8852 };
@@ -47,10 +49,12 @@ int testWpaInput(struct anx_wpa *w, const uint8_t *, size_t, uint8_t *out, size_
 	return wpaSays;
 }
 int testWpaWants(const struct anx_wpa *, const uint8_t *, size_t) { return 0; }
+#ifndef REALTEK
 /* (no join of this test comes as far as these) */
 void testWpaIe(struct anx_wpa *) {}
 void testWpaReset(struct anx_wpa *, const uint8_t *, const uint8_t *, size_t) {}
 int testWpaPmk(uint8_t *, const char *, const uint8_t *, size_t) { return -1; }
+#endif
 
 struct Client : WiFiBackendClient {
 	unsigned fatal = 0, space = 0;

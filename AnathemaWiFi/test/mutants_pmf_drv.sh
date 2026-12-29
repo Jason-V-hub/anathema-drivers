@@ -8,7 +8,7 @@ mkdir -p "$t/test"; cp -r include src "$t/"; cp -r test/host "$t/test/"; cp -r .
 B=src/iwl/IwlBackend.cpp; G=src/iwl/gen1/IwlGen1.inc; M=src/iwl/gen3/IwlMld.inc
 bad=0; n=0
 try() {         # FILE, WHAT, the line, what it becomes
-	grep -qF -- "$3" "$1" || { echo "mutants_pmf_drv: '$3' is not in $1"; bad=1; return; }
+	F=$3 perl -0777 -ne 'BEGIN { $f = $ENV{F} } exit(index($_, $f) < 0)' "$1" || { echo "mutants_pmf_drv: '$3' is not in $1"; bad=1; return; }
 	F=$3 T=$4 perl -0777 -pe 'BEGIN { $f = $ENV{F}; $t = $ENV{T} } $i = index($_, $f); substr($_, $i, length $f) = $t if $i >= 0' "$1" > "$t/$1"
 	n=$((n + 1))
 	if ! clang++ -std=gnu++17 -O1 -w -fsanitize=address,undefined -fno-access-control -I"$INC" -I"$t/src/crypto" -I"$t/src/iwl" "$t/test/host/test_pmf_drv.cpp" $OBJS -o "$t/m"; then echo "does not compile: $2"; bad=1
