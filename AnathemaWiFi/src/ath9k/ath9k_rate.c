@@ -98,7 +98,10 @@ bool a9k_rates_update(struct a9k_rates *t, uint64_t now_ms)
 		if (worth(t, i) && (best < 0 || worth(t, i) >= worth(t, best)))
 			best = i;
 	if (best < 0) {						/* nothing gets through at all: down, step by step */
-		t->best = t->best ? (uint8_t)(t->best - 1) : 0;
+		int from = t->best;
+		if (!from)					/* not at the bottom either, where a long frame is on the air for 12 ms: again from the fastest old one */
+			for (from = t->n; from > 1 && t->r[from - 1].ht; from--) ;
+		t->best = (uint8_t)(from ? from - 1 : 0);
 		t->second = t->best ? (uint8_t)(t->best - 1) : 0;
 		t->safe = 0;
 		return true;

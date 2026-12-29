@@ -6,6 +6,7 @@ static int bad;
 #define CHECK(c) do { if (!(c)) { bad++; printf("FAIL line %d: %s\n", __LINE__, #c); } } while (0)
 static const uint8_t one[3] = { 0xff }, two[3] = { 0xff, 0xff }, three[3] = { 0xff, 0xff, 0xff };
 
+static double basic_arrives = 1;
 /* a link where rate i arrives with chance p(i): how fast is it after S seconds of single frames or aggregates? */
 static double run(struct a9k_rates *t, const double *p, int frames, int rounds, uint64_t *now)
 {
@@ -18,7 +19,7 @@ static double run(struct a9k_rates *t, const double *p, int frames, int rounds, 
 		a9k_rates_pick(t, frames > 1, &c);
 		for (s = 0; s < 4 && !arrived; s++)
 			for (f = 0; f < c.tries[s] && !arrived; f++) {
-				double q = c.rate[s] == A9K_BASIC ? 1 : p[c.rate[s]];
+				double q = c.rate[s] == A9K_BASIC ? basic_arrives : p[c.rate[s]];
 				us += a9k_rate_us(a9k_rate_at(t, c.rate[s]), 1500u * (unsigned)frames) + 100;
 				got = 0;
 				for (int k = 0; k < frames; k++)
@@ -82,7 +83,12 @@ int main(void)
 	if (getenv("V")) for (int i = 0; i < 8; i++) printf("part %d %u\n", i, t.part[i]);
 	printf("low: %.1f Mbit/s at %u\n", v, t.best);
 	for (int i = 0; i < 32; i++) p[i] = 0;
-	run(&t, p, 1, 300, &now); CHECK(t.best == 0);
+	run(&t, p, 1, 300, &now);
+	{	/* a dead link: round and round among the old rates, down to the slowest, never up to those of 802.11n's fast half */
+		bool slowest = false, fast = false;
+		for (int i = 0; i < 300; i++) { run(&t, p, 1, 1, &now); slowest |= t.best == 0; fast |= t.r[t.best].kbps100 > 110; }
+		CHECK(slowest); CHECK(!fast);
+	}
 	for (int i = 0; i < 32; i++) p[i] = 0.99;
 	run(&t, p, 1, 3000, &now); CHECK(t.best == 11 && a9k_rates_aggr(&t));
 	/* an aggregate that came to one frame only: the last resort is there again */
@@ -129,6 +135,24 @@ int main(void)
 			if (first != next) { CHECK(w.open & 1); CHECK(w.base == first); CHECK(a9k_sn_diff(next, first) <= 60); }
 			else CHECK(!w.open);
 		}
+	}
+	/* measured on a real AR9485 with a weak way back: long frames arrive at 5.5 and 11 now and then, at 1 never. After a moment without anything it must find them again by itself */
+	{
+		uint64_t waited = 0, worst = 0;
+		basic_arrives = 0;
+		for (int k = 0; k < 40; k++) {
+			a9k_rates_init(&t, 0xfff, 0x00f, one, false, false); a9k_rates_old(&t, 0xfff);
+			for (int i = 0; i < 32; i++) p[i] = 0;
+			run(&t, p, 1, 100, &now);
+			CHECK(t.n == 12 && t.r[2].kbps100 == 55 && t.r[4].kbps100 == 110);
+			p[2] = 0.2; p[4] = 0.15;
+			uint64_t from = now;
+			while (now - from < 60000 && run(&t, p, 1, 1, &now) == 0) ;
+			waited += now - from; worst = now - from > worst ? now - from : worst;
+		}
+		basic_arrives = 1;
+		printf("long frames after silence: first one after %u ms, at worst %u\n", (unsigned)(waited / 40), (unsigned)worst);
+		CHECK(waited / 40 < 1500);
 	}
 	CHECK(a9k_acked(4090, 1ull << 10, 4)); CHECK(!a9k_acked(4090, 1ull << 10, 5)); CHECK(!a9k_acked(4, ~0ull, 3)); CHECK(!a9k_acked(4, ~0ull, 68));
 	printf(bad ? "test_rate: %d FAILED\n" : "test_rate: passed\n", bad);

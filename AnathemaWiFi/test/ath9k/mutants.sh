@@ -76,5 +76,17 @@ try 'a card that says it is part of a system on a chip is believed' 'case AR_SRE
         case AR_SREV_VERSION_SCORPION:' 'case AR_SREV_VERSION_SCORPION:'
 S=src/ath9k/hal/ar9300/ar9300_eeprom.c
 try 'an over-long calibration block is read' 'if (compression_header_length + osize + compression_checksum_length > (int) sizeof(word)) {' 'if (0) {'
+S=src/ath9k/ath9k_rate.c
+rate() {	# WHAT, the text, what it becomes: seen by test_rate.c alone
+	case $1 in *"$ONLY"*) ;; *) return ;; esac
+	F=$2 T=$3 perl -0777 -pe '$f = $ENV{F}; $n = () = /\Q$f\E/g; die if $n != 1; s/\Q$f\E/$ENV{T}/' $S > "$m/rate.c" 2>/dev/null || { echo "mutants: '$2' is not once in $S"; bad=1; return; }
+	n=$((n + 1))
+	nice -n 39 clang -O1 -w -Isrc/ath9k test/ath9k/test_rate.c "$m/rate.c" -lm -o "$m/rate" || { echo "doesn't compile: $1"; bad=1; return; }
+	if timeout 100 "$m/rate" > "$m/log" 2>&1; then echo "NOT CAUGHT: $1"; bad=1; else echo "caught: $1: $(grep -m1 FAIL "$m/log")"; fi
+}
+[ -n "$ONLY" ] || rate 'nothing changed (must pass)' 'int from = t->best;' 'int from = t->best; ' | grep -q 'NOT CAUGHT' || { echo "mutants: the right rate code fails"; bad=1; }
+rate 'a silent link leaves it at the slowest rate for ever' 'if (!from)' 'if (0)'
+rate 'after silence it starts from the very top' 'from > 1 && t->r[from - 1].ht; from--' '0;'
+rate 'it does not step down on a silent link' '(uint8_t)(from ? from - 1 : 0)' '(uint8_t)(from ? from : 0)'
 [ $bad = 0 ] && echo "ath9k mutants: $n of $n caught"
 exit $bad
