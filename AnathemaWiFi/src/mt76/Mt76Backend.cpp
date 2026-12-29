@@ -340,7 +340,7 @@ public:
 	uint8_t earlyEapol[14 + 512];
 	uint32_t earlyEapolLen = 0;
 	uint16_t deauthReason = 0;
-	volatile uint64_t lastBeaconMs = 0;
+	volatile uint64_t lastBeaconMs = 0;                     /* or what shows as well that the AP lives (../mlme/ap_life.h) */
 	uint64_t keyingSince = 0;
 	uint16_t txSeq = 0;
 	uint32_t lastRxKbps = 0;
@@ -2231,6 +2231,8 @@ bool Mt76Backend::believed(const uint8_t *f, uint32_t *len, bool decrypted, int 
 		IOSimpleLockLock(pnLock);
 		replayed = !anx_ccmp_replay_check(&rxPtk, ANX_CCMP_CTR_MGMT, pn);
 		IOSimpleLockUnlock(pnLock);
+		if (!replayed)
+			lastBeaconMs = nowMs();
 	}
 	if (ok && !replayed)
 		v = anx_pmf_rx(&pmf, f, &n, sealed, nowMs(), trid, out);
@@ -2544,11 +2546,15 @@ void Mt76Backend::deliver(const uint8_t *eth, uint32_t len, bool multicast, uint
 			stats.rxDropped++;
 			return;
 		}
-		if (!multicast)
+		if (!multicast) {
 			anx_clear4_keyed(&clear4);
+			lastBeaconMs = nowMs();
+		}
 	} else if (!anx_clear4_rx(&clear4, eth, len, mac, cur.r.bssid) && keysSet) {      /* (looked at without keys too: they may be in before the answer leaves) */
 		stats.rxDropped++;                          /* the port is protected */
 		return;
+	} else if (openNet && !multicast) {
+		lastBeaconMs = nowMs();                         /* no keys at all: who forges this can forge beacons too. (Not keysSet: that is off while keys are agreed on, too) */
 	}
 	/* our own broadcast, which the access point sends to everyone: macOS would take our address for someone else's */
 	if (multicast && !memcmp(eth + 6, mac, 6))
@@ -3933,7 +3939,7 @@ void Mt76Backend::ctlLoop()
 		if ((got & EV_BEACON_LOSS) && linkState == kLinkUp && firmwareBeaconLossIsReal())
 			doDisconnect(4 /* inactivity */, false);
 		if (linkState == kLinkUp && lastBeaconMs && silence() > kBeaconLossMs) {
-			LOG("no beacon from the access point for %llu ms: link lost", silence());
+			LOG("nothing heard from the access point for %llu ms: link lost", silence());
 			doDisconnect(4 /* inactivity */, false);
 		}
 		if (!(got & EV_REQUEST)) {

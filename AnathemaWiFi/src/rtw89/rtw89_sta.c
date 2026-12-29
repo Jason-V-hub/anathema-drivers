@@ -73,7 +73,7 @@ static struct sta_ctx {
 	bool changing;						/* a new pairwise key: what waits here goes out under that one */
 	struct { u32 done, still, idle; } look;			/* look_after() */
 	struct { u32 n, still, idle; } wait;		/* settle() */
-	struct { bool heard; u32 quiet; } ap;		/* listen_for_ap() */
+	struct { bool heard; u32 quiet; u64 life; } ap;	/* listen_for_ap(); LIFE: ap_lives(), ms, 0: never */
 	u64 silent_at; struct anx_replay_row row; bool numbers_lost;	/* replay_row.h */
 	bool want_start;
 	/* what the last beacons said about narrow resource units (cfg80211_bss_iter) */
@@ -971,6 +971,13 @@ static void ba_worker(struct wiphy *w, struct wiphy_work *x)
 /* ---- reception ---- */
 static void drop(struct sk_buff *s) { S.st.rx_dropped++; kfree_skb(s); }
 
+/* a frame to us alone that nobody but our access point can have sent (../mlme/ap_life.h): decrypted, and its number is new */
+static void ap_lives(void)
+{
+	S.ap.heard = true;
+	S.ap.life = now_ms();
+}
+
 static void to_host(const u8 *da, const u8 *sa, const u8 *p, u32 n)
 {
 	u8 eth[14];
@@ -1023,12 +1030,16 @@ static void deliver(struct sk_buff *s)
 			return;
 		}
 		anx_replay_row_note(&S.row, r, group, anx_ccmp_replay_counter(s->data, s->len), anx_ccmp_hdr_pn(iv), 1);
+		if (!group)
+			ap_lives();
 		hl += 8;
 		skb_trim(s, s->len - 8);
 	} else if (S.secure) {
 		S.st.rx_clear++;
 		drop(s);				/* in clear text, on a network with keys */
 		return;
+	} else if (!group) {
+		ap_lives();				/* (no keys, no proof: a forged beacon does the same there) */
 	}
 	p = s->data + hl;
 	end = s->data + s->len;
@@ -1277,6 +1288,7 @@ static bool believed(struct sk_buff *s)
 			S.st.rx_replayed++;
 			return false;
 		}
+		ap_lives();
 		memmove(f + 8, f, 24);
 		skb_pull(s, 8);
 		skb_trim(s, s->len - 8);
@@ -1384,9 +1396,11 @@ void ieee80211_rx_napi(struct ieee80211_hw *hw, struct ieee80211_sta *sta, struc
 	}
 	if (ieee80211_hw_check(hw, RX_INCLUDES_FCS))
 		skb_trim(s, s->len - FCS_LEN);
-	if (S.joined && s->len >= 16 && ether_addr_equal(h->addr2, S.sta->addr))
-		S.ap.heard = true;
 	fc = h->frame_control;
+	/* (with keys everything else has to prove first who sent it: ap_lives()) */
+	if (S.joined && s->len >= 16 && ether_addr_equal(h->addr2, S.sta->addr) &&
+	    (!S.secure || ieee80211_is_beacon(fc) || ieee80211_is_probe_resp(fc)))
+		S.ap.heard = true;
 	if ((fc & IEEE80211_FCTL_FTYPE) == IEEE80211_FTYPE_CTL) {
 		if ((fc & IEEE80211_FCTL_STYPE) == 0x0080 && s->len >= 20 && S.joined && ether_addr_equal(h->addr2, S.sta->addr)) {
 			/* block ack request: frames before its number won't come any more */
@@ -2247,6 +2261,7 @@ static int join(const struct rtw_sta_bss *a)
 	memset(S.last_sc, 0xff, sizeof S.last_sc);
 	anx_replay_row_anew(&S.row);
 	S.numbers_lost = false;
+	S.ap.life = 0;
 	S.stopped = false;
 	S.joined = true;
 	return 0;
@@ -2564,6 +2579,11 @@ int rtw_sta_start_anew(void)
 	LEAVE();
 	return want;
 }
+uint64_t rtw_sta_ap_quiet_ms(void)
+{
+	const u64 life = READ_ONCE(S.ap.life), now = now_ms();
+	return !life ? ~0ull : now > life ? now - life : 0;
+}
 int rtw_sta_numbers_lost(void)
 {
 	bool lost;
@@ -2700,6 +2720,8 @@ int rtw_sta_set_key(int pairwise, unsigned idx, const uint8_t key[16], const uin
 	k->icv_len = 8;
 	k->flags = pairwise ? IEEE80211_KEY_FLAG_PAIRWISE : 0;
 	memcpy(k->key, key, 16);
+	if (pairwise && !S.secure)
+		S.ap.life = 0;				/* what came in clear while the keys were agreed on proves nothing */
 	S.secure |= pairwise;
 	S.keyless |= pairwise && S.ptk;
 	old_key_out(slot, pairwise);

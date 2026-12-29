@@ -36,6 +36,7 @@ typedef uint64_t IOPMDriverAssertionID;
 #include "rtw89_cards.h"
 #include "../wpa/wpa.h"
 #include "../iwl/bss_params.h"
+#include "../mlme/ap_life.h"
 #include "../mlme/card_back.h"
 #include "../mlme/join_tries.h"
 #include "../mlme/start_gate.h"
@@ -301,6 +302,8 @@ private:
 	Wpa3Join w3;                                            /* its queue of frames under evLock */
 	uint16_t deauthReason = 0;
 	uint64_t keyingSince = 0;
+	uint64_t apAskAt = 0;           /* only data shows that the AP lives: the next round of questions (../mlme/ap_life.h); 0: none */
+	uint64_t apLifeFrom = 0;        /* what it sent before is no proof any more */
 	struct KeyInUse { bool set; uint8_t key[16]; } inUse[5] = {};  /* the group keys by number, then the pairwise one */
 	WiFiStats stats{};
 
@@ -334,7 +337,8 @@ private:
 	int installKey(bool pairwise, uint8_t idx, const uint8_t *key, uint32_t len, const uint8_t *rsc);
 	int changePairwise(const uint8_t *key, uint32_t len);
 	void doDisconnect(uint16_t reason, bool sendDeauth);
-	void checkAp();
+	void checkAp(bool again = false);
+	uint64_t apLife() { const uint64_t q = rtw_sta_ap_quiet_ms(), now = nowMs(); return q < now ? now - q : 0; }
 	void rekey();
 	int sendEapol(const uint8_t *eapol, size_t len);
 	void setLink(uint32_t state, int reason);
@@ -1074,8 +1078,10 @@ int Rtw89Backend::doScan(const WiFiScanRequest &q)
 		if (!got) {
 			LOG("the scan did not end");
 			waitEvents(EV_SCAN_DONE, 1000);
-			if (linkState == kLinkUp)
-				post(EV_BEACON_MISS);   /* is the card back on our channel? checkAp() asks the AP */
+			if (linkState == kLinkUp) {
+				apLifeFrom = nowMs();   /* is the card back on our channel? checkAp() asks the AP */
+				post(EV_BEACON_MISS);
+			}
 		}
 	}
 	scanning = false;
@@ -1137,6 +1143,7 @@ void Rtw89Backend::setLink(uint32_t state, int reason)
 	if (linkState == state)
 		return;
 	linkState = state;
+	apAskAt = apLifeFrom = 0;
 	if (state == kLinkDown)
 		anxWipe(&wpa, sizeof wpa);      /* the network's key is not kept: a join brings its own */
 	if (state == kLinkKeying)
@@ -1582,9 +1589,14 @@ void Rtw89Backend::doDisconnect(uint16_t reason, bool sendDeauth)
 	setLink(kLinkDown, reason);
 }
 
-/* the firmware has missed the AP's beacons: ask the AP, as Linux does, and leave when it does not answer */
-void Rtw89Backend::checkAp()
+/* the firmware has missed the AP's beacons: ask the AP, as Linux does, and leave when it does not answer and nothing else shows that it
+ * lives. AGAIN: it did when it was asked before */
+void Rtw89Backend::checkAp(bool again)
 {
+	if (again && (waitEvents(EV_AP_SEEN, 0) & EV_AP_SEEN)) {
+		apAskAt = 0;                    /* its beacons are back */
+		return;
+	}
 	uint8_t body[2 + kWiFiMaxSSID + 10];
 	uint32_t o = 0;
 	body[o++] = 0; body[o++] = cur->r.ssidLen;
@@ -1592,10 +1604,20 @@ void Rtw89Backend::checkAp()
 	static const uint8_t rates[] = { 1, 8, 0x8c, 0x12, 0x98, 0x24, 0xb0, 0x48, 0x60, 0x6c };
 	memcpy(body + o, rates, sizeof rates); o += sizeof rates;
 	clearEvents(EV_AP_SEEN);
-	for (int i = 0; i < 3; i++) {
+	const uint64_t t0 = nowMs();
+	for (int i = 0; i < kApAsks && apLife() <= t0; i++) {
 		rtw_sta_tx_mgmt(0x0040, body, o);
-		if (waitEvents(EV_AP_SEEN, 300) & EV_AP_SEEN)
+		if (waitEvents(EV_AP_SEEN, kApAnswerMs) & EV_AP_SEEN) {
+			apAskAt = 0;
 			return;
+		}
+	}
+	const uint64_t life = apLife(), now = nowMs();
+	if (apAlive(life, apLifeFrom, now)) {
+		if (!apAskAt)
+			LOG("the AP's beacons are missing, but its data arrives: staying, and asking on");
+		apAskAt = apAskNext(life, now);
+		return;
 	}
 	LOG("the AP sends no beacons and does not answer: link lost");
 	forgetBss(cur->r.bssid);
@@ -1816,8 +1838,11 @@ void Rtw89Backend::ctlMain(void *arg, wait_result_t)
 void Rtw89Backend::ctlLoop()
 {
 	while (!quitting) {
+		uint32_t ms = 1000;
+		if (apAskAt && up)
+			ms = apWait(apAskAt, nowMs(), ms);
 		uint32_t got = waitEvents(EV_REQUEST | EV_DEAUTH | EV_FW_ERROR | EV_QUIT | EV_EAPOL | EV_BEACON_MISS | EV_CSA |
-		    EV_RADIO | EV_WOKE | EV_FORGOTTEN, 1000);
+		    EV_RADIO | EV_WOKE | EV_FORGOTTEN, ms);
 		if (quitting || (got & EV_QUIT))
 			break;
 		/* busy before looking at up, powerOff clears up before waiting for !busy: one of the two sees the other */
@@ -1888,8 +1913,8 @@ void Rtw89Backend::ctlLoop()
 		}
 		if ((got & EV_EAPOL) && linkState == kLinkUp && keysSet && !externalSupplicant)
 			rekey();
-		if ((got & EV_BEACON_MISS) && linkState == kLinkUp)
-			checkAp();
+		if (linkState == kLinkUp && ((got & EV_BEACON_MISS) || (apAskAt && nowMs() >= apAskAt)))
+			checkAp(!(got & EV_BEACON_MISS));
 		if (linkState == kLinkKeying && externalSupplicant && nowMs() - keyingSince > kKeyingMs) {
 			LOG("external supplicant: no pairwise key after %u ms", (unsigned)kKeyingMs);
 			doDisconnect(15 /* 4-way handshake timeout */, true);

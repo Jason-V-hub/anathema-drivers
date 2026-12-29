@@ -50,6 +50,7 @@ typedef uint64_t IOPMDriverAssertionID;
 #include "../wpa/ccmp_replay.h"
 #include "../wpa/replay_row.h"
 #include "../iwl/bss_params.h"
+#include "../mlme/ap_life.h"
 #include "../mlme/card_back.h"
 #include "../mlme/join_tries.h"
 #include "../mlme/start_gate.h"
@@ -288,6 +289,8 @@ public:
 	struct { bool reply, ask; uint8_t replyBody[4], askBody[4]; } sa{};
 	uint16_t deauthReason = 0;
 	uint64_t keyingSince = 0;
+	volatile uint64_t apLife = 0;   /* when a frame last came that only our AP can have sent (../mlme/ap_life.h) */
+	uint64_t apAskAt = 0;           /* only such frames show that it lives: the next round of questions; 0: none */
 	uint64_t gtkStart[4] = {};
 	uint16_t rxSeq[17];                                     /* the work loop's: the last sequence control, by TID */
 	struct anx_replay_row row{};                            /* the work loop's */
@@ -351,7 +354,7 @@ public:
 	void doDisconnect(uint16_t reason, bool sendDeauth);
 	void apSays(const uint8_t *ies, uint32_t len, uint16_t capability);
 	void channelSwitch();
-	void checkAp();
+	void checkAp(bool again = false);
 	void rekey();
 	int restartIfNeeded();
 	bool txDrained(uint32_t ms);
@@ -1286,6 +1289,7 @@ bool QwxBackend::believed(uint8_t *&f, uint32_t &len)
 		    anx_ccmp_hdr_pn(f + 24) > mgmtRxPn;
 		if (ok) {
 			mgmtRxPn = anx_ccmp_hdr_pn(f + 24);
+			apLife = nowMs();
 			memmove(f + ANX_CCMP_HDR, f, 24);
 			f += ANX_CCMP_HDR;
 			len -= ANX_CCMP_MORE;
@@ -1573,9 +1577,13 @@ void QwxBackend::handleData(const uint8_t *f, uint32_t len, uint32_t flags, cons
 			/* (under a group key, which everybody on the network has, or a replay; qwx_rxkey.h for the usual frames) */
 			stats.rxDropped++;
 			return;
+		} else {
+			apLife = nowMs();
 		}
 		if (!(f[4] & 1))
 			anx_clear4_keyed(&clear4);
+	} else if (openNet && !(f[4] & 1)) {
+		apLife = nowMs();                       /* no keys at all: who forges this can forge beacons too. (Not keysSet: that is off while keys are agreed on, too) */
 	}
 	if (n < 8 || memcmp(p, llcSnap, 3) || 14 + n - 8 > sizeof rxEth)
 		return;
@@ -1974,6 +1982,7 @@ void QwxBackend::setLink(uint32_t state, int reason)
 	if (linkState == state)
 		return;
 	linkState = state;
+	apAskAt = apLife = 0;
 	if (state == kLinkDown) {
 		anxWipe(&wpa, sizeof wpa);      /* the network's key is not kept: a join brings its own */
 		IOLockLock(evLock);
@@ -2695,9 +2704,14 @@ void QwxBackend::channelSwitch()
 }
 
 /* The firmware has missed the AP's beacons (it does not hand them up while associated): ask the AP, as OpenBSD's and
- * Linux's drivers do, and leave when it does not answer */
-void QwxBackend::checkAp()
+ * Linux's drivers do, and leave when it does not answer and nothing else shows that it lives. AGAIN: it did when it was
+ * asked before */
+void QwxBackend::checkAp(bool again)
 {
+	if (again && (waitEvents(EV_AP_SEEN, 0) & EV_AP_SEEN)) {
+		apAskAt = 0;                    /* its beacons are back */
+		return;
+	}
 	uint8_t body[2 + kWiFiMaxSSID + 10];
 	uint32_t o = 0;
 	body[o++] = 0; body[o++] = cur.r.ssidLen;
@@ -2705,10 +2719,20 @@ void QwxBackend::checkAp()
 	static const uint8_t rates[] = { 1, 8, 0x8c, 0x12, 0x98, 0x24, 0xb0, 0x48, 0x60, 0x6c };
 	memcpy(body + o, rates, sizeof rates); o += sizeof rates;
 	clearEvents(EV_AP_SEEN);
-	for (int i = 0; i < 3; i++) {
+	const uint64_t t0 = nowMs();
+	for (int i = 0; i < kApAsks && apLife <= t0; i++) {
 		sendMgmt(0x0040, body, o);
-		if (waitEvents(EV_AP_SEEN, 300) & EV_AP_SEEN)
+		if (waitEvents(EV_AP_SEEN, kApAnswerMs) & EV_AP_SEEN) {
+			apAskAt = 0;
 			return;
+		}
+	}
+	const uint64_t life = apLife, now = nowMs();    /* (read before the time: a frame may come at any moment) */
+	if (apAlive(life, 0, now)) {
+		if (!apAskAt)
+			LOG("the AP's beacons are missing, but its data arrives: staying, and asking on");
+		apAskAt = apAskNext(life, now);
+		return;
 	}
 	LOG("the AP sends no beacons and does not answer: link lost");
 	forgetBss(cur.r.bssid);
@@ -2765,7 +2789,9 @@ void QwxBackend::ctlLoop()
 {
 	while (!quitting) {
 		uint64_t sw = csaAt, t = nowMs();
-		const uint32_t most = pmf.query || keyDue ? 50 : 1000;
+		uint32_t most = pmf.query || keyDue ? 50 : 1000;
+		if (apAskAt && up)
+			most = apWait(apAskAt, t, most);
 		uint32_t got = waitEvents(EV_REQUEST | EV_DEAUTH | EV_NUMBERS | EV_FW_ERROR | EV_QUIT | EV_EAPOL | EV_BEACON_MISS | EV_REG |
 		    EV_BSS | EV_WOKE | EV_SA | EV_FOURTH, !sw || sw > t + most ? most : sw > t ? (uint32_t)(sw - t) : 1);
 		showNotes(pci);
@@ -2830,8 +2856,8 @@ void QwxBackend::ctlLoop()
 				doDisconnect(3 /* leaving */, true);
 			}
 		}
-		if ((got & EV_BEACON_MISS) && linkState == kLinkUp)
-			checkAp();
+		if (linkState == kLinkUp && ((got & EV_BEACON_MISS) || (apAskAt && nowMs() >= apAskAt)))
+			checkAp(!(got & EV_BEACON_MISS));
 		if (linkState == kLinkKeying && externalSupplicant && keyDue && keyMayGoIn())
 			extKeys();
 		if (linkState == kLinkKeying && externalSupplicant && nowMs() - keyingSince > kExtKeyingMs) {

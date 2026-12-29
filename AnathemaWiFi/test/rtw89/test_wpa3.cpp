@@ -211,6 +211,7 @@ static void rigCard() {}
 static bool rigOffAir() { return false; }
 static bool rigKeys() { return false; }         /* (the made-up card keeps them to itself) */
 
+#include "life_cases.h"
 #ifndef CARD
 #include "move_cases.h"
 #endif
@@ -234,6 +235,11 @@ int main()
 	if (getenv("LEAVE")) {
 		allLeaves();
 		printf(bad ? "test_wpa3, leaves: %d FAILED\n" : "test_wpa3, leaves: ok, the next join began after %llu ms at most\n", bad ? (unsigned long long)bad : (unsigned long long)slowest);
+		fflush(stdout); _exit(bad != 0);
+	}
+	if (getenv("LIFE")) {
+		rtwLife();
+		printf(bad ? "test_wpa3, life: %d FAILED\n" : "test_wpa3, life: ok\n", bad);
 		fflush(stdout); _exit(bad != 0);
 	}
 #ifndef CARD

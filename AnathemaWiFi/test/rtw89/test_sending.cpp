@@ -485,6 +485,7 @@ int main()
 		kitNs = host_clock(); kitOnSleep = was; host_clock = clock;
 		T(r == kWiFiErrTimeout, "a scan without an end: %d", r);
 		T(b->linkState == kLinkUp && (b->events & EV_BEACON_MISS), "a scan without an end, and nobody asks the access point");
+		T(b->apLifeFrom, "a scan without an end, and what came before it still counts");
 		card_answer = [](const uint8_t *f, unsigned n) { b->handleMgmt(f, n, -50, 36); };
 		card_asked = 0; card_answers = 3;               /* two answers lost: a good link stays */
 		b->checkAp();
