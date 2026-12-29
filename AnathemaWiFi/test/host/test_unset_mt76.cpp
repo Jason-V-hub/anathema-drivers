@@ -90,13 +90,13 @@ int main()
 		STEP(b->roc(true)); STEP(b->sendMgmt(0xb0, (const uint8_t *)"\0\0\1\0\0\0", 6)); STEP(b->sendMgmt(0x00, eap, 90));
 		STEP(b->staRec(true, MT76_STA_INFO_STATE_ASSOC)); STEP(b->edca()); STEP(b->roc(false));
 		b->linkState = kLinkKeying;
-		STEP(b->sendEapol(eap, 99));
+		STEP(b->sendEapol(eap, 99, false));
 		STEP(b->installKey(true, 0, key, 16, nullptr)); b->keysSet = true;
 		STEP(b->installKey(false, 1, key, 16, rsc)); key[0]++; STEP(b->installKey(false, 2, key, 16, nullptr));
 		b->linkState = kLinkUp;
 		uint8_t eth[1514]; for (int i = 0; i < 1514; i++) eth[i] = (uint8_t)i;
 		for (int n : { 14, 15, 42, 60, 61, 62, 63, 342, 1514 }) { memset(eth, n & 1 ? 0xff : 2, 6); memcpy(eth + 6, b->mac, 6); STEP(b->tx(eth, n)); }
-		STEP(b->sendEapol(eap, 95)); STEP(b->sendNull());
+		STEP(b->sendEapol(eap, 95, true)); STEP(b->sendNull());
 		static const uint8_t ch[] = { 1, 6, 11, 36, 153 };
 		WiFiScanRequest q; bzero(&q, sizeof q);
 		STEP(b->hwScan(ch, 5, false, q)); q.ssidLen = 4; memcpy(q.ssid, "test", 4); STEP(b->hwScan(ch, 3, true, q));
