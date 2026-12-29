@@ -37,6 +37,7 @@ try() {         # FILE, WHAT, the text, what it becomes
 try $B 'an access point without a key gets a sealed answer' '	bool sealed = eapolProtected;' '	bool sealed = true;'
 try $B 'the answer to a group key goes in clear' '	bool sealed = eapolProtected;' '	bool sealed = false;'
 try $B 'how a key message came is not noted' '		eapolProtected = flags & kRxiHwDecrypted;       /*' '		/*'
+# (a group key that is in goes in again: in MediaTek's list; here installKey() refuses the same key once more by itself)
 try $B 'any frame in clear is taken once the key is in' '!anx_rx_clear_ok(eth, 14 + payload, mac)' 'false'
 try $Q 'what the card could not decrypt is handed on' 'WMI_RX_STATUS_ERR_DECRYPT |' '0 |'
 try $Q 'what it had no key for is handed on' 'WMI_RX_STATUS_ERR_KEY_CACHE_MISS |' '0 |'
