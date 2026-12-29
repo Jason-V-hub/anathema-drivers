@@ -99,6 +99,14 @@ int main(int argc, char **argv)
 			printf("  noise, %s channel: %d dBm\n", loud ? "loud" : "quiet", r);
 			CHECK(loud ? r == (c == 3 || c == 4 ? -72 : -89) : r == -95);
 		}
+		/* the signal of a received frame: in an aggregate only the last frame has one */
+		for (int k = 0; k < 6; k++) {
+			static const struct { uint32_t flags; int rssi, want; } f[6] = { { 0, 18, 18 }, { 0x30000, 3, -128 }, { 0x20000, 18, 18 }, { 0x30000, 0x80, -128 }, { 0, 0xf1, -128 }, { 0, 0, 0 } };
+			uint32_t d[12] = { 0x168c0000, 0, 100, 0, 0, (uint32_t)f[k].rssi << 24, 0, 0, 0, 0, 0, f[k].flags | 3 };
+			struct a9k_rx_report q;
+			CHECK(a9k_hal_rx_report(h, d, 0, &q) == 1);
+			CHECK(q.len == 100 && q.rssi == f[k].want);
+		}
 		/* the card is pulled out in the middle of a reset: everything reads as ones; it must come back, with an error or without */
 		for (gone = 1; gone < 6000; gone += 7) {
 			alarm(5); total = waited = 0;

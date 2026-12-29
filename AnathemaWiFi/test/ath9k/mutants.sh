@@ -104,5 +104,7 @@ hal() {		# the seam to the hardware layer, seen by test_hal
 }
 hal 'the noise reading is taken for dBm' 'return -95 + (over > 0 ? over : 0);' 'return c && c->rawNoiseFloor ? c->rawNoiseFloor : -96;'
 hal 'noise above the nominal is left out' '(over > 0 ? over : 0)' '0'
+hal 'a signal is read from the middle of an aggregate' '(rs.rs_isaggr && rs.rs_moreaggr)' '0'
+hal 'a signal below zero counts' 'rs.rs_rssi < 0 ||' ''
 [ $bad = 0 ] && echo "ath9k mutants: $n of $n caught"
 exit $bad

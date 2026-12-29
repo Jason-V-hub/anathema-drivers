@@ -315,7 +315,8 @@ int a9k_hal_rx_report(struct a9k_hal *h, void *buf, uint32_t bus, struct a9k_rx_
 	r->len = rs.rs_datalen;
 	r->code = rs.rs_rate;
 	r->key = rs.rs_keyix;
-	r->rssi = rs.rs_rssi;
+	/* the frames in the middle of an aggregate have none: what stands there reads as a very weak signal, all through a download */
+	r->rssi = rs.rs_rssi < 0 || (rs.rs_isaggr && rs.rs_moreaggr) ? -128 : rs.rs_rssi;
 	for (int i = 0; i < 3; i++)
 		r->rssi_chain[i] = rs.rs_rssi_ctl[i];
 	r->bad_crc = (rs.rs_status & HAL_RXERR_CRC) != 0;
