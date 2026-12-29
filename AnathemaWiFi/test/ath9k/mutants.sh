@@ -88,5 +88,16 @@ rate() {	# WHAT, the text, what it becomes: seen by test_rate.c alone
 rate 'a silent link leaves it at the slowest rate for ever' 'if (!from)' 'if (0)'
 rate 'after silence it starts from the very top' 'from > 1 && t->r[from - 1].ht; from--' '0;'
 rate 'it does not step down on a silent link' '(uint8_t)(from ? from - 1 : 0)' '(uint8_t)(from ? from : 0)'
+hal() {		# the seam to the hardware layer, seen by test_hal
+	case $1 in *"$ONLY"*) ;; *) return ;; esac
+	S=src/ath9k/ath9k_hal_glue.c
+	F=$2 T=$3 perl -0777 -pe '$f = $ENV{F}; $n = () = /\Q$f\E/g; die if $n != 1; s/\Q$f\E/$ENV{T}/' $S > "$m/glue.c" 2>/dev/null || { echo "mutants: '$2' is not once in $S"; bad=1; return; }
+	n=$((n + 1))
+	nice -n 39 clang -O1 -g -std=gnu11 -w -fno-strict-aliasing -fsanitize=address,undefined -fno-sanitize=alignment,shift,shift-base,function -Isrc/ath9k/hal -Isrc/ath9k/hal/ar9300 -Isrc/ath9k \
+		test/ath9k/test_hal.c "$m/glue.c" $(ls "$O"/hal/*.o | grep -v '/ath9k_hal_glue.o$') -o "$m/hal" || { echo "doesn't compile: $1"; bad=1; return; }
+	if timeout 100 $LOW "$m/hal" > "$m/log" 2>&1; then echo "NOT CAUGHT: $1"; bad=1; else grep -q FAIL "$m/log" && echo "caught: $1: $(grep -m1 FAIL "$m/log")" || { echo "ended without a word: $1"; bad=1; }; fi
+}
+hal 'the noise reading is taken for dBm' 'return -95 + (over > 0 ? over : 0);' 'return c && c->rawNoiseFloor ? c->rawNoiseFloor : -96;'
+hal 'noise above the nominal is left out' '(over > 0 ? over : 0)' '0'
 [ $bad = 0 ] && echo "ath9k mutants: $n of $n caught"
 exit $bad

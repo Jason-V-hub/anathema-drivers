@@ -385,5 +385,12 @@ void a9k_hal_ani(struct a9k_hal *h)
 	h->ah->ah_rxMonitor(h->ah, &h->stats, h->cur);
 	h->ah->ah_aniPoll(h->ah, h->cur);
 }
-int a9k_hal_noise(struct a9k_hal *h) { return h->cur ? h->ah->ah_getChanNoise(h->ah, h->cur) : -95; }
+/* What the chip's signal strength counts from. Its own noise reading isn't in dBm on this family (a quiet channel reads as "nominal", -110 on
+ * 2.4 GHz): only what lies above that is noise. Taken as it is, every signal looks 15 dB weaker from the first calibration on */
+int a9k_hal_noise(struct a9k_hal *h)
+{
+	HAL_CHANNEL_INTERNAL *c = h->cur ? ath_hal_checkchannel(h->ah, h->cur) : NULL;
+	int over = c && c->rawNoiseFloor ? c->rawNoiseFloor - AH9300(h->ah)->nfp->nominal - 4 : 0;
+	return -95 + (over > 0 ? over : 0);
+}
 bool a9k_hal_there(struct a9k_hal *h) { return h->ah->ah_detectCardPresent(h->ah) != AH_FALSE; }

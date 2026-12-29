@@ -88,6 +88,17 @@ int main(int argc, char **argv)
 			}
 		printf("  %d channels, %d resets failed\n", n, failed);
 		CHECK(!failed);
+		/* the noise reading is no dBm value: a quiet channel leaves the signal where it was, a loud one lifts it */
+		for (int loud = 0; loud < 2; loud++) {
+			bool done = false;
+			CHECK(!a9k_hal_reset(h, 2412, true, 0, false));
+			CHECK(loud || a9k_hal_noise(h) == -95);
+			reg[0x9e1c / 4] = (uint32_t)((loud ? -100 : c == 3 || c == 4 ? -127 : -112) & 0x1ff) << 20;
+			for (int i = 0; i < 12; i++) CHECK(a9k_hal_calibrate(h, true, &done));
+			r = a9k_hal_noise(h);
+			printf("  noise, %s channel: %d dBm\n", loud ? "loud" : "quiet", r);
+			CHECK(loud ? r == (c == 3 || c == 4 ? -72 : -89) : r == -95);
+		}
 		/* the card is pulled out in the middle of a reset: everything reads as ones; it must come back, with an error or without */
 		for (gone = 1; gone < 6000; gone += 7) {
 			alarm(5); total = waited = 0;
