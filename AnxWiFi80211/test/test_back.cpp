@@ -115,7 +115,7 @@ struct Mac {
 	std::vector<Ap> found; std::map<uint8_t, uint64_t> no; uint8_t in = 0; int lost = 0, joins = 0, scansDone = 0, aborted = 0, reason = -1, deauths = 0;
 	bool autoJoin = true, joining = false, menu = false; uint8_t only = 0; uint64_t lostMs = 0, gap = 0; std::vector<uint64_t> lostAt;
 	uint8_t last = 0; bool narrow = false;       /* after a loss it listens on the channel it was on first, and takes what is there (seen in macOS 27.3) */
-	int scan(uint8_t ch = 0) { static uint8_t d[kSR_Size]; memset(d, 0, sizeof d); found.clear(); if (ch) { *(uint32_t *)(d + kSR_ChanCount) = 1; ((apple80211_channel *)(d + kSR_Channels))->channel = ch; } return ctl->reqScan(d); }
+	int scan(uint8_t ch = 0) { static uint8_t d[kSR_Size]; memset(d, 0, sizeof d); found.clear(); asked = ch; if (ch) { *(uint32_t *)(d + kSR_ChanCount) = 1; ((apple80211_channel *)(d + kSR_Channels))->channel = ch; } return ctl->reqScan(d); }
 	void look() { if (in || joining || !autoJoin || !ctl->radioOn) return; uint8_t ch = narrow ? last : 0; if (scan(ch)) after(500, [this] { look(); }); else narrow = false; }
 	void join(Ap a)
 	{
@@ -127,13 +127,18 @@ struct Mac {
 		joining = true; joins++;
 		if (ctl->reqAssociate(d)) { joining = false; refused++; after(1000, [this] { look(); }); }
 	}
+	/* it chooses by what it remembers too, not only by what the last scan heard (seen in macOS 27.3) */
+	bool keeps = false; std::map<uint8_t, Ap> kept; uint8_t asked = 0; int whole = 0;
 	int refused = 0;
 	void done(uint32_t st)
 	{
 		if (st) aborted++; else scansDone++;
 		if (in || joining || !autoJoin) return;
 		Ap *b = nullptr;
+		if (keeps) { found.clear(); for (auto &k : kept) found.push_back(k.second); }
 		for (auto &a : found) if (!strcmp(a.ssid, "home") && no[a.id] <= now && (!b || a.rssi > b->rssi)) b = &a;
+		/* ... but not on a channel it had not named: then it listens on all of them at once */
+		if (keeps && asked && b && b->ch != asked) { whole++; narrow = false; after(10, [this] { look(); }); return; }
 		if (b) join(*b); else after(1000, [this] { look(); });
 	}
 	void event(int ev, void *d)
@@ -155,7 +160,8 @@ void AnxWiFiController::onScanResult(const WiFiScanResult &r)
 {
 	Bss one = { true, r, nullptr, 0 }, *b = &one;
 #include "heard.inc"
-	if (scanActive) mac->found.push_back(*heardNow);
+	Ap a = *heardNow; a.rssi = told.rssi;
+	if (scanActive) { mac->found.push_back(a); mac->kept[a.id] = a; }
 }
 void AnxWiFiController::result(const Ap &a)
 {
@@ -288,8 +294,8 @@ int main()
 	auto ask = [](Flat &f, uint8_t mode, std::vector<uint8_t> list = {}, unsigned beacons = 0) { static uint8_t token; std::vector<uint8_t> v = { 10, 7, ++token, mode, (uint8_t)beacons, (uint8_t)(beacons >> 8), 255 };
 		v.insert(v.end(), list.begin(), list.end()); f.c.onMoveAsked(v.data(), v.size(), false); };
 	auto said = [](Flat &f, int status, int target = 0) { if (f.c.card.sent.empty()) return false; auto &b = f.c.card.sent.back().b; return b[1] == 8 && b[3] == status && (status ? b.size() == 5 : b.size() == 11 && b[10] == target); };
-	{ Flat f("asked to move", -60, -50); f.onB(); CHECK(f.c.card.flags & kJoinMoves); int s = f.c.card.scans; ask(f, 7, entry(A, 11, 255), 100); run(8000);
-	  CHECK(said(f, 0, A)); CHECK(f.c.card.sent.size() == 1); CHECK(f.m.in == A); CHECK(f.m.lost == 1); CHECK(f.m.gap < 2500); CHECK(f.c.card.scans > s); CHECK(f.m.refused == 0); run(4 * hour); CHECK(f.m.lost == 1); }
+	{ Flat f("asked to move", -60, -50); f.m.keeps = true; f.onB(); CHECK(f.c.card.flags & kJoinMoves); int s = f.c.card.scans; ask(f, 7, entry(A, 11, 255), 100); run(8000);
+	  CHECK(said(f, 0, A)); CHECK(f.c.card.sent.size() == 1); CHECK(f.m.in == A); CHECK(f.m.lost == 1); CHECK(f.m.whole == 1); CHECK(f.m.gap < 2500); CHECK(f.c.card.scans > s); CHECK(f.m.refused == 0); run(4 * hour); CHECK(f.m.lost == 1); }
 	{ Flat f("asked again and again", -60, -50); f.onB(); for (int i = 0; i < 3600; i++) { ask(f, 7, entry(f.m.in == A ? B : A, f.m.in == A ? 1 : 11, 255), 100); run(1000); }
 	  CHECK(f.m.lost >= 6 && f.m.lost <= 10); CHECK(f.m.in); }
 	{ Flat f("asked in an open network", -50, -60, 0); f.onB(); CHECK(!(f.c.card.flags & kJoinMoves)); int s = f.c.card.scans; ask(f, 7, entry(A, 11, 255), 50); run(9000); CHECK(said(f, 1)); CHECK(f.m.in == B); CHECK(f.m.lost == 0); CHECK(f.c.card.scans == s); }
@@ -303,7 +309,12 @@ int main()
 	{ Flat f("macOS scans while we look for the access point", -60, -50); f.onB(); f.ap(A).on = false; int d = f.m.scansDone; ask(f, 1, entry(A, 11, 255)); run(20); CHECK(f.m.scan(1) == 0); run(3000); CHECK(said(f, 7)); CHECK(f.m.scansDone == d + 1); CHECK(f.m.in == B); }
 	{ Flat f("the link ends while we look", -60, -50); f.onB(); ask(f, 7, entry(A, 11, 255), 100); run(30); f.c.card.vanish(); run(9000); CHECK(f.c.card.sent.empty()); CHECK(!f.c.card.astray); CHECK(f.m.in == B); CHECK(f.m.lost == 1); CHECK(!f.c.btm.waiting); }
 	{ Flat f("macOS leaves between answer and move", -60, -50); f.onB(); ask(f, 7, entry(A, 11, 255), 100); UNTIL(!f.c.card.sent.empty()); f.m.autoJoin = false; int l = f.c.card.leaves; f.c.reqLeave(nullptr, false); f.m.in = 0; run(9000); CHECK(f.c.card.leaves == l + 1); CHECK(!f.c.moving); }
-	{ Flat f("the other one refuses", -60, -50); f.onB(); f.ap(A).refuses = true; ask(f, 7, entry(A, 11, 255), 100); run(20000); CHECK(f.m.in == B); CHECK(f.m.lost == 1); run(70000); ask(f, 7, entry(A, 11, 255), 100); run(20000); CHECK(said(f, 1) || said(f, 7)); CHECK(f.m.lost == 1); }
+	{ Flat f("the other one refuses", -60, -50); f.m.keeps = true; f.onB(); f.ap(A).refuses = true; ask(f, 7, entry(A, 11, 255), 100); run(20000); CHECK(f.m.in == B); CHECK(f.m.lost == 1); run(70000); ask(f, 7, entry(A, 11, 255), 100); run(20000); CHECK(said(f, 1) || said(f, 7)); CHECK(f.m.lost == 1); }
+	{ Flat f("only the first scan of all channels is kept short", -60, -50); f.m.keeps = true; f.onB(); ask(f, 7, entry(A, 11, 255), 100); UNTIL(f.c.moving); f.m.autoJoin = false; run(500);
+	  WiFiScanRequest q{}; f.c.back.lead(&q, now); CHECK(q.nChannels == 2 && q.channels[0] == 11 && q.channels[1] == 1); q = {}; f.c.back.lead(&q, now); CHECK(q.nChannels == 0);
+	  for (int i = 0; i < 37; i++) q.channels[i] = (uint8_t)(i + 20); q.nChannels = 37; f.c.back.lead(&q, now); CHECK(q.nChannels == 38 && q.channels[37] == 11);
+	  f.c.back.brief = true; q = {}; f.c.back.lead(&q, now + 11000); CHECK(q.nChannels == 0); }
+	{ Flat f("a move of our own keeps no scan short", -40, -80); f.onB(); UNTIL(f.c.moving); WiFiScanRequest q{}; f.c.back.lead(&q, now); CHECK(q.nChannels == 0); }
 	{ Flat f("the driver's switch is off", -60, -50); f.c.back.off = true; f.onB(); CHECK(!(f.c.card.flags & kJoinMoves)); ask(f, 7, entry(A, 11, 255), 100); run(9000); CHECK(said(f, 1)); CHECK(f.m.lost == 0); }
 	if (!bad) printf("back: the rule and its hooks hold\n");
 	return bad != 0;

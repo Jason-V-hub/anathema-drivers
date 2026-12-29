@@ -869,13 +869,13 @@ void AnxWiFiController::onScanResult(const WiFiScanResult &r, const uint8_t *ies
 	back.heard(r, uptimeMs());
 	if (looking && back.sameName(r))
 		btm.heard(b->r, b->ies, b->iesLen, back.leftAlone(r.bssid, uptimeMs()));
-	if (back.hidden(r.bssid, uptimeMs()))
-		return;
+	WiFiScanResult told = r;
+	told.rssi = back.shown(r.bssid, r.rssi, uptimeMs());
 	if (!scanActive || !iface)
 		return;
 	scanPlan.result(r.ssid, r.ssidLen);
 	static uint8_t buf[sizeof(BeaconMetaData) + 0x800];   /* work loop only */
-	fillBeaconMeta((BeaconMetaData *)buf, r, iesLen);
+	fillBeaconMeta((BeaconMetaData *)buf, told, iesLen);
 	memcpy(buf + sizeof(BeaconMetaData), ies, iesLen);
 	iface->post(kEvScanResult, buf, sizeof(BeaconMetaData) + iesLen);
 }
@@ -1012,7 +1012,7 @@ void AnxWiFiController::moveTick(IOTimerEventSource *)
 		btmGoing = false;
 		if (!back.mayMove(uptimeMs()))
 			return;
-		back.go(btm.bestBssid, btm.bestChannel, true, uptimeMs());
+		back.go(btm.bestBssid, btm.bestChannel, true, uptimeMs(), curChannel);
 		backMove();
 	} else if (btm.waiting && uptimeMs() < btm.untilMs) {
 		moveLook();

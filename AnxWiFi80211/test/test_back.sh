@@ -72,8 +72,13 @@ a refusal is not sent|S|s/if \(v == AnxBtm::kRefuse\) \{\n\t\tbe->sendAction[^\n
 no answer to a look|S|s/\tbtmLooking = false;\n\tbe->sendAction[^\n]*\n/\tbtmLooking = false;\n/
 what our look hears is not judged|S|s/\t\tbtm.heard\([^\n]*\n/\t\t;\n/
 another name is judged|S|s/looking && back.sameName\(r\)/looking/
-the old one is shown to macOS at once|S|s/if \(back.hidden\(r.bssid, uptimeMs\(\)\)\)\n\t\treturn;//
-the old one stays hidden|H|s/ && now - movedMs < kHideMs//;s/kHelpMs = 10000/kHelpMs = 100000/
+the old one is shown to macOS as strong as it is|S|s/back.shown\(r.bssid, r.rssi, uptimeMs\(\)\)/r.rssi/
+the scan of all channels is not kept short|H|s/fading = brief = asked/fading = asked/
+every scan of all channels is kept short|H|s/\tbrief = false;\n//
+the short scan lacks the old one's channel|H|s/if \(c != targetChannel && channels\[/if (0 \&\& channels[/
+our own channel is not known|S|s/true, uptimeMs\(\), curChannel\)/true, uptimeMs())/
+our own moves keep it short too|H|s/fading = brief = asked/fading = asked, brief = true/
+the old one is left out instead of shown faint|S|s/(\tif \(!scanActive \|\| !iface\))/\tif (told.rssi != r.rssi)\n\t\treturn;\n$1/
 asked moves have no limit|H|s/return !off && linked && now >= notBeforeMs && now >= strayMs/return !off \&\& linked/
 the end of the look does not count|S|s/if \(btm.waiting && btmLooking\)/if (false)/
 the time that is left is not kept|S|s/btm.waiting && uptimeMs\(\) < btm.untilMs/btm.waiting \&\& !btmLooking/;s/btmLooking \|\| left < 200 \? left : 200/200/;s/else if \(btm.waiting && btmLooking && !btmCut\)/else if (false)/;s/else if \(btm.waiting\) \{\n\t\tmoveDecide/else if (false) {\n\t\tmoveDecide/
