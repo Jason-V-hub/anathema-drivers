@@ -48,7 +48,8 @@ T=src/rtw89/rtw89_sta.c
 try $T 'nobody listens for the access point' '++S.ap.quiet >= (fw ? QUIET_FW : QUIET)' 'false'
 CHIP_=8822c try $T 'a firmware that counts beacons is believed for ever' '(fw ? QUIET_FW : QUIET)' '(fw ? ~0u : QUIET)'
 try $T 'not hearing it while scanning counts' '!S.scanning && ++S.ap.quiet' '++S.ap.quiet'
-try $T 'what the access point sends is not heard' 'S.ap.heard = true;' ''
+# (the one in rx: the first in the file is ap_lives(), for a link with keys; rtw89/mutants_life.sh has that)
+try $T 'what the access point sends is not heard' $'\t\tS.ap.heard = true;' '		;'
 try $T 'a session begins with older frames on their way' '!older_out()' 'false'
 try $T 'what the card has fetched counts as sent' '(!ieee80211_hw_check(S.hw, FETCHED_IS_DONE) || rtw_tx_idle(S.hw))' 'true'
 try $T 'new frames go on in the meantime' '|| S.older_first ||' '||'
