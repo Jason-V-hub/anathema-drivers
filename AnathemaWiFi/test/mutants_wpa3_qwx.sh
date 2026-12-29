@@ -114,7 +114,7 @@ try $B 'sleep does not end the handshake' '!wpa.done && !joinCancelled()) {' '!w
 try $B 'a farewell does not end the exchange' ' e & EV_DEAUTH ? Wpa3Join::kBye :' ''
 try $B 'its comeback time is not kept' 'st == 30 && w3.protect && comebacks < 2' 'false'
 try $B 'it may say so for ever' ' && comebacks < 2' ''
-try $B 'it may say any time (hangs)' '				if (later > 2000)
+try $B 'it may say any time' '				if (later > 2000)
 					later = 2000;' ''
 try $B 'macOS is told WPA2' 'w3.security(openNet)' '(openNet ? kWiFiSecOpen : kWiFiSecWPA2PSK)'
 try $J 'the password stays after a join that never began' '(an attempt may end before its exchange began) */
