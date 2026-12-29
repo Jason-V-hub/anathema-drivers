@@ -11,12 +11,45 @@ static void lifeMiss() { evBeaconLoss(B0); }
 #define LIFE_DIED 5800, 7100
 #include "../host/life_cases.h"
 
+/* Does the firmware count the beacons (the linux-firmware of today)? Where it doesn't the driver hears them itself, every one, and asks after
+ * 5 s without any; where it does it is believed for 30 s */
+#ifdef CARD_8852A
+static const bool kCounts = false;
+#else
+static const bool kCounts = true;
+#endif
+
+/* An access point with nothing to say but its beacons, for MS; LOSS of 100 frames get lost, its answers and our questions too */
+static void onlyBeacons(const char *name, unsigned loss, unsigned most, uint32_t ms = 60000)
+{
+	static uint32_t dice; static unsigned seen; dice = 1; seen = 0;
+	auto lost = [=] { dice = dice * 1103515245 + 12345; return (dice >> 16) % 100 < loss; };
+	quietLink(name, kPlain, 2, false);
+	every(102, ms, [=] {
+		const unsigned n = asks();
+		bool answer = false;
+		for (; seen < n; seen++) answer |= !lost() && !lost();
+		if (!lost() || answer) rigBeacon();
+	});
+	lasts(ms); T(joined() && !CL.downs && asks() <= most, "%u of 100 lost: %u questions, %s", loss, asks(), joined() ? "it stays" : kitLastLog);
+	printf("  only beacons for %u s, %u of 100 frames lost: %u questions, %s\n", ms / 1000, loss, asks(), joined() ? "it stays" : "LEFT");
+	if (!joined()) return;
+	lifeGen++; rigBeacon();					/* and now it is gone, and the firmware says nothing */
+	const unsigned t = lasts(45000);
+	leftIn(t, kCounts ? 30000 : 5000, kCounts ? 32500 : 7500, "gone");
+	printf("  then it is gone: left after %u ms\n", t);
+}
+
 static void rtwLife()
 {
 	allLife();
 
+	onlyBeacons("only beacons", 0, 0);
+	onlyBeacons("only beacons, half of them lost", 50, 0);
+	onlyBeacons("only beacons, four of five lost", 80, 3);
+
 	/* data in the middle of a round is the answer */
-	quietLink("data answers the first question");
+	quietLink("data answers the first question", kPlain, 2, kCounts);	/* (else the driver asks at this moment by itself) */
 	AP.in(6200, [] { data(); }); lasts(6900); T(joined() && asks() == 1, "%u questions", asks());
 
 	/* a second between two rounds, and the last one ends with kApSilentMs, not up to a second later */
@@ -59,7 +92,8 @@ static void rtwLife()
 	every(500, 45000, data); lasts(45000); T(joined() && !asks(), "%u questions on a good link", asks());
 
 	/* how often a good link is asked: never while beacons come; with a card that keeps them to itself, twice a minute, also when all
-	 * that comes is for everybody (that proves nothing on a network with keys) */
+	 * that comes is for everybody (that proves nothing on a network with keys). Where the firmware counts none they all come to the driver;
+	 * should they not, it lives from the answers, a question every six seconds */
 	quietLink("a good link, beacons", kPlain, 2, false);
 	every(500, 120000, [] { rigBeacon(); }); lasts(120000); T(joined() && !asks(), "%u questions on a good link", asks());
 	quietLink("a good link, only broadcasts", kPlain, 2, false);
@@ -68,7 +102,7 @@ static void rtwLife()
 		if (n > seen) rigBeacon(); else AP.to(sealedData(++groupPn, kAll, 1 + (int)AP.kid), true);
 		seen = n;
 	});
-	lasts(120000); T(joined() && asks() <= 4, "%u questions in two minutes", asks());
+	lasts(120000); T(joined() && (kCounts ? asks() <= 4 : asks() >= 17 && asks() <= 21), "%u questions in two minutes", asks());
 	printf("  only broadcasts for two minutes: %u questions\n", asks());
 	leave(); run(20);
 }
