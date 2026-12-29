@@ -10,16 +10,16 @@ R=src/rtw89 B=src/rtw89/Rtw89Backend.cpp S=src/rtw89/rtw89_sta.c J=src/wpa/wpa3_
 OBJ=$(ls "$O"/*.o | grep -v '/test_\|/test\.o\|/sta\.o\|/sending_card\.o\|/wpa_ccmp\.o\|/sleeping_card\.o')
 CF="-DRTW_HOST_MMIO -std=gnu11 -g -O1 -fsanitize=address,undefined -fno-sanitize=alignment,shift-base,function -fno-strict-aliasing -w ${CARD:-}"
 sh "$t/test/host/forward.sh" "$d/inc"
-bad=0; n=0; part=${PART:-1/1}
+bad=0; n=0; part=${PART:-1/1}; H= HO=
 build() {       # FILE that has changed
 	case $1 in
 	*ccmp.c) nice -n 39 clang -g -w -fsanitize=address,undefined -I"$t/include" -I"$t/src/crypto" -c "$t/$C" -o "$d/ccmp.o" &&
 		nice -n 39 clang -g -w -fsanitize=address,undefined -Iinclude -Isrc/crypto "$d/ccmp.o" src/crypto/aes.c test/host/test_ccmp.c -o "$d/ccmp.t" ;;
 	*sta.c) (cd "$t" && nice -n 39 clang $CF -Isrc/rtw89/include -c test/rtw89/sending_card.c -o "$d/card.o") ;;
-	*) (cd "$t" && nice -n 39 clang++ -std=gnu++17 -g -O1 -w -fsanitize=address,undefined -fno-access-control ${CARD:-} -I"$d/inc" -Isrc/iwl -c test/rtw89/test_wpa3.cpp -o "$d/t.o") ;;
+	*) (cd "$t" && nice -n 39 clang++ -std=gnu++17 -g -O1 -w -fsanitize=address,undefined -fno-access-control $H ${CARD:-} -I"$d/inc" -Isrc/iwl -c test/rtw89/test_wpa3.cpp -o "$d/t.o") ;;
 	esac
 }
-link() { nice -n 39 clang++ -fsanitize=address,undefined $OBJ "$d"/{ccmp,card,t}.o -lpthread -o "$d/m"; }
+link() { nice -n 39 clang++ -fsanitize=address,undefined $OBJ "$d"/{ccmp,card,t}.o $HO -lpthread -o "$d/m"; }
 run() {         # WHAT: 0, the test has noticed. A change to ccmp.c shows in its own test already, or in the driver's
 	[ ! -e "$d/ccmp.t" ] || ! judge "$1" "$d/out" 100 "$d/ccmp.t" > /dev/null || return 0
 	STOP=1 ASAN_OPTIONS=detect_leaks=0 judge "$1" "$d/out" "${LIMIT:-400}" "$d/m"
@@ -31,10 +31,11 @@ try() {         # FILE, WHAT, the text, what it becomes
 	case $2 in *"${ONLY:-}"*) ;; *) return ;; esac
 	n=$((n + 1)); [ $((n % ${part#*/})) = $((${part%/*} - 1)) ] || return
 	F=$3 T=$4 perl -0777 -pe 'BEGIN { $f = $ENV{F}; $t = $ENV{T} } $i = index($_, $f); substr($_, $i, length $f) = $t if $i >= 0' "$1" > "$t/$1"
+	hang "$2" "$d"
 	if ! { build "$1" && link; } 2> "$d/err"; then echo "does not compile: $2"; head -3 "$d/err"; bad=1
 	elif run "$2"; then echo "caught: $2: $SEEN"
 	else bad=1; fi
-	cp "$1" "$t/$1"; build "$1"
+	cp "$1" "$t/$1"; H= HO=; build "$1"
 }
 try $S 'clear: the next key message of ours leaves in clear, whatever it is' 'S.secure && anx_clear4_tx(&S.clear4, eth + 14, len - 14)' 'S.secure && S.clear4.asked'
 try $S 'clear: an access point without a key gets a sealed answer' 'S.secure && anx_clear4_tx(&S.clear4, eth + 14, len - 14)' 'false'

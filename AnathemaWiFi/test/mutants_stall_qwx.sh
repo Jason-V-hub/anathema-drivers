@@ -8,6 +8,7 @@ mkdir -p "$t/test"; cp -r include src "$t/"; cp -r test/host "$t/test/"; cp -r .
 bad=0; n=0
 try() {         # FILE, WHAT, the text, what it becomes
 	B=src/qwx/$1; shift
+	case $1 in *"${ONLY_M:-}"*) ;; *) return ;; esac
 	grep -qF -- "$2" $B || { echo "mutants_stall_qwx: '$2' is not in $B"; bad=1; return; }
 	F=$2 T=$3 perl -pe 'BEGIN { $f = $ENV{F}; $t = $ENV{T} } $i = index($_, $f); substr($_, $i, length $f) = $t if $i >= 0 && !$d++' $B > "$t/$B"
 	n=$((n + 1))

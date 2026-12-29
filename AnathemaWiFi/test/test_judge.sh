@@ -11,12 +11,14 @@ is() {          # EXPECTED RESULT, EXPECTED TEXT, NAME OF THE MUTANT, SECONDS, T
 is 1 'NOT caught: a' a 9 'echo all ok'
 is 0 'caught: FAIL x' a 9 'echo fine; echo "FAIL x"; exit 1'
 is 0 'caught: ==1==ERROR: AddressSanitizer' a 9 'echo "==1==ERROR: AddressSanitizer: heap"; kill -ABRT $$'
-is 0 'caught: FAIL y' a 1 'echo "FAIL y"; while :; do :; done'
+is 1 'NO RESULT, ran out of time (152): a' a 1 'echo "FAIL y"; while :; do :; done'
+is 1 'NO RESULT, crashed (139): a' a 9 'echo "FAIL y"; kill -SEGV $$'
 is 1 'NO RESULT, ended with 1 without a word: a' a 9 'echo no idea; exit 1'
 is 1 'NO RESULT, ended with 134 without a word: a' a 9 'kill -ABRT $$'
 is 1 'NO RESULT, ran out of time (152): a' a 1 'while :; do :; done'
 is 1 'NO RESULT, ran out of time (142): a (hangs)' 'a (hangs)' 9 'kill -ALRM $$'
-is 0 'caught: no end in 1 s' 'a (hangs)' 1 'while :; do :; done'
+is 1 'NO RESULT, ran out of time (152): a (hangs)' 'a (hangs)' 1 'while :; do :; done'
+is 0 'caught: FAIL: no end after' 'a (hangs)' 9 'echo "FAIL: no end after 5 steps of the test"; exit 1'
 is 1 'NOT caught: a (hangs)' 'a (hangs)' 9 'true'
 most() {        # EXPECTED RESULT, EXPECTED TEXT, SECONDS, THE PROGRAM
 	local r=0; atmost "$3" bash -c "$4" > "$d/said" 2>&1 || r=$?
