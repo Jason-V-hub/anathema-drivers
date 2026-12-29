@@ -36,6 +36,8 @@ invalidation, a ring entry read before it was written, a write pointer inside a 
 | `cez_i2c.c` | HDMI's i2c line and the monitor on it: EDID, SCDC, faults |
 | `cez_two.c` | display pipe 1 (switch `two=1`): power, clocks, timing and the way to the memory; its flips, counts and faults run in cez_dcn.c |
 | `cez_dig.c` | from pipe 1 to the HDMI socket: DIG1, PHY B and its PLL (pipe 1's pixel clock), what the monitor sees |
+| `cez_bios.c` | a BIOS image with HDMI's tables (`cez_vfct_hdmi`), written for this model: what a vendor's tables do isn't known here |
+| `cez_bios_test.c`, `atom_shim.h` | runs those tables with AMD's atom.c on the display alone |
 | `cez_dcn_real.h` | what a real chip's display registers held after its firmware (2026-12-27): the panel's start values |
 | `cez_dcn_test.c`, `cez_dcn_mutants.h` | its own test, without a driver, on a clock set by hand; then every rule broken on purpose and every switch dead: each must be noticed |
 | `gen_regs.py` | the list of registers, from AMD's MIT-licensed headers, at build time |
@@ -74,6 +76,12 @@ that of neither picture, and `torn=` counts it. Changing the type while a flip i
 
 All that AMD's function writes with a flip may be written: VMID_SETTINGS_0, SURFACE_CONTROL and the meta, secondary and chroma addresses, with the values of a plain RGB picture, which are 0.
 Anything else there (DCC, protected memory, stereo, another VMID) is an error that says which.
+
+### The second output
+
+`two=1` adds display pipe 1 and the way to an HDMI socket; `pipe=1` makes the rest of a text pipe 1's. The panel's line then has `pipe1=lit` (the pipe sends a picture) and `hdmi=lit` (the monitor shows it), or `dark:` and the first missing
+link. The pixel clock comes from PHY B as the driver's calls of the BIOS tables set it; `pipe=1 pixclk=HZ` puts another in its place. `hpd1=1` plugs the monitor in. Faults: `plllock=US` (-1 never), `digstuck=1`, `lanedeaf=MASK`,
+`hdmipull=N` and `hdmicut=N` (plug or power gone at the Nth write). AMD's driver leaves this PHY to the BIOS, so its order, answers and times are assumed.
 
 ### Odd answers
 
