@@ -258,7 +258,9 @@ static void keyWaits(bool wpa3)
 		Bytes f;
 		AP.to(AP.bareData(kIp), false);
 		f = caught([] { uint8_t k[48]; memcpy(k, AP.ptk, 48); AP.kid ^= 1; AP.eapol(0x008a, true, {}); AP.kid ^= 1; memcpy(AP.ptk, k, 48); }); AP.to(f, false);
-		for (int at : { 4, 10, 16, 24 + 8 + 40, 24 + 8 + 85 }) { f = three; f[(size_t)at + (at < 24 ? 5 : 0)] ^= 1; AP.to(f, false); }
+		for (int at : { 24 + 8 + 40, 24 + 8 + 85 }) { f = three; f[(size_t)at] ^= 1; AP.to(f, false); }
+		/* (one at a time: the driver holds one key message, and the last would hide the others) */
+		for (int at : { 4 /* to all */, 9, 15, 21 }) { f = three; f[(size_t)at] ^= 1; AP.in((unsigned)at + 6, [f] { AP.to(f, false); }); }
 		AP.to(caught([] { AP.one(); }), false);
 		AP.in(50, [] { fours = AP.fours; });                    /* (message 3 comes again after a second) */
 		for (unsigned ms = 5; ms < 900; ms += 50) AP.in(ms, [] {
