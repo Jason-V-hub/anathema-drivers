@@ -148,7 +148,7 @@ struct IOFramebuffer : IOService {
 };
 static const char *const kIOFBGammaWidthKey = "IOFBGammaWidth", *const kIOFBGammaCountKey = "IOFBGammaCount";
 struct AnaRamp; static int intelColour(FBHW *, const AnaRamp *, bool) { return 2; }
-struct AnathemaFBColourScreen { static AnathemaFBColourScreen *make(void *, const char *) { static AnathemaFBColourScreen one; return noMemory ? nullptr : &one; }
+struct AnathemaFBColourScreen { static inline bool chip; static AnathemaFBColourScreen *make(void *, const char *, bool c) { static AnathemaFBColourScreen one; chip = c; return noMemory ? nullptr : &one; }
 	void hardware(int (*)(void *, const AnaRamp *, bool), void *) {} void again() {} };
 struct AnathemaFB : IOFramebuffer {
 	FBHW hw = {};
@@ -265,6 +265,7 @@ static void testColours()
 		fb.metal = c.metal;
 		noMemory = !c.memory;
 		CHECK(fb.start(&pci) && !!fb.colours == c.want);
+		CHECK(!c.want || AnathemaFBColourScreen::chip == !!c.intel);     // on by default only for a chip with a table of its own
 		CHECK(fb.gammaWidth == (c.want ? 16u : 0u) && fb.gammaCount == (c.want ? 256u : 0u));
 		noMemory = false;
 		free(fb.cursorPlane);
