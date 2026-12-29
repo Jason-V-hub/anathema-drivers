@@ -3914,12 +3914,8 @@ int IwlBackend::joinOnce(const WiFiJoinParams &p, bool psk)
 
 	/* the 4-way handshake */
 	uint64_t deadline = nowMs() + 5000;
-	while (nowMs() < deadline && !wpa.done && !joinCancelled()) {
+	while (nowMs() < deadline && !wpa.done && !joinCancelled()) {       /* (a leave, or powerOff(), which waits, and not for ever) */
 		uint32_t got = waitEvents(EV_EAPOL | EV_DEAUTH | EV_QUIT, 100);       /* so soon is a leave noticed */
-		if (!up) {                              /* powerOff() waits, and not for ever */
-			doDisconnect(3 /* leaving */, true);
-			return kWiFiErrNotUp;
-		}
 		if (got & (EV_DEAUTH | EV_QUIT)) {
 			doDisconnect(deauthReason, false);
 			return kWiFiErrAuth;

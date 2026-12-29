@@ -3602,17 +3602,13 @@ int Mt76Backend::joinOnce(const WiFiJoinParams &p)
 	}
 
 	uint64_t deadline = nowMs() + 5000;
-	while (nowMs() < deadline && !wpa.done && !joinCancelled()) {
+	while (nowMs() < deadline && !wpa.done && !joinCancelled()) {       /* (sleep too: it waits for this join) */
 		uint32_t got = waitEvents(EV_EAPOL | EV_DEAUTH | EV_FW_ERROR | EV_QUIT, 100);       /* so soon is a leave noticed */
 		if (got & (EV_DEAUTH | EV_QUIT | EV_FW_ERROR)) {
 			if (got & (EV_FW_ERROR | EV_QUIT))
 				post(got & (EV_FW_ERROR | EV_QUIT));
 			doDisconnect(deauthReason, false);
 			return kWiFiErrAuth;
-		}
-		if (!up) {      /* sleep: it waits for this join, and not the seconds an access point may be silent */
-			doDisconnect(1, false);
-			return kWiFiErrNotUp;
 		}
 		if (!(got & EV_EAPOL))
 			continue;
@@ -3653,7 +3649,7 @@ int Mt76Backend::joinOnce(const WiFiJoinParams &p)
 	}
 	if (joinCancelled()) {  /* also one that came with message 3: nobody hears of a link he has left */
 		LOG("join: called off");
-		doDisconnect(3 /* leaving */, true);
+		doDisconnect(up ? 3 /* leaving */ : 1, up);
 		return up ? kWiFiErrTimeout : kWiFiErrNotUp;
 	}
 	if (!wpa.done) {

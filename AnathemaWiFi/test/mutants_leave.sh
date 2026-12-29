@@ -31,10 +31,11 @@ try() {         # MAKER, FILE, WHAT, what has to be said, the text, what it beco
 for m in ${MAKERS:-iwl:Iwl mt76:Mt76 qwx:Qwx}; do
 	f=src/${m%:*}/${m#*:}Backend.cpp m=${m%:*}
 	run $m || { echo "mutants_leave: the unchanged $m driver fails"; grep -am3 "error\|FAIL" "$d/err" "$d/out"; exit 1; }
+	bye='doDisconnect(up ? 3 /* leaving */ : 1, up)'; [ $m != iwl ] || bye='doDisconnect(3 /* leaving */, true)'
 	try $m $f 'the wait for the keys goes on after a leave' 'the next join begins after' '&& !wpa.done && !joinCancelled()) {' '&& !wpa.done) {'
 	try $m $f 'a leave that comes with message 3 is not seen' '"joined" is said' 'if (joinCancelled()) {  /* also one' 'if (!wpa.done && joinCancelled()) {  /* also one'
-	try $m $f 'the link is only said to be gone' 'farewells to the access point' 'doDisconnect(3 /* leaving */, true);
-		return up ?' 'setLink(kLinkDown, 3);
+	try $m $f 'the link is only said to be gone' 'farewells to the access point' "$bye;
+		return up ?" 'setLink(kLinkDown, 3);
 		return up ?'
 	try $m $f 'a join right behind the leave is refused' 'the next join is refused' 'if (req != REQ_NONE && req != REQ_DISCONNECT) {' 'if (req != REQ_NONE) {'
 	try $m $f 'the old end is told after the new join was taken' '"gone" is said' 'bool r = req == REQ_JOIN;' 'bool r = false;'

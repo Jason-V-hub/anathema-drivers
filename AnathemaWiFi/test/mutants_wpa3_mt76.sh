@@ -79,8 +79,7 @@ try $B 'protection announced always' '(w3.pmfCan ? kCapProtectedMgmt : 0)' 'kCap
 try $B 'protection never announced' '(w3.pmfCan ? kCapProtectedMgmt : 0)' '0'
 try $B 'macOS is told WPA2' 'i->security = w3.security(openNet);' 'i->security = openNet ? kWiFiSecOpen : kWiFiSecWPA2PSK;'
 # the join
-try $B 'macOS hears of each try' '	if (!w3.hold(state, reason))
-' ''
+try $B 'macOS hears of each try' 'if (!w3.hold(state, reason) && (' 'if (('
 try $B 'macOS hears of none' 'void say(int reason) { b->client->wifiLinkChanged(kLinkDown, reason); }' 'void say(int) {}'
 try $B 'the frames of WPA3 are not waited for' 'if (sub == 0xb0 && w3.heard(f + 24, len - 24)) {' 'if (false) {'
 try $B 'nobody wakes the join for them' '			events |= EV_AUTH;
@@ -94,7 +93,7 @@ try $B 'the driver thread does not hear of its end' '					b->post(e & (EV_FW_ERR
 try $B 'an unload does not call a join off' '			if (got & (EV_FW_ERROR | EV_QUIT))
 				post(got & (EV_FW_ERROR | EV_QUIT));' '' '|| (events & EV_QUIT);' ';'
 try $B 'sleep does not end the exchange' 'bool cancelled() { return b->joinCancelled(); }' 'bool cancelled() { return false; }'
-try $B 'sleep does not end the handshake' '		if (!up) {      /* sleep: it waits' '		if (false) {      /* sleep: it waits'
+try $B 'sleep does not end the handshake' '!wpa.done && !joinCancelled()) {' '!wpa.done) {'
 try $B 'a farewell does not end the exchange' ' e & EV_DEAUTH ? Wpa3Join::kBye :' ''
 try $B 'the channel is not kept for the exchange' '				if (joinStayShort(nowMs(), b->rocSince, kJoinRocMs)) {' '				if (false) {'
 try $B 'its comeback time is not kept' 'st == 30 && w3.protect && comebacks < 2' 'false'

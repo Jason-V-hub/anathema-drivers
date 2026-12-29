@@ -2300,16 +2300,12 @@ int QwxBackend::joinOnce(const WiFiJoinParams &p)
 	/* the 4-way handshake */
 	/* (as long as wpa_supplicant gives it: an AP says each of its messages again for three seconds or more) */
 	uint64_t deadline = nowMs() + kKeyingMs;
-	while (nowMs() < deadline && !wpa.done && !joinCancelled()) {
+	while (nowMs() < deadline && !wpa.done && !joinCancelled()) {       /* (sleep too: it waits for this join) */
 		uint32_t got = waitEvents(EV_EAPOL | EV_DEAUTH | EV_FW_ERROR | EV_QUIT, 100);       /* so soon is a leave noticed */
 		if (got & (EV_FW_ERROR | EV_QUIT)) {
 			post(got & (EV_FW_ERROR | EV_QUIT));
 			doDisconnect(1, false);
 			return kWiFiErrIO;
-		}
-		if (!up) {      /* sleep: it waits for this join, and not the ten seconds an access point may be silent */
-			doDisconnect(1, false);
-			return kWiFiErrNotUp;
 		}
 		if (got & EV_DEAUTH) {
 			doDisconnect(deauthReason, false);
@@ -2349,7 +2345,7 @@ int QwxBackend::joinOnce(const WiFiJoinParams &p)
 	}
 	if (joinCancelled()) {  /* also one that came with message 3: nobody hears of a link he has left */
 		LOG("join: called off");
-		doDisconnect(3 /* leaving */, true);
+		doDisconnect(up ? 3 /* leaving */ : 1, up);
 		return up ? kWiFiErrTimeout : kWiFiErrNotUp;
 	}
 	if (!wpa.done) {

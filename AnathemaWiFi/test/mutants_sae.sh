@@ -89,7 +89,7 @@ try $B 'silence taken for a wrong password' 'return confirms ? kWiFiErrTimeout :
 try $B 'a goodbye taken for a wrong password' 'confirms ? kWiFiErrAuth : 16;' 'kWiFiErrAuth;'
 try $B 'the log does not name the tokens' 'sae.status == 76 ?' 'false ?'
 try $B 'the exchange goes on as the machine goes to sleep' 'while (nowMs() < deadline && !joinCancelled()) {' 'while (nowMs() < deadline) {'
-try $B 'the handshake goes on as the machine goes to sleep' '		if (!up) {                              /* powerOff() waits' '		if (false) {                              /* powerOff() waits'
+try $B 'the handshake goes on as the machine goes to sleep' '!wpa.done && !joinCancelled()) {' '!wpa.done) {'
 try $B 'a wrong password is not named' '	if (wrong) {' '	if (false) {'
 wait
 r=0; for i in $(seq 1 $n); do [ -f "$d/$i.bad" ] && { r=1; echo "mutants_sae: $(cat "$d/$i.bad")"; }; done
