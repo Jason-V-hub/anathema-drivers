@@ -54,6 +54,8 @@ struct Ap {
 	Bytes refuseIes;
 	uint32_t from = 0;
 	bool busy = false, answers = true, up = false, refuseIgtk = false, mute = false;     /* mute: no word about keys */
+	bool keyed = false;                             /* our key messages go under the pairwise key */
+	bool hidden = false;                            /* the frame FIRST hears was sealed by the card */
 	int akm = 2;                                    /* 8: WPA3 (test_sae_drv.cpp), with this RSN extension element */
 	bool both = false;                              /* ... and WPA2 beside it: the kind of join decides which it is */
 	Bytes xe, xe3;
@@ -146,9 +148,11 @@ struct Ap {
 			HMAC_SHA1_CTX h; HMAC_SHA1_Init(&h, ptk, 16); HMAC_SHA1_Update(&h, p, (unsigned)(99 + n)); HMAC_SHA1_Final(d, &h);
 			memcpy(p + 81, d, 16);
 		}
-		Bytes f = frame(0x08, B({ 0xaa, 0xaa, 3, 0, 0, 0, 0x88, 0x8e }) + Bytes((char *)p, 99 + n), kUs, 0x02);
+		Bytes f = B({ 0xaa, 0xaa, 3, 0, 0, 0, 0x88, 0x8e }) + Bytes((char *)p, 99 + n);
+		if (keyed) { pn++; f = B({ (int)pn, (int)(pn >> 8), 0, 0x20, 0, 0, 0, 0 }) + f; }
+		f = frame(0x08, f, kUs, keyed ? 0x42 : 0x02);
 		static uint8_t seq; f[22] = (char)(++seq << 4);
-		rx(f);
+		rx(f, keyed ? kGood : 3);
 	}
 #ifdef PLAIN_ONLY                                       /* (an older driver has no pmf) */
 	Bytes groupKeys() { return kde(1, B({ 1 + (int)kid, 0 }) + Bytes(16, (char)(0x61 + kid))); }
@@ -161,6 +165,7 @@ struct Ap {
 	void heard(uint8_t sub, bool marked, bool enc, const uint8_t *q, uint32_t n)
 	{
 		if ((sub & 0x0c) == 0) sent.push_back({ sub, marked, enc, Bytes((const char *)q, n), nowMs() });
+		hidden = enc;
 		if (first && first(sub, q, n)) return;
 		if (sub == 0xb0) clear(0xb0, B({ 0, 0, 2, 0, 0, 0 }));
 		else if (sub == 0x00) {
@@ -439,6 +444,32 @@ static void group(const FakeCard &c)
 	T(!a.joined(), "a genuine deauthentication for everybody is not obeyed");
 }
 
+/* Our answers to key messages get lost. Without message 4 the access point has no key: it asks again in clear and reads only a clear answer. Once it
+ * has the key it asks sealed, and a clear answer is worth nothing */
+static void lostAnswers(const FakeCard &c)
+{
+	Ap a(c, kPlain, -1);
+	unsigned open = 0, shut = 0;
+	a.first = [&](uint8_t sub, const uint8_t *q, uint32_t n) {
+		bool answer = (sub & 0x0c) == 8 && n >= 8 + 99 && q[6] == 0x88 && q[7] == 0x8e && q[8 + 5] & 2;          /* "secure": message 4 or a group key's */
+		if (answer) (a.hidden ? shut : open)++;
+		return answer;
+	};
+	T(a.join() == kWiFiOK && a.joined(), "join");
+	a.run(100);
+	T(open == 1 && !shut, "the first message 4: %u in clear, %u sealed", open, shut);
+	for (unsigned i = 2; i < 5; i++) {
+		a.eapol(0x13ca, true, a.rsn() + a.groupKeys()); a.run(1000);
+		T(a.joined() && open == i && !shut, "message 3 in clear, time %u: %u answers in clear, %u sealed", i, open, shut);
+	}
+	a.keyed = true; open = 0;
+	for (unsigned i = 1; i < 4; i++) {
+		if (i == 1) a.kid ^= 1;
+		a.eapol(0x1382, false, a.groupKeys()); a.run(1000);
+		T(a.joined() && shut == i && !open, "a group key, time %u: %u answers in clear, %u sealed", i, open, shut);
+	}
+}
+
 static void leaving(const FakeCard &c)
 {
 	Ap a(c, kRequired, 1);
@@ -547,6 +578,7 @@ int main(int argc, char **argv)
 		T(off == plain(c, kPlain, 0), "anxwifi_pmf=0");
 		T(plain(c, kOptional, 0).size() == off.size(), "a network with optional protection, switch off");
 		T(plain(c, kOptional, -1) == plain(c, kOptional, 0), "a network with optional protection sees that we could");
+		lostAnswers(c); if (getenv("LOST")) continue;
 		joins(c); silence(c); forged(c); group(c); leaving(c); forgotten(c); scanning(c); again(c); refused(c); station(c);
 #endif
 	}
