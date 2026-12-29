@@ -74,6 +74,7 @@ struct Intel {
 	uint32_t looks;                        // at sockets with something in them that says nothing, in a row
 	uint32_t late;                         // looks at a chip that hasn't come up after a system sleep
 	uint64_t fwSurf, fwMax;                // its surface in the aperture
+	uint32_t fwHoles;                      // pages of it without memory of their own
 	uint32_t fwStride;
 	bool ours;                             // our memory is on screen
 	IOSimpleLock *lock;                    // around every register access, and around the whole interrupt
@@ -252,6 +253,20 @@ FBKind intelKind(uint16_t did)
 	return kFBNone;
 }
 
+// Pages of a surface whose entry isn't valid, or is the one of the page before: that is a filler page. Nothing says what is behind
+// them, and macOS's drawing would go there. Only read
+static uint32_t holesIn(FBHW *h, uint64_t from, uint64_t len, uint32_t *first)
+{
+	uint32_t n = 0, k = 0;
+	uint64_t last = 0;
+	for (uint64_t p = from >> 12; p < (from + len + 4095) >> 12; p++, k++) {
+		const uint64_t e = ggttRead(h, (uint32_t)p);
+		if ((!(e & 1) || e == last) && !n++) *first = k;
+		last = e;
+	}
+	return n;
+}
+
 bool intelProbe(FBHW *h)
 {
 	IOPhysicalAddress pa;
@@ -331,6 +346,11 @@ bool intelProbe(FBHW *h)
 	}
 	// only the firmware's own allocation is known to be mapped in the GGTT
 	h->surfMax = (uint64_t)h->stride * m.srcH;
+	uint32_t at = 0;
+	I(h)->fwHoles = holesIn(h, h->surfOffset, h->surfMax, &at);
+	if (I(h)->fwHoles)
+		FB_LOG("intel: %u of the %llu pages of the firmware's picture have no memory of their own, the first is page %u",
+		       I(h)->fwHoles, (h->surfOffset % 4096 + h->surfMax + 4095) / 4096, at);
 	h->native = m;
 	FB_LOG("intel: %s %04x, pipe %c transcoder %d ddi %c mode %d, timing %ux%u (total %ux%u), source %ux%u, "
 	       "surface 0x%llx stride %u", h->kind == kFBIntelHSW ? "haswell" : "gen9", h->deviceID, 'A' + h->pipe,
@@ -682,6 +702,8 @@ static bool startOutput(FBHW *h, bool taken)
 	if (in->none) FB_LOG("intel: no monitor: waiting for one in any socket");
 	else if (!h->edidLen) FB_LOG("intel: no EDID");
 	in->setsModes = startModeSets(h);
+	// macOS would draw into the firmware's screen for good. With our own modes nobody draws there
+	if (in->fwHoles && !in->setsModes && h->kind == kFBIntelHSW) { FB_LOG("intel: the firmware's picture is left as it is"); return false; }
 	if (beside && in->setsModes) makeMore(h);
 	if (in->setsModes) in->live = idPlugged(&in->d) & ownSocket(in);
 	if (in->d.cold) {

@@ -297,6 +297,7 @@ static void firmware(FBHW *h, uint32_t w, uint32_t hh, uint32_t stride)
 	reg(PLANE_CTL) = ENABLE | 6u << 26;
 	reg(PLANE_STRIDE) = stride;
 	reg(CLOCK) = 1;
+	for (uint32_t i = 0; i * 4096 < stride * hh; i++) reg(0x200000 + i * 4) = 0x40000001 + i * 4096;
 }
 static void up(FBHW *h)
 {
@@ -1606,6 +1607,29 @@ static void testFlipDeclined()
 	}
 }
 
+// the firmware's picture has pages without memory: macOS never gets it to draw into, and the driver's own modes don't mind
+static void testFirmwareHoles()
+{
+	static const struct { uint32_t from, n; } t[] = {{0, 0}, {0, 8}, {300, 8}, {760, 8}, {767, 1}, {0, 768}};
+	for (auto &x : t) for (uint32_t e : {0u, FILLER}) for (bool sets : {true, false}) {
+		if (e && x.n == 1) continue;                              // one filler page alone looks like any other
+		FBHW h;
+		small(&h);
+		intelStop(&h);
+		intelFree(&h);
+		firmware(&h, 1024, 768, 4096);
+		if (!sets) h.flags = kANFBEnable;
+		for (uint32_t i = 0; i < x.n; i++) reg(0x200000 + (x.from + i) * 4) = e;
+		CHECK(intelProbe(&h) && I(&h)->fwHoles == (e && x.n ? x.n - 1 : x.n));
+		CHECK(intelStart(&h) == (sets || !x.n) && (!sets || intelSetsModes(&h)));
+		if (sets) CHECK(intelSetMode(&h, 0) && h.surfOffset == I(&h)->fbGGTT);
+		if (sets || !x.n) CHECK(mapped(h.surfOffset, h.surfMax) && intelFlipMemory(&h) && screensMapped(&h));
+		intelStop(&h);
+		intelFree(&h);
+		CHECK(!locks);
+	}
+}
+
 static void off(FBHW *a, FBHW *b) { intelStop(b); intelFree(b); intelStop(a); intelFree(a); CHECK(!locks && !b->intel); }
 
 // two framebuffers on one Gen9 chip
@@ -1744,6 +1768,7 @@ int main(int argc, char **argv)
 	if (!only || only == 25) testThree();
 	if (!only || only == 26) testHaswellThree();
 	if (!only || only == 28) { testFlipGrows(); testFlipGrowsPoor(); testFlipStuck(); testFlipDeclined(); }
+	if (!only || only == 29) testFirmwareHoles();
 	if (!only || only == 23) testTake();
 	if (!only || only == 1) testFlipWhileOff();
 	if (!only || only == 1) testStop();
