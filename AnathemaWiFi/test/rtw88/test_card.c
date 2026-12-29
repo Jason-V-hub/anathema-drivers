@@ -750,8 +750,11 @@ static void comes_in(u8 *f)
 {
 	u64 before = looked_at(); u32 ms = 0;
 	rtw_os_lock(); OK(card_rx(4u << 20, 0, 0, 4, f, 42 + 50 + 8 + 4)); rtw_os_unlock();
+	static int never;				/* 20 s for each of the hundreds to come would be hours: red already, so it ends */
 	while (looked_at() == before && ms++ < 20000) usleep(1000);
 	OK(looked_at() == before + 1);
+	if (looked_at() == before && ++never == 3) { printf("FAIL three frames in a row were never looked at\n"); exit(1); }
+	if (looked_at() != before) never = 0;
 }
 static void numbers_go_wrong(u8 *f, u32 pn)
 {
@@ -798,7 +801,7 @@ static void not_opened(u8 *f, u32 i)
 static void test_receive(void)
 {
 	u8 f[1640] = { 0x88, 0x42, 0, 0, 0x00, 0xe0, 0x4c, 0x12, 0x34, 0x56, 2, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 9 };
-	u32 i = 0, full = 0;
+	u32 i = 0, full = 0, idle = 0;
 	f[29] = 0x20; memcpy(f + 34, "\xaa\xaa\x03\0\0\0\x08\0", 8);
 	rx_next = rx_got = rx_wrong = 0;
 	while (i < 5000) {					/* bursts larger than the ring of 512 */
@@ -810,9 +813,10 @@ static void test_receive(void)
 			put_unaligned_le32(i, f + 42);
 			for (u32 b = 4; b < len; b++) f[42 + b] = (u8)(i * 7 + b);
 			if (!card_rx(4u << 20, 0, 0, 4, f, 42 + len + 8 + 4)) { full++; break; }	/* decrypted, with MIC and checksum */
-			i++;
+			i++; idle = 0;
 		}
 		rtw_os_unlock();
+		if (++idle == 200000) { printf("FAIL the ring is never emptied: %u of 5000 frames went in\n", i); exit(1); }	/* 20 s without room for one */
 		usleep(100);
 	}
 	for (int k = 0; k < 30000 && rx_got < 5000; k++) usleep(100);
