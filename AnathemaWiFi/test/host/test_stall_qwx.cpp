@@ -104,7 +104,8 @@ int main()
 		T(late == 1 ? r != 0 && !b->up : !r && b->up, "case %d: start says %d, up %d", late, r, (int)b->up);
 		if (late == 2) {
 			static int told; told = 0; cl.fatal = [](int) { told++; };
-			kitOnSleep = [] { b->quitting = !b->up; };
+			static uint64_t limit; limit = nowMs() + 60000;         /* a loop that never hears of it has to end, or the line below is never said */
+			kitOnSleep = [] { b->quitting = !b->up || nowMs() > limit; };
 			b->ctlLoop();
 			T(!b->up && told == 1, "nobody heard it: up %d, told %d times", (int)b->up, told);
 		}
