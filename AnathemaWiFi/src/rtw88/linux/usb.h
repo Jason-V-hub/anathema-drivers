@@ -27,6 +27,7 @@
 #define RTW_USB_QUEUE_STOP		64	/* frames waiting for an endpoint: no more of them */
 #define RTW_USB_QUEUE_WAKE		32
 #define RTW_USB_SLOT_WAIT_MS		500	/* a command waits so long for a place */
+#define RTW_USB_AGAIN_MS		3000	/* an error this long after the last one is a new one, not the same again */
 #define RTW_USB_STUCK_MS		8000	/* nothing got through for so long: start the card anew */
 
 static inline struct rtw_usb *rtw_get_usb_priv(struct rtw_dev *rtwdev)
@@ -52,6 +53,7 @@ struct rtw_usb_trouble {
 	bool broken;
 	u32 delay;		/* ms before the next try */
 	unsigned long since;	/* of the first error with nothing good after it */
+	unsigned long last;	/* of the latest one */
 	bool bad;		/* since is set */
 };
 

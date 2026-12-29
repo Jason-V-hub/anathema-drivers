@@ -236,8 +236,9 @@ static void rtw_usb_trouble_in(struct rtw_usb *rtwusb, int pipe, int ret)
 		rtwusb->dead = true;
 	if (!t->bad && rtw88_may_say())
 		rtw_warn(rtwusb->rtwdev, "endpoint %d stopped (%d)\n", pipe, ret);
-	if (!t->bad)
+	if (!t->bad || (!t->broken && jiffies - t->last > RTW_USB_AGAIN_MS))
 		t->since = jiffies;
+	t->last = jiffies;
 	t->bad = t->broken = true;
 	if (!rtwusb->dead)
 		ieee80211_queue_delayed_work(rtwusb->rtwdev->hw, &rtwusb->mend, t->delay);
@@ -493,7 +494,8 @@ bool rtw_usb_silent(struct rtw_dev *rtwdev)
 	for (int pipe = 0; pipe <= rtwusb->info.outs; pipe++) {
 		const struct rtw_usb_trouble *t = &rtwusb->trouble[pipe];
 
-		if (t->bad && t->broken && jiffies - t->since > RTW_USB_STUCK_MS)
+		/* (one that is mended and stops again counts too, also when this look falls into a moment in which it's mended) */
+		if (t->bad && (t->broken ? jiffies : t->last) - t->since > RTW_USB_STUCK_MS)
 			return true;
 		for (int i = 0; pipe && i < RTW_USB_SLOTS_OUT; i++)
 			if (rtwusb->tx_slot[pipe - 1][i].busy &&

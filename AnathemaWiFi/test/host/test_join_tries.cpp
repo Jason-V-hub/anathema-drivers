@@ -111,7 +111,7 @@ int rtw_sta_associated(uint16_t, const uint8_t *, size_t) { return 0; } int rtw_
 int rtw_sta_waiting(void) { return 0; } void rtw_sta_wait_begin(void) {} void rtw_sta_drop(void) {}
 int rtw_sta_tx_mgmt(uint16_t fc, const uint8_t *, size_t) { air.sent((uint8_t)fc); return 0; }
 }
-void rtw_xnu_reserve() {} bool rtw_xnu_attach(IOPCIDevice *, void (*)(void *), void *) { return true; } void rtw_xnu_detach() {} void rtw_xnu_kick() {}
+void rtw_xnu_reserve() {} bool rtw_xnu_attach(IOPCIDevice *, void (*)(void *), void *, IOUSBHostInterface *) { return true; } void rtw_xnu_detach() {} void rtw_xnu_kick() {}
 void rtw_xnu_run(bool) {} void rtw_xnu_counts(struct rtw_xnu_counts *) {}
 typedef Rtw89Backend Drv; static const struct rtw89_card kFake = {};
 static Drv *make(FakeClient *cl) { auto *p = new IOPCIDevice; auto *b = new Drv(p, cl, &kFake); b->txLock = IOLockAlloc(); b->pushLock = IOLockAlloc();
