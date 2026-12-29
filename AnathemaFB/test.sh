@@ -30,7 +30,7 @@ for o in -O0 -O2 -O3 "-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=
 	# the virtio driver's own code against a device that is gone, silent or odd, and without memory (hosttest/ stands in for IOKit)
 	echo "== ${CXX:-c++} $o virtio_fault_test.cpp"
 	# shellcheck disable=SC2086
-	${CXX:-c++} -std=gnu++17 -Wall -Werror -Wno-multichar -Wno-address-of-packed-member -Ihosttest $o virtio_fault_test.cpp edid.cpp -o "$T/t"
+	${CXX:-c++} -std=gnu++17 -Wall -Werror -Wno-multichar -Wno-address-of-packed-member -Wno-mismatched-tags -Ihosttest $o virtio_fault_test.cpp edid.cpp -o "$T/t"
 	"$T/t"
 done
 for o in -O2 "-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all"; do
