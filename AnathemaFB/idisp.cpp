@@ -738,8 +738,8 @@ bool outputOn(IDisp *d, IDState *s)
 	if (!othersOn(d)) for (int i = 0; i < 3; i++) { wr(d, WM_SPR[i], s->wmSpr[i]); wr(d, WM_LP[i], s->wmLP[i]); }
 	usleep_(d, 20000);
 	bool under = d->underrun = ranDry(d);
-	LOG(d, "pipe %c on port %c: %ux%u at %u.%03u Hz, %u kHz%s", 'A' + d->pipe, 'A' + d->ddi, (s->htotal & 0x1fff) + 1,
-	    (s->vtotal & 0x1fff) + 1, mHz / 1000, mHz % 1000, s->pclkKHz, under ? ", FIFO UNDERRUN" : "");
+	LOG(d, "pipe %c on port %c: %ux%u at %u.%03u Hz%s, %u kHz%s", 'A' + d->pipe, 'A' + d->ddi, (s->htotal & 0x1fff) + 1,
+	    (s->vtotal & 0x1fff) + 1, mHz / 1000, mHz % 1000, mHz ? "" : " (no time stamps)", s->pclkKHz, under ? ", FIFO UNDERRUN" : "");
 	return true;
 }
 

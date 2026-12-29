@@ -69,6 +69,7 @@ struct IOPCIDevice { uint64_t getRegistryEntryID() { return 1; } };
 struct FBHW {
 	FBKind kind;
 	uint16_t deviceID;
+	bool bdw = false;
 	IOPCIDevice *pci;
 	uint32_t head;
 	void *intel;
@@ -109,6 +110,8 @@ static bool intelNoMonitor(FBHW *) { return empty; }
 static bool virtioNoMonitor(FBHW *) { return empty; }
 static bool setsModes = true;
 static bool intelSetsModes(FBHW *) { return setsModes; }
+static bool panelOurs;
+static bool intelPanel(FBHW *h) { return h->bdw && panelOurs; }
 static bool intelSeesUnplug(FBHW *) { return true; }
 #define kReportsUnplug "AnathemaReportsUnplug"
 static bool changed;
@@ -685,7 +688,8 @@ static void testShown()
 	CHECK(accel.probes == 1);
 }
 
-// who lets the machine sleep: the HD 4600 of desktop processors with modes of our own, and else exactly who did before
+// who lets the machine sleep: the HD 4600 of desktop processors with modes of our own, the HD 6000 whose panel is switched
+// here (and the monitors beside it), and else exactly who did before
 static void testSleep()
 {
 	static const struct { FBKind kind; uint16_t id; } cards[] = {
@@ -705,6 +709,15 @@ static void testSleep()
 		CHECK(f.restoresPicture() == (before || desk));
 		if (f.restoresPicture() != before) changed++; else same++;
 	}
+	for (int m = 0; m < 16; m++) {
+		AnathemaFB f;
+		f.hw.kind = kFBIntelHSW;
+		f.hw.deviceID = 0x1626;
+		f.hw.flags = 1;
+		f.hw.bdw = m & 1; panelOurs = m & 2; setsModes = m & 4; f.hw.head = m >> 3;
+		CHECK(f.restoresPicture() == ((m & 1) && (m & 6)));
+	}
+	panelOurs = false;
 	setsModes = true;
 	CHECK(changed == 128 && same == sizeof cards / sizeof cards[0] * 512 - 128);
 }
