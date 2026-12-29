@@ -29,6 +29,13 @@ try() {         # FILE, WHAT, then pairs: the text, what it becomes
 	cp "$f" "$t/$f"
 }
 # is it really the access point's?
+# message 4 or the answer to a group key is lost, and the access point asks again (lostAnswers in wpa3_cases.h)
+try $B 'an access point without a key gets a sealed answer' '	bool sealed = eapolProtected;' '	bool sealed = true;'
+try $B 'the answer to a group key goes in clear' '	bool sealed = eapolProtected;' '	bool sealed = false;'
+try $B 'how a key message came is not noted' '		eapolProtected = decrypted;             /*' '		/*'
+try $B 'the key for management frames goes in again when the access point repeats itself' '	bool again = !r && !newGtk;' '	bool again = false;'
+try $B 'any frame in clear is taken once the key is in' 'keysSet && !anx_rx_clear_ok(eth, len, mac)' 'false'
+try src/wpa/wpa.c 'a group key that is in already goes in again' '!memcmp(w->gtk_in[id].key, d + 8, klen))' 'false)'
 try $B 'every farewell is believed' "	if ((bye || sub == 0xd0) && !believed(f, &len, decrypted, keyId, pn, havePn))
 		return;" ''
 try $B 'action frames are not looked at' '(bye || sub == 0xd0) && !believed' 'bye && !believed'

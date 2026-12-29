@@ -10,16 +10,17 @@
  */
 #pragma once
 struct Client3 : WiFiBackendClient {
-	unsigned fatal = 0, downs = 0; int reason = -1;
+	unsigned fatal = 0, downs = 0, data = 0; int reason = -1;
 	void wifiScanResult(const WiFiScanResult &) override {}
 	void wifiScanDone(int) override {}
 	void wifiLinkChanged(uint32_t s, int r) override { if (s == kLinkDown) { downs++; reason = r; } }
-	void wifiRxPacket(const uint8_t *, size_t) override {}
+	void wifiRxPacket(const uint8_t *, size_t) override { data++; }
 	void wifiFatalError(int) override { fatal++; }
 };
 static Client3 CL;
 static Ap AP;
 static BACKEND *B0;
+static unsigned keysIn[2];                                       /* group and pairwise keys the card was given (a rig that says CARD_COUNTS_KEYS) */
 static void rigNew(), rigNetwork(), rigBeacon();
 static bool leftAtAssoc;                                        /* it was when the association began: its end is authenticate()'s to see to */
 static uint64_t rigDropped();                                    /* management frames the driver threw away unread */
@@ -366,8 +367,62 @@ static void refused()
 	}
 }
 
+/* Our answer to a key message gets lost. After message 3 the access point has no key yet: it asks again in clear, and can read only an
+ * answer in clear. Nothing else is taken without protection, no key goes into the card a second time */
+#ifdef CARD_COUNTS_KEYS
+#define KEYS(pair, group, ...) T(keysIn[1] == (pair) && keysIn[0] == (group), __VA_ARGS__)
+#else
+#define KEYS(pair, group, ...) (void)0
+#endif
+static void lostAnswers(bool wpa3, unsigned lose)
+{
+	char name[64]; snprintf(name, sizeof name, "WPA%d, message 4 lost %u times", wpa3 ? 3 : 2, lose);
+	begin(name, false, wpa3 ? kRequired : kPlain, 0, wpa3 ? 8 : 2);
+	AP.strict = true; AP.loseM4 = lose; keysIn[0] = keysIn[1] = 0;
+	T(go() == kWiFiOK, "%s", kitLastLog);
+	run(4500);
+	T(!AP.unread, "%u answers were sealed for an access point without a key", AP.unread);
+	T(joined() && !CL.downs && !AP.threw, "thrown out, reason %d", CL.reason);
+	T(AP.keyedUp && !AP.awaits && AP.fours == lose + 1, "%u answers to message 3", AP.fours);
+	KEYS(1, 1, "a key was put in again: %u pairwise, %u group", keysIn[1], keysIn[0]);
+	if (!joined()) return;
+	for (unsigned n = 0; n < 3; n++) {
+		AP.loseG2 = n; AP.twos = 0;
+		AP.rekeyGroup(); run(3500);
+		T(joined() && !AP.awaits && !AP.threw, "the answer to a group key lost %u times: thrown out", n);
+		T(!AP.bare && AP.twos == n + 1, "%u answers to a group key, %u of them in clear", AP.twos, AP.bare);
+		KEYS(1, 2 + n, "after a group key asked %u times: %u pairwise, %u group", n + 1, keysIn[1], keysIn[0]);
+	}
+	const Bytes ip = B({ 0xaa, 0xaa, 3, 0, 0, 0, 8, 0 }) + Bytes(60, 0x45);
+	/* somebody sends the first message 3 again: too old for an answer */
+	AP.uncalled = 0; AP.to(AP.first3, false); run(300);
+	T(!AP.uncalled, "an old message 3 was answered"); KEYS(1, 4, "an old message 3 put a key in");
+	/* in clear: data, and a good message 3 that is not from our access point or not for us */
+	unsigned was = CL.data;
+	AP.to(AP.bareData(ip), false); run(100); T(CL.data == was, "data in clear was taken");
+	AP.keyedUp = false;
+	for (int at : { 4, 10 }) {
+		auto to = AP.to; Bytes f;
+		AP.to = [&f](const Bytes &x, bool) { f = x; };
+		AP.three(); AP.to = to; f[(size_t)at + 5] ^= 1;
+		AP.to(f, false); run(300);
+		T(!AP.uncalled, "answered: message 3 %s", at == 4 ? "for somebody else" : "from another access point");
+	}
+	AP.keyedUp = true;
+	/* a stranger's key message in clear changes nothing about the next real one: it is answered sealed */
+	AP.to(AP.bareData(B({ 0xaa, 0xaa, 3, 0, 0, 0, 0x88, 0x8e }) + Bytes(120, 1)), false);
+	AP.twos = 0; AP.rekeyGroup(); run(300);
+	T(joined() && AP.twos == 1 && !AP.bare, "after a stranger's key message: %u answers, %u in clear", AP.twos, AP.bare);
+	AP.carry(ip); run(100); T(CL.data == was + 1, "sealed data did not come through");
+	KEYS(1, 5, "at the end: %u pairwise, %u group", keysIn[1], keysIn[0]);
+	leave();
+}
+
 static void allWpa3()
 {
+#ifndef LOST_ANSWERS_NOT_CURED
+	for (unsigned i = 0; i < 6; i++) lostAnswers(i / 3, i % 3);
+#endif
 	for (int h = 0; h < 2; h++) {
 		good("a join", h); good("a mixed network's join", h, 0, kOptional); good("both frames at once", h, kAtOnce); good("lost commits", h, kLoseCommit);
 		good("lost confirms", h, kLoseConfirm); good("tokens", h, kTokens); good("forged frames", h, kForged); good("a flood", h, kFlood);
