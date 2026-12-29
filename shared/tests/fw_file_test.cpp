@@ -19,7 +19,16 @@
 static int bad; static std::atomic<bool> gone; static std::atomic<int> alive, memory, file, registered, opened;
 #define T(c, ...) do { if (!(c)) { bad++; printf("FAIL: " __VA_ARGS__); putchar('\n'); } } while (0)
 static thread_local bool ours;
-static void here(const char *f) { if (ours && gone.exchange(false)) { bad++; printf("FAIL: a thread of the unloaded kext calls %s\n", f); } }
+// A stop or a thread that never ends is told by what the threads do, never by a clock: a loaded computer can neither make nor hide it.
+static std::atomic<const char *> doing{"?"};     // the main thread's step
+static std::atomic<unsigned> mainSleeps;         // odd while the main thread sleeps and nothing has woken it
+static void never(const char *how) { printf("FAIL: never ends (%s): %s\n", doing.load(), how); _Exit(1); }
+static void here(const char *f)
+{
+	static thread_local unsigned seen, calls;
+	if (ours && (mainSleeps & 1)) { if (seen != mainSleeps) { seen = mainSleeps; calls = 0; } if (++calls > 10000) never("a thread goes on and on while it is waited for"); }
+	if (ours && gone.exchange(false)) { bad++; printf("FAIL: a thread of the unloaded kext calls %s\n", f); }
+}
 #define PAGE_SIZE 4096
 #define EFTYPE 79
 static void *IOMallocAligned(size_t n, size_t a) { memory++; return aligned_alloc(a, (n + a - 1) & ~(a - 1)); }
@@ -27,23 +36,33 @@ static void IOFreeAligned(void *p, size_t) { memory--; free(p); }
 static void *IOMalloc(size_t n) { memory++; return malloc(n); }
 static void IOFree(void *p, size_t) { memory--; free(p); }
 static void IOLog(const char *, ...) {}
-struct IOLock { std::mutex m; std::condition_variable c; };
+struct IOLock { std::mutex m; std::condition_variable c; unsigned woken = 0; int sleepers = 0; };
+static std::mutex world; static int asleep;      // threads, the main one too, in a sleep that only a wake-up ends
 static IOLock *IOLockAlloc() { memory++; return new IOLock; }
 static void IOLockFree(IOLock *l) { memory--; delete l; }
 static void IOLockLock(IOLock *l) { here("IOLockLock"); l->m.lock(); }
 static void IOLockUnlock(IOLock *l) { l->m.unlock(); }
-static void IOLockWakeup(IOLock *l, void *, bool) { l->c.notify_all(); }
+static void IOLockWakeup(IOLock *l, void *, bool)         /* the lock is held, as fw_file.cpp always does */
+{
+	{ std::lock_guard<std::mutex> g(world); asleep -= l->sleepers; } l->sleepers = 0; l->woken++; if (mainSleeps & 1) mainSleeps++; l->c.notify_all();
+}
 enum { THREAD_UNINT, THREAD_AWAKENED = 0, THREAD_TIMED_OUT = 1, kMillisecondScale = 0, KERN_SUCCESS = 0 };
 typedef uint64_t AbsoluteTime;
 // a second of the driver is 10 ms here
 static uint64_t nowUs() { return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 static void clock_interval_to_deadline(uint32_t ms, int, uint64_t *t) { *t = nowUs() + ms * 10; }
-static int IOLockSleep(IOLock *l, void *, int) { std::unique_lock<std::mutex> u(l->m, std::adopt_lock); l->c.wait(u); u.release(); return 0; }
+static void sleepOn(IOLock *l, std::unique_lock<std::mutex> &u)
+{
+	unsigned was = l->woken; l->sleepers++; { std::lock_guard<std::mutex> g(world); asleep++; }
+	if (!ours && !(mainSleeps & 1)) mainSleeps++;
+	l->c.wait(u, [&] { return l->woken != was; });
+}
+static int IOLockSleep(IOLock *l, void *, int) { std::unique_lock<std::mutex> u(l->m, std::adopt_lock); sleepOn(l, u); u.release(); return 0; }
 static std::atomic<bool> still;         // the clock stands still: only a wake-up ends a sleep
 static int IOLockSleepDeadline(IOLock *l, void *, AbsoluteTime t, int)
 {
 	std::unique_lock<std::mutex> u(l->m, std::adopt_lock); uint64_t n = nowUs();
-	if (still) { l->c.wait(u); u.release(); return THREAD_AWAKENED; }
+	if (still) { sleepOn(l, u); u.release(); return THREAD_AWAKENED; }
 	auto r = n >= t ? std::cv_status::timeout : l->c.wait_for(u, std::chrono::microseconds(t - n));
 	u.release(); return r == std::cv_status::timeout ? THREAD_TIMED_OUT : THREAD_AWAKENED;
 }
@@ -104,11 +123,16 @@ static const char kAnxStartTries[] = "AnathemaStartTries";
 
 static void ms(int n) { std::this_thread::sleep_for(std::chrono::milliseconds(n)); }
 static const char *const names[] = {"a.bin"};
-static std::atomic<int> firsts; static std::atomic<bool> stuck;
-static void first() { T(!registered, "called after the card was matched"); firsts++; while (stuck) ms(1); }
+static std::atomic<int> firsts, held; static std::atomic<bool> stuck;
+static void first() { T(!registered, "called after the card was matched"); firsts++; held++; while (stuck) ms(1); held--; }
+// all our threads and the main one asleep, or held by the main one: nothing can ever happen again
+static void watch()
+{
+	for (;; ms(10)) { std::lock_guard<std::mutex> g(world); if (asleep + (stuck ? held.load() : 0) > alive) never("every thread sleeps and none is left to wake it"); }
+}
 static void unload(const char *what, IOService *card)
 {
-	anxFwStop(); gone = true; ms(60);                                /* longer than two seconds of the driver */
+	doing = what; anxFwStop(); gone = true; ms(60);                                /* longer than two seconds of the driver */
 	gone = false; T(!alive, "%s: a thread still runs", what); T(!memory, "%s: %d pieces of memory left", what, memory.load());
 	T(!card->prop, "%s: the card still says that somebody waits", what); T(card->refs == 1, "%s: the card is held %d times", what, card->refs.load());
 }
@@ -116,6 +140,7 @@ int main()
 {
 	setvbuf(stdout, nullptr, _IONBF, 0);
 	const uint8_t *d; size_t n; auto *card = new IOService;
+	std::thread(watch).detach();
 	for (int round = 0; round < 5; round++) {
 		file = 0; registered = 0; still = round & 1;
 		T(!anx_fw_need(names, 1) && anxFwAwait(card, "t"), "nobody waits, round %d", round);
@@ -132,9 +157,9 @@ int main()
 	for (int round = 0; round < 3; round++) {
 		file = 0; registered = 0; still = true; auto *other = new IOService;
 		T(!anx_fw_need(names, 1) && anxFwAwait(card, "t") && !anx_fw_need(names, 1) && anxFwAwait(other, "t"), "nobody waits for two cards"); ms(round * 7);
-		card->inactive = true; anxFwGone(card);
+		card->inactive = true; doing = "the card's thread as the card goes"; anxFwGone(card);
 		T(card->refs == 1, "the stopped card is still held %d times", card->refs.load()); T(other->refs == 2, "the other card's thread has gone");
-		still = false; file = 1; anxFwGone(card); for (int i = 0; i < 200 && !registered; i++) ms(5);
+		still = false; file = 1; doing = "a card without a thread goes"; anxFwGone(card); for (int i = 0; i < 200 && !registered; i++) ms(5);
 		T(registered == 1, "the other card is not started"); card->inactive = false; card->removeProperty(""); unload("after one card went", other); delete other;
 	}
 	/* macOS unloads a kext without a running driver after 60 s, and the wait with it */
@@ -144,16 +169,16 @@ int main()
 	for (int round = 0; round < 3; round++) {
 		registered = 0; still = false; T(anxFwLater(card, 2000), "nobody waits for the pause to end"); T(!registered, "matched again without a pause");
 		for (int i = 0; i < 200 && !registered; i++) ms(5);
-		T(registered == 1, "not matched again after the pause"); anxFwGone(card); T(card->refs == 1, "held %d times after the pause", card->refs.load());
+		T(registered == 1, "not matched again after the pause"); doing = "the card goes after its pause"; anxFwGone(card); T(card->refs == 1, "held %d times after the pause", card->refs.load());
 		registered = 0; still = true; { auto *n = new OSObject; card->setProperty("", n); n->release(); } T(anxFwLater(card, 300000), "nobody waits"); ms(round * 7);
 		unload("unloaded in the pause", card); T(!registered, "matched again by a driver that was unloaded");
-		T(anxFwLater(card, 300000), "nobody waits after the second load"); ms(round * 7); card->inactive = true; anxFwGone(card);
+		T(anxFwLater(card, 300000), "nobody waits after the second load"); ms(round * 7); card->inactive = true; doing = "the card goes in its pause"; anxFwGone(card);
 		T(card->refs == 1, "held %d times after the card went in the pause", card->refs.load()); T(!registered, "a card that went is matched again"); card->inactive = false;
 		still = false; unload("after the pauses", card);
 	}
 	/* something to do before the match; the stop routine may refuse while a thread is stuck in it, and not for ever */
 	for (int round = 0; round < 3; round++) {
-		T(anxFwIdle(100), "a driver that never waited is not idle"); firsts = 0; registered = 0; still = false; T(anxFwLater(card, 1000, first), "nobody waits");
+		doing = "the stop routine asks whether it may"; T(anxFwIdle(100), "a driver that never waited is not idle"); firsts = 0; registered = 0; still = false; T(anxFwLater(card, 1000, first), "nobody waits");
 		for (int i = 0; i < 200 && !registered; i++) ms(5);
 		T(firsts == 1 && registered == 1, "called %d times, matched %d times", firsts.load(), registered.load()); firsts = 0; registered = 0; still = true;
 		T(anxFwLater(card, 300000, first), "nobody waits"); ms(round * 7); T(anxFwIdle(5000), "not idle though its thread can end"); T(!firsts && !registered, "called by a driver that is unloaded");
@@ -161,6 +186,6 @@ int main()
 		T(!anxFwIdle(500), "idle with a thread in the kernel"); stuck = false; for (int i = 0; i < 200 && !registered; i++) ms(1);
 		T(registered == 1, "the refused stop took the card's match away"); T(anxFwIdle(5000), "still busy"); unload("after a refused stop", card);
 	}
-	card->release(); anxFwStop(); T(!memory, "a stop of a driver that never waited");
+	card->release(); doing = "the last stop"; anxFwStop(); T(!memory, "a stop of a driver that never waited");
 	printf("fw_file: %s\n", bad ? "FAILED" : "ok"); return bad != 0;
 }
