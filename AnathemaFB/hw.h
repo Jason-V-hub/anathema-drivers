@@ -22,6 +22,7 @@ enum FBKind { kFBNone = 0, kFBBochs, kFBIntelHSW, kFBIntelGen9, kFBVirtio, kFBSv
 struct FBHW {
 	FBKind kind;
 	bool bdw;                         // kind is kFBIntelHSW, but Broadwell (anfbbdw=1): 8-byte GTT entries, other clocks and interrupts
+	bool staysLit;                    // anfbbdw=2, for the first starts on a real one: the panel is never switched off, whatever macOS asks for
 	IOPCIDevice *pci;
 	uint16_t deviceID;
 

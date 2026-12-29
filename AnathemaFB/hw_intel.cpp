@@ -259,7 +259,7 @@ FBKind intelKind(uint16_t did)
 	return kFBNone;
 }
 
-// HD 6000 of the MacBookAir7,2. Only by boot-arg anfbbdw=1: without it the generic path keeps the firmware's picture
+// HD 6000 of the MacBookAir7,2. Only by boot-arg anfbbdw=1 (2: and the panel stays lit): without it the generic path keeps the firmware's picture
 bool intelBroadwell(uint16_t did) { return did == 0x1626; }
 
 // Pages of a surface whose entry isn't valid, or is the one of the page before: that is a filler page. Nothing says what is behind
@@ -1148,7 +1148,11 @@ bool intelPower(FBHW *h, bool on)
 	if (!in) return true;
 	ChipLock c(h);
 	Changing ch(h);
-	if (!in->setsModes) return !in->d.g9.armed || idSetPower(&in->d, on);
+	if (!in->setsModes) {
+		// macOS switches a locked screen off after 30 s, also with display sleep set to never. Lighting it again is what a first start hasn't shown yet
+		if (!on && h->staysLit) return false;
+		return !in->d.g9.armed || idSetPower(&in->d, on);
+	}
 	intelFlipHome(h, false);
 	h->curVisible = false;
 	in->asleep = !on;

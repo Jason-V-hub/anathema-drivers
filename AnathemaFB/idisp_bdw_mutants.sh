@@ -175,6 +175,9 @@ table 'in->d.fence.used ? idi::tiledBytes(h->stride, m.srcH) :' ''
 table 'holesIn(h, h->surfOffset, in->fwBytes, &at)' 'holesIn(h, h->surfOffset, h->surfMax, &at)'
 table 'h->surfOffset % 4096 + in->fwBytes + 4095) / 4096);' 'h->surfOffset % 4096 + h->surfMax + 4095) / 4096);'
 table 'h->flags & kANFBScaled && !in->d.fence.used' 'h->flags & kANFBScaled'
+# a first start: the panel stays lit
+table 'if (!on && h->staysLit) return false;' ''
+table 'if (!on && h->staysLit) return false;' 'if (h->staysLit) return false;'
 # VT-d
 table 'if (h->bdw && vtdOn(h)) return false;' ''
 table 'if (h->pci->getProperty("iommu-parent")) {' 'if (false) {'

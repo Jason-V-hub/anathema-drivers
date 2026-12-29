@@ -312,16 +312,17 @@ IOService *AnathemaFB::probe(IOService *provider, SInt32 *score)
 	hw.pci = pci;
 	hw.flags = flags;
 	hw.deviceID = device;
-	hw.bdw = false;
+	hw.bdw = hw.staysLit = false;
 	uint32_t bdw = 0;
 	pci->setMemoryEnable(true);
 	bool ok = false;
 	if (vendor == 0x1234 && hw.deviceID == 0x1111) {
 		hw.kind = kFBBochs;
 		ok = bochsProbe(&hw);
-	} else if (vendor == 0x8086 && PE_parse_boot_argn("anfbbdw", &bdw, sizeof bdw) && bdw == 1 && intelBroadwell(hw.deviceID)) {
+	} else if (vendor == 0x8086 && PE_parse_boot_argn("anfbbdw", &bdw, sizeof bdw) && (bdw == 1 || bdw == 2) && intelBroadwell(hw.deviceID)) {
 		hw.kind = kFBIntelHSW;
 		hw.bdw = true;
+		hw.staysLit = bdw == 2;
 		ok = intelProbe(&hw);
 	} else if (vendor == 0x8086 && (hw.kind = intelKind(hw.deviceID)) != kFBNone) {
 		ok = intelProbe(&hw);

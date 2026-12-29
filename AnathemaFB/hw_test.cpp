@@ -1872,6 +1872,12 @@ static void testBroadwellPanel()
 			reg(0x100000) = 0;                                   // a reset of the 3D engine
 			CHECK(intelFenceBack(&h) && reg(0x100000) == 1 && reg(0x100004) == 0x021ff02f);
 		}
+		if (panel) {                                             // anfbbdw=2: off isn't even tried, on is, and it doesn't count as an output that failed
+			h.staysLit = true;
+			CHECK(!intelPower(&h, false) && I(&h)->d.on && !powers && !intelDark(&h));
+			CHECK(intelPower(&h, true) && I(&h)->d.on && powers == 1);
+			h.staysLit = false;
+		}
 		CHECK(intelPower(&h, false) && I(&h)->d.on == !panel);
 		if (panel) {
 			reg(first + 5 * 8) = 0; reg(first + last * 8 + 4) = 0; reg(first + pages * 8) = 0x55;
