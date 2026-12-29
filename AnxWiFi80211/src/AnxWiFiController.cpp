@@ -501,7 +501,10 @@ bool AnxWiFiController::start(IOService *provider)
 
 fail:
 	ALOG("start failed: undoing the setup");
-	teardown(provider);
+	if (!teardown(provider, true)) {
+		ALOG("the card is leaving: IOKit and stop() end the rest");
+		return true;
+	}
 	/* if only its firmware was missing, it is matched again with it; a card that did not start, after a pause */
 	if (!anxFwAwait(provider, "AnxWiFi80211") && startAgain)
 		anxStartAgain(provider, "AnxWiFi80211");
@@ -510,7 +513,7 @@ fail:
 
 void AnxWiFiController::stop(IOService *provider)
 {
-	teardown(provider);
+	teardown(provider, false);
 }
 
 IOReturn AnxWiFiController::quietGated()
@@ -528,8 +531,14 @@ IOReturn AnxWiFiController::quietGated()
  * The order is stop()'s as it has always run: the backend goes quiet first so that no callback reaches an
  * interface that is going away, then the interface, the backend itself, the event sources its callbacks signal,
  * the base class. The CoreCapture pipes go last of all, in free().
+ *
+ * false, only for a failed start: the card left in the middle of it (a stick that changes its speed always does). IOKit has
+ * then marked us and the family's own pipes, which hold us, as terminated, but goes on only when start() is over, and finds
+ * them from us downwards. super::stop() detaches them: IOKit never reached them again, and pipes, controller and bus stayed
+ * for good. So start() has to say yes, and stop() comes as for any card that leaves. We are marked before our clients: if we
+ * are not after terminatePipes(), it was that call which ended the pipes.
  */
-void AnxWiFiController::teardown(IOService *provider)
+bool AnxWiFiController::teardown(IOService *provider, bool failedStart)
 {
 	/* their handlers use the interface and the backend, which go below: one that runs ends first (a restart of the card takes
 	 * seconds), none begins after. They are released further down, as the backend signals evSource until it is deleted */
@@ -595,16 +604,24 @@ void AnxWiFiController::teardown(IOService *provider)
 		OSSafeReleaseNULL(evSource);
 	}
 	if (baseStarted) {
+		if (failedStart && isInactive())
+			return false;
 		OSObject *rng = anx_IO80211Controller_getRNGAgent(this);
 		if (rng) {
 			rng->retain();
-			anx_IO80211RNGAgent_stop(rng);
+			if (!rngStopped)
+				anx_IO80211RNGAgent_stop(rng);
+			rngStopped = true;
 		}
 		/* A log pipe written to within the last second has its notify timer (1000 ms) running, and CoreCapture
 		 * does not end that timer when the pipe is terminated: it then fired on the dismantled pipe (page fault in
 		 * CCLogPipe::notifyTimeout after a start that failed quickly). Let it run out; nobody logs any more. */
 		anxSleepOpen(wq, kPipeNotifyMs + 200);
 		terminatePipes(this);           /* the family's own: its stop() only stops them */
+		if (failedStart && isInactive()) {
+			OSSafeReleaseNULL(rng);
+			return false;
+		}
 		super::stop(provider);
 		if (rng) {                      /* the family forgets this object; it must not keep our log stream */
 			anx_IO80211RNGAgent_freeResources(rng);
@@ -612,6 +629,7 @@ void AnxWiFiController::teardown(IOService *provider)
 		}
 		baseStarted = false;
 	}
+	return true;
 }
 
 /* ---- backend callbacks: any thread -> ring -> work loop ----------------------------------------------------- */

@@ -199,7 +199,8 @@ private:
 	uint32_t lqmCount = 0;
 	/* how far start() got, for teardown() */
 	bool baseStarted = false, ifaceAttached = false, ifaceInFamily = false, ifaceStarted = false;
-	void teardown(IOService *provider);
+	bool rngStopped = false;
+	bool teardown(IOService *provider, bool failedStart);
 	IOTimerEventSource *testTimer = nullptr;   /* boot-arg anx80211_testjoin only */
 	char testJoinArg[100] = {};
 	void *testCall = nullptr;                  /* thread_call_t for the test hook's link-up */
