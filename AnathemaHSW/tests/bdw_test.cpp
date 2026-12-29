@@ -33,6 +33,7 @@ struct Rig {
 	HgtMem data[4] = {};
 	HgtSpace *c[4] = {};
 	int e;
+	bool holes = false;             // the test itself broke a directory
 	Rig(void (*plant)(Sim &) = nullptr) { memset((void *)&h, 0, sizeof h); s.verbose = getenv("V"); if (plant) plant(s); HgtOps o = s.ops(); e = hgtStart(&h, &o, 256ull << 20); if (!e) hgtIrq(&h, true); }
 	bool open(int i) { int er; if (!s.alloc(8, &data[i])) return false; c[i] = hgtOpen(&h, &er, HgtOwner{(uint32_t)i + 10, 501, {}}); return c[i] && !hgtMap(&h, c[i], 0x40000000, data[i].bus, 8); }      // the second GB, too
 	uint32_t *word(int i, uint32_t n) { return (uint32_t *)data[i].cpu + n; }
@@ -47,14 +48,13 @@ struct Rig {
 		int wrong = 0;
 		for (const HgtSpace &x : h.space) if (x.open && x.pd.cpu) for (uint32_t d = 0; d < 2048; d++) {
 			const uint32_t *pt = s.page(((uint64_t *)x.pd.cpu)[d]);
-			if (!pt) { wrong++; continue; }
+			if (!pt) { wrong += !holes; continue; }
 			if (pt == x.scratchPT.cpu) continue;
 			for (uint32_t k = 0; k < 512; k++) { const uint64_t e = ((const uint64_t *)pt)[k]; auto m = at.find(e & PTE_ADDR); if (m != at.end()) wrong += e & 2 || d >> 9 != 2 || (d & 511) * 512 + k != m->second || h.chunkOf[m->second / 256] != &x; }
 		}
 		OK(!wrong);
 	}
 	void stop() { hgtStop(&h); for (HgtMem &m : data) if (m.cpu) s.free(&m); }
-	~Rig() { if (h.stuck) return; }
 };
 static std::vector<uint32_t> store(uint32_t va, uint32_t v) { return {MI(OP_STORE_DW, 2), va, 0, v}; }
 static std::vector<uint32_t> operator+(std::vector<uint32_t> a, const std::vector<uint32_t> &b) { a.insert(a.end(), b.begin(), b.end()); return a; }
@@ -121,6 +121,17 @@ static void pieces()
 	OK(!hgtMap(&r.h, r.c[1], 0x10000000, m.bus, 256)); OK(!hgtSubmit(&r.h, r.c[1], &b, 1, &q)); OK(r.settle());
 	OK(hgtClose(&r.h, r.c[1])); OK(!hgtLeftovers(&r.h)); r.s.free(&m); clean(r); r.stop(); OK(!r.s.live);
 }
+// The next client of a piece finds nothing of the one before behind its own copy
+static void secrets()
+{
+	part = "secrets";
+	Rig r; OK(!r.e && r.open(0));
+	std::vector<uint32_t> w(3000, 0x1234); OK(!r.send(0, w)); OK(r.settle()); OK(hgtClose(&r.h, r.c[0]));
+	OK(r.h.chunk[0].cpu && !r.h.chunkOf[0]);
+	OK(r.open(1));
+	for (uint32_t a = 1000; a < 1024; a += 7) { OK(!r.send(1, {MI(OP_LOOK, 0), HGT_COPY_VA + a * 4, MI(OP_SRM, 2), GPR, 0x40000000, 0})); OK(r.settle()); OK(!*r.word(1, 0)); }
+	clean(r); r.stop();
+}
 // After a fault: never longer than 30 s, no violation, and either the other client goes on or the engine says that it is lost
 static void after(Rig &r, bool lives, uint64_t from)
 {
@@ -138,7 +149,7 @@ static void faults()
 	struct Case { const char *name; void (*go)(Rig &); bool lives; } cases[] = {
 		{"hang", [](Rig &r) { OK(!r.send(0, {MI(OP_SPIN, 0)})); }, true},
 		{"wrong entry: a table entry of the client is empty", [](Rig &r) { ((uint64_t *)r.c[0]->pt[0x40000000 >> 21].cpu)[0] = 0; OK(!r.send(0, store(0x40000000, 1))); }, true},
-		{"wrong entry: a directory leads nowhere", [](Rig &r) { ((uint64_t *)r.c[0]->pd.cpu)[0x40000000 >> 21] = 0; OK(!r.send(0, store(0x40000000, 1))); }, true},
+		{"wrong entry: a directory leads nowhere", [](Rig &r) { r.holes = true; ((uint64_t *)r.c[0]->pd.cpu)[0x40000000 >> 21] = 0; OK(!r.send(0, store(0x40000000, 1))); }, true},
 		{"wrong length", [](Rig &r) { const uint32_t dw[1] = {MI(OP_STORE_DW, 5)}; (void)hgtRunRing(&r.h, dw, 1); OK(r.s.violations == 1); r.s.violations = 0; }, true},
 		{"lost interrupt", [](Rig &r) { r.s.loseIrq = true; OK(!r.send(0, store(0x40000000, 1))); }, true},
 		{"reset never ready", [](Rig &r) { r.s.never = true; OK(!r.send(0, {MI(OP_SPIN, 0)})); }, false},
@@ -164,7 +175,8 @@ static void faults()
 	for (int n = 0, e = 1; e; n++) { Rig r; r.stop(); Sim s; Hgt *h = &r.h; memset((void *)h, 0, sizeof *h); s.failAt = n; HgtOps o = s.ops(); e = hgtStart(h, &o, 256ull << 20); OK(!e || e == HGT_ENOMEM); hgtStop(h); OK(!s.live && !s.violations); if (n > 40) { OK(!"never enough"); break; } }
 	for (int n = 0; n < 24; n++) { Rig r; r.s.allocs = 0; r.s.failAt = n; HgtMem &d = r.data[1]; int er; r.s.failAt = -1; r.s.alloc(8, &d); r.s.allocs = 0; r.s.failAt = n; r.c[1] = hgtOpen(&r.h, &er, HgtOwner{11, 501, {}});
 		if (r.c[1] && !hgtMap(&r.h, r.c[1], 0x40000000, d.bus, 8)) { const int e = r.send(1, store(0x40000000, 1)); OK(!e || e == HGT_ENOMEM); OK(r.settle()); }
-		if (r.c[1]) OK(hgtClose(&r.h, r.c[1])); OK(!hgtLeftovers(&r.h)); clean(r); r.stop(); OK(!r.s.live); }
+		if (r.c[1]) OK(hgtClose(&r.h, r.c[1]));
+		OK(!hgtLeftovers(&r.h)); clean(r); r.stop(); OK(!r.s.live); }
 	part = "odd values, now and then";
 	for (uint64_t seed = 1; seed <= 60; seed++) {
 		Rig r; r.s.seed = seed; if (!r.open(0) || !r.open(1)) { OK(false); continue; }
@@ -177,7 +189,7 @@ static void faults()
 }
 int main(int argc, char **argv)
 {
-	works(); pieces(); faults();
+	works(); pieces(); secrets(); faults();
 	printf("bdw: %d checks, %d failed\n", checks, failed);
 	return failed != 0;
 }

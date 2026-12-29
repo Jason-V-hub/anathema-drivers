@@ -10,11 +10,12 @@
 #include <map>
 #include <vector>
 
-enum : uint32_t { BORDER = 65536, GPR = 0x2600, OP_SPIN = 0x7e, OP_WORK = 0x7d, IMAGE_AT = 0x40 };       // OP_SPIN: never ends. OP_WORK: us in the next dword
+enum : uint32_t { BORDER = 65536, GPR = 0x2600, OP_SPIN = 0x7e, OP_WORK = 0x7d, OP_LOOK = 0x7c, IMAGE_AT = 0x40 };       // OP_SPIN: never ends. OP_WORK: us in the next dword. OP_LOOK: GPR = what is at that address
 struct Sim {
 	std::map<uint32_t, uint32_t> reg;
 	std::vector<uint64_t> gtt = std::vector<uint64_t>(HGT_GGTT_END, 0);
 	std::map<uint64_t, uint32_t *> mem;             // bus page -> memory
+	std::map<void *, uint64_t *> kept;              // what the driver has right now; what it keeps on purpose after a dead reset goes with the chip
 	std::map<uint32_t, uint64_t> tlb;               // va page -> entry
 	uint32_t gpr = 0, ctx = 0;
 	uint64_t t = 0, busyUntil = 0, nextBus = 0xfff00000ull, nextDir = 0;
@@ -64,7 +65,7 @@ struct Sim {
 	{
 		const uint32_t op = c >> 23;
 		if (c >> 29 == 3) return (c & 0xff) + 2;
-		return op == OP_WORK ? 2 : op < 0x10 || op == OP_SPIN ? 1 : (c & 0xff) + 2;
+		return op == OP_WORK || op == OP_LOOK ? 2 : op < 0x10 || op == OP_SPIN ? 1 : (c & 0xff) + 2;
 	}
 	// lengths that this generation has: the engine reads on in the middle of a command otherwise
 	void size(uint32_t c, uint32_t n) { if (len(c) != n) { bad("command of a wrong length", c); hung = true; } }
@@ -85,7 +86,7 @@ struct Sim {
 		for (uint32_t n = 0; !hung; n++) {
 			uint32_t c[8] = {};
 			const uint32_t *p = walk(va, false);
-			if (!p || n > 100000) { hung = true; return; }
+			if (!p || n > 400000) { hung = true; return; }
 			c[0] = *p;
 			for (uint32_t i = 1; i < len(c[0]) && i < 8; i++) { p = walk(va + i * 4, false); if (!p) return; c[i] = *p; }
 			reg[RING_ACTHD] = va;
@@ -97,6 +98,7 @@ struct Sim {
 			case OP_STORE_DW: if (c[0] & MI_GLOBAL_GTT) break; if (uint32_t *q = walk((uint64_t)c[2] << 32 | c[1], true)) *q = c[3]; break;
 			case OP_SRM: if (c[0] & MI_GLOBAL_GTT) break; if (uint32_t *q = walk(c[2], true)) *q = c[1] == GPR ? gpr : reg[c[1]]; break;
 			case OP_LRI: lri(c, false); break;
+			case OP_LOOK: if (uint32_t *q = walk(c[1], false)) gpr = *q; break;
 			default: bad("command that the test doesn't know", c[0]); hung = true;
 			}
 			va += len(c[0]) * 4;
@@ -180,11 +182,15 @@ struct Sim {
 		uint64_t b = pages == 4 ? 0x7000 + (++nextDir % 120 << 32) : 0;
 		while (pages == 4 && mem.count(b)) b = 0x7000 + (++nextDir % 120 << 32);
 		for (uint32_t i = 0; i < pages; i++) { m->bus[i] = pages == 4 ? b + i * 4096 : (nextBus += 8192); mem[m->bus[i]] = (uint32_t *)((char *)m->cpu + i * 4096ull); }
+		kept[m->cpu] = m->bus;
 		live++;
 		return true;
 	}
-	void free(HgtMem *m) { for (uint32_t i = 0; i < m->pages; i++) mem.erase(m->bus[i]); ::free(m->cpu); delete[] m->bus; live--; }
+	void free(HgtMem *m) { for (uint32_t i = 0; i < m->pages; i++) mem.erase(m->bus[i]); kept.erase(m->cpu); ::free(m->cpu); delete[] m->bus; live--; }
+	~Sim() { for (auto &k : kept) { ::free(k.first); delete[] k.second; } }
+	Sim(const Sim &) = delete;
 	Sim() { reg[LCPLL_CTL] = LCPLL_LOCK; reg[RP_STATE_CAP] = 0x040810; reg[FF_THREAD_MODE] = 0; reg[PAT_LO] = 0x1234; reg[PAT_HI] = 0x5678; }
+	static void say(void *c, const char *f, ...) { if (!((Sim *)c)->verbose) return; va_list a; va_start(a, f); printf("  hgt: "); vprintf(f, a); puts(""); va_end(a); }
 	HgtOps ops()
 	{
 		HgtOps o = {};
@@ -197,7 +203,7 @@ struct Sim {
 		o.free = [](void *c, HgtMem *m) { ((Sim *)c)->free(m); };
 		o.read = [](void *c, uint64_t b, void *to) { uint32_t *p = ((Sim *)c)->page(b); if (p) memcpy(to, p, 4096); return p != nullptr; };
 		o.random = [](void *c) { return (uint64_t)((Sim *)c)->rnd() << 32 | ((Sim *)c)->rnd(); };
-		o.log = [](void *c, const char *f, ...) { if (!((Sim *)c)->verbose) return; va_list a; va_start(a, f); printf("  hgt: "); vprintf(f, a); puts(""); va_end(a); };
+		o.log = say;
 		return o;
 	}
 };
