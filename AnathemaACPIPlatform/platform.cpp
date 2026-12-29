@@ -3,6 +3,7 @@
 #include "anacpi.h"
 #include "identity.h"
 #include "irq.h"
+#include "topcase.h"
 #include "vectors.h"
 #include <IOKit/IOKitKeys.h>
 #include <IOKit/IOLib.h>
@@ -48,6 +49,29 @@ static uint64_t findRSDP() {
     return v20 ? v20 : v10;
 }
 
+// boot-arg ankbusb=1: a MacBook's own keyboard and trackpad to USB (topcase.h). Off unless asked for; its state is always logged.
+static void startTopcase() {
+    ACPI_HANDLE spit;
+    if (ACPI_FAILURE(AcpiGetHandle(NULL, (char *)AN_TOPCASE, &spit))) return;
+    auto read = [=](const char *method) {
+        ACPI_OBJECT value;
+        ACPI_BUFFER out = { sizeof(value), &value };
+        return ACPI_SUCCESS(AcpiEvaluateObjectTyped(spit, (char *)method, NULL, &out, ACPI_TYPE_INTEGER)) ? (int)(value.Integer.Value & 1) : -1;
+    };
+    auto write = [=](const char *method, int to) {
+        ACPI_OBJECT arg = { ACPI_TYPE_INTEGER };
+        arg.Integer.Value = to;
+        ACPI_OBJECT_LIST args = { 1, &arg };
+        return (bool)ACPI_SUCCESS(AcpiEvaluateObject(spit, (char *)method, &args, NULL));
+    };
+    uint32_t wanted = 0;
+    PE_parse_boot_argn("ankbusb", &wanted, sizeof(wanted));
+    static const char *const said[] = { "can't be asked", "on USB already", "off USB, left so (ankbusb=1 switches it)", "switched to USB", "did not go to USB" };
+    int usb = read("UIST"), spi = read("SIST");
+    Topcase now = anTopcase(wanted != 0, read, write);
+    IOLog("AnathemaACPI: built-in keyboard: USB %d, SPI %d at start; %s\n", usb, spi, said[(int)now]);
+}
+
 bool AnathemaPlatform::initACPI() {
     uint64_t rsdp = findRSDP();
     if (!rsdp) { IOLog("AnathemaACPI: no RSDP in /efi/configuration-table\n"); return false; }
@@ -77,6 +101,7 @@ bool AnathemaPlatform::initACPI() {
         step = "AcpiInitializeObjects"; s = AcpiInitializeObjects(ACPI_FULL_INITIALIZATION);
     }
     if (ACPI_FAILURE(s)) { IOLog("AnathemaACPI: %s: %s\n", step, AcpiFormatException(s)); return false; }
+    startTopcase();         // before the USB controllers are found
     return true;
 }
 
