@@ -53,6 +53,7 @@ bash ../AnxWiFi80211/test/test_restart.sh "$t" -fsanitize=address,undefined
 bash ../AnxWiFi80211/test/test_late_down.sh "$t" -fsanitize=address,undefined
 bash ../AnxWiFi80211/test/test_station_mac.sh "$t" -fsanitize=address,undefined
 bash ../AnxWiFi80211/test/test_back.sh "$t" -fsanitize=address,undefined
+bash ../AnxWiFi80211/test/test_btm.sh "$t"
 MUTANTS=1 bash test/test_eth_restart.sh "$t" -fsanitize=address,undefined
 bash ../AnxWiFi80211/test/test_start_again.sh "$t" -fsanitize=address,undefined
 bash ../AnxWiFi80211/test/test_offer_again.sh "$t"
