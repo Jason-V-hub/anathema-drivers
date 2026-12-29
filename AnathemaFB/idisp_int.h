@@ -21,6 +21,7 @@ inline uint32_t D(const IDisp *d) { return (uint32_t)d->ddi * 0x100; }
 inline uint32_t up(uint64_t a, uint32_t b) { return (uint32_t)((a + b - 1) / b); }
 inline uint32_t smaller(uint32_t a, uint32_t b) { return a < b ? a : b; }
 
+inline bool gen8Irq(const IDisp *d) { return d->gen == kIDGen9 || idChip(d)->bdw; }      // a master and a set of registers for each pipe: Broadwell on
 inline bool shared(const IDisp *d) { return idChip(d)->out[0]; }              // more than one output
 // By number: a copy of an output (idFindMonitor's) is no other one
 inline IDisp *other(const IDisp *d, uint32_t i) { IDisp *o = idChip(d)->out[i]; return o && o->num != d->num ? o : nullptr; }

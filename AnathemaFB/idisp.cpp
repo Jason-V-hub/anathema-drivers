@@ -50,6 +50,7 @@ const uint32_t TP_ENHANCED = 1u << 18, TP_PAT1 = 0, TP_PAT2 = 1u << 8, TP_IDLE =
                TP_PAT3 = 4u << 8, TP_IDLE_DONE = 1u << 25;
 // interrupts
 const uint32_t DEIMR = 0x44004, DEIIR = 0x44008, DEIER = 0x4400C, ERR_INT = 0x44040;
+const uint32_t DE_PIPE_IMR = 0x44404, DE_PIPE_IIR = 0x44408, DE_PIPE_DRY = 1u << 31;     // Broadwell: + 0x10 a pipe
 const uint32_t GTIMR = 0x44014, GTIER = 0x4401C, GT_RENDER_USER = 1;
 
 // DDI buffer settings (intel_ddi_buf_trans.c). DisplayPort: one entry per voltage swing and pre-emphasis step.
@@ -541,12 +542,29 @@ void firstPipesBlanks(IDisp *d)
 	}
 }
 
+// Broadwell has no ERR_INT: the pipe's own IIR keeps an underrun, if its IMR lets it through (IER stays: no interrupt).
+// The interrupts are off during a mode set; while they are on, idIrq() takes the bit and counts it in dry
+void forgetDry(IDisp *d)
+{
+	if (!idChip(d)->bdw) { wr(d, ERR_INT, 1u << (3 * d->pipe)); return; }
+	const uint32_t at = 0x10 * (uint32_t)d->pipe;
+	d->dry = 0;
+	wr(d, DE_PIPE_IMR + at, rd(d, DE_PIPE_IMR + at) & ~DE_PIPE_DRY);
+	for (int i = 0; i < 2; i++) { wr(d, DE_PIPE_IIR + at, DE_PIPE_DRY); post(d, DE_PIPE_IIR + at); }      // it keeps a second one
+}
+
+bool ranDry(IDisp *d)
+{
+	if (!idChip(d)->bdw) return rd(d, ERR_INT) & 1u << (3 * d->pipe);
+	return d->dry || rd(d, DE_PIPE_IIR + 0x10 * (uint32_t)d->pipe) & DE_PIPE_DRY;
+}
+
 void outputOff(IDisp *d)
 {
 	uint32_t t = T(d), p = P(d);
 	if (d->on) {
 		if (!clockSafe(d)) return;
-		if (!d->underrun && rd(d, ERR_INT) & 1u << (3 * d->pipe)) LOG(d, "pipe %c: FIFO UNDERRUN while it ran", 'A' + d->pipe);
+		if (!d->underrun && ranDry(d)) LOG(d, "pipe %c: FIFO UNDERRUN while it ran", 'A' + d->pipe);
 		// self refresh off before anything that changes what the pipe needs
 		for (int i = 2; i >= 0; i--) {
 			uint32_t v = rd(d, WM_LP[i]);
@@ -641,7 +659,7 @@ bool outputOn(IDisp *d, IDState *s)
 	wr(d, LINETIME + 4 * d->pipe, s->linetime);
 	wr(d, WM_PIPE[d->pipe], s->wmPipe);
 
-	wr(d, ERR_INT, 1u << (3 * d->pipe));               // forget old underruns
+	forgetDry(d);                                      // old underruns
 	d->on = true;                                      // from here on the pipe needs its clock, also on the way out
 	wr(d, FUNC_CTL + t, s->funcCtl | ON);
 	wr(d, CONF + t, s->conf | ON);
@@ -662,7 +680,7 @@ bool outputOn(IDisp *d, IDState *s)
 	if (!idRunning(d, &mHz)) { LOG(d, "pipe %c: no vblank", 'A' + d->pipe); return false; }
 	if (!othersOn(d)) for (int i = 0; i < 3; i++) { wr(d, WM_SPR[i], s->wmSpr[i]); wr(d, WM_LP[i], s->wmLP[i]); }
 	usleep_(d, 20000);
-	bool under = d->underrun = rd(d, ERR_INT) & (1u << (3 * d->pipe));
+	bool under = d->underrun = ranDry(d);
 	LOG(d, "pipe %c on port %c: %ux%u at %u.%03u Hz, %u kHz%s", 'A' + d->pipe, 'A' + d->ddi, (s->htotal & 0x1fff) + 1,
 	    (s->vtotal & 0x1fff) + 1, mHz / 1000, mHz % 1000, s->pclkKHz, under ? ", FIFO UNDERRUN" : "");
 	return true;
@@ -807,10 +825,17 @@ void idAviInfoframe(const FBMode &m, uint8_t vic, bool fullRangeSel, uint32_t dw
 }
 
 // ---- the output
+// i915's bdw_get_cdclk: 27:26 mean other rates than on Haswell
+uint32_t idBdwCdclk(uint32_t lcpll, uint32_t fuse)
+{
+	static const uint32_t kHz[4] = {450000, 540000, 337500, 675000};
+	return fuse & (1u << 24) ? 450000 : kHz[lcpll >> 26 & 3];
+}
+
 static void readLimits(IDisp *d)
 {
 	uint32_t lc = rd(d, LCPLL);
-	idChip(d)->cdclkKHz = (rd(d, FUSE_STRAP) & (1u << 24)) || !(lc & (3u << 26)) ? 450000 : 540000;
+	idChip(d)->cdclkKHz = idChip(d)->bdw ? idBdwCdclk(lc, rd(d, FUSE_STRAP)) : (rd(d, FUSE_STRAP) & (1u << 24)) || !(lc & (3u << 26)) ? 450000 : 540000;
 	// off, not locked, or the display runs from the FCLK: a low power state that is not ours to end
 	if ((lc & (3u << 30 | 3u << 21)) != 1u << 30) idChip(d)->cdclkKHz = 0;
 	idHswLatencies(rd(d, SSKPD), rd(d, SSKPD + 4), idChip(d)->memLat);
@@ -891,7 +916,7 @@ bool idResume(IDisp *d)
 
 bool idColdStart(IDisp *d)
 {
-	if (!(d->gen == kIDGen9 ? gen9Cold(d) : hswCold(d))) return false;
+	if (idChip(d)->bdw || !(d->gen == kIDGen9 ? gen9Cold(d) : hswCold(d))) return false;
 	idChip(d)->pipes = 0;
 	d->pipe = d->trans = 0;
 	d->cold = true;
@@ -916,6 +941,7 @@ bool idJoin(IDisp *d, IDisp *lead)
 	*d = IDisp{};
 	d->io = lead->io;
 	d->gen = lead->gen;
+	d->bdw = lead->bdw;
 	d->ultULX = lead->ultULX;
 	d->lead = lead;
 	d->num = n;
@@ -951,6 +977,7 @@ bool idFwOnly(IDisp *d, IDisp *o)
 			*o = IDisp{};
 			o->io = d->io;
 			o->gen = d->gen;
+			o->bdw = idChip(d)->bdw;
 			o->lead = d;
 			o->num = 1;
 			o->pipe = o->trans = t;
@@ -1014,6 +1041,8 @@ bool idProbe(IDisp *d)
 	d->pipe = d->trans = -1;
 	idChip(d)->pipes = 0;
 	for (int t : order) {
+		// a laptop's firmware may leave the power of everything but the panel's transcoder off
+		if (idChip(d)->bdw && t != 3 && !(rd(d, WELL_DRIVER) >> 30 & 1)) continue;
 		uint32_t to = t == 3 ? 0xF000 : (uint32_t)t * 0x1000, func = rd(d, FUNC_CTL + to);
 		if (func == 0xffffffff || !(func & ON) || !(rd(d, CONF + to) & ON)) continue;
 		if (t != 3 && ((func >> 28) & 7) > 4) continue;      // ports A to E
@@ -1108,6 +1137,7 @@ bool idReadSink(IDisp *d)
 
 bool idCanSetModes(const IDisp *d)
 {
+	if (idChip(d)->bdw) return false;                  // its port tables and watermarks aren't here yet
 	return (d->gen == kIDHaswell ? !d->ultULX && idChip(d)->memLat[0] : d->cold) && idChip(d)->pipes < 2 && !d->sink.otherPin && d->trans >= 0 && d->trans < 3 && d->ddi >= 1 && d->ddi <= 3 &&
 	       (d->link == kIDHDMI || d->link == kIDDVI || d->link == kIDDP) && idChip(d)->cdclkKHz;
 }
@@ -1122,7 +1152,7 @@ bool idModeOK(const IDisp *d, const FBMode &m)
 	if ((uint32_t)m.hSyncOff + m.hSyncW > m.hBlank || (uint32_t)m.vSyncOff + m.vSyncW > m.vBlank) return false;
 	// a pixel per display clock: i915 intel_cdclk.c intel_pixel_rate_to_cdclk() (MIT; the 95 % there are Broadwell's), Skylake PRM
 	// vol. 12 "Pipe maximum pixel rate". 4K60 (533.25 MHz) over DisplayPort at 540 MHz is what Intel promises for both
-	if (m.pclkKHz > idChip(d)->cdclkKHz) return false;
+	if (m.pclkKHz > (idChip(d)->bdw ? idChip(d)->cdclkKHz / 100 * 95 : idChip(d)->cdclkKHz)) return false;       // Broadwell: i915's guard band
 	// the scaler takes and makes at most 4096 pixels a line: i915 skl_scaler.c skl_scaler_max_src_size(), _max_dst_size() (MIT)
 	if ((m.srcW != m.hActive || m.srcH != m.vActive) && (m.srcW > 4096 || m.hActive > 4096)) return false;
 	if (d->link == kIDDP) {
@@ -1240,12 +1270,12 @@ bool idSetMode(IDisp *d, IDState *s)
 	}
 	uint32_t irq = idChip(d)->irqBits, hpd = idChip(d)->irqHpd;
 	const uint32_t wants = idChip(d)->hpdFor;
-	if (irq && (d->gen == kIDGen9 ? shared(d) : othersOn(d))) {            // the other output's vblanks and the sockets' events go on
-		irq = irq & (d->gen == kIDGen9 ? 1u << d->pipe : hswVblank(d)) ? 1 : 0;
+	if (irq && (gen8Irq(d) ? shared(d) : othersOn(d))) {            // the other output's vblanks and the sockets' events go on
+		irq = irq & (gen8Irq(d) ? 1u << d->pipe : hswVblank(d)) ? 1 : 0;
 		hpd = wants & 1u << d->pipe;
 		if (irq) idIrqEnable(d, false, hpd);
 	}
-	else if (irq && d->gen == kIDHaswell) {        // as for a chip with one output, but the others' wish for the sockets' events stays
+	else if (irq && !gen8Irq(d)) {        // as for a chip with one output, but the others' wish for the sockets' events stays
 		hswIrqNone(d);
 		idChip(d)->hpdFor = wants;
 		if (shared(d)) { irq &= hswVblank(d) | DE_MASTER; hpd = wants & 1u << d->pipe; }
@@ -1371,7 +1401,7 @@ void idIrqEnable(IDisp *d, bool vblank, bool hotplug)
 {
 	if (d->pipe < 0 || idChip(d)->irqOff) return;
 	hotplug = hotplug && idPlug(d) && d->ddi >= 1 && d->ddi <= 3;         // every socket: the cable may come back in another one
-	if (d->gen == kIDGen9) { gen9IrqOn(d, vblank, hotplug); return; }
+	if (gen8Irq(d)) { gen9IrqOn(d, vblank, hotplug); return; }
 	IDChip *c = idChip(d);
 	const uint32_t mine = 1u << d->pipe, was = c->irqHpd;
 	c->hpdFor = (c->hpdFor & ~mine) | (hotplug ? mine : 0);
@@ -1391,7 +1421,7 @@ void idIrqEnable(IDisp *d, bool vblank, bool hotplug)
 
 void idIrqDisable(IDisp *d)
 {
-	if (d->gen == kIDGen9) { gen9IrqOff(d); return; }
+	if (gen8Irq(d)) { gen9IrqOff(d); return; }
 	if (shared(d) && (idChip(d)->irqBits & hswVblanks(d) & ~hswVblank(d) || idChip(d)->hpdFor & ~(1u << d->pipe))) { idIrqEnable(d, false, false); return; }
 	hswIrqNone(d);
 }
@@ -1409,7 +1439,7 @@ static void hswIrqNone(IDisp *d)
 
 void idIrqGT(IDisp *d, void (*fn)(void *), void *ctx)
 {
-	if (d->gen == kIDGen9) { gen9IrqGT(d, fn, ctx); return; }
+	if (gen8Irq(d)) { gen9IrqGT(d, fn, ctx); return; }
 	if (d->gen != kIDHaswell) return;
 	wr(d, DEIER, 0);
 	post(d, DEIER);
@@ -1430,7 +1460,7 @@ void idIrqGT(IDisp *d, void (*fn)(void *), void *ctx)
 // idIrq turns the master bit off and on: lose the second write once, or the message itself, and no interrupt comes again
 bool idIrqCheck(IDisp *d)
 {
-	if (d->gen == kIDGen9) return (idChip(d)->irqBits || idChip(d)->gt) && gen9IrqCheck(d);
+	if (gen8Irq(d)) return (idChip(d)->irqBits || idChip(d)->gt) && gen9IrqCheck(d);
 	const uint32_t want = idChip(d)->irqBits | gtMaster(d), de = idChip(d)->irqBits & ~DE_MASTER;
 	if (d->gen != kIDHaswell || !want) return false;
 	if (idChip(d)->gt && idChip(d)->gtOff && !--idChip(d)->gtOff) {        // whole words, as below
@@ -1467,7 +1497,7 @@ uint32_t idIrq(IDisp *d, uint64_t ms)
 	uint32_t ev = 0, ier = idChip(d)->irqBits | gtMaster(d);
 	if (!ier) return 0;
 	idChip(d)->irqs++;
-	if (d->gen == kIDGen9) return gen9Irq(d, ms);
+	if (gen8Irq(d)) return gen9Irq(d, ms);
 	wr(d, DEIER, ier & ~DE_MASTER);
 	post(d, DEIER);
 	// the PCH interrupt is one level into the CPU's: off while its cause is cleared, or an edge can get lost

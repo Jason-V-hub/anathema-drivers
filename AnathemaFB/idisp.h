@@ -78,6 +78,7 @@ struct IDisp;
 struct IDChip {
 	IDIO io;
 	IDGen gen;
+	bool bdw;                         // gen is kIDHaswell, but Broadwell: pipes, ports and planes are the same, clocks and interrupts not
 	bool ultULX;                      // Haswell ULT/ULX: other PLL references, lower limits: not proven, not set
 	uint32_t cdclkKHz;
 	uint32_t cdclkSeen;               // Gen9: the rate it last ran at, for a start after a sleep that lost it
@@ -143,6 +144,7 @@ const IDPlug *idPlug(const IDisp *d);           // nullptr: not known, the socke
 const uint32_t kIDSockets = 0xe;
 
 // ---- pure maths (unit tested against i915's values)
+uint32_t idBdwCdclk(uint32_t lcpll, uint32_t fuse);                     // Broadwell's display clock in kHz, while it runs from the LCPLL
 struct IDPll { uint32_t ctl, kHz; };
 bool idHswWrpll(uint32_t clockHz, IDPll *out, uint32_t maxPpm = 5000);
 struct IDWm { uint32_t pipe, lp[3]; };

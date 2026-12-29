@@ -289,11 +289,17 @@ IOService *AnathemaFB::probe(IOService *provider, SInt32 *score)
 	hw.pci = pci;
 	hw.flags = flags;
 	hw.deviceID = device;
+	hw.bdw = false;
+	uint32_t bdw = 0;
 	pci->setMemoryEnable(true);
 	bool ok = false;
 	if (vendor == 0x1234 && hw.deviceID == 0x1111) {
 		hw.kind = kFBBochs;
 		ok = bochsProbe(&hw);
+	} else if (vendor == 0x8086 && PE_parse_boot_argn("anfbbdw", &bdw, sizeof bdw) && bdw == 1 && intelBroadwell(hw.deviceID)) {
+		hw.kind = kFBIntelHSW;
+		hw.bdw = true;
+		ok = intelProbe(&hw);
 	} else if (vendor == 0x8086 && (hw.kind = intelKind(hw.deviceID)) != kFBNone) {
 		ok = intelProbe(&hw);
 	} else if (fbIsVirtioGPU(vendor, hw.deviceID)) {

@@ -176,7 +176,7 @@ uint64_t gSavedPTE[kIDOuts][CUR_PAGES + 2 * CUR_GUARD];
 
 void ggttWrite(FBHW *h, uint32_t page, uint64_t pte)
 {
-	if (h->kind == kFBIntelHSW) {
+	if (h->kind == kFBIntelHSW && !h->bdw) {
 		iWr(h, 0x200000 + page * 4, (uint32_t)pte);
 	} else {
 		iWr(h, (uint32_t)(h->mmioLen / 2) + page * 8, (uint32_t)pte);
@@ -186,7 +186,7 @@ void ggttWrite(FBHW *h, uint32_t page, uint64_t pte)
 
 uint64_t ggttRead(FBHW *h, uint32_t page)
 {
-	if (h->kind == kFBIntelHSW) return iRd(h, 0x200000 + page * 4);
+	if (h->kind == kFBIntelHSW && !h->bdw) return iRd(h, 0x200000 + page * 4);
 	uint32_t off = (uint32_t)(h->mmioLen / 2) + page * 8;
 	return iRd(h, off) | ((uint64_t)iRd(h, off + 4) << 32);
 }
@@ -198,8 +198,8 @@ bool ggttBind(FBHW *h, uint32_t ggtt, IOMemoryDescriptor *md, uint32_t pages, ui
 		uint32_t p = i < guard ? 0 : i - guard < pages ? i - guard : pages - 1;
 		uint64_t pa = md->getPhysicalSegment((IOByteCount)p * 4096, nullptr, kIOMemoryMapperNone);
 		if (!pa || pa >> 39) return false;
-		// Haswell: address 38:32 in bits 10:4, valid, uncached. Gen9: present, writable, PAT 0
-		ggttWrite(h, first + i, h->kind == kFBIntelHSW ? (uint32_t)pa | ((pa >> 28) & 0x7f0) | 1 : pa | 3);
+		// Haswell: address 38:32 in bits 10:4, valid, uncached. Broadwell: 8 bytes, address and present. Gen9: present, writable, PAT 0
+		ggttWrite(h, first + i, h->bdw ? pa | 1 : h->kind == kFBIntelHSW ? (uint32_t)pa | ((pa >> 28) & 0x7f0) | 1 : pa | 3);
 	}
 	(void)ggttRead(h, first + pages + 2 * guard - 1);
 	iWr(h, GFX_FLSH_CNTL, 1);
@@ -253,6 +253,9 @@ FBKind intelKind(uint16_t did)
 	return kFBNone;
 }
 
+// HD 6000 of the MacBookAir7,2. Only by boot-arg anfbbdw=1: without it the generic path keeps the firmware's picture
+bool intelBroadwell(uint16_t did) { return did == 0x1626; }
+
 // Pages of a surface whose entry isn't valid, or is the one of the page before: that is a filler page. Nothing says what is behind
 // them, and macOS's drawing would go there. Only read
 static uint32_t holesIn(FBHW *h, uint64_t from, uint64_t len, uint32_t *first)
@@ -288,10 +291,11 @@ bool intelProbe(FBHW *h)
 	in->colour.init();
 	in->d.io = IDIO{h, ioRd, ioWr, ioDelay, ioLog};
 	in->d.gen = h->kind == kFBIntelHSW ? kIDHaswell : kIDGen9;
+	in->d.bdw = h->bdw;
 	in->d.ultULX = h->kind == kFBIntelHSW && (h->deviceID & 0xff00) == 0x0a00;
 	if (!idProbe(&in->d)) {
 		// nothing on screen: a chip handed to a VM. Turning it on writes registers, so that waits for start()
-		in->d.cold = h->kind == kFBIntelHSW ? !in->d.ultULX && (h->flags & kANFBModes) : h->flags & (kANFBModes | kANFBGen9Off);
+		in->d.cold = h->kind == kFBIntelHSW ? !in->d.ultULX && !h->bdw && (h->flags & kANFBModes) : h->flags & (kANFBModes | kANFBGen9Off);
 		FB_LOG("intel: the firmware left no pipe running%s", in->d.cold ? ": starting one" : "");
 		return in->d.cold;
 	}

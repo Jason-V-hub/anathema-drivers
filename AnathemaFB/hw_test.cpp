@@ -44,13 +44,14 @@ static int aThread;
 static thread_t current_thread() { return (thread_t)&aThread; }
 
 class OSObject { public: int refs = 1; void release() { if (!--refs) delete this; } virtual ~OSObject() {} };
+static uint64_t gPhys = 0x10000000;
 class IOMemoryDescriptor : public OSObject { public:
 	std::vector<uint8_t> b;
 	IOReturn prepare(int) { return 0; }
 	void complete(int) {}
 	uint64_t getLength() { return b.size(); }
 	uint64_t readBytes(uint64_t at, void *to, uint64_t n) { CHECK(at + n <= b.size()); memcpy(to, &b[at], n); return n; }
-	IOPhysicalAddress getPhysicalSegment(IOByteCount o, void *, int) { return 0x10000000 + o; }
+	IOPhysicalAddress getPhysicalSegment(IOByteCount o, void *, int) { return gPhys + o; }
 	void performOperation(int, uint64_t, uint64_t) {}
 };
 struct IOBufferMemoryDescriptor : IOMemoryDescriptor {
@@ -1761,6 +1762,36 @@ static void testTwo()
 	}
 }
 
+// Broadwell's entries have 8 bytes, in the upper half of the registers: address and present. Haswell's 4 stay as they are
+static void testBroadwellTable()
+{
+	IOMemoryDescriptor md;
+	const std::vector<uint32_t> was = regs;
+	const uint64_t high = 0x2345678000;
+	gPhys = high;
+	for (bool bdw : {false, true}) {
+		FBHW h = {};
+		h.kind = kFBIntelHSW;
+		h.bdw = bdw;
+		regs.assign(0x400000 / 4, 0);
+		h.mmio = (volatile uint8_t *)regs.data();
+		h.mmioLen = regs.size() * 4;
+		const uint32_t half = (uint32_t)(h.mmioLen / 2);
+		CHECK(ggttBind(&h, 100 * 4096, &md, 4, 1));
+		for (uint32_t i = 0; i < 6; i++) {
+			const uint64_t pa = high + (i ? i < 5 ? i - 1 : 3 : 0) * 4096;
+			if (bdw) CHECK(reg(half + (99 + i) * 8) == ((uint32_t)pa | 1) && reg(half + (99 + i) * 8 + 4) == pa >> 32 && ggttRead(&h, 99 + i) == (pa | 1));
+			else CHECK(reg(0x200000 + (99 + i) * 4) == ((uint32_t)pa | 0x230 | 1));
+		}
+		uint32_t set = 0;
+		for (uint32_t v : regs) set += v != 0;
+		CHECK(set == (bdw ? 13u : 7u));              // the entries and the flush, nothing else
+	}
+	gPhys = 0x10000000;
+	regs = was;
+	for (uint32_t id = 0; id < 0x10000; id++) if (intelBroadwell((uint16_t)id)) CHECK(id == 0x1626 && intelKind((uint16_t)id) == kFBNone);
+}
+
 int main(int argc, char **argv)
 {
 	const int only = argc > 1 ? atoi(argv[1]) : 0;
@@ -1795,5 +1826,6 @@ int main(int argc, char **argv)
 	if (!only || only == 21) testSharp();
 	if (!only || only == 20) testFlipRoom();
 	if (!only || only == 24) testColour();
+	if (!only || only == 30) testBroadwellTable();
 	printf("hw: ok\n");
 }

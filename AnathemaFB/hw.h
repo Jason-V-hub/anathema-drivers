@@ -21,6 +21,7 @@ enum FBKind { kFBNone = 0, kFBBochs, kFBIntelHSW, kFBIntelGen9, kFBVirtio, kFBSv
 
 struct FBHW {
 	FBKind kind;
+	bool bdw;                         // kind is kFBIntelHSW, but Broadwell (anfbbdw=1): 8-byte GTT entries, other clocks and interrupts
 	IOPCIDevice *pci;
 	uint16_t deviceID;
 
@@ -173,6 +174,7 @@ uint32_t amdLook(FBHW *h);                                         // called aga
 
 // hw_intel.cpp
 FBKind intelKind(uint16_t did);
+bool intelBroadwell(uint16_t did);
 bool intelProbe(FBHW *h);          // reads what the firmware left running; false = leave it to IONDRV
 bool intelStart(FBHW *h);          // EDID, mode list, cursor buffer
 uint32_t intelHeads(FBHW *h);      // framebuffers this chip needs, known after the first one's intelStart

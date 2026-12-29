@@ -1,0 +1,53 @@
+#!/bin/bash
+# plants one fault after the other into what is Broadwell's in idisp: idisp_bdw_test must fail on each, with a reason
+set -euo pipefail
+cd "$(dirname "$0")"
+T=$(mktemp -d); trap 'rm -r "${T:?}"' EXIT
+n=0; missed=0
+try() {        # FILE OLD NEW
+	cp idisp.h idisp_int.h idisp_gen9.h idisp_edid.cpp idisp.cpp idisp_gen9.cpp idisp_bdw_test.cpp fbmode.h "$T/"
+	python3 -c 'import sys
+p,a,b=sys.argv[1:]; s=open(p).read()
+if s.count(a)<1: sys.exit("text not found: "+a)
+open(p,"w").write(s.replace(a,b,1))' "$T/$1" "$2" "$3"
+	${CXX:-c++} -std=gnu++17 -O1 -I"$PWD" -I"$PWD/../shared" "$T/idisp_bdw_test.cpp" "$T/idisp.cpp" "$T/idisp_edid.cpp" "$T/idisp_gen9.cpp" -o "$T/t"
+	n=$((n + 1))
+	if out=$(timeout 60 "$T/t" 2>&1) || [[ $out != FAILED* ]]; then echo "NOT CAUGHT: $2 -> $3 ($out)"; missed=$((missed + 1)); else echo "caught: $(sed 's/^FAILED [^:]*:/line /' <<< "$out" | cut -c1-100)"; fi
+}
+# without a fault it passes, else the rest says nothing
+${CXX:-c++} -std=gnu++17 -O1 idisp_bdw_test.cpp idisp.cpp idisp_edid.cpp idisp_gen9.cpp -o "$T/t"
+"$T/t"
+try idisp.cpp '{450000, 540000, 337500, 675000}' '{450000, 540000, 540000, 540000}'
+try idisp.cpp 'fuse & (1u << 24) ? 450000 : kHz' 'false ? 450000 : kHz'
+try idisp.cpp 'idChip(d)->bdw ? idBdwCdclk(lc, rd(d, FUSE_STRAP)) :' ''
+try idisp.cpp 'if (idChip(d)->bdw) return false; ' ''
+try idisp.cpp 'if (idChip(d)->bdw || !(d->gen' 'if (!(d->gen'
+try idisp_int.h 'd->gen == kIDGen9 || idChip(d)->bdw;' 'd->gen == kIDGen9;'
+try idisp_gen9.cpp 'want ? want | UNDERRUN : 0));
+	for' 'want));
+	for'
+try idisp_gen9.cpp 'if (is != ~0u && is & UNDERRUN) o->dry++;' ''
+try idisp_gen9.cpp 'if (m == ~0u) return false; ' ''
+try idisp.cpp 'if (idChip(d)->bdw && t != 3 && !(rd(d, WELL_DRIVER) >> 30 & 1)) continue;' ''
+# the table's entries, in the test of the whole hardware side
+mkdir -p "$T/kit" "$T/top/fb"; ln -s "$(cd ../shared && pwd)" "$T/top/shared"; cp ./*.cpp ./*.h "$T/top/fb/"
+for f in $(sed -n 's/^for f in \(.*\); do.*/\1/p' test.sh); do mkdir -p "$T/kit/${f%/*}"; : > "$T/kit/$f"; done
+hwBuild() { ${CXX:-c++} -std=gnu++17 -O1 -Wno-multichar -mno-red-zone "$T/top/fb/hw_test.cpp" -I"$T/kit" -o "$T/t"; }
+hwBuild; "$T/t" 30
+table() {      # OLD NEW
+	cp hw_intel.cpp "$T/top/fb/"
+	python3 -c 'import sys
+p,a,b=sys.argv[1:]; s=open(p).read()
+if s.count(a)<1: sys.exit("text not found: "+a)
+open(p,"w").write(s.replace(a,b,1))' "$T/top/fb/hw_intel.cpp" "$1" "$2"
+	n=$((n + 1))
+	hwBuild
+	if out=$(timeout 60 "$T/t" 30 2>&1) || ! [[ $out =~ ^hw_test.cpp:[0-9]+:\  ]]; then echo "NOT CAUGHT: $1 -> $2 ($out)"; missed=$((missed + 1)); else echo "caught: ${out:0:100}"; fi
+}
+table 'if (h->kind == kFBIntelHSW && !h->bdw) {' 'if (h->kind == kFBIntelHSW) {'
+table 'h->bdw ? pa | 1 : ' ''
+table 'h->bdw ? pa | 1' 'h->bdw ? pa'
+table 'page * 8 + 4, (uint32_t)(pte >> 32)' 'page * 8 + 4, 0'
+table 'return did == 0x1626;' 'return did == 0x1626 || did == 0x0412;'
+echo "$n faults planted, $missed not caught"
+exit $((missed != 0))
