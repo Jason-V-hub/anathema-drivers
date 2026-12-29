@@ -22,6 +22,7 @@
 #include <sys/signal.h>
 #include "hgt.h"
 #include "hgt_regs.h"
+#include "names.h"
 #include "accel_hsw.h"
 #include "gpu.h"
 #include "desk.h"
@@ -32,7 +33,7 @@
 #define HGT_TESTS                       // the self test copies with the execution units
 #include "tests/copyjob.h"
 
-#define HLOG(f, ...) IOLog("AnathemaHSW: " f "\n", ##__VA_ARGS__)
+#define HLOG(f, ...) IOLog(HSW_NAME ": " f "\n", ##__VA_ARGS__)
 
 class AnathemaHSW : public IOService {
 	OSDeclareDefaultStructors(AnathemaHSW)
@@ -162,13 +163,12 @@ IOService *AnathemaHSW::probe(IOService *provider, SInt32 *score)
 	IOPCIDevice *d = OSDynamicCast(IOPCIDevice, provider);
 	const uint16_t device = d ? d->configRead16(kIOPCIConfigDeviceID) : 0;
 #if HGT_GEN == 8
-	uint32_t on = 0;                                        // never by itself: nothing clears the execution units between clients yet, and no chip has run this
-	PE_parse_boot_argn("anbdw3d", &on, sizeof on);
+	uint32_t on = 0;                                        // never by itself: no chip has run this yet
 #else
 	uint32_t on = intelDeskDefault(device);
-	PE_parse_boot_argn("anhsw", &on, sizeof on);
 #endif
-	if (!d || !on || !hgtProbe(device) || anxOff("hsw") || !IOService::probe(provider, score)) return nullptr;
+	PE_parse_boot_argn(HSW_ARG, &on, sizeof on);
+	if (!d || !on || !hgtProbe(device) || anxOff(HSW_OFF) || !IOService::probe(provider, score)) return nullptr;
 	hswByDefault = intelDeskDefault(device);
 	if (hswClientLevel() >= HSW_CLIENT_DESKTOP) d->setProperty(kIntelDeskWait, true);       // until the worker knows more; this early: intel_desk.h
 	return this;
@@ -316,7 +316,7 @@ bool AnathemaHSW::startEngine()
 	IOLockLock(lock);
 	if (!ending) {
 		e = hgtStart(h, &o, aperture->getLength());
-		if (!e && PE_parse_boot_argn("anhswcut", &cut, sizeof cut) && cut) { h->everyCut = true; HLOG("TEST: jobs stop at every dispatch and draw, with a whole change of program there"); }
+		if (!e && PE_parse_boot_argn(HSW_ARG "cut", &cut, sizeof cut) && cut) { h->everyCut = true; HLOG("TEST: jobs stop at every dispatch and draw, with a whole change of program there"); }
 		if (!e) hswAccelUse(h, pci->configRead16(kIOPCIConfigDeviceID));
 	}
 	IOLockUnlock(lock);
@@ -336,9 +336,9 @@ void AnathemaHSW::worker(void *arg, wait_result_t)
 		return;
 	}
 	uint32_t seconds = 0;
-	PE_parse_boot_argn("anhswtest", &seconds, sizeof seconds);
+	PE_parse_boot_argn(HSW_ARG "test", &seconds, sizeof seconds);
 	uint32_t loseAt = 0;                    // a test's: the engine is lost after so many jobs of WindowServer
-	PE_parse_boot_argn("anhswlose", &loseAt, sizeof loseAt);
+	PE_parse_boot_argn(HSW_ARG "lose", &loseAt, sizeof loseAt);
 	const bool works = me->selfTest(seconds);
 	me->gpu = hswGpuPublish(me, works);
 	if (me->desktop && !(works && me->gpu)) hswDeskFailed("the chip did not pass its own test");
@@ -412,7 +412,7 @@ void AnathemaHSW::worker(void *arg, wait_result_t)
 bool AnathemaHSW::selfTest(uint32_t seconds)
 {
 	IOLockLock(lock);
-	const uint32_t dw[] = {MI(OP_STORE_DW, 2) | MI_GLOBAL_GTT, 0, hgtHwsGGTT(h) + HGT_HWS_TEST * 4, 0x600df00d};
+	uint32_t dw[4]; putStore(dw, MI_GLOBAL_GTT, hgtHwsGGTT(h) + HGT_HWS_TEST * 4, 0x600df00d);
 	int e = hgtRunRing(h, dw, 4);
 	HLOG("store from the ring: %d, memory says %x (%s)", e, hgtHwsRead(h, HGT_HWS_TEST), hgtHwsRead(h, HGT_HWS_TEST) == 0x600df00d ? "right" : "WRONG");
 	const bool stored = !e && hgtHwsRead(h, HGT_HWS_TEST) == 0x600df00d;
@@ -429,9 +429,8 @@ bool AnathemaHSW::selfTest(uint32_t seconds)
 		rounds++;
 		for (uint32_t k = 0; k < 2; k++) {              // the word from last time to the second page, then a new one
 			uint32_t *b = (uint32_t *)code[k].cpu, *p = copyPages(b, 0x20000, 0, 1);
-			const uint32_t t[] = {MI(OP_STORE_DW, 2), 0, 0x400000, (uint32_t)rounds * 2 + k, MI(OP_BATCH_END, 0), 0};
-			memcpy(p, t, sizeof t);
-			HgtBatch batch{0x10000, (uint32_t)((char *)(p + 6) - (char *)b)};
+			p = putStore(p, 0, 0x400000, (uint32_t)rounds * 2 + k); p[0] = MI(OP_BATCH_END, 0); p[1] = 0;
+			HgtBatch batch{0x10000, (uint32_t)((char *)(p + 2) - (char *)b)};
 			if (hgtSubmit(h, s[k], &batch, 1, &seq)) wrong++;
 		}
 		while (!hgtIdle(h)) hgtPump(h);

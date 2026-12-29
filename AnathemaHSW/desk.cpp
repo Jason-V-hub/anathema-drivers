@@ -16,6 +16,7 @@
 #include "desk.h"
 #include "desk_watch.h"
 #include "hgt.h"
+#include "names.h"
 
 static IOPCIDevice *pci;
 static const volatile bool *stopAsked;          // the kext is going
@@ -55,7 +56,7 @@ bool hswDeskMay(IOPCIDevice *device, const volatile bool *stop)
 	char why[128] = {}, id[32];
 	int card = kCardStart;
 	pci = device; stopAsked = stop;
-	const bool force = mk_boot_arg("anhswdesk", 0) == 1;           // tries it whatever the record says, which is then forgotten
+	const bool force = mk_boot_arg(HSW_ARG "desk", 0) == 1;           // tries it whatever the record says, which is then forgotten
 	snprintf(id, sizeof id, "8086:%04x/%04x:%04x", pci->configRead16(kIOPCIConfigDeviceID), pci->configRead16(kIOPCIConfigSubSystemVendorID), pci->configRead16(kIOPCIConfigSubSystemID));
 	const int use = persist_accel_start(true, force, id, &card, why, sizeof why);
 	kept = use == kAccelUse;
@@ -65,7 +66,7 @@ bool hswDeskMay(IOPCIDevice *device, const volatile bool *stop)
 		return kept = false;
 	}
 	if (use == kAccelUse || force) nameAccelerator(), pipeFlag(true);
-	if (use == kAccelUse || force) { mk_log("desktop: tried on the chip%s", force ? " (anhswdesk=1, no record)" : ""); return true; }
+	if (use == kAccelUse || force) { mk_log("desktop: tried on the chip%s", force ? " (" HSW_ARG "desk=1, no record)" : ""); return true; }
 	if (use == kAccelNoRecord) mk_log("desktop: no record of it can be kept on the disk: software in this start");
 	else if (use == kAccelRests) mk_log("desktop: %s: software in this start, the next one tries once more", why);
 	else mk_log("desktop: it failed twice (%s): off until the driver is updated or /private/var/db/" ACCEL_NAME ".accel is deleted", why);

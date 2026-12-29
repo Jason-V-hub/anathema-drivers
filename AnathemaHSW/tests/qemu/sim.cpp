@@ -1,0 +1,34 @@
+// tests/bdw_sim.h behind QEMU's hd6000-3d. SPDX-License-Identifier: MIT
+#include "../bdw_sim.h"
+#include "sim.h"
+
+static void tell(const char *why, uint64_t a) { fprintf(stderr, "hd6000-3d: VIOLATION %s %llx\n", why, (unsigned long long)a); }
+void *bdwNew(uint64_t *gtt, uint32_t *(*ram)(void *, uint64_t), void *of)
+{
+	Sim *s = new Sim;
+	s->gtt = gtt; s->ram = ram; s->ramOf = of; s->tell = tell;
+	return s;
+}
+void bdwEnd(void *c) { delete (Sim *)c; }
+// a reset of the whole device: as after power on. What it has seen so far stays counted
+void bdwPower(void *c)
+{
+	Sim *s = (Sim *)c, n;
+	n.gtt = s->gtt; n.ram = s->ram; n.ramOf = s->ramOf; n.tell = s->tell;
+	n.violations = s->violations; n.jobs = s->jobs; n.resets = s->resets; n.irqs = s->irqs; n.t = s->t;
+	std::swap(s->reg, n.reg); std::swap(s->tlb, n.tlb);
+	s->gpr = s->ctx = 0; s->busyUntil = 0; s->hung = s->irq = s->frozen = s->never = false; s->units = 0xdead; s->l3 = 0;
+}
+uint32_t bdwRead(void *c, uint32_t r, uint64_t now) { Sim *s = (Sim *)c; if (now > s->t) s->t = now; return s->rd(r); }
+void bdwWrite(void *c, uint32_t r, uint32_t v, uint64_t now) { Sim *s = (Sim *)c; if (now > s->t) s->t = now; s->wr(r, v); }
+void bdwFault(void *c, const char *what)
+{
+	Sim *s = (Sim *)c; const std::string w = what;
+	s->frozen = w == "frozen"; s->never = w == "never"; if (w == "hang") s->hung = true;
+	s->oddIn = !strncmp(what, "odd=", 4) ? (uint32_t)atoi(what + 4) : 0;
+}
+void bdwSaid(void *c, char *to, size_t n)
+{
+	Sim *s = (Sim *)c;
+	snprintf(to, n, "violations %d last '%s' clearings %d resets %d interrupts %d faults %d read-only %d%s", s->violations, s->last, s->jobs, s->resets, s->irqs, s->faults, s->roWrites, s->hung ? " HUNG" : "");
+}
