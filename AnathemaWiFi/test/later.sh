@@ -19,7 +19,7 @@ run_one() {	# NUMBER COMMAND
 	rmdir "$t/later.lock"
 }
 run_later() {
-	local n=0 c k at=${LISTS_AT_ONCE:-$(getconf _NPROCESSORS_ONLN)}
+	local n=0 c k at=${LISTS_AT_ONCE:-$(nproc 2> /dev/null || getconf _NPROCESSORS_ONLN)}
 	for c in "${LATER[@]}"; do
 		while [ "$(jobs -rp | wc -l)" -ge "$at" ]; do wait -n || :; done
 		n=$((n + 1)); run_one $n "$c" &
