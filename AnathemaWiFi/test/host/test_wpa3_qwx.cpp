@@ -218,12 +218,37 @@ static void own()
 
 /* a driver that turns in circles while the clock stands still: counted in the time of the processor, so that a busy PC is no failure */
 static void circles(int) { printf("FAIL %s: turns in circles, 300 s of the processor\n", what); fflush(stdout); _exit(1); }
+static unsigned long long lifeQuiet() { return B0->apLife ? nowMs() - B0->apLife : ~0ull; }
+static void lifeMiss() { qwx_glue_beacon_miss(B0); }
+#define LIFE_ASKS 3
+#define LIFE_DEAD 6900, 7100
+#define LIFE_DIED 5800, 7100
+#define LIFE_CHIP_NUMBERS
+#include "life_cases.h"
+/* frames whose numbers the chip leaves to us, and a network without keys */
+static void ownLife()
+{
+	quietLink("the numbers are ours to check", kPlain, 2, false);
+	const uint8_t to[6] = { 255, 255, 255, 255, 255, 255 };
+	auto in = [](int pn, int key, const uint8_t *dst) {
+		const Bytes f = sealedData(pn, dst, key), w = f.substr(0, 24) + f.substr(32, f.size() - 40);
+		B0->apLife = 0; B0->handleData((const uint8_t *)w.data(), (uint32_t)w.size(), kRxiHwDecrypted, (const uint8_t *)f.data() + 24); return B0->apLife != 0; };
+	T(in(500, 0, nullptr), "a genuine frame does not count"); T(!in(500, 0, nullptr), "a replay counts"); T(!in(501, 1, nullptr), "one under a group key counts");
+	T(!in(1 << 14, 1 + (int)AP.kid, to), "one to everybody counts");
+	const Bytes c = AP.frame(0x08, B({ 0xaa, 0xaa, 3, 0, 0, 0, 8, 0 }) + Bytes(60, 5), nullptr, 2), g = AP.frame(0x08, B({ 0xaa, 0xaa, 3, 0, 0, 0, 8, 0 }) + Bytes(60, 5), to, 2);
+	auto clear = [](const Bytes &f) { B0->apLife = 0; B0->handleData((const uint8_t *)f.data(), (uint32_t)f.size(), 0, nullptr); return B0->apLife != 0; };
+	T(!clear(c), "one in clear counts");
+	B0->keysSet = false; T(clear(c), "without keys: ours does not count"); T(!clear(g), "without keys: one to everybody counts"); B0->keysSet = true;
+	B0->apAskAt = 1; leave(); T(!B0->apAskAt && !B0->apLife, "left over from the link before"); run(20);
+}
+
 int main()
 {
 	{ const struct itimerval t = { { 0, 0 }, { 300, 0 } }; signal(SIGVTALRM, circles); setitimer(ITIMER_VIRTUAL, &t, nullptr); }
 	kitQuiet = !getenv("LOUD");
 	allWpa3();
 	own();
+	allLife(); ownLife();
 	printf(bad ? "test_wpa3_qwx: %d FAILED\n" : "test_wpa3_qwx: ok\n", bad);
 	fflush(stdout); _exit(bad != 0);
 }

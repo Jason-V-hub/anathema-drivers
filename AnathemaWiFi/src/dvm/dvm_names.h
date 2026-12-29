@@ -63,6 +63,7 @@
 #define rtw_sta_associated dv_rtw_sta_associated
 #define rtw_sta_authenticated dv_rtw_sta_authenticated
 #define rtw_sta_authorize dv_rtw_sta_authorize
+#define rtw_sta_ap_quiet_ms dv_rtw_sta_ap_quiet_ms
 #define rtw_sta_channel_rule dv_rtw_sta_channel_rule
 #define rtw_sta_drop dv_rtw_sta_drop
 #define rtw_sta_get dv_rtw_sta_get

@@ -206,11 +206,28 @@ static void own()
 	T(AP.count(0xb0) == n + 1 && !AP.last(0xb0)->marked, "an authentication is sealed"); leave(); clean();
 }
 
+/* this driver asks nobody: it leaves 8 s after the last sign of life */
+static unsigned long long lifeQuiet() { return B0->silence(); }
+static void lifeMiss() {}
+#define LIFE_ASKS 0
+#define LIFE_DEAD 7900, 9200
+#define LIFE_DIED 7900, 9200
+#include "life_cases.h"
+static void ownLife()
+{
+	quietLink("a network without keys"); lasts(1500);
+	auto in = [](const uint8_t *to) { const uint64_t was = lifeQuiet(); AP.to(AP.frame(0x08, B({ 0xaa, 0xaa, 3, 0, 0, 0, 8, 0 }) + Bytes(60, 5), to, 2), false); return lifeQuiet() < was; };
+	T(!in(nullptr), "with keys: one in clear counts");
+	B0->keysSet = false; T(!in(kAll), "one to everybody counts"); T(in(nullptr), "ours does not count"); B0->keysSet = true;
+	leave(); run(20);
+}
+
 int main()
 {
 	kitQuiet = !getenv("LOUD");
 	own();
 	allWpa3();
+	allLife(); ownLife();
 	T(!away && !unkeyed, "%u frames after the channel was gone, %u to be protected without a key", away, unkeyed);
 	printf(bad ? "test_wpa3_mt76: %d FAILED\n" : "test_wpa3_mt76: ok\n", bad);
 	fflush(stdout); _exit(bad != 0);

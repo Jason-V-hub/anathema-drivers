@@ -57,6 +57,7 @@ for card in 8852C 8852A; do
 	env ${fw:+RTW89_FW="$fw"} "$O/test_wpa3"
 	LEAVE=1 env ${fw:+RTW89_FW="$fw"} "$O/test_wpa3"
 	MOVES=1 env ${fw:+RTW89_FW="$fw"} "$O/test_wpa3"
+	LIFE=1 env ${fw:+RTW89_FW="$fw"} "$O/test_wpa3"
 	# (each part of it taken out once, six at a time)
 	if [ $card = 8852C ] && [ -n "$fw" ]; then
 		p=; for i in 1 2 3 4 5 6; do PART=$i/6 O=$O RTW89_FW=$fw bash test/mutants_wpa3_rtw89.sh > "$O/mutants_wpa3.$i" 2>&1 & p="$p $!"; done
@@ -81,6 +82,7 @@ for card in 8852C 8852A; do
 	[ -z "${RTW89_TRACE_TO:-}" ] || [ $card != 8852C ] || RTW89_FW=$fw RTW89_TRACE=$RTW89_TRACE_TO "$O/test_pci"
 	[ -z "$fw" ] || CARD=$card OBJ=$OBJ O=$O RTW89_FW=$fw bash test/rtw89/mutants_lost.sh
 	[ -z "$fw" ] || [ $card != 8852C ] || CARD=$card OBJ=$OBJ O=$O RTW89_FW=$fw bash test/rtw89/mutants_moves.sh
+	[ -z "$fw" ] || [ $card != 8852C ] || CARD=$card OBJ=$OBJ O=$O RTW89_FW=$fw bash test/rtw89/mutants_life.sh
 	[ -z "$fw" ] || CARD=$card OBJ=$OBJ O=$O RTW89_FW=$fw bash test/rtw89/mutants_stand.sh
 	[ -z "$fw" ] || CARD=$card OBJ=$OBJ O=$O RTW89_FW=$fw bash test/rtw89/mutants_work.sh
 done

@@ -429,7 +429,7 @@ public:
 	uint32_t earlyEapolLen = 0;
 	uint8_t answerWanted = 0;   /* the management frame a join waits for (its subtype): no other is taken, anybody can write one. evLock */
 	uint16_t deauthReason = 0;
-	volatile uint64_t lastBeaconMs = 0;   /* the last beacon from the AP we are with */
+	volatile uint64_t lastBeaconMs = 0;   /* the last beacon from the AP we are with, or what shows as well that it lives (../mlme/ap_life.h) */
 	uint64_t keyingSince = 0;             /* when the link entered kLinkKeying */
 	/* the access point is silent and gets asked. Control thread */
 	bool asking = false;
@@ -1938,6 +1938,7 @@ bool IwlBackend::mgmtBelieved(const uint8_t *&f, uint32_t &len, uint32_t status)
 			stats.dropReplayed++;
 			return false;
 		}
+		lastBeaconMs = nowMs();
 		if (f != rxPad)
 			memcpy(rxPad, f, 24);
 		memmove(rxPad + 24, f + 32, len - 32);
@@ -2250,6 +2251,8 @@ void IwlBackend::handleData(const uint8_t *f, uint32_t len, uint32_t status)
 			stats.dropReplayed++;
 			return;
 		}
+		if (!(f[4] & 1))
+			lastBeaconMs = now;
 		hl += 8;
 	} else if (keysSet) {
 		/* the port is protected: only EAPOL may come in clear */
@@ -2258,6 +2261,8 @@ void IwlBackend::handleData(const uint8_t *f, uint32_t len, uint32_t status)
 			stats.dropClear++;
 			return;
 		}
+	} else if (!(f[4] & 1)) {
+		lastBeaconMs = nowMs();         /* no keys at all: who forges this can forge beacons too */
 	}
 	if (len < hl + 8 || f[hl] != 0xaa || f[hl + 1] != 0xaa || f[hl + 2] != 0x03)
 		return;
@@ -4488,7 +4493,7 @@ void IwlBackend::ctlLoop()
 			still += took - wait;
 		const uint64_t silent = nowMs() - heard;        /* (read after heard: a beacon may come at any time) */
 		if (linkState == kLinkUp && heard && silent > kBeaconLossMs + still) {
-			LOG("no beacon from the access point for %llu ms: link lost", silent);
+			LOG("nothing heard from the access point for %llu ms: link lost", silent);
 			doDisconnect(4 /* inactivity */, false);
 		}
 		askAp(got & EV_SILENT, silent > still ? silent - still : 0);
