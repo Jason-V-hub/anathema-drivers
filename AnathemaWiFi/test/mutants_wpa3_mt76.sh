@@ -10,8 +10,10 @@ B=src/mt76/Mt76Backend.cpp J=src/wpa/wpa3_join.h
 sh "$t/test/host/forward.sh" "$d/inc"
 bad=0; n=0; part=${PART:-1/1}
 T=test_wpa3_mt76
+# a changed wpa.c is in $OBJS as it was: its own object takes that one's place
+wpa() { WPA="$d/wpa.o $(echo $OBJS | tr ' ' '\n' | grep -v '[/-]wpa\(\.c\)*\.o$')"; (cd "$t" && nice -n 39 clang -std=gnu11 -g -O1 -w -fsanitize=address,undefined -fno-sanitize=alignment -I"$d/inc" -Isrc/crypto -Isrc/wpa -c src/wpa/wpa.c -o "$d/wpa.o"); }
 build() { (cd "$t" && nice -n 39 clang++ -std=gnu++17 -g -O1 -w -fsanitize=address,undefined -fno-access-control -I"$d/inc" -Iinclude -Isrc/crypto -Isrc/mt76 \
-	test/host/$T.cpp $OBJS -o "$d/m"); }
+	test/host/$T.cpp ${WPA:-$OBJS} -o "$d/m"); }
 run() { STOP=1 ASAN_OPTIONS=detect_leaks=0 timeout "${LIMIT:-1500}" "$d/m" > "$d/out" 2>&1; }
 build || exit 1
 run || { echo "mutants_wpa3_mt76: the unchanged driver fails"; tail -3 "$d/out"; exit 1; }
@@ -23,12 +25,20 @@ try() {         # FILE, WHAT, then pairs: the text, what it becomes
 		grep -qzF -- "$1" "$t/$f" || { echo "mutants_wpa3_mt76: '$1' is not in $f"; bad=1; cp "$f" "$t/$f"; return; }
 		F=$1 T=$2 perl -0777 -i -pe 'BEGIN { $f = $ENV{F}; $t = $ENV{T} } $i = index($_, $f); substr($_, $i, length $f) = $t if $i >= 0' "$t/$f"; shift 2
 	done
+	WPA=; case $f in */wpa.c) wpa 2> "$d/err" ;; esac
 	if ! build 2> "$d/err"; then echo "does not compile: $w"; grep -m3 error: "$d/err"; bad=1
 	elif STOP=1 ASAN_OPTIONS=detect_leaks=0 judge "$w" "$d/out" "${LIMIT:-400}" "$d/m"; then echo "caught: $w: $SEEN"
 	else bad=1; fi
 	cp "$f" "$t/$f"
 }
 # is it really the access point's?
+# message 4 or the answer to a group key is lost, and the access point asks again (lostAnswers in wpa3_cases.h)
+try $B 'an access point without a key gets a sealed answer' '	bool sealed = eapolProtected;' '	bool sealed = true;'
+try $B 'the answer to a group key goes in clear' '	bool sealed = eapolProtected;' '	bool sealed = false;'
+try $B 'how a key message came is not noted' '		eapolProtected = decrypted;             /*' '		/*'
+try $B 'the key for management frames goes in again when the access point repeats itself' '	bool again = !r && !newGtk;' '	bool again = false;'
+try $B 'any frame in clear is taken once the key is in' 'keysSet && !anx_rx_clear_ok(eth, len, mac)' 'false'
+try src/wpa/wpa.c 'a group key that is in already goes in again' '!memcmp(w->gtk_in[id].key, d + 8, klen))' '0)'
 try $B 'every farewell is believed' "	if ((bye || sub == 0xd0) && !believed(f, &len, decrypted, keyId, pn, havePn))
 		return;" ''
 try $B 'action frames are not looked at' '(bye || sub == 0xd0) && !believed' 'bye && !believed'

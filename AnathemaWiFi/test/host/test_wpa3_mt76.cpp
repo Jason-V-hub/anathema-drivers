@@ -17,6 +17,7 @@ extern "C" { const struct anx_mt76_fw_image anx_mt76_fw_images[1] = {}; const un
 struct Mt76Rig : Mt76Backend { using Mt76Backend::Mt76Backend; bool startAnew = false; };
 #define BACKEND Mt76Rig
 #define CARD_ANSWERS_BLOCK_ACK        /* the firmware's own business: the driver never sees one */
+#define CARD_COUNTS_KEYS
 #define CARD_OPENS_ALL                /* what it could not open is marked, and no use to anybody */
 #define kTokens kManyTokens
 #include "wpa3_cases.h"
@@ -68,8 +69,11 @@ static void command(const uint8_t *b, uint32_t len)
 			const auto *s = (const struct mt76_sta_rec_sec *)t;
 			if (t->tag == STA_REC_KEY_V2 && !s->add) {
 				T(t->len == 8 + s->n_cipher * sizeof(struct mt76_sec_key), "a key command of %u bytes for %u keys", t->len, s->n_cipher);
-				if (h->wlan_idx_lo == kApWcid) { memcpy(key, s->key[0].key, 16); keyed = true; pn = 0; }
-				else { memcpy(cardGtk, s->key[0].key, 16); gtkId = s->key[0].key_id; if (s->n_cipher == 2) {
+				if (h->wlan_idx_lo == kApWcid) { memcpy(key, s->key[0].key, 16); keyed = true; pn = 0; keysIn[1]++; }
+				else {
+					/* the key for management frames comes behind the group key, in a command that names both: no second time for that one */
+					bool behind = s->n_cipher == 2 && !igtkId && gtkId == s->key[0].key_id && !memcmp(cardGtk, s->key[0].key, 16);
+					keysIn[0] += !behind; memcpy(cardGtk, s->key[0].key, 16); gtkId = s->key[0].key_id; if (s->n_cipher == 2) {
 					T(s->key[1].cipher_id == 10 && s->key[1].key_len == 16, "cipher %u for management frames", s->key[1].cipher_id); memcpy(cardIgtk, s->key[1].key, 16); igtkId = 1; } else igtkId = 0; }
 			}
 			if (!t->len) break;

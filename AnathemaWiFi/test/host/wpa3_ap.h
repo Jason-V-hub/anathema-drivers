@@ -54,6 +54,13 @@ struct Ap {
 	unsigned refuse = 0, refuseSt = 30; Bytes refuseIes;
 	std::function<void(Bytes &)> odd;
 	bool withIgtk = true; int igtkLen = 16;
+	/* STRICT: it has no pairwise key before message 4 has come. Until then it sends in clear, can read nothing else, asks again every
+	 * second and throws the station out after the fourth time. The first LOSEM4 answers to message 3 and LOSEG2 to a group key never arrive */
+	bool strict = false; unsigned fresh = 0;       /* FRESH: a strict one's group keys are all different */
+	unsigned loseM4 = 0, loseG2 = 0;
+	enum { kNothing, kFour, kTwo } awaits = kNothing;
+	unsigned tries = 0, question = 0, fours = 0, twos = 0, unread = 0, bare = 0, uncalled = 0, threw = 0;  /* UNREAD: sealed, and it has no key; BARE: in clear, and it has one */
+	Bytes first3;                                                                   /* the first message 3, for somebody who sends it again */
 	/* what happened */
 	std::vector<Sent> sent;
 	std::vector<std::pair<uint64_t, std::function<void()>>> later;
@@ -165,7 +172,7 @@ struct Ap {
 	static Bytes kde(int type, const Bytes &d) { return B({ 0xdd, (int)d.size() + 4, 0, 0x0f, 0xac, type }) + d; }
 	Bytes groupKeys()
 	{
-		return kde(1, B({ 1 + (int)kid, 0 }) + Bytes(16, (char)(0x61 + kid))) + (pmf && withIgtk ?
+		return kde(1, B({ 1 + (int)kid, 0 }) + Bytes(16, (char)(0x61 + kid + 2 * fresh))) + (pmf && withIgtk ?
 		    kde(9, B({ 4 + (int)kid, 0, (int)ipn[kid], 0, 0, 0, 0, 0 }) + Bytes((char *)igtk[kid], (size_t)igtkLen)) : Bytes());
 	}
 	bool pmf = false;                               /* the station's association asked for it, and so do we */
@@ -193,12 +200,54 @@ struct Ap {
 			memcpy(p + 81, d, 16);
 		}
 		Bytes b = B({ 0xaa, 0xaa, 3, 0, 0, 0, 0x88, 0x8e }) + Bytes((char *)p, 99 + n);
-		if (!keyedUp) { to(frame(0x08, b, nullptr, 0x02), false); return; }
+		carry(b);
+	}
+	Bytes bareData(const Bytes &b) { return frame(0x08, b, nullptr, 0x02); }
+	void carry(const Bytes &b)
+	{
+		if (!keyedUp) { Bytes f = bareData(b); if (awaits == kFour && first3.empty()) first3 = f; to(f, false); return; }
 		pn++;                                   /* once there are keys the card gets it encrypted */
 		to(frame(0x08, B({ (int)pn, (int)(pn >> 8), 0, 0x20, 0, 0, 0, 0 }) + b + Bytes(8, 0), nullptr, 0x42), true);
 	}
+	void three() { eapol(0x13ca, true, rsn() + xe3 + groupKeys()); }
+	void one() { eapol(0x1382, false, groupKeys()); }
+	void ask()                                      /* message 3 or a new group key, until it is answered */
+	{
+		const unsigned q = question;
+		awaits == kFour ? three() : one();
+		in(1000, [this, q] {
+			if (q != question || !awaits) return;
+			if (++tries < 4) { ask(); return; }
+			threw++; awaits = kNothing;
+			if (keyedUp && pmf) ours(0xc0, B({ 15, 0 })); else clear(0xc0, B({ 15, 0 }));
+		});
+	}
+	/* message 4, or the answer to a group key */
+	void answer(const uint8_t *p, bool sealed)
+	{
+		const bool four = p[6] & 8;
+		if (!awaits || four != (awaits == kFour)) { uncalled++; return; }
+		(four ? fours : twos)++;
+		if (sealed && !keyedUp) { unread++; return; }
+		if (!sealed && keyedUp) { bare++; return; }
+		uint8_t c[99], d[20], was[16];
+		memcpy(c, p, 99); memcpy(was, c + 81, 16); memset(c + 81, 0, 16);
+		if (akmNow == 8) { AES_CMAC_CTX h; AES_CMAC_Init(&h); AES_CMAC_SetKey(&h, ptk); AES_CMAC_Update(&h, c, 99); AES_CMAC_Final(d, &h); }
+		else { HMAC_SHA1_CTX h; HMAC_SHA1_Init(&h, ptk, 16); HMAC_SHA1_Update(&h, c, 99); HMAC_SHA1_Final(d, &h); }
+		T(!memcmp(d, was, 16), "the check sum of an answer");
+		T(p[16] == replay, "an answer to question %u, not %u", p[16], replay);
+		unsigned &lose = four ? loseM4 : loseG2;
+		if (lose) { lose--; return; }
+		awaits = kNothing;
+		keyedUp = true;
+	}
 	bool keyedUp = false; int akmNow = 2;
-	void rekeyGroup() { kid ^= 1; eapol(0x1382, false, groupKeys()); }
+	void rekeyGroup()
+	{
+		kid ^= 1;
+		if (!strict) { one(); return; }
+		fresh++; question++; tries = 0; awaits = kTwo; ask();
+	}
 	void rekeyPair() { up = false; eapol(0x008a, true, {}); }
 
 	/* ---- a frame of the station. ENC: the card puts the pairwise key on it, and it is seen here before that ---- */
@@ -208,7 +257,7 @@ struct Ap {
 		const uint8_t sub = f[0];
 		if ((sub & 0x0c) == 8) {
 			const size_t h = (sub & 0x80 ? 26 : 24) + (f[1] & 0x40 && f[(sub & 0x80 ? 26 : 24) + 3] == 0x20 ? 8 : 0);
-			if (whole.size() > h + 8) data(f + h, (uint32_t)(whole.size() - h), enc);
+			if (whole.size() > h + 8) data(f + h, (uint32_t)(whole.size() - h), enc || f[1] & 0x40);
 			return;
 		}
 		if (sub & 0x0c) return;
@@ -248,8 +297,9 @@ struct Ap {
 			ours(0xd0, B({ 8, 1, q[2], q[3] }));
 		}
 	}
-	void data(const uint8_t *q, uint32_t n, bool enc)
+	void data(const uint8_t *q, uint32_t n, bool sealed)
 	{
+		if (strict && n == 8 + 99 && q[6] == 0x88 && q[7] == 0x8e) { answer(q + 8, sealed); return; }
 		if (n <= 8 + 99 || q[6] != 0x88 || q[7] != 0x8e || up) return;
 		if (!q[8 + 98]) return;                                                 /* message 2 has data */
 		uint8_t an[32], ctx[76];
@@ -263,7 +313,8 @@ struct Ap {
 		up = true;
 		/* message 3 goes out under the key before (if there is one), signed with the new one */
 		memcpy(ptk, next, 48);
-		eapol(0x13ca, true, rsn() + xe3 + groupKeys());
+		if (strict && !keyedUp) { pn = 0; theirs = 0; question++; tries = 0; awaits = kFour; first3.clear(); ask(); return; }
+		three();
 		keyedUp = true; pn = 0; theirs = 0;
 	}
 	uint8_t next[48];
