@@ -73,6 +73,7 @@ struct IOPCIDevice {
 	IOPCIAddressSpace space = {}; bool isInactive() { return false; }       // (shared/pci_quiet.h: a card taken out in order)
 	uint16_t configRead16(IOPCIAddressSpace, uint8_t at) { return configRead16(at); }
 	void configWrite16(IOPCIAddressSpace, uint8_t at, uint16_t v) { configWrite16(at, v); }
+	const char *has = nullptr; const void *getProperty(const char *k) { return has && !strcmp(has, k) ? has : nullptr; }
 	IODeviceMemory mem; IODeviceMemory *getDeviceMemoryWithRegister(int) { return &mem; } 
 	void bit(uint32_t b, bool on) { if (!cfgGone) cfg[1] = on ? cfg[1] | b : cfg[1] & ~b; }
 	void setMemoryEnable(bool on) { bit(2, on); }
@@ -160,6 +161,9 @@ static uint32_t offeredN;
 static uint32_t &reg(uint32_t a) { return regs[a / 4]; }
 static const uint32_t CLOCK = 0x46140;
 
+static uint64_t physAt;                    // the only register outside the chip, how it reads, and how often it was asked
+static uint32_t physVal, physAsked;
+uint32_t fbReadPhys(uint64_t pa) { physAsked++; return pa == physAt ? physVal : ~0u; }
 bool fbMapBar(FBHW *h, uint32_t, IOMemoryMap **, volatile uint8_t **va, IOPhysicalAddress *, uint64_t *len)
 {
 	*va = (volatile uint8_t *)regs.data();
@@ -1892,6 +1896,25 @@ static void testBroadwellPanel()
 		reg(e.reg) = e.val;
 		const auto was = regs;
 		CHECK(!intelProbe(&h) && regs == was);
+		intelFree(&h);
+	}
+	// VT-d on for the graphics: not driven, and nothing written. Off, or a place that can't be its unit's: as ever
+	static const struct { uint32_t lo, hi, status; const char *has; bool takes; uint32_t asked; } vtd[] = {
+		{0xFED90001, 0, 1u << 31, nullptr, false, 1}, {0xFED90001, 0, 0xC0000000, nullptr, false, 1}, {0xFED90001, 0, 0x7fffffff, nullptr, true, 1},
+		{0xFED90001, 0, 0, nullptr, true, 1}, {0xFED90001, 0, 0, "iommu-parent", false, 0}, {0, 0, 0, "iommu-parent", false, 0},
+		{0xFED90001, 0, ~0u, nullptr, true, 1}, {0xFED90000, 0, 1u << 31, nullptr, true, 0}, {~0u, ~0u, 1u << 31, nullptr, true, 0},
+		{0xFED90001, 1, 1u << 31, nullptr, true, 0}, {0x80000001, 0, 1u << 31, nullptr, true, 0}, {0, 0, 1u << 31, nullptr, true, 0},
+	};
+	for (auto &e : vtd) {
+		FBHW h;
+		broadwell(&h, kTiled);
+		reg(0x145400) = e.lo; reg(0x145404) = e.hi;
+		physAt = (e.lo & ~4095u) + 0x1C; physVal = e.status; physAsked = 0;
+		h.pci->has = e.has;
+		const auto was = regs;
+		CHECK(intelProbe(&h) == e.takes && physAsked == e.asked);
+		CHECK(regs == was);
+		h.pci->has = nullptr;
 		intelFree(&h);
 	}
 	// a monitor beside the panel: its own screen clear of the fence, the panel's plane, picture and fence left alone

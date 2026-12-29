@@ -276,6 +276,21 @@ static uint32_t holesIn(FBHW *h, uint64_t from, uint64_t len, uint32_t *first)
 	return n;
 }
 
+// The GGTT entries this driver writes are physical addresses. Under VT-d the chip would take them for addresses of its own space and
+// read, or draw into, whatever lies there. Then the firmware's picture stays: its memory is mapped one to one for it.
+// The graphics unit's place is in GFXVTBAR (Intel's datasheet, MCHBAR 5400h), seen here through the chip's own window; +1Ch is its
+// status, bit 31: it translates. Only read
+static bool vtdOn(FBHW *h)
+{
+	if (h->pci->getProperty("iommu-parent")) { FB_LOG("intel: macOS maps this chip's memory accesses (VT-d): not driven, the firmware's picture stays"); return true; }
+	const uint32_t lo = iRd(h, 0x145400), hi = iRd(h, 0x145404);
+	if (lo == ~0u || !(lo & 1) || hi || lo >> 20 != 0xFED) { FB_LOG("intel: VT-d: no unit seen (%08x %08x)", hi, lo); return false; }
+	const uint32_t st = fbReadPhys((lo & ~4095u) + 0x1C);
+	if (st == ~0u || !(st >> 31)) { FB_LOG("intel: VT-d: off (unit %08x, status %08x)", lo & ~4095u, st); return false; }
+	FB_LOG("intel: VT-d translates this chip's memory accesses (unit %08x, status %08x): not driven, the firmware's picture stays", lo & ~4095u, st);
+	return true;
+}
+
 bool intelProbe(FBHW *h)
 {
 	IOPhysicalAddress pa;
@@ -283,6 +298,7 @@ bool intelProbe(FBHW *h)
 		FB_LOG("intel: cannot map GTTMMADR");
 		return false;
 	}
+	if (h->bdw && vtdOn(h)) return false;
 	IODeviceMemory *ap = h->pci->getDeviceMemoryWithRegister(kIOPCIConfigBaseAddress2);
 	if (!ap) { FB_LOG("intel: no aperture BAR"); return false; }
 	h->apertureBase = ap->getPhysicalAddress();

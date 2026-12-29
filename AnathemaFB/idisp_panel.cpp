@@ -20,6 +20,7 @@ const uint32_t PP_STATUS = 0xC7200, PP_CONTROL = 0xC7204, PP_ON = 0xC7208, PP_OF
 const uint32_t PP_CYCLE = 1u << 27, PP_SEQUENCE = 3u << 28, PP_STATE = 0xf;                      // STATUS; bit 31: power is on
 const uint32_t PP_POWER = 1, PP_RESET = 2, PP_LIGHT = 4, PP_VDD = 8;                             // CONTROL
 const uint32_t CPU_PWM = 0x48250, CPU_DUTY = 0x48254, PWM1 = 0xC8250, PWM2 = 0xC8254, PWM_OVERRIDE = 1u << 30;
+const uint32_t PCH_CHICKEN1 = 0xC2004, PWM_STEP = 1u << 5;                                      // what PWM2 counts in: 16 or 128 clocks of 24 MHz
 const uint32_t PIPE_MISC = 0x70030, SRD_CTL = 0x6F800, IPS_CTL = 0x43408, HTOTAL = 0x6F000, CONF = 0x7F008, WELL = 0x45404, LCPLL = 0x130040;
 const uint32_t CURSOR[3] = {0x70088, 0x70080, 0x70084};                                         // position, control, base: that one arms the others
 
@@ -72,13 +73,15 @@ const char *readPanel(IDisp *d, IDPanel *p)
 	const uint32_t st = rd(d, PP_STATUS);
 	p->control = rd(d, PP_CONTROL); p->on = rd(d, PP_ON); p->off = rd(d, PP_OFF); p->divisor = rd(d, PP_DIVISOR);
 	p->pwm1 = rd(d, PWM1); p->pwm2 = rd(d, PWM2); p->cpuPwm = rd(d, CPU_PWM); p->cpuDuty = rd(d, CPU_DUTY);
-	const uint32_t all[] = {st, p->control, p->on, p->off, p->divisor, p->pwm1, p->pwm2, p->cpuPwm, p->cpuDuty};
+	const uint32_t step = idChip(d)->bdw ? rd(d, PCH_CHICKEN1) : 0;
+	const uint32_t all[] = {st, p->control, p->on, p->off, p->divisor, p->pwm1, p->pwm2, p->cpuPwm, p->cpuDuty, step};
 	for (uint32_t v : all) if (v == ~0u) return "its registers don't answer";
 	if ((st & (ON | PP_SEQUENCE | PP_STATE)) != (ON | 8) || !(p->control & PP_POWER)) return "its power sequencer isn't in use";
 	// 0 or 1 (100 us) is what drivers write that wait by themselves: then the real time isn't known here
 	if (hi(p->on) < 2 || lo(p->on) < 2 || hi(p->off) < 2 || lo(p->off) < 2 || (p->divisor & 0x1f) < 2 || !(p->divisor >> 8)) return "its waiting times aren't in the registers";
 	if (!(p->control & PP_LIGHT)) return "its light isn't on";
 	if (!(p->pwm1 & ON) || !(p->pwm2 >> 16)) return "its light's frequency isn't in the registers";
+	p->pwmStep = step & PWM_STEP;
 	p->misc = idChip(d)->bdw ? rd(d, PIPE_MISC) : 0;
 	p->byCpu = !(p->pwm1 & PWM_OVERRIDE);
 	if (p->byCpu && !(p->cpuPwm & ON)) return "its light's frequency isn't in the registers";
@@ -110,10 +113,24 @@ bool lightOff(IDisp *d)
 	return true;
 }
 
+// a sleep loses the step, and the light would flicker or stay dark at a frequency eight times off. Only its own bit: the others aren't ours
+void pwmStep(IDisp *d)
+{
+	const uint32_t want = d->panel.pwmStep ? PWM_STEP : 0;
+	for (int i = 0; i < 3; i++) {
+		const uint32_t v = rd(d, PCH_CHICKEN1);
+		if (v == ~0u || (v & PWM_STEP) == want) return;
+		wr(d, PCH_CHICKEN1, (v & ~PWM_STEP) | want);
+		post(d, PCH_CHICKEN1);
+	}
+	if ((rd(d, PCH_CHICKEN1) & PWM_STEP) != want) LOG(d, "panel: the light's step doesn't hold (%08x)", rd(d, PCH_CHICKEN1));
+}
+
 bool lightOn(IDisp *d)
 {
 	const IDPanel &p = d->panel;
 	rmw(d, PWM1, ON, 0);
+	if (idChip(d)->bdw) pwmStep(d);
 	wr(d, PWM2, p.pwm2);
 	if (p.byCpu) { wr(d, CPU_DUTY, p.cpuDuty); wr(d, CPU_PWM, p.cpuPwm); }
 	wr(d, PWM1, p.pwm1 & ~ON);

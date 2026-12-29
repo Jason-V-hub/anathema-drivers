@@ -93,6 +93,29 @@ try idisp.cpp 'if (idChip(d)->bdw && !was) bdwWellIrqs(d);' ''
 try idisp.cpp 'if (othersOn(d)) lpOff(d);' ''
 try idisp.cpp 'if (idChip(d)->bdw && !wellOn(d)) continue;' ''
 JUDGE=idisp_bdw_test
+# what a sleep or a slow panel shows
+try idisp_panel.cpp '	pchAwake(d);  ' '	'
+try idisp_panel.cpp 'i < 25 && rd' 'i < 1 && rd'
+try idisp.cpp 'isPanel(d) ? d->panel.misc : 0' '0'
+try idisp_panel.cpp 'p->misc = idChip(d)->bdw ? rd(d, PIPE_MISC) : 0;' ''
+try idisp.cpp 'ON | s->bufCtl | ((uint32_t)kDPIndex[swing][pre] << 24)' 'ON | s->bufCtl | ((uint32_t)kDPIndex[isPanel(d) ? 3 : swing][pre] << 24)'
+try idisp_panel.cpp 's.planeCtl &= ~(1u << 30 | 1u << 24);' 's.planeCtl &= ~(1u << 30 | 1u << 24 | TILED);'
+try idisp_panel.cpp 'if (lost) s.planeCtl' 'if (lost) s.planeStride /= 2;
+	if (lost) s.planeCtl'
+try idisp_panel.cpp 'if (lost) s.planeCtl' 'if (lost) s.planeSurf += 4096;
+	if (lost) s.planeCtl'
+try idisp.cpp 'if (!(rd(d, VGA_CTL) & ON)) wr(d, VGA_CTL, ON);' ''
+try idisp.cpp 'if (isDP(d)) dpcdWr(d, 0x600, 2);' ''
+# what the light's frequency counts in
+try idisp_panel.cpp 'if (idChip(d)->bdw) pwmStep(d);' ''
+try idisp_panel.cpp 'p->pwmStep = step & PWM_STEP;' ''
+try idisp_panel.cpp 'p->cpuDuty, step};' 'p->cpuDuty};'
+try idisp_panel.cpp 'wr(d, PCH_CHICKEN1, (v & ~PWM_STEP) | want);' 'wr(d, PCH_CHICKEN1, want);'
+try idisp_panel.cpp '(v & ~PWM_STEP) | want' 'v | want'
+try idisp_panel.cpp 'if (v == ~0u || (v & PWM_STEP) == want) return;' 'if (v == ~0u || (v & PWM_STEP) == want || i) return;'
+try idisp_panel.cpp '	rmw(d, PWM1, ON, 0);
+	if (idChip(d)->bdw) pwmStep(d);' '	if (idChip(d)->bdw) pwmStep(d);
+	rmw(d, PWM1, ON, 0);'
 # the firmware's tiled picture and its fence
 try idisp_fence.h 'if (ctl & 1 || arb & 1u << 13)' 'if (arb & 1u << 13)'
 try idisp_fence.h 'if (ctl & 1 || arb & 1u << 13)' 'if (ctl & 1)'
@@ -152,6 +175,17 @@ table 'in->d.fence.used ? idi::tiledBytes(h->stride, m.srcH) :' ''
 table 'holesIn(h, h->surfOffset, in->fwBytes, &at)' 'holesIn(h, h->surfOffset, h->surfMax, &at)'
 table 'h->surfOffset % 4096 + in->fwBytes + 4095) / 4096);' 'h->surfOffset % 4096 + h->surfMax + 4095) / 4096);'
 table 'h->flags & kANFBScaled && !in->d.fence.used' 'h->flags & kANFBScaled'
+# VT-d
+table 'if (h->bdw && vtdOn(h)) return false;' ''
+table 'if (h->pci->getProperty("iommu-parent")) {' 'if (false) {'
+table 'if (lo == ~0u || !(lo & 1) || hi || lo >> 20 != 0xFED)' 'if (true)'
+table '|| !(lo & 1) || hi' '|| hi'
+table '!(lo & 1) || hi || lo' '!(lo & 1) || lo'
+table ' || lo >> 20 != 0xFED' ''
+table 'if (st == ~0u || !(st >> 31))' 'if (!(st >> 31))'
+table 'if (st == ~0u || !(st >> 31))' 'if (st == ~0u || !(st >> 30))'
+table 'if (st == ~0u || !(st >> 31))' 'if (true)'
+table '(lo & ~4095u) + 0x1C' '(lo & ~4095u) + 0x18'
 # a monitor beside the panel
 table '	h->bdw = primary->bdw;
 ' ''

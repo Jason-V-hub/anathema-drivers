@@ -27,6 +27,7 @@ struct Chip {
 	uint64_t now = 0, powerAt = 0, offAt = 0, darkAt = 0, lostOn = 0, picAt = 0, lockAt = 0;
 	bool power = false, everOff = false, idle = false, stuckLight = false, stuckPower = false, stuckFence = false;
 	const char *broke = nullptr;
+	uint32_t step = 0;                     // C2004 as the firmware left it: bit 5 is what the light's frequency counts in
 	std::map<uint32_t, uint8_t> dpcd;
 	uint64_t goneTime = 0;
 	int goneAt = 0;                        // the chip is gone from the goneAt-th write from now on
@@ -34,6 +35,7 @@ struct Chip {
 	bool told = false;                     // the panel knew it would lose its power
 	uint64_t stopAt = 0;                   // the pipe was switched off then: it runs on to the end of its picture
 	bool stops() { return strict && stopAt && now < stopAt + 16667; }
+	bool loseStep = false;                 // the next write of C2004 is lost
 	int order = 0, loseAt = 0;             // the loseAt-th write from now is lost
 	void rule(bool ok, const char *what) { if (strict && !ok && !broke) broke = what; }
 	uint32_t up() { return (r[0xC7208] >> 16 & 0x1fff) * 100; }
@@ -93,6 +95,8 @@ struct Chip {
 	}
 	void panelRules(uint32_t a, uint32_t v)
 	{
+		if (a == 0xC8250 && v >> 31 && !(get(a) >> 31)) rule((get(0xC2004) & 0x20) == (step & 0x20), "the light counts in another step");
+		if (a == 0xC2004) { rule((v ^ get(a)) == 0x20, "more than the light's step changed"); rule(!(get(0xC8250) >> 31), "the light's step changed while it runs"); }
 		if (a == 0x7F008) stopAt = v >> 31 ? 0 : get(a) >> 31 ? now : stopAt;
 		if ((a == 0x6F400 || a == 0x64000 || a == 0x64040) && !(v >> 31) && get(a) >> 31) rule(!stops(), "the link goes while the pipe still runs");
 		if (a == 0x64000 && v >> 31) rule(!(v >> 24 & 15), "more voltage than the panel asks for");
@@ -157,6 +161,7 @@ struct Chip {
 		if (gone) return;
 		if (goneAt && !--goneAt) { gone = true; goneTime = now; return; }
 		if (loseAt && !--loseAt) return;
+		if (loseStep && a == 0xC2004) { loseStep = false; return; }
 		if (stuckFence && a >= 0x100000 && a < 0x100100) return;
 		if (strict) panelRules(a, v);
 		if (strict && a == 0xC7204) { ppControl(v); return; }
@@ -214,7 +219,7 @@ void laptop(Chip *c)
 	panel(c);
 	auto &r = c->r;
 	r[0xC7204] = 7; r[0xC7208] = PP_ON; r[0xC720C] = PP_OFF; r[0xC7210] = PP_DIV;
-	r[0xC8250] = 3u << 30; r[0xC8254] = LIGHT;
+	r[0xC8250] = 3u << 30; r[0xC8254] = LIGHT; r[0xC2004] = c->step = 0x20;
 	r[0x6F030] = 0x7e5ed0e5; r[0x6F034] = 0x00800000; r[0x6F040] = 0x0002a23f; r[0x6F044] = 0x00080000; r[0x6F410] = 1;
 	static const uint32_t buf[20] = {
 		0x00d75fff, 0x000e000a, 0x00beffff, 0x00140006, 0x80b2cfff, 0x001b0002, 0x80b2cfff, 0x001b0002, 0x00d75fff, 0x00180004,
@@ -413,6 +418,20 @@ void sleeps()
 		CHECK(!(c.get(0x70180) & 1u << 30) && c.get(0xC8254) == LIGHT && c.get(0xC7210) == PP_DIV, "after a sleep: %08x", c.get(0x70180));
 		KEPT(c);
 	}
+	// what the light counts in: a sleep loses it, or the firmware sets it although it wasn't. Its neighbours stay, and one lost write doesn't matter
+	for (int was = 0; was < 2; was++) for (int lose = 0; lose < 2; lose++) {
+		Chip c;
+		IDisp d;
+		laptop(&c);
+		c.r[0xC2004] = c.step = was ? 0x20 : 0;
+		open(&d, &c);
+		CHECK(idProbe(&d) && idPanelArm(&d) && idSetPower(&d, false), "not off");
+		c.sleepLoses();
+		c.r[0xC2004] = was ? 0x1000 : 0x1020;
+		c.loseStep = lose;
+		CHECK(idSetPower(&d, true) && c.good() && c.get(0xC2004) == (was ? 0x1020u : 0x1000u), "the light's step after a sleep (%d %d): %08x", was, lose, c.get(0xC2004));
+		KEPT(c);
+	}
 	// the firmware has given the panel power with times of its own, and no picture: down first, then our times
 	{
 		Chip c;
@@ -473,7 +492,7 @@ void refuses()
 {
 	static const struct { uint32_t reg, val; } t[] = {
 		{0xC7208, 0}, {0xC7208, 2000u << 16 | 1}, {0xC7208, 700}, {0xC720C, 500u << 16 | 1}, {0xC720C, 900}, {0xC7210, 0x4AF00}, {0xC7210, 0x4AF01}, {0xC7210, 5},
-		{0xC7204, 3}, {0xC8250, 0}, {0xC8250, ~0u}, {0xC8254, 600}, {0xC8254, 1000u << 16}, {0xC8250, 1u << 31}, {0x6F800, 1u << 31}, {0x43408, 1u << 31},
+		{0xC7204, 3}, {0xC8250, 0}, {0xC8250, ~0u}, {0xC8254, 600}, {0xC8254, 1000u << 16}, {0xC8250, 1u << 31}, {0x6F800, 1u << 31}, {0x43408, 1u << 31}, {0xC2004, ~0u},
 		{0x64E00, 0}, {0x70180, 0x18000400}, {0x70180, 0x98000000}, {0x6F044, 0}, {0x46100, 7u << 29},
 	};
 	for (auto &e : t) {

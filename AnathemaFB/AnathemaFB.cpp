@@ -64,6 +64,16 @@ bool fbMapBar(FBHW *h, uint32_t barReg, IOMemoryMap **map, volatile uint8_t **va
 	return true;
 }
 
+uint32_t fbReadPhys(uint64_t pa)
+{
+	IODeviceMemory *d = IODeviceMemory::withRange(pa & ~4095ull, 4096);
+	IOMemoryMap *m = d ? d->map(kIOMapInhibitCache | kIOMapReadOnly) : nullptr;
+	const uint32_t v = m ? *(volatile uint32_t *)(m->getVirtualAddress() + (pa & 4092)) : ~0u;
+	OSSafeReleaseNULL(m);
+	OSSafeReleaseNULL(d);
+	return v;
+}
+
 static uint64_t uptimeNS() { uint64_t ns; absolutetime_to_nanoseconds(mach_absolute_time(), &ns); return ns; }
 
 // blank the scanout before a mode change so the old picture does not show at the wrong pitch

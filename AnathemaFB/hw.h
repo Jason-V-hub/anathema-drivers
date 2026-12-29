@@ -223,5 +223,6 @@ const uint32_t *intelIrqSaw(FBHW *h);     // the six words it found, for the log
 void intelFlipCheck(FBHW *h);                                      // once a second: the plane shows what was asked for
 
 // shared helpers (AnathemaFB.cpp)
+uint32_t fbReadPhys(uint64_t pa);           // one register of a device that isn't ours; all ones when it can't be mapped
 bool fbMapBar(FBHW *h, uint32_t barReg, IOMemoryMap **map, volatile uint8_t **va, IOPhysicalAddress *pa, uint64_t *len);
 void fbClearSurface(FBHW *h, uint64_t bytes);
