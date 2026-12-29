@@ -138,7 +138,7 @@ struct Chan {
     // while such jobs come (NVC_RULE_NEW)
     uint64_t turnDone;          // what it had finished when it was let on
     bool good;                  // it finished a job WindowServer didn't wait for, and none since that it did
-    bool suspect;               // it takes turns only until it has finished one more
+    uint8_t suspect;            // it takes turns only until it has finished so many more
     uint64_t dearAt;            // its program's last long job
 };
 
@@ -252,8 +252,13 @@ static void troubleLocked(uint64_t now, bool blind = false)
     if (!nvc_accel_rule(NVC_RULE_NEW)) return;
     if (!troubleOn(now)) { troubleFrom = now; troubleBy = 0; }
     troubleLast = now;
-    for (Chan *c = liveChans; c; c = c->nextLive)
-        if (c->uid != kWindowServer && !c->blocks && !c->leaving && (!c->good || troubleBy >= kTroubleMany || (blind && workOut(c)))) c->blocks = c->suspect = true;
+    for (Chan *c = liveChans; c; c = c->nextLive) {
+        const bool shy = blind && workOut(c);
+        if (c->uid == kWindowServer || c->leaving || (c->blocks && !(shy && c->suspect))) continue;
+        if (!c->blocks && c->good && troubleBy < kTroubleMany && !shy) continue;
+        c->blocks = true;
+        c->suspect = shy ? 2 : 1;       // 2: the first may be the job it had on the card, whose end is only seen once it is back on the runlist
+    }
 }
 static uint32_t takeTurns(const Chan *c);
 // c's long job is over, however it ended: the pause after it
@@ -273,7 +278,7 @@ static void troublePause(Chan *c, uint64_t ns, uint64_t end)
 }
 static void blocksLocked(Chan *c)
 {
-    c->suspect = false;
+    c->suspect = 0;
     if (!c->blocks) mk_log("work: %s[%d] of user %u keeps WindowServer waiting: takes turns from now on", c->name, c->pid, c->uid);
     c->blocks = true;
     if (onTurn == c) onTurn = nullptr;
@@ -479,8 +484,8 @@ static void shareThread(void *)
         if (now < offUntil && now < wsBusyAt + longTurns.idle()) onTurn = nullptr;
         else if (!holdFrom) {               // else it may be this one's job: wait and see
             if (onTurn && onTurn->leaving) onTurn = nullptr;
-            if (onTurn && onTurn->suspect && onTurn->jobDone != onTurn->turnDone) { onTurn->blocks = onTurn->suspect = false; onTurn = nullptr; }
-            if (onTurn && now > onTurn->turnAt + 500 * kMsec) { onTurn->blocks = onTurn->suspect = false; onTurn = nullptr; }
+            if (onTurn && onTurn->suspect && onTurn->jobDone - onTurn->turnDone >= onTurn->suspect) { onTurn->blocks = false; onTurn->suspect = 0; onTurn = nullptr; }
+            if (onTurn && now > onTurn->turnAt + 500 * kMsec) { onTurn->blocks = false; onTurn->suspect = 0; onTurn = nullptr; }
             if (!onTurn) {
                 for (Chan *c = liveChans; c; c = c->nextLive)
                     if (c->blocks && !c->leaving && workOut(c) && (!onTurn || c->turnAt < onTurn->turnAt)) onTurn = c;
@@ -550,7 +555,7 @@ static void pollAdd(Chan *c, uint64_t interruptible, uint64_t videoLeft)
     else if (interruptible) c->early = earlyLocked(c->program, interruptible, videoLeft);
     const uint64_t now = mk_now_ns();
     c->blocks = shareRunning && c->uid != kWindowServer && slowPrograms.has(c->program.id, now);
-    if (shareRunning && c->uid != kWindowServer && !c->blocks && nvc_accel_rule(NVC_RULE_NEW) && troubleOn(now)) c->blocks = c->suspect = true;
+    if (shareRunning && c->uid != kWindowServer && !c->blocks && nvc_accel_rule(NVC_RULE_NEW) && troubleOn(now)) { c->blocks = true; c->suspect = 1; }
     c->nextLive = liveChans;
     liveChans = c;
     IOLockUnlock(pollLock);
