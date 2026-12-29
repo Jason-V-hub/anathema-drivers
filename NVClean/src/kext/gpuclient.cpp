@@ -137,6 +137,8 @@ struct Chan {
     bool leaving;               // chanDestroy waits for its last job: neither buffers nor turns any more, but still asked who is on the card
     uint64_t turnAt;            // its place in the queue: when it came, or when the pause after its last turn was over; on its turn: since when
     bool hadTurn;               // and hasn't queued up again yet
+    uint64_t cameAt;            // its place before that turn
+    bool passed;                // another program's long job had the card on its turn
     uint32_t asks;              // EXECs that want to queue something behind the job it has out
     bool pieces;                // seen at work in its own pause: its job has several long pieces, and the gate is only before the first
     uint64_t atWork;            // seen at work then, when it was to go off the runlist
@@ -341,6 +343,7 @@ static void holdOver(uint64_t end, Chan *ended)
         else if (dear) c->owes = ns;    // its end isn't seen yet: it was interrupted, or the card has ended it, which its error will say
         if (!c->yielding) {             // else it is about to get buffers
             blocksLocked(c);
+            if (onTurn && memcmp(onTurn->program.id, c->program.id, sizeof(c->program.id))) onTurn->passed = true;
             if (!dear) offUntil = end + ns;
             else if (!c->leaving || !nvc_accel_rule(NVC_RULE_NEW)) offUntil = end + longTurns.pause(ns, end, takeTurns(c));     // troublePause has done it: one job counts once
         }
@@ -526,10 +529,13 @@ static void shareThread(void *)
             if (!onTurn) {
                 // Who came during a turn and its pause goes before the one that had it, who comes later goes behind: so everybody waits for at
                 // most one turn of each that was there, however many come
-                if (nvc_accel_rule(NVC_RULE_NEW)) for (Chan *c = liveChans; c; c = c->nextLive) if (c->hadTurn) { c->hadTurn = false; c->turnAt = now; }
+                if (nvc_accel_rule(NVC_RULE_NEW)) for (Chan *c = liveChans; c; c = c->nextLive) if (c->hadTurn) {
+                    // One that was passed over keeps its place, or it would wait a whole round more for a turn it never had
+                    c->hadTurn = false; c->turnAt = c->passed && c->jobDone == c->turnDone ? c->cameAt : now;
+                }
                 for (Chan *c = liveChans; c; c = c->nextLive)
                     if (c->blocks && !c->out && !c->leaving && workOut(c) && (!onTurn || c->turnAt < onTurn->turnAt)) onTurn = c;
-                if (onTurn) { onTurn->turnAt = now; onTurn->hadTurn = true; onTurn->turnDone = onTurn->jobDone; }
+                if (onTurn) { onTurn->cameAt = onTurn->turnAt; onTurn->passed = false; onTurn->turnAt = now; onTurn->hadTurn = true; onTurn->turnDone = onTurn->jobDone; }
             }
         }
         if (gates()) for (Chan *x = liveChans; x; x = x->nextLive)
