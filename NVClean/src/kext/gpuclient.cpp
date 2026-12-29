@@ -1646,7 +1646,10 @@ void NVCleanGPUClient::chanDestroy(Chan *c)
     pollLeave(c);
     bool stuck = false;
     if (c->off && !closing) nvc_accel_chan_run(c->nv, 1);       // what it has queued still runs; a program that ends has no use for it
-    if (c->submitted && !c->lost && !(c->off && closing)) {
+    // Off the runlist and not on the card: nothing to wait for. But whoever is taken off while its job is on the card (shareThread) still has it
+    // there, and would end without paying, again and again. Where the card doesn't show it, it waits like the others
+    const bool idle = c->off && closing && !nvc_accel_chan_on_card(c->nv);
+    if (c->submitted && !c->lost && !idle) {
         gsync_fence_complete(c->fence, nvc_accel_chan_completed(c->nv));
         // a program that ends: a second for all its channels, not five for each. Asked anew each time: teardown waits for a CHANNEL_FREE that
         // began before it
