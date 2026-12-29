@@ -8,7 +8,8 @@ static struct btwatch w;
 static uint64_t now, born;
 static int pid, restarts, used, unused;
 /* `s` seconds, one look each; a service that is ended comes back 2 s later under a new pid; `takes`: it opens the adapter then */
-static bool open_, other, asleep, takes, off;
+static bool open_, other, asleep, down, takes, off;       /* `asleep`: not yet calm after a wake too, `down`: the sleep itself */
+static uint64_t came_;
 static int asked;
 static void run(int s)
 {
@@ -18,11 +19,11 @@ static void run(int s)
 			pid = next++;
 			open_ = takes;
 		}
-		switch (btwatch_look(&w, now, open_, other, asleep, pid, pid ? now - born : 0)) {
+		switch (btwatch_look(&w, now, open_, other, down, !asleep, came_, pid, pid ? now - born : 0)) {
 		case BTWATCH_ASK:
 			asked++;
 			if (btwatch_may(&w, now, !off))
-				restarts++, pid = 0, born = now + 2000;
+				restarts++, pid = 0, born = now + 2000, open_ = false;
 			break;
 		case BTWATCH_USED: used++; break;
 		case BTWATCH_UNUSED: unused++; break;
@@ -30,7 +31,9 @@ static void run(int s)
 		}
 	}
 }
-static void plug(bool opened) { open_ = opened; restarts = used = unused = asked = 0; btwatch_new(&w); }
+static void plug(bool opened) { open_ = opened; restarts = used = unused = asked = 0; came_ = now; btwatch_new(&w, 0); }
+/* ... beside a service that ran before it came */
+static void beside(bool opened) { plug(opened); btwatch_new(&w, pid); }
 
 int main(void)
 {
@@ -94,6 +97,24 @@ int main(void)
 	plug(false); off = true; run(40); off = false; run(25); off = true; run(600); CHECK(!restarts); off = false; run(100); CHECK(restarts == 1);
 	/* the next adapter starts anew: 5 s */
 	plug(false); run(6); CHECK(restarts == 1); run(60);
+	/* a service that ran before the adapter came: ended at once, whether it takes the adapter or not, now or in 1 to 7 s, right
+	 * after a wake too; not in the sleep itself; the new one is left alone */
+	for (int t = 0; t <= 8; t++) {
+		beside(!t); CHECK(btwatch_soon(&w)); down = asleep = true; run(t); open_ = t < 8; CHECK(!restarts && !used); run(20); CHECK(!restarts && !used && !asked);
+		down = false; run(2); CHECK(restarts == 1 && !used && !btwatch_soon(&w)); asleep = false; run(100); CHECK(restarts == 1 && used == 1 && !unused && !w.tries);
+	}
+	beside(true); run(1); CHECK(!restarts); run(1); CHECK(restarts == 1); run(60);          /* 0 s, 1 s */
+	/* the next one after that: ended again, each time; a loose contact whose adapter is never used: not for good */
+	for (int i = 0; i < 20; i++) { beside(true); run(60); CHECK(restarts == 1 && used == 1); }
+	all = 0; takes = false;
+	for (int i = 0; i < 90; i++) { beside(false); run(40); all += restarts; }
+	CHECK(all >= 3 + 4 && all <= 3 + 6);
+	now += BTWATCH_REST_MS; takes = true; beside(false); run(60); CHECK(restarts == 1 && used == 1);
+	/* it ended by itself meanwhile, or has another adapter */
+	beside(true); pid = 79; born = now; run(100); CHECK(!restarts && used == 1);
+	beside(false); other = true; run(1000); CHECK(!restarts); other = false; run(1); CHECK(restarts == 1); run(60);
+	/* Bluetooth switched off: left alone, and when it is switched on and takes the adapter too */
+	for (int i = 0; i < 35; i++) { beside(false); off = true; run(100 + i); CHECK(!restarts && asked >= 1); off = false; run(11); CHECK(!restarts); open_ = true; run(100); CHECK(!restarts && used == 1); }
 	printf("watch: %d checks%s\n", n, bad ? ", FAILED" : "");
 	return bad;
 }

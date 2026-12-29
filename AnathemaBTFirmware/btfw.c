@@ -46,28 +46,46 @@ enum btfw_state btfw_identify(struct btfw *b)
 	}
 }
 
-int btfw_settle(struct btfw *b)
+static int settle(struct btfw *b, const uint16_t *waits, int tries, uint32_t limit)
 {
 	static const uint8_t cmd[3] = { 0x03, 0x0c, 0 };
 	int n = -1;
-	for (int i = 0; i < 2; i++) {
-		if (b->ops->control(b->ctx, cmd, sizeof cmd, BTFW_CMD_MS) < 0)
+	for (int i = 0; i < tries; i++) {
+		if (b->ops->control(b->ctx, cmd, sizeof cmd, limit) < 0)
 			return -1;
-		uint64_t now, end = b->ops->now_ms(b->ctx) + BTFW_CMD_MS;
+		uint64_t now, end = b->ops->now_ms(b->ctx) + waits[i];
 		/* not btfw_event(): what comes first may be the rest of an event whose beginning somebody else has read */
 		while ((now = b->ops->now_ms(b->ctx)) < end) {
 			n = b->ops->event(b->ctx, b->evt, sizeof b->evt, (uint32_t)(end - now));
 			if (n < 0)
 				break;
 			if (n == 6 && b->evt[0] == 0x0e && b->evt[1] == 4 && b->evt[3] == cmd[0] && b->evt[4] == cmd[1]) {
+				int bad = b->evt[5];
+				/* asked more than once it may answer more than once: the next reader must not get that */
+				end = b->ops->now_ms(b->ctx) + BTFW_LATE_MS;
+				while (i && (now = b->ops->now_ms(b->ctx)) < end && b->ops->event(b->ctx, b->evt, sizeof b->evt, (uint32_t)(end - now)) >= 0)
+					;
 				b->evt_len = 0;
-				return b->evt[5] ? -1 : 0;
+				return bad ? -1 : 0;
 			}
 		}
 		if (n < 0 && n != BTFW_TIMEOUT)
 			return n;
 	}
 	return BTFW_TIMEOUT;
+}
+
+int btfw_settle(struct btfw *b)
+{
+	static const uint16_t waits[2] = { BTFW_CMD_MS, BTFW_CMD_MS };
+	return settle(b, waits, 2, BTFW_CMD_MS);
+}
+
+/* between two readers: the next one is on its way. A chip answers in 60 ms at most (418 times seen) */
+int btfw_settle_soon(struct btfw *b)
+{
+	static const uint16_t waits[3] = { 250, 500, 1000 };
+	return settle(b, waits, 3, 250);
 }
 
 int btfw_load(struct btfw *b)

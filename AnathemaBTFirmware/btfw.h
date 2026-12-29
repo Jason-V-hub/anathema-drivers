@@ -71,6 +71,7 @@ enum btfw_state btfw_identify(struct btfw *b);
  * It may come from a PC that was reset, or a connection that was cut, in the middle of a search: Apple's service would begin
  * reading inside one of the old results, never get into step, and give the adapter up for good. < 0: no answer */
 int btfw_settle(struct btfw *b);
+int btfw_settle_soon(struct btfw *b);   /* the same in 2.6 s at most, usually 10 ms */
 /* after BTFW_NEEDS, with all files there. 0: loaded; the device wants a USB reset now, MediaTek's must not get one,
  * and Qualcomm's starts anew by itself. BTFW_NOT_NEEDED: nothing sent, what the chip has is as new */
 #define BTFW_NOT_NEEDED 1
@@ -100,6 +101,7 @@ int btfw_rtl_patch(struct btfw *b, const uint8_t *fw, size_t len, size_t extra, 
 /* checks an Intel .sfi before a byte of it is sent. 0 or -1 */
 int btfw_intel_check(struct btfw *b, const uint8_t *fw, size_t len, uint32_t *body, uint32_t *boot_param);
 
+#define BTFW_LATE_MS    50
 #define BTFW_CMD_MS     2000
 #define BTFW_LOADED_MS  5000
 
