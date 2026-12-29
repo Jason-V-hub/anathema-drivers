@@ -42,12 +42,13 @@ const uint32_t WM_PIPE[3] = {0x45100, 0x45104, 0x45200}, WM_LP[3] = {0x45108, 0x
 const uint32_t LCPLL = 0x130040, FUSE_STRAP = 0x42014, WRPLL[2] = {0x46040, 0x46060}, PORT_CLK_SEL = 0x46100,
                TRANS_CLK_SEL = 0x46140, WELL_DRIVER = 0x45404, FBC_CTL = 0x43208, VGA_CTL = 0x41000,
                SPLL = 0x46020;
+const uint32_t PCH_RAWCLK = 0xC6204;
 const uint32_t CLK_NONE = 7u << 29, CLK_WRPLL1 = 4u << 29;
 // per port
 const uint32_t BUF_CTL = 0x64000, TP_CTL = 0x64040, TP_STATUS = 0x64044, BUF_TRANS = 0x64E00;
 const uint32_t BUF_IDLE = 1u << 7, BUF_BOARD = (1u << 16) | (1u << 4);
 const uint32_t TP_ENHANCED = 1u << 18, TP_PAT1 = 0, TP_PAT2 = 1u << 8, TP_IDLE = 2u << 8, TP_NORMAL = 3u << 8,
-               TP_PAT3 = 4u << 8, TP_IDLE_DONE = 1u << 25;
+               TP_PAT3 = 4u << 8, TP_ALT_SR = 1u << 6, TP_IDLE_DONE = 1u << 25;
 // interrupts
 const uint32_t DEIMR = 0x44004, DEIIR = 0x44008, DEIER = 0x4400C, ERR_INT = 0x44040;
 const uint32_t DE_PIPE_IMR = 0x44404, DE_PIPE_IIR = 0x44408, DE_PIPE_DRY = 1u << 31;     // Broadwell: + 0x10 a pipe
@@ -125,7 +126,12 @@ int auxXfer(IDisp *d, const uint8_t *tx, int txLen, uint8_t *rx, int rxMax)
 	const uint32_t BUSY = 1u << 31, DONE = 1u << 30, ERRS = (1u << 28) | (1u << 25);
 	if (!wait(d, ctl, BUSY, 0, 10000)) return -1;
 	uint32_t common = DONE | ERRS | (1u << 26) | ((uint32_t)txLen << 20);
-	if (d->gen == kIDHaswell) {
+	if (idChip(d)->bdw) {
+		// 2 MHz from the display clock, or from the PCH's own, which isn't 125 MHz here (i915 intel_dp_aux.c ilk_get_aux_clock_divider, MIT)
+		const uint32_t raw = d->ddi ? rd(d, PCH_RAWCLK) & 0x3ff : idChip(d)->cdclkKHz / 1000, div = (raw + 1) / 2;
+		if (!raw || raw == 0x3ff) return -1;
+		common |= (5u << 16) | div;
+	} else if (d->gen == kIDHaswell) {
 		uint32_t div = rd(d, ctl) & 0x7ff;
 		if (!div) div = d->ddi ? 63 : 225;     // 2 MHz from the 125 MHz PCH clock / 450 MHz cdclk
 		common |= (5u << 16) | div;            // precharge 10 us
@@ -251,7 +257,7 @@ void readState(IDisp *d, IDState *s)
 	s->mult = d->trans == 3 ? 0 : rd(d, MULT + t);
 	s->funcCtl = rd(d, FUNC_CTL + t);
 	s->conf = rd(d, CONF + t) & ~(3u << 30);
-	s->bufCtl = rd(d, BUF_CTL + D(d)) & ~(ON | BUF_IDLE | 1u);
+	s->bufCtl = rd(d, BUF_CTL + D(d)) & ~(ON | BUF_IDLE | 1u | (isPanel(d) ? 15u << 24 : 0));     // the panel's drive level: training finds it again
 	s->dpTpCtl = rd(d, TP_CTL + D(d));
 	for (int i = 0; i < 20; i++) s->trans[i] = rd(d, BUF_TRANS + 0x60 * d->ddi + 4 * i);
 	if (isDP(d)) {
@@ -354,7 +360,7 @@ bool dpTrain(IDisp *d, const IDState *s)
 	dpcdWr(d, 0x600, 1);                       // receiver to D0
 	usleep_(d, 1000);
 	if (!aux(d, 8, 0x100, cfg, 2) || !aux(d, 8, 0x107, spread, 2)) { LOG(d, "dp: the monitor doesn't answer"); return false; }
-	uint32_t ctl = ON | (s->enhanced ? TP_ENHANCED : 0);
+	uint32_t ctl = ON | (s->enhanced ? TP_ENHANCED : 0) | (isPanel(d) ? s->dpTpCtl & TP_ALT_SR : 0);
 	wr(d, tp, ctl | TP_PAT1);
 	post(d, tp);
 	wr(d, BUF_CTL + D(d), ON | s->bufCtl);
@@ -390,11 +396,19 @@ bool dpTrain(IDisp *d, const IDState *s)
 	    cr ? "ok" : "FAILED", eq ? "ok" : "FAILED", swing, pre);
 	if (eq) {
 		wr(d, tp, ctl | TP_IDLE);
+		if (isPanel(d)) return (rd(d, tp) & 7u << 8) == TP_IDLE;       // port A before Gen9: the pipe has to start on idle patterns (panelNormal)
 		if (!wait(d, TP_STATUS + D(d), TP_IDLE_DONE, TP_IDLE_DONE, 2000)) LOG(d, "dp: no idle patterns");
 	}
 	dpcdWr(d, 0x102, 0);
 	if (eq) wr(d, tp, ctl | TP_NORMAL);
 	return eq;
+}
+
+// the pipe runs: pixels instead of idle patterns
+void panelNormal(IDisp *d)
+{
+	dpcdWr(d, 0x102, 0);
+	rmw(d, TP_CTL + D(d), 7u << 8, TP_NORMAL);
 }
 
 // ---- the clock
@@ -440,7 +454,7 @@ bool clockSafe(IDisp *d)
 void linkOff(IDisp *d)
 {
 	uint32_t b = BUF_CTL + D(d);
-	wr(d, TRANS_CLK_SEL + 4 * d->trans, 0);
+	if (!isPanel(d)) wr(d, TRANS_CLK_SEL + 4 * d->trans, 0);
 	bool ran = rd(d, b) & ON;
 	rmw(d, b, ON, 0);
 	if (isDP(d)) rmw(d, TP_CTL + D(d), ON, 0);
@@ -578,6 +592,8 @@ void outputOff(IDisp *d)
 		wr(d, PLANE_SURF + p, rd(d, PLANE_SURF + p));      // latches at the next vblank
 		usleep_(d, 45000);                                 // one frame at 24 Hz: the plane is off before the pipe is
 		rmw(d, CONF + t, ON, 0);
+		// a panel's power mustn't go under a running pipe: an order that was lost comes again
+		for (int i = 0; i < 2 && isPanel(d) && !wait(d, CONF + t, 1u << 30, 0, 100000); i++) rmw(d, CONF + t, ON, 0);
 		if (!wait(d, CONF + t, 1u << 30, 0, 100000)) LOG(d, "pipe %c doesn't stop", 'A' + d->pipe);
 		rmw(d, FUNC_CTL + t, ON | (7u << 28) | (7u << 24), 0);
 		wr(d, PF_CTL + PF(d), 0);
@@ -603,8 +619,9 @@ bool portClock(IDisp *d, const IDState *s)
 bool outputOn(IDisp *d, IDState *s)
 {
 	uint32_t t = T(d), p = P(d), b = BUF_CTL + D(d), sel = s->clkSel >> 29;
-	rmw(d, WELL_DRIVER, 0, ON);
-	if (!wait(d, WELL_DRIVER, 1u << 30, 1u << 30, 20000)) { LOG(d, "display power well doesn't come on"); return false; }
+	const bool well = !isPanel(d) || d->panel.well;      // the panel on pipe A runs without it
+	if (well) rmw(d, WELL_DRIVER, 0, ON);
+	if (well && !wait(d, WELL_DRIVER, 1u << 30, 1u << 30, 20000)) { LOG(d, "display power well doesn't come on"); return false; }
 	if (!(rd(d, VGA_CTL) & ON)) wr(d, VGA_CTL, ON);
 	// right after a system sleep the display PLL may still be locking. If it doesn't get there, clockFor() refuses below
 	wait(d, LCPLL, 3u << 30 | 1u << 21, 1u << 30, 5000);
@@ -632,6 +649,7 @@ bool outputOn(IDisp *d, IDState *s)
 		for (uint32_t skip = 0;; ) {
 			if (dpTrain(d, s)) break;
 			linkOff(d);
+			if (isPanel(d)) return false;              // its link is the firmware's or none
 			IDDpLink l;
 			uint32_t rate = d->sink.dpcd[1] * 27000u, lanes = d->sink.dpcd[2] & 0x1f;
 			if (s == &d->fw || !idDpPick(s->pclkKHz, rate, lanes, ++skip, &l)) return false;
@@ -639,7 +657,7 @@ bool outputOn(IDisp *d, IDState *s)
 			if (!portClock(d, s)) return false;
 		}
 	}
-	wr(d, TRANS_CLK_SEL + 4 * d->trans, (uint32_t)(d->ddi + 1) << 29);
+	if (!isPanel(d)) wr(d, TRANS_CLK_SEL + 4 * d->trans, (uint32_t)(d->ddi + 1) << 29);
 	if (!isDP(d) && s->dipCtl) {
 		for (int i = 0; i < 8; i++) wr(d, DIP_AVI + t + 4 * i, s->avi[i]);
 		wr(d, DIP_CTL + t, s->dipCtl);
@@ -653,7 +671,7 @@ bool outputOn(IDisp *d, IDState *s)
 	}
 	wr(d, HTOTAL + t, s->htotal); wr(d, HBLANK + t, s->hblank); wr(d, HSYNC + t, s->hsync);
 	wr(d, VTOTAL + t, s->vtotal); wr(d, VBLANK + t, s->vblank); wr(d, VSYNC + t, s->vsync);
-	wr(d, MULT + t, s->mult);
+	if (!isPanel(d)) wr(d, MULT + t, s->mult);
 	wr(d, CONF + t, s->conf);
 	wr(d, PF_CTL + PF(d), s->pfCtl); wr(d, PF_POS + PF(d), s->pfPos); wr(d, PF_SIZE + PF(d), s->pfSize);
 	wr(d, LINETIME + 4 * d->pipe, s->linetime);
@@ -664,6 +682,7 @@ bool outputOn(IDisp *d, IDState *s)
 	wr(d, FUNC_CTL + t, s->funcCtl | ON);
 	wr(d, CONF + t, s->conf | ON);
 	post(d, CONF + t);
+	if (isPanel(d)) panelNormal(d);
 	if (!isDP(d)) {
 		wr(d, b, s->bufCtl | ON);
 		post(d, b);
@@ -689,6 +708,9 @@ bool outputOn(IDisp *d, IDState *s)
 } // namespace
 
 bool idi::auxDo(IDisp *d, uint8_t cmd, uint32_t addr, uint8_t *buf, int len) { return aux(d, cmd, addr, buf, len); }
+void idi::readBack(IDisp *d, IDState *s) { readState(d, s); }
+void idi::pipeOff(IDisp *d) { outputOff(d); }
+bool idi::pipeOn(IDisp *d, IDState *s) { return outputOn(d, s); }
 bool idi::dpTrainLink(IDisp *d, const IDState *s) { return dpTrain(d, s); }
 
 // ---- PLL
@@ -840,6 +862,8 @@ static void readLimits(IDisp *d)
 	if ((lc & (3u << 30 | 3u << 21)) != 1u << 30) idChip(d)->cdclkKHz = 0;
 	idHswLatencies(rd(d, SSKPD), rd(d, SSKPD + 4), idChip(d)->memLat);
 }
+
+void idi::readClock(IDisp *d) { readLimits(d); }
 
 // for a chip in a state nobody knows, a driver that died in the middle of a mode set for example. The order is
 // outputOff()'s, for everything at once: planes, pipes, transcoders, ports, their clocks, PLLs. The laptop panel (its
@@ -1313,6 +1337,7 @@ bool idRestoreFirmware(IDisp *d)
 bool idSetPower(IDisp *d, bool on)
 {
 	if (on && d->asleep && !idResume(d)) return false;
+	if (isPanel(d)) return !d->g9.armed || panelPower(d, on);
 	if (d->dead && !(on && d->gen == kIDGen9 && gen9Back(d))) return false;
 	if (d->gen != kIDHaswell && !idCanSetModes(d)) return !d->g9.armed || gen9Power(d, on);
 	if (!idCanSetModes(d) || on == d->on) return true;

@@ -1164,7 +1164,7 @@ void AnathemaFB::hardwareSleep()
 	if (hw.kind == kFBBochs) bochsSleep(&hw);
 	if (hw.kind == kFBAmd) amdSleep(&hw);
 	if (hw.intel) intelIrqEnable(&hw, false);
-	if (hw.intel && intelSetsModes(&hw)) intelPower(&hw, false);
+	if (hw.intel && (intelSetsModes(&hw) || intelPanel(&hw))) intelPower(&hw, false);     // a panel goes off in its own order, before the chip does
 	poweredOff = true;
 	if (hw.intel) monitorSeen(false);                          // it may be pulled now, and nobody looks
 	FB_LOG("sleep: output %u off", hw.head);

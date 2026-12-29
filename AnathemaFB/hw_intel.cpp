@@ -42,6 +42,7 @@ const uint32_t PS_CTRL = 0x68180, PS_WIN_POS = 0x68170, PS_WIN_SZ = 0x68174;  //
 const uint32_t WM_PIPE[3] = {0x45100, 0x45104, 0x45200};                      // HSW pipe watermarks
 const uint32_t WM_LP[3] = {0x45108, 0x4510C, 0x45110};
 const uint32_t GFX_FLSH_CNTL = 0x101008;
+const uint32_t PIPE_CONF_EDP = 0x7F008;
 
 const uint32_t ENABLE = 1u << 31;
 
@@ -65,6 +66,8 @@ struct Intel {
 	FBMode pref;                           // the timing the monitor likes best of those this output can make
 	bool none;                             // no monitor yet: a screen in memory, the output off
 	bool asleep;                           // macOS has turned the output off
+	uint64_t *fwPTE;                       // Broadwell's panel: the table's entries under the firmware's picture, for after a sleep
+	uint32_t fwPTEs;
 	bool gone;                             // it was pulled, and macOS has been told. The output runs on
 	uint64_t awayAt;                       // since when its socket is empty; 0: it isn't
 	uint64_t litAt;                        // when macOS turned the output on last
@@ -525,6 +528,7 @@ static void freeState(Intel *in)
 	for (Intel *m : in->more) freeState(m);
 	if (in->lock) IOSimpleLockFree(in->lock);
 	if (in->flipLine) IOFree(in->flipLine, FLIP_LINE);
+	if (in->fwPTE) IOFree(in->fwPTE, in->fwPTEs * sizeof(uint64_t));
 	if (in->flipLock) IOLockFree(in->flipLock);
 	if (in->markLock) IOLockFree(in->markLock);
 	if (in->chipLock) IOLockFree(in->chipLock);
@@ -756,6 +760,15 @@ static bool startOutput(FBHW *h, bool taken)
 
 	if (h->kind == kFBIntelGen9 && h->flags & kANFBGen9Off && !in->setsModes)
 		FB_LOG("intel: the output %s while the display sleeps", idGen9Arm(&in->d) ? "goes off" : "stays on");
+
+	if (h->bdw && idPanelArm(&in->d)) {
+		FB_LOG("intel: the panel goes off while the display sleeps");
+		const uint32_t n = (uint32_t)(((uint64_t)h->stride * h->native.srcH + 4095) / 4096);
+		if (!in->fwPTE && (in->fwPTE = (uint64_t *)IOMalloc(n * sizeof(uint64_t)))) {
+			in->fwPTEs = n;
+			for (uint32_t i = 0; i < n; i++) in->fwPTE[i] = ggttRead(h, (uint32_t)(h->surfOffset / 4096) + i);
+		}
+	}
 
 	if (h->kind == kFBIntelHSW && !(h->flags & kANFBNoCursor)) {
 		h->curBuf = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
@@ -1089,6 +1102,7 @@ static void gaveUp(FBHW *h)
 bool intelSetsModes(FBHW *h) { return I(h) && I(h)->setsModes; }
 bool intelSwitches(FBHW *h) { return I(h) && I(h)->d.g9.armed; }
 bool intelInterrupts(FBHW *h) { return intelSetsModes(h) || intelSwitches(h); }
+bool intelPanel(FBHW *h) { return intelSwitches(h) && h->bdw; }
 bool intelDark(FBHW *h) { return intelSwitches(h) && !I(h)->d.on && !I(h)->d.dead && I(h)->d.g9.onFails < 6; }
 
 // the output off (monitor sleeps) and on again. false: it came back at the firmware's mode, not at the current one
@@ -1112,6 +1126,20 @@ bool intelPower(FBHW *h, bool on)
 	return false;
 }
 
+// The table lies in memory that a sleep keeps, but the firmware runs before we do. Only what differs is written, and nothing to a chip that is gone
+static void panelPages(FBHW *h)
+{
+	Intel *in = I(h);
+	if (in->d.on || iRd(h, PIPE_CONF_EDP) == ~0u) return;
+	uint32_t other = 0;
+	for (uint32_t i = 0; i < in->fwPTEs; i++) {
+		const uint32_t page = (uint32_t)(h->surfOffset / 4096) + i;
+		if (ggttRead(h, page) != in->fwPTE[i]) { ggttWrite(h, page, in->fwPTE[i]); other++; }
+	}
+	if (other) { iWr(h, GFX_FLSH_CNTL, 1); FB_LOG("intel: %u of the picture's %u pages were elsewhere after the sleep", other, in->fwPTEs); }
+	if (h->hwCursor) ggttBind(h, h->curGGTT, h->curBuf, CUR_PAGES, curGuard(h));
+}
+
 bool intelWake(FBHW *h)
 {
 	Intel *in = I(h);
@@ -1119,6 +1147,7 @@ bool intelWake(FBHW *h)
 	Changing ch(h);
 	// go on all the same: turning it on tries once more, and so does every later look at the sockets
 	if (in && in->setsModes && !idResume(&in->d)) FB_LOG("intel: the display engine doesn't start after the sleep");
+	if (in && intelPanel(h)) panelPages(h);
 	return intelPower(h, true);
 }
 
@@ -1463,7 +1492,7 @@ void intelStop(FBHW *h)
 		idIrqDisable(&in->d);
 		if (in->ours && idRestoreFirmware(&in->d)) showing(h, false, in->fwMode, in->fwStride);
 	}
-	else if (in->d.g9.armed && !in->d.on) idSetPower(&in->d, true);                  // Gen9: whoever draws next expects a picture
+	else if (in->d.g9.armed && !in->d.on) idSetPower(&in->d, true);                  // Gen9, Broadwell: whoever draws next expects a picture
 	// memory the pipe may still read stays
 	if (in->fb && (!in->ours || !in->d.on)) {
 		ggttUnbind(h, in->fbGGTT, (uint32_t)(in->fbBytes / 4096), SCREEN_GUARD);

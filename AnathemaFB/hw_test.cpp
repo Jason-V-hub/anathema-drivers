@@ -184,7 +184,7 @@ bool idProbe(IDisp *d)
 	if (!pipeAtStart) return false;
 	d->pipe = d->trans = 0; d->ddi = 1; d->link = kIDDVI; d->pipes = pipesLit; return d->on = true;
 }
-bool idCanSetModes(const IDisp *d) { return d->cold || d->pipes == 1; }
+bool idCanSetModes(const IDisp *d) { return !d->bdw && (d->cold || d->pipes == 1); }
 bool idFwOnly(IDisp *d, IDisp *work) { CHECK(work && d->on && d->sink.edidLen && !d->out[0]); if (others) d->pipes = 1; return others; }
 static int leaves;                               // while everything is off: 1 the monitor is pulled, 2 it says nothing any more
 bool idColdStart(IDisp *d) { if (leaves) monitorIn[1] = 0; if (leaves == 1) plugged = 0; d->on = false; d->sink = IDSink{}; d->pipe = d->trans = 0; d->ddi = 1; d->link = kIDDVI; d->cold = true; idFindMonitor(d, plugged); return true; }
@@ -248,6 +248,7 @@ static int kept, returned;
 bool idFwKeep(IDisp *d, IDisp *was) { kept++; if (!keeps) return false; CHECK(d->on && !d->cold); *was = *d; return idReadSink(d); }
 bool idFwBack(IDisp *d, const IDisp *was) { returned++; *d = *was; return d->on = comesBack; }
 bool idGen9Arm(IDisp *d) { armed++; return d->g9.armed = true; }
+bool idPanelArm(IDisp *d) { armed++; return d->g9.armed = d->trans == 3; }
 static int resumeFails;
 bool idResume(IDisp *d) { return !(d->asleep = resumeFails && resumeFails--); }
 static void (*halfway)();          // while an output is set up: its clock runs already
@@ -1792,6 +1793,37 @@ static void testBroadwellTable()
 	for (uint32_t id = 0; id < 0x10000; id++) if (intelBroadwell((uint16_t)id)) CHECK(id == 0x1626 && intelKind((uint16_t)id) == kFBNone);
 }
 
+// Broadwell's own panel: armed at the start, off and on, and after a sleep its picture lies where it was
+static void testBroadwellPanel()
+{
+	for (bool panel : {true, false}) {
+		FBHW h;
+		firmware(&h, 1440, 900, 1440 * 4);
+		h.kind = kFBIntelHSW;
+		h.bdw = true;
+		h.deviceID = 0x1626;
+		h.flags = kANFBEnable;
+		if (panel) { reg(0x7F008) = 3u << 30; reg(0x6F400) = 0x82120002; reg(0x70008) = 0; }
+		armed = powers = 0;
+		const uint32_t first = (uint32_t)(regs.size() * 2);          // the upper half; the picture lies at 0
+		for (uint32_t i = 0; i < 1266; i++) { reg(first + i * 8) = 0xC0000001 + i * 4096; reg(first + i * 8 + 4) = 1; }
+		CHECK(intelProbe(&h) && !h.surfOffset);
+		I(&h)->d.trans = panel ? 3 : 0;
+		CHECK(intelStart(&h) && !intelSetsModes(&h) && armed == 1);
+		CHECK(intelPanel(&h) == panel && intelSwitches(&h) == panel);
+		CHECK(intelPower(&h, false) && I(&h)->d.on == !panel);
+		if (panel) {
+			reg(first + 5 * 8) = 0; reg(first + 1265 * 8 + 4) = 0; reg(first + 1266 * 8) = 0x55;
+			CHECK(intelWake(&h) && I(&h)->d.on);
+			CHECK(reg(first + 5 * 8) == 0xC0000001 + 5 * 4096 && reg(first + 1265 * 8 + 4) == 1 && reg(first + 1266 * 8) == 0x55);
+			CHECK(intelPower(&h, false));
+		} else CHECK(!powers);
+		intelStop(&h);
+		CHECK(I(&h)->d.on);                                  // whoever draws next expects a picture
+		intelFree(&h);
+	}
+}
+
 int main(int argc, char **argv)
 {
 	const int only = argc > 1 ? atoi(argv[1]) : 0;
@@ -1826,6 +1858,6 @@ int main(int argc, char **argv)
 	if (!only || only == 21) testSharp();
 	if (!only || only == 20) testFlipRoom();
 	if (!only || only == 24) testColour();
-	if (!only || only == 30) testBroadwellTable();
+	if (!only || only == 30) { testBroadwellTable(); testBroadwellPanel(); }
 	printf("hw: ok\n");
 }

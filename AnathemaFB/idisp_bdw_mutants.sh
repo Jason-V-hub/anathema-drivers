@@ -5,17 +5,18 @@ cd "$(dirname "$0")"
 T=$(mktemp -d); trap 'rm -r "${T:?}"' EXIT
 n=0; missed=0
 try() {        # FILE OLD NEW
-	cp idisp.h idisp_int.h idisp_gen9.h idisp_edid.cpp idisp.cpp idisp_gen9.cpp idisp_bdw_test.cpp fbmode.h "$T/"
+	cp idisp.h idisp_int.h idisp_gen9.h idisp_edid.cpp idisp.cpp idisp_gen9.cpp idisp_panel.cpp idisp_bdw_test.cpp fbmode.h "$T/"
 	python3 -c 'import sys
 p,a,b=sys.argv[1:]; s=open(p).read()
 if s.count(a)<1: sys.exit("text not found: "+a)
 open(p,"w").write(s.replace(a,b,1))' "$T/$1" "$2" "$3"
-	${CXX:-c++} -std=gnu++17 -O1 -I"$PWD" -I"$PWD/../shared" "$T/idisp_bdw_test.cpp" "$T/idisp.cpp" "$T/idisp_edid.cpp" "$T/idisp_gen9.cpp" -o "$T/t"
+	if [[ -n ${ONLY:-} && $1 != "$ONLY" ]]; then return; fi
+	${CXX:-c++} -std=gnu++17 -O1 -I"$PWD" -I"$PWD/../shared" "$T/idisp_bdw_test.cpp" "$T/idisp.cpp" "$T/idisp_edid.cpp" "$T/idisp_gen9.cpp" "$T/idisp_panel.cpp" -o "$T/t"
 	n=$((n + 1))
 	if out=$(timeout 60 "$T/t" 2>&1) || [[ $out != FAILED* ]]; then echo "NOT CAUGHT: $2 -> $3 ($out)"; missed=$((missed + 1)); else echo "caught: $(sed 's/^FAILED [^:]*:/line /' <<< "$out" | cut -c1-100)"; fi
 }
 # without a fault it passes, else the rest says nothing
-${CXX:-c++} -std=gnu++17 -O1 idisp_bdw_test.cpp idisp.cpp idisp_edid.cpp idisp_gen9.cpp -o "$T/t"
+${CXX:-c++} -std=gnu++17 -O1 idisp_bdw_test.cpp idisp.cpp idisp_edid.cpp idisp_gen9.cpp idisp_panel.cpp -o "$T/t"
 "$T/t"
 try idisp.cpp '{450000, 540000, 337500, 675000}' '{450000, 540000, 540000, 540000}'
 try idisp.cpp 'fuse & (1u << 24) ? 450000 : kHz' 'false ? 450000 : kHz'
@@ -29,6 +30,52 @@ try idisp_gen9.cpp 'want ? want | UNDERRUN : 0));
 try idisp_gen9.cpp 'if (is != ~0u && is & UNDERRUN) o->dry++;' ''
 try idisp_gen9.cpp 'if (m == ~0u) return false; ' ''
 try idisp.cpp 'if (idChip(d)->bdw && t != 3 && !(rd(d, WELL_DRIVER) >> 30 & 1)) continue;' ''
+# the panel's power, light and picture
+try idisp_panel.cpp 'rest(d, lo(d->panel.off) * 100);                           //' '//'
+try idisp_panel.cpp '	pipeOff(d);
+	const bool dark = powerOff(d);' '	const bool dark = powerOff(d);
+	pipeOff(d);'
+try idisp_panel.cpp 'if (!lightBit(d, false)) return false;
+' '(void)lightBit(d, false);
+'
+try idisp_panel.cpp 'if (waitSlow(d, PP_STATUS, ON | PP_SEQUENCE, 0, most)) return true;' 'return true;'
+try idisp_panel.cpp 'rest(d, cycleUs(p.divisor));' ''
+try idisp_panel.cpp 'wr(d, PP_ON, p.on); wr(d, PP_OFF, p.off); wr(d, PP_DIVISOR, p.divisor);' ''
+try idisp_panel.cpp 'if (rd(d, PP_STATUS) & (ON | PP_SEQUENCE) && !powerOff(d)) return false; ' ''
+try idisp_panel.cpp 'if (!lost && powered(d)' 'if (powered(d)'
+try idisp_panel.cpp 'ON | PP_SEQUENCE | PP_CYCLE | PP_STATE, 0, cycleUs' '0, 0, cycleUs'
+try idisp_panel.cpp 'if (waitSlow(d, PP_STATUS, ON | PP_SEQUENCE | PP_STATE, ON | 8, hi(p.on) * 100 * 2 + 200000)) return true;' 'return true;'
+try idisp_panel.cpp '	rest(d, lo(p.on) * 100);
+' ''
+try idisp_panel.cpp 'wr(d, PWM2, p.pwm2);' ''
+try idisp_panel.cpp 'if (p.byCpu) { wr(d, CPU_DUTY' 'if (false) { wr(d, CPU_DUTY'
+try idisp_panel.cpp 'if (hi(p->on) < 2 ||' 'if (false && hi(p->on) < 2 ||'
+try idisp_panel.cpp 'if (!(p->control & PP_LIGHT)) return' 'if (false) return'
+try idisp_panel.cpp 'if (rd(d, SRD_CTL) & ON) return' 'if (false) return'
+try idisp_panel.cpp 'if (rd(d, IPS_CTL) & ON) return' 'if (false) return'
+try idisp_panel.cpp 'else if (idChip(d)->pipes != 1)' 'else if (false)'
+try idisp_panel.cpp '!same(now, d->fw)' 'false'
+try idisp_panel.cpp '!panelAnswers(d, now, &scramble)' 'false'
+try idisp_panel.cpp 'if (d->g9.offFails >= 2) return false;' ''
+try idisp_panel.cpp 'if (!waitSlow(d, LCPLL, 3u << 30 | 3u << 21, 1u << 30, 20000))' 'if (false)'
+try idisp_panel.cpp 'if (v) auxDo(d, 8, 0x10A, &v, 1);' ''
+try idisp_panel.cpp 'if (lost) s.planeCtl &= ~(1u << 30 | 1u << 24);' ''
+try idisp_panel.cpp 'if (!last) return false; ' ''
+try idisp_panel.cpp 'wr(d, CURSOR[i], p.cursor[i]);' ''
+try idisp_panel.cpp 'for (int i = 0; i < 2; i++) {
+		if (up(d, i))' 'for (int i = 0; i < 1; i++) {
+		if (up(d, i))'
+try idisp_panel.cpp '		powerOff(d);
+	}
+	d->on = false;' '	}
+	d->on = false;'
+try idisp_panel.cpp 'if (!dutyOf(p)) { p.pwm2' 'if (false) { p.pwm2'
+try idisp_panel.cpp 'if (v == ~0u) return false;
+		if ((v' 'if ((v'
+try idisp.cpp 'if (isPanel(d)) return (rd(d, tp)' 'if (false) return (rd(d, tp)'
+try idisp.cpp 'return (rd(d, tp) & 7u << 8) == TP_IDLE;' 'return true;'
+try idisp.cpp 'for (int i = 0; i < 2 && isPanel(d) &&' 'for (int i = 0; i < 0 && isPanel(d) &&'
+try idisp.cpp 'if (isPanel(d)) return !d->g9.armed || panelPower(d, on);' 'if (isPanel(d)) return panelPower(d, on);'
 # the table's entries, in the test of the whole hardware side
 mkdir -p "$T/kit" "$T/top/fb"; ln -s "$(cd ../shared && pwd)" "$T/top/shared"; cp ./*.cpp ./*.h "$T/top/fb/"
 for f in $(sed -n 's/^for f in \(.*\); do.*/\1/p' test.sh); do mkdir -p "$T/kit/${f%/*}"; : > "$T/kit/$f"; done
@@ -48,6 +95,7 @@ table 'if (h->kind == kFBIntelHSW && !h->bdw) {' 'if (h->kind == kFBIntelHSW) {'
 table 'h->bdw ? pa | 1 : ' ''
 table 'h->bdw ? pa | 1' 'h->bdw ? pa'
 table 'page * 8 + 4, (uint32_t)(pte >> 32)' 'page * 8 + 4, 0'
+table 'if (in && intelPanel(h)) panelPages(h);' ''
 table 'return did == 0x1626;' 'return did == 0x1626 || did == 0x0412;'
 echo "$n faults planted, $missed not caught"
 exit $((missed != 0))

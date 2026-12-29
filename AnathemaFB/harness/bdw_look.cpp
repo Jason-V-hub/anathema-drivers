@@ -2,7 +2,7 @@
 // What did the firmware set on a Broadwell (HD 6000) with a laptop panel? ONLY READS: the registers are mapped without the right to
 // write, nothing is bound, unbound or reset. Root, from a Linux started with module_blacklist=i915 and nomodeset, else i915's
 // settings are what is printed.
-//   c++ -std=gnu++17 -O2 -I.. bdw_look.cpp ../idisp.cpp ../idisp_edid.cpp ../idisp_gen9.cpp -o bdw_look
+//   c++ -std=gnu++17 -O2 -I.. bdw_look.cpp ../idisp.cpp ../idisp_edid.cpp ../idisp_gen9.cpp ../idisp_panel.cpp -o bdw_look
 //   bdw_look [look|probe] [/sys/bus/pci/devices/0000:00:02.0]
 // look   prints the registers.   probe  also lets the driver's own idProbe look at the chip; a write it tried would end the program.
 // The folder can be a made-up one (bdw_look_test.py).

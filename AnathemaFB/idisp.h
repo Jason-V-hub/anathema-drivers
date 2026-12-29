@@ -70,6 +70,16 @@ struct IDGen9Out {
 	uint32_t v[kIDGen9Regs];
 };
 
+// Broadwell's own panel: its power sequencer and light as they were before it went off (idisp_panel.cpp)
+struct IDPanel {
+	uint32_t control, on, off, divisor;       // PP_CONTROL, PP_ON_DELAYS, PP_OFF_DELAYS, PP_DIVISOR
+	uint32_t pwm1, pwm2, cpuPwm, cpuDuty;
+	uint32_t cursor[3];
+	bool byCpu;                       // the CPU's register has the duty
+	bool well;                        // the display power well was on
+	uint8_t scramble;                 // DPCD 0x10A
+};
+
 const uint32_t kIDOuts = 3;        // outputs driven at once: both have three pipes. Gen9 has a PLL for each beside the display clock's,
                                    // Haswell two for HDMI and DVI and one for all of DisplayPort
 
@@ -116,7 +126,8 @@ struct IDisp : IDChip {
 	IDState fw;                       // as the firmware left it
 	IDState cur;                      // running now
 	IDSink sink;
-	IDGen9Out g9;
+	IDGen9Out g9;                     // armed, offFails, onFails: also Broadwell's panel
+	IDPanel panel;
 	bool on;
 	bool underrun;                    // the FIFO ran empty in the frames after the last mode set
 	bool dead;                        // the clock went away under a running pipe and doesn't come back: hands off
@@ -197,6 +208,7 @@ bool idSetMode(IDisp *d, IDState *s);      // false: the output didn't run and t
 bool idRestoreFirmware(IDisp *d);
 bool idRunning(IDisp *d, uint32_t *milliHz);   // the frame counter moves; measures the refresh rate
 bool idSetPower(IDisp *d, bool on);         // false: came back with the firmware's mode and surface
+bool idPanelArm(IDisp *d);                 // Broadwell's own panel: the same question
 bool idGen9Arm(IDisp *d);                  // Gen9: may idSetPower() switch this output? Only reads. false: says why
 // Gen9, the firmware's picture for a start of our own: idFwKeep(), idColdStart(), and idFwBack() if nothing comes of that
 bool idFwKeep(IDisp *d, IDisp *was);       // is that picture one we could bring back, and does its monitor say what it is? Changes

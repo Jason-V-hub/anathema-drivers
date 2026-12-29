@@ -86,7 +86,7 @@ AnathemaPanelPWM *panelLightStart(IOService *on, FBHW *h, const PanelIO &io)
 	const uint32_t pch = bus->configRead32(lpc, 0);
 	AnathemaPanelPWM *l = OSTypeAlloc(AnathemaPanelPWM);
 	if (!l || !l->init() || !(l->lock = IOLockAlloc())) { OSSafeReleaseNULL(l); return nullptr; }
-	if (const char *why = l->pwm.take(io, h->kind == kFBIntelHSW, pch)) {
+	if (const char *why = l->pwm.take(io, h->kind == kFBIntelHSW, pch, h->bdw)) {
 		IOLog("AnathemaFB: panel light: left alone, %s (chipset %08x)\n", why, pch);
 		l->release();
 		return nullptr;

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // idisp on the real chip from a Linux program, without macOS.
-//   c++ -std=gnu++17 -O2 -I.. idisp_vfio.cpp ../idisp.cpp ../idisp_edid.cpp ../idisp_gen9.cpp -o idisp_vfio
+//   c++ -std=gnu++17 -O2 -I.. idisp_vfio.cpp ../idisp.cpp ../idisp_edid.cpp ../idisp_gen9.cpp ../idisp_panel.cpp -o idisp_vfio
 //   idisp_vfio read 0000:00:02.0              any driver may stay loaded: only reads registers (a write ends the program),
 //                                             and compares what idisp would program for the running mode with what is there
 //   idisp_vfio set 0000:00:02.0 [crc=FILE] [show=SECONDS] [WxH@HZ]...

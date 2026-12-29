@@ -22,6 +22,7 @@ inline uint32_t up(uint64_t a, uint32_t b) { return (uint32_t)((a + b - 1) / b);
 inline uint32_t smaller(uint32_t a, uint32_t b) { return a < b ? a : b; }
 
 inline bool gen8Irq(const IDisp *d) { return d->gen == kIDGen9 || idChip(d)->bdw; }      // a master and a set of registers for each pipe: Broadwell on
+inline bool isPanel(const IDisp *d) { return idChip(d)->bdw && d->trans == 3; }        // its transcoder has no clock select, no MULT, and AUX needs the panel's power
 inline bool shared(const IDisp *d) { return idChip(d)->out[0]; }              // more than one output
 // By number: a copy of an output (idFindMonitor's) is no other one
 inline IDisp *other(const IDisp *d, uint32_t i) { IDisp *o = idChip(d)->out[i]; return o && o->num != d->num ? o : nullptr; }
@@ -46,6 +47,14 @@ inline bool wait(const IDisp *d, uint32_t reg, uint32_t mask, uint32_t val, uint
 // idisp.cpp
 bool auxDo(IDisp *d, uint8_t cmd, uint32_t addr, uint8_t *buf, int len);   // cmd 8/9: DPCD write/read
 bool dpTrainLink(IDisp *d, const IDState *s);      // needs rateKHz, lanes, enhanced, bufCtl; the port's clock runs. Leaves the port on
+
+void readBack(IDisp *d, IDState *s);               // the running output's registers
+void readClock(IDisp *d);                          // the display clock, once more
+void pipeOff(IDisp *d);                            // plane, pipe, port and its clock
+bool pipeOn(IDisp *d, IDState *s);                 // false: what was started runs on, pipeOff() ends it
+
+// idisp_panel.cpp
+bool panelPower(IDisp *d, bool on);
 
 // bits of irqBits: Haswell's own; Gen9 has the vertical blank as bit 0 and only means these two by them
 const uint32_t DE_MASTER = 1u << 31, DE_PCH = 1u << 28;

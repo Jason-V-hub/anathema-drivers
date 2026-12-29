@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // host test of idisp on a made-up Broadwell (HD 6000) whose panel the firmware lit. It is strict: Haswell's interrupt
 // registers, the clock select the panel's transcoder doesn't have, and any write while only looking are failures.
-//   c++ -std=gnu++17 idisp_bdw_test.cpp idisp.cpp idisp_edid.cpp idisp_gen9.cpp; idisp_bdw_mutants.sh plants faults
+//   c++ -std=gnu++17 idisp_bdw_test.cpp idisp.cpp idisp_edid.cpp idisp_gen9.cpp idisp_panel.cpp; idisp_bdw_mutants.sh plants faults
 #include "idisp.h"
 #include <map>
 #include <stdarg.h>
@@ -17,11 +17,91 @@ struct Chip {
 	int writes = 0, foul = 0;
 	uint32_t foulAt = 0, loseWrite = 0;    // this register loses its next write that isn't 0
 	bool gone = false;
+	// the panel, its power sequencer and its AUX channel. Time passes only in delays
+	bool strict = false, deaf = false, stuck = false;      // rules below; the panel doesn't answer; its power never comes
+	uint64_t now = 0, powerAt = 0, offAt = 0, darkAt = 0, lostOn = 0, picAt = 0, lockAt = 0;
+	bool power = false, everOff = false, idle = false, stuckLight = false, stuckPower = false;
+	const char *broke = nullptr;
+	std::map<uint32_t, uint8_t> dpcd;
+	uint64_t goneTime = 0;
+	int goneAt = 0;                        // the chip is gone from the goneAt-th write from now on
+	int order = 0, loseAt = 0;             // the loseAt-th write from now is lost
+	void rule(bool ok, const char *what) { if (strict && !ok && !broke) broke = what; }
+	uint32_t up() { return (r[0xC7208] >> 16 & 0x1fff) * 100; }
+	uint32_t down() { return (r[0xC720C] >> 16 & 0x1fff) * 100; }
+	uint32_t cycle() { return ((r[0xC7210] & 0x1f) - 1) * 100000; }
+	bool clock() { return (get(0x130040) >> 30) == 1 && get(0x46100) >> 29 <= 2; }
+	uint32_t ppStatus()
+	{
+		if (power) return stuck ? 1u << 28 : now < powerAt + up() ? 1u << 31 | 1u << 28 | 1 : 1u << 31 | 8;
+		if (!everOff) return 0;
+		return now < offAt + down() ? 1u << 31 | 2u << 28 | 2 : now < offAt + down() + cycle() ? 1u << 27 : 0;
+	}
+	bool lit() { return get(0xC7204) & 4 && get(0xC8250) >> 31 && (get(0xC8250) >> 30 & 1 ? get(0xC8254) & 0xffff : get(0xC8254) >> 16 && get(0x48250) >> 31 && get(0x48254)); }
+	bool picture() { return power && !stuck && now >= powerAt + up() && clock() && get(0x7F008) >> 31 && get(0x6F400) >> 31 && get(0x70180) >> 31 && get(0x64000) >> 31 && (get(0x64040) >> 8 & 7) == 3 && dpcd[0x202] == 0x77; }
+	bool good() { return picture() && lit(); }
+	void aux(uint32_t ctl)
+	{
+		const uint32_t w0 = get(0x64014), cmd = w0 >> 28, addr = w0 >> 8 & 0xfffff, len = (w0 & 0xff) + 1;
+		rule(power && now >= powerAt + up(), "AUX to a panel without power");
+		rule((ctl & 0x7ff) == 270, "AUX at the wrong speed");
+		r[0x64010] = ctl & ~(1u << 31 | 0x1fu << 20 | 1u << 30 | 1u << 28 | 1u << 25);     // done and errors go by writing them
+		if (deaf || !power || (cmd != 8 && cmd != 9) || len > 16) { r[0x64010] |= 1u << 28; return; }
+		uint8_t out[20] = {};
+		uint32_t n = 1;
+		for (uint32_t i = 0; i < len; i++) {
+			const uint32_t at = 0x64014 + ((4 + i) & ~3u), sh = 24 - 8 * ((4 + i) & 3);
+			if (cmd == 8) dpcd[addr + i] = (uint8_t)(get(at) >> sh); else { out[1 + i] = dpcd[addr + i]; n++; }
+		}
+		if (cmd == 8 && addr == 0x102) { const uint8_t pat = dpcd[0x102] & 3; dpcd[0x202] = pat == 1 ? 0x11 : pat >= 2 && dpcd[0x202] ? 0x77 : dpcd[0x202]; dpcd[0x204] = 1; }
+		for (int i = 0; i < 20; i += 4) r[0x64014 + i] = (uint32_t)out[i] << 24 | out[i + 1] << 16 | out[i + 2] << 8 | out[i + 3];
+		r[0x64010] |= 1u << 30 | n << 20;
+	}
+	void ppControl(uint32_t v)
+	{
+		if (stuckLight) v |= get(0xC7204) & 4;
+		if (stuckPower) v |= get(0xC7204) & 1;
+		const uint32_t was = get(0xC7204);
+		r[0xC7204] = v;
+		if (!(v & 4) && was & 4) darkAt = now;
+		if (v & 4 && !(was & 4)) { rule(picture(), "light on without a picture"); rule(now >= powerAt + up() + (r[0xC7208] & 0x1fff) * 100 && now >= picAt + (r[0xC7208] & 0x1fff) * 100, "light on too early"); }
+		if (v & 1 && !power) {
+			rule(!everOff || now >= offAt + down() + cycle(), "power on during the pause");
+			rule(r[0xC7208] && r[0xC720C] && r[0xC7210], "power on without its times");
+			rule(now >= lostOn, "power on right after a sleep");
+			power = true; powerAt = now;
+		}
+		if (!(v & 1) && power) {
+			rule(!(v & 0xe), "power off in pieces");
+			rule(!(get(0x7F008) >> 31), "power off under a running pipe");
+			power = false; everOff = true; offAt = now; dpcd.erase(dpcd.lower_bound(0x100), dpcd.end());
+		}
+	}
+	void panelRules(uint32_t a, uint32_t v)
+	{
+		if (a == 0x7F008 && v >> 31 && !(get(a) >> 31)) rule((get(0x64040) >> 8 & 7) == 2, "the pipe starts without idle patterns");
+		if ((a == 0x70180 || a == 0x7F008) && !(v >> 31) && get(a) >> 31) { rule(!(get(0xC7204) & 4), "the picture goes before the light"); rule(now >= darkAt + (r[0xC720C] & 0x1fff) * 100, "the picture goes too early after the light"); }
+		if (a == 0x64040 && (v >> 8 & 7) == 3 && (get(a) >> 8 & 7) != 3) picAt = now;
+		if ((a == 0xC7208 || a == 0xC720C || a == 0xC7210) && v != get(a)) rule(!power, "times changed while the panel has power");
+	}
+	// S3: everything forgets, the panel had no power for a time nobody knows
+	void sleepLoses()
+	{
+		const auto rom = r;
+		r.clear();
+		for (uint32_t a : {0x130040u, 0x145D10u, 0x145D14u, 0x42014u}) r[a] = rom.count(a) ? rom.at(a) : 0;
+		for (int p = 0; p < 5; p++) r[0x46100 + 4 * p] = 7u << 29;
+		power = everOff = false; dpcd.erase(dpcd.lower_bound(0x100), dpcd.end());
+		lostOn = now + 400000;
+		lockAt = now + 5000;                                                                     // the display clock comes a little later
+	}
 	uint32_t get(uint32_t a) { auto i = r.find(a); return i == r.end() ? 0 : i->second; }
 	void check(uint32_t a)
 	{
 		// DEISR..DEIER and ERR_INT are Haswell's; 0x4614C would be the eDP transcoder's clock select
-		if ((a >= 0x44000 && a <= 0x4400C) || a == 0x44040 || a == 0x4614C) { foul++; foulAt = a; }
+		if ((a >= 0x44000 && a <= 0x4400C) || a == 0x44040 || a == 0x4614C || a == 0x6F02C) { foul++; foulAt = a; }
+		// a pipe's own registers without its clock may never answer
+		if (strict && !gone && !clock() && ((a >= 0x6F000 && a < 0x6F400) || (a >= 0x6001C && a < 0x60020) || (a >= 0x70040 && a < 0x70300))) { foul++; foulAt = a; }
 		// transcoders A to C and pipes B and C have no power unless the well is on
 		if (!gone && !(r[0x45404] >> 30 & 1) && ((a >= 0x60400 && a < 0x60500) || a == 0x70008 || (a >= 0x61000 && a < 0x63000) || (a >= 0x71000 && a < 0x73000))) { foul++; foulAt = a; }
 	}
@@ -42,6 +122,13 @@ struct Chip {
 	{
 		check(a);
 		if (gone) return ~0u;
+		if (a == 0xC7200 && strict) return ppStatus();
+		if (a == 0x130040 && now < lockAt) return get(a) & ~(1u << 30);
+		if (a == 0x7F008) return (get(a) & 0xBFFFFFFF) | (get(a) >> 31) << 30;
+		if (a == 0x64000 && strict) return get(a) | (get(a) >> 31 ? 0 : 1u << 7);
+		if (a == 0x45404 && strict) return get(a) | (get(a) >> 31) << 30;
+		if (a == 0x70040 && strict) return get(0x7F008) >> 31 && clock() ? (uint32_t)(now / 16667) : 0;
+		if (a == 0x70048 && strict) return (uint32_t)(now / 16667 * 16667);
 		return a == 0x44200 ? master() : get(a);
 	}
 	void wr(uint32_t a, uint32_t v)
@@ -49,6 +136,11 @@ struct Chip {
 		check(a);
 		writes++;
 		if (gone) return;
+		if (goneAt && !--goneAt) { gone = true; goneTime = now; return; }
+		if (loseAt && !--loseAt) return;
+		if (strict) panelRules(a, v);
+		if (strict && a == 0xC7204) { ppControl(v); return; }
+		if (strict && a == 0x64010 && v >> 31) { aux(v); return; }
 		if (a == loseWrite && v) { loseWrite = 0; return; }
 		for (int p = 0; p < 3; p++) if (a == 0x44408u + 0x10 * p) { r[a] = (get(a) & ~v) | (second[p] & v); second[p] &= ~v; return; }
 		r[a] = v;
@@ -57,8 +149,16 @@ struct Chip {
 
 uint32_t crd(void *c, uint32_t a) { return ((Chip *)c)->rd(a); }
 void cwr(void *c, uint32_t a, uint32_t v) { ((Chip *)c)->wr(a, v); }
-void nodelay(void *, uint32_t) {}
-void quiet(void *, const char *, ...) {}
+void nodelay(void *c, uint32_t us) { ((Chip *)c)->now += us; }
+void quiet(void *, const char *f, ...)
+{
+	if (!getenv("LOUD")) return;
+	va_list a;
+	va_start(a, f);
+	vprintf(f, a);
+	va_end(a);
+	puts("");
+}
 
 // 1440x900 at 60 Hz (88.75 MHz) on pipe A, port A, 2 lanes of 2.7 GHz, 6 bit colour: numbers made up in the shape the public registers have
 void panel(Chip *c)
@@ -76,6 +176,21 @@ void panel(Chip *c)
 	r[0x70180] = 0x98000000; r[0x70188] = 5760;
 	r[0x64000] = 0x80000002; r[0x64040] = 0x80000300;
 	for (int p = 0; p < 3; p++) r[0x44404 + 0x10 * p] = ~0u;
+}
+
+// the same with its power sequencer: times made up, all different
+void laptop(Chip *c)
+{
+	panel(c);
+	auto &r = c->r;
+	r[0xC7204] = 7; r[0xC7208] = 2000u << 16 | 2500; r[0xC720C] = 500u << 16 | 900; r[0xC7210] = 0x4AF00 | 5;      // 200, 250, 50, 90 ms, pause 400 ms
+	r[0xC8250] = 3u << 30; r[0xC8254] = 1000u << 16 | 600;
+	r[0x6F030] = 0x7E000000 | 100000; r[0x6F034] = 200000; r[0x6F040] = 34466; r[0x6F044] = 104857; r[0x6F410] = 1;
+	r[0x64040] |= 1u << 6; r[0x64000] |= 5u << 24 | 1u << 4;
+	for (int i = 0; i < 20; i++) r[0x64E00 + 4 * i] = 0x10000 + i;
+	r[0x7019C] = 0x100000; r[0x70080] = 0x27; r[0x70084] = 0x700000; r[0x70088] = 0x100010;
+	c->dpcd = {{0, 0x11}, {1, 0x0A}, {2, 0x82}, {0x100, 0x0A}, {0x101, 0x82}, {0x10A, 1}, {0x202, 0x77}, {0x204, 1}};
+	c->now = 10000000; c->power = true; c->strict = true;
 }
 
 void open(IDisp *d, Chip *c)
@@ -174,6 +289,205 @@ void gone()
 	CHECK(!idProbe(&e), "found a panel on no chip");
 	CHECK(!c.foul, "touched %05x", c.foulAt);
 }
+
+#define KEPT(c) CHECK(!(c).broke && !(c).foul, "%s, touched %05x", (c).broke ? (c).broke : "-", (c).foulAt)
+
+void ready(Chip *c, IDisp *d)
+{
+	laptop(c);
+	open(d, c);
+	CHECK(idProbe(d) && c->good(), "no panel");
+	CHECK(idPanelArm(d) && !c->writes, "not armed, or %d writes", c->writes);
+}
+
+void offOn(bool byCpu)
+{
+	Chip c;
+	IDisp d;
+	laptop(&c);
+	if (byCpu) { c.r[0xC8250] = 1u << 31; c.r[0x48250] = 1u << 31; c.r[0x48254] = 600; }
+	open(&d, &c);
+	CHECK(idProbe(&d) && c.good() && idPanelArm(&d) && !c.writes, "not armed");
+	const auto was = c.r;
+	for (int i = 0; i < 3; i++) {
+		CHECK(idSetPower(&d, false) && !d.on, "not off");
+		CHECK(!c.power && !c.lit() && !(c.get(0x7F008) >> 31) && !(c.get(0x64000) >> 31) && c.get(0x46100) >> 29 == 7, "left something on");
+		KEPT(c);
+		CHECK(idSetPower(&d, false), "off twice");
+		if (byCpu) CHECK(!(c.get(0x48250) >> 31), "the light's clock runs on");
+		if (byCpu && i) c.r[0x48250] = c.r[0x48254] = 0;                                          // a sleep forgets them
+		CHECK(idSetPower(&d, true) && d.on && c.good(), "not on again");
+		CHECK(c.dpcd[0x10A] == 1 && c.get(0x64040) & 1u << 6, "the panel's scrambler");
+		KEPT(c);
+		const int n = c.writes;
+		CHECK(idSetPower(&d, true) && c.writes == n, "on twice writes");
+	}
+	for (auto &e : was) {
+		if (e.first >= 0x64010 && e.first < 0x64028) continue;                                 // AUX
+		if (e.first >= 0x44500 || e.first < 0x44000) if (e.first != 0x64000 && e.first != 0x7F008)
+			CHECK(c.get(e.first) == e.second, "%05x is %08x, was %08x", e.first, c.get(e.first), e.second);
+		if (e.first == 0x64000) CHECK((c.get(e.first) & 0x1e) == (e.second & 0x1e), "lanes %08x", c.get(e.first));
+	}
+}
+
+void sleeps()
+{
+	for (int lit = 0; lit < 2; lit++) {
+		Chip c;
+		IDisp d;
+		ready(&c, &d);
+		c.r[0x70180] |= 1u << 30; idProbe(&d); CHECK(idPanelArm(&d), "with a colour table");
+		if (!lit) CHECK(idSetPower(&d, false), "not off");                                      // lit: nobody switched it off before
+		c.sleepLoses();
+		CHECK(idSetPower(&d, true) && c.good(), "dark after a sleep (%d)", lit);
+		CHECK(!(c.get(0x70180) & 1u << 30) && c.get(0xC8254) == (1000u << 16 | 600) && c.get(0xC7210) == (0x4AF00 | 5), "after a sleep: %08x", c.get(0x70180));
+		KEPT(c);
+	}
+	// the firmware has given the panel power with times of its own, and no picture: down first, then our times
+	{
+		Chip c;
+		IDisp d;
+		ready(&c, &d);
+		CHECK(idSetPower(&d, false), "not off");
+		c.sleepLoses();
+		c.now += 1000000;
+		c.r[0xC7208] = 100u << 16 | 100; c.r[0xC720C] = 100u << 16 | 100; c.r[0xC7210] = 0x4AF00 | 3; c.r[0xC7204] = 1;
+		c.power = true; c.powerAt = c.now; c.now += 500000;
+		CHECK(idSetPower(&d, true) && c.good() && c.get(0xC7208) == (2000u << 16 | 2500), "with the firmware's times");
+		KEPT(c);
+	}
+	// the firmware has lit the panel itself: down in order, and up again
+	Chip c;
+	IDisp d;
+	ready(&c, &d);
+	CHECK(idSetPower(&d, false), "not off");
+	const Chip fresh = [] { Chip f; laptop(&f); return f; }();
+	const uint64_t now = c.now;
+	c = fresh; c.now = now;
+	CHECK(idSetPower(&d, true) && c.good(), "lit by the firmware");
+	KEPT(c);
+}
+
+void refuses()
+{
+	static const struct { uint32_t reg, val; } t[] = {
+		{0xC7208, 0}, {0xC7208, 2000u << 16 | 1}, {0xC7208, 700}, {0xC720C, 500u << 16 | 1}, {0xC720C, 900}, {0xC7210, 0x4AF00}, {0xC7210, 0x4AF01}, {0xC7210, 5},
+		{0xC7204, 3}, {0xC8250, 0}, {0xC8250, ~0u}, {0xC8254, 600}, {0xC8254, 1000u << 16}, {0xC8250, 1u << 31}, {0x6F800, 1u << 31}, {0x43408, 1u << 31},
+		{0x64E00, 0}, {0x70180, 0x98000400}, {0x6F044, 0}, {0x46100, 7u << 29},
+	};
+	for (auto &e : t) {
+		Chip c;
+		IDisp d;
+		laptop(&c);
+		c.r[e.reg] = e.val;
+		open(&d, &c);
+		CHECK(!(idProbe(&d) && idPanelArm(&d)), "armed with %05x = %08x", e.reg, e.val);
+		CHECK(idSetPower(&d, false) && idSetPower(&d, true) && !c.writes, "%d writes", c.writes);
+		// the same later: it stays on as it is
+		Chip c2;
+		IDisp d2;
+		ready(&c2, &d2);
+		c2.r[e.reg] = e.val;
+		if (e.reg == 0xC8254 && e.val == 1000u << 16) {                                        // the slider was at nothing: it comes back lit
+			CHECK(idSetPower(&d2, false) && idSetPower(&d2, true) && c2.good(), "dark for good");
+			continue;
+		}
+		const uint32_t light = c2.r[0xC7204];
+		CHECK(!idSetPower(&d2, false) && d2.on && c2.r[0xC7204] == light && c2.get(0x7F008) >> 31, "went off with %05x = %08x", e.reg, e.val);
+	}
+	Chip c;
+	IDisp d;
+	ready(&c, &d);
+	c.deaf = true;
+	CHECK(!idSetPower(&d, false) && c.good(), "off though the panel says nothing");
+	c.deaf = false; c.dpcd[0x101] = 0x81;
+	CHECK(!idSetPower(&d, false) && c.good(), "off though its link is another");
+	c.dpcd[0x101] = 0x82;
+	const int asked = c.writes;
+	CHECK(!idSetPower(&d, false) && c.good() && c.writes == asked, "asked again after two refusals");
+	Chip c2;
+	ready(&c2, &d);
+	c2.r[0x6F000] = 1599u << 16 | 1435;
+	CHECK(!idSetPower(&d, false) && c2.good() && !c2.writes, "somebody else's timing");
+	Chip c3;
+	laptop(&c3);
+	c3.r[0x45404] = 3u << 30; c3.r[0x71008] = 0xC0000000; c3.r[0x61400] = 0x82120002; c3.r[0x61000] = 1599u << 16 | 1439;
+	open(&d, &c3);
+	CHECK(idProbe(&d) && !idPanelArm(&d) && !c3.writes, "armed beside another pipe");
+}
+
+void trouble()
+{
+	// each single write lost, on the way off and on: never a broken rule, and a second try brings the picture
+	int most = 0;
+	for (int dir = 0; dir < 2; dir++) for (int n = 1; n <= (dir ? most : 400); n++) {
+		Chip c;
+		IDisp d;
+		ready(&c, &d);
+		if (dir) CHECK(idSetPower(&d, false), "not off");
+		const int from = c.writes;
+		c.loseAt = n;
+		idSetPower(&d, dir);
+		if (!dir && c.loseAt) break;
+		if (!dir && !d.on) CHECK(!c.power, "write %d lost on the way off: the panel keeps its power", n);
+		most = c.writes - from > most ? c.writes - from : most;
+		c.loseAt = 0;
+		for (int i = 0; i < 3 && !c.good(); i++) { idSetPower(&d, false); idSetPower(&d, true); }
+		CHECK(c.good(), "write %d lost on the way %s: dark for good", n, dir ? "on" : "off");
+		CHECK(!c.broke, "write %d lost on the way %s: %s", n, dir ? "on" : "off", c.broke);
+	}
+	// the light, or the power, doesn't go off: the picture stays under the light; and nothing says it's off when it isn't
+	{
+		Chip c;
+		IDisp d;
+		ready(&c, &d);
+		c.stuckLight = true;
+		CHECK(!idSetPower(&d, false) && d.on && c.good() && d.g9.offFails == 1, "light stuck");
+		KEPT(c);
+		c.stuckLight = false; c.stuckPower = true;
+		CHECK(!idSetPower(&d, false) && c.power, "power stuck");
+		c.stuckPower = false;
+		CHECK(idSetPower(&d, true) && c.good(), "not back after a stuck power");
+	}
+	// the panel stays silent, or its power doesn't come: no light, no power, no pipe left on, and an end
+	for (int how = 0; how < 3; how++) {
+		Chip c;
+		IDisp d;
+		ready(&c, &d);
+		CHECK(idSetPower(&d, false), "not off");
+		if (how == 0) c.deaf = true; else if (how == 1) c.stuck = true; else c.r[0x130040] = 1u << 31;
+		const uint64_t t = c.now;
+		CHECK(!idSetPower(&d, true) && !d.on && d.g9.onFails == 1, "came on (%d)", how);
+		CHECK(!c.power && !(c.get(0xC7204) & 0xf) && !(c.get(0x7F008) >> 31), "half on (%d): %x", how, c.get(0xC7204));
+		CHECK(c.now - t < 8000000, "%llu us", (unsigned long long)(c.now - t));
+		KEPT(c);
+		c.deaf = c.stuck = false; c.r[0x130040] = 1u << 30 | 1u << 26;
+		CHECK(idSetPower(&d, true) && c.good(), "not back (%d)", how);
+		KEPT(c);
+	}
+	// gone in the middle: an end, and soon
+	uint64_t longest = 0;
+	for (int dir = 0; dir < 2; dir++) for (int n = 1; n < 400; n++) {
+		Chip c;
+		IDisp d;
+		ready(&c, &d);
+		if (dir) CHECK(idSetPower(&d, false), "not off");
+		c.goneAt = n;
+		const bool ok = idSetPower(&d, dir);
+		if (!c.gone) break;
+		CHECK(!dir || !ok, "on without a chip (%d)", n);
+		if (c.now - c.goneTime > longest) longest = c.now - c.goneTime;
+		CHECK(!c.broke, "gone at write %d: %s", n, c.broke);
+	}
+	CHECK(longest < 400000, "%llu us with a chip that is gone", (unsigned long long)longest);
+	Chip c;
+	IDisp d;
+	ready(&c, &d);
+	c.gone = true;
+	const uint64_t t = c.now;
+	const int w = c.writes;
+	CHECK(!idSetPower(&d, false) && c.writes == w && c.now - t < 1000000, "%d writes to no chip", c.writes - w);
+}
 }
 
 int main()
@@ -182,5 +496,10 @@ int main()
 	handsOff();
 	interrupts();
 	gone();
+	offOn(false);
+	offOn(true);
+	sleeps();
+	refuses();
+	trouble();
 	puts("idisp broadwell: ok");
 }

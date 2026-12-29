@@ -191,6 +191,7 @@ bool intelPower(FBHW *h, bool on);
 struct PanelIO intelPanelIO(FBHW *h);  // the display registers, for the panel's light (panel_light.h)
 bool intelWake(FBHW *h);          // intelPower(on) out of a system sleep
 bool intelInterrupts(FBHW *h);    // a vertical blank from the chip; hot plug only with real mode sets
+bool intelPanel(FBHW *h);         // Broadwell's own panel, and it can be switched
 bool intelSwitches(FBHW *h);      // Gen9 with kANFBGen9Off: only the output's power, at the firmware's timing
 bool intelDark(FBHW *h);          // it was to come on and didn't, and another try makes sense (a DisplayPort monitor that is slow or off)
 void intelIrqEnable(FBHW *h, bool on);
