@@ -214,6 +214,9 @@ int main()
 	{ Flat f("every join is told, and who ended it", -40, -80); auto told = [&](const char *w) { int n = 0; for (auto &l : f.c.said) n += l.find(w) != std::string::npos; return n; };
 	  f.c.back.off = true; f.onB(); run(min); CHECK(told("macOS offers") == f.m.joins); CHECK(told("link up after") == 1); CHECK(told("ended by") == f.m.joins - 1);
 	  static uint8_t d[64]; d[kLN_IEEEReason] = 8; f.m.autoJoin = false; f.c.reqLeave(d, false); run(1000); CHECK(told("ended by macOS, reason 8") == 1); CHECK(told("ended by") == f.m.joins); CHECK(told("-80 dBm") >= 1); }
+	{ Flat f("a link the card loses is told, with its reason", -90, -60); auto told = [&](const char *w) { int n = 0; for (auto &l : f.c.said) n += l.find(w) != std::string::npos; return n; };
+	  f.onB(); CHECK(told("ended by the card") == 0); f.c.card.vanish(); run(5); CHECK(told("ended by the card, reason 4") == 1); CHECK(told("ended by") == 1);
+	  run(10000); CHECK(f.m.in == B); CHECK(told("ended by") == 1); }
 	{ Flat f("switched off", -40, -80); f.c.back.off = true; f.onB(); int n = f.c.card.scans; run(hour); CHECK(f.m.in == B); CHECK(f.c.card.scans == n); }
 	{ Flat f("-73: good enough", -40, -73); f.onB(); int n = f.c.card.scans; run(2 * hour); CHECK(f.m.in == B); CHECK(f.c.card.scans == n); }
 	for (uint32_t t = 0; t <= 45000; t += 2500) {
