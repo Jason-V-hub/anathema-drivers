@@ -30,6 +30,26 @@ data). Linux comparison on the same machine: `sudo linux-ref.sh` (do not commit 
 `amd/discovery.h` and `amd/soc15_hw_ip.h` are AMD's, unchanged (MIT); `hwnames.h` and `fwtable.h` carry names from
 drm-kmod's amdgpu (MIT). No firmware in the repo.
 
+### Optional Navi 31 display status
+
+With `radeonprobe=dcn32`, successful BAR0 discovery on 1002:744c can
+log the full 32-bit OTG and HUBP words for each pipe and the status
+and control words for each HPD block, followed by five masks. All
+come from the same 18 reads. No partial sample is logged on error.
+A block of zeros is inconclusive. A disabled pipe may still have
+nonzero control bits. Timing and blank use bits 0 through 3 for OTG and
+HUBP respectively. HPD enabled, sense and delayed use bits 0 through 4
+for the corresponding hot-plug blocks. The indices do not identify
+physical ports. An asserted sense bit alone cannot establish a usable
+link or a running display. The reads are sequential and may span a change.
+
+This requires one die, discovery v3, one unharvested DMU 3.2.0 instance
+and its known segment 2. It rejects short mappings and all-ones reads.
+The snapshot never acknowledges interrupts, changes modes or writes
+registers. Default probe behavior is unchanged. Register definitions are
+from AMD's MIT DCN 3.2.0 [offsets](https://github.com/torvalds/linux/blob/v6.12/drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_3_2_0_offset.h)
+and [masks](https://github.com/torvalds/linux/blob/v6.12/drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_3_2_0_sh_mask.h).
+
 ### Optional Navi 31 firmware status
 
 With `radeonprobe=mp0`, a successful BAR0 discovery can also report
@@ -82,3 +102,20 @@ Other firmware layouts may be valid but unsupported. This checks layout
 only. It neither authenticates files nor selects a firmware variant or
 loads anything onto a card. No firmware is included. The format reference
 is tinygrad's MIT [AMD structures](https://github.com/tinygrad/tinygrad/blob/a65049c3d2c8bb025b05ab706630c6c42f49cc06/tinygrad/runtime/autogen/am/am.py).
+
+### Comparing a Navi 31 SMU command offline
+
+`xtx_smu_plan.h` builds the 1024 command bytes and 64 ring-frame bytes
+for one observed case. LOAD_TOC has completed, the write pointer is at
+16 dwords, and LOAD_IP_FW for SMU precedes SETUP_TMR. The caller supplies
+the original SMU file and MC addresses for four disjoint VRAM reservations.
+The image address refers to the start of the staged code, without the file
+header or trailing power tables. All unused bytes are zero. A nonzero
+return leaves the output unchanged.
+
+This models the [tinygrad PCI path](https://github.com/tinygrad/tinygrad/blob/a65049c3d2c8bb025b05ab706630c6c42f49cc06/tinygrad/runtime/support/am/ip.py)
+with the [matching packet layouts](https://github.com/tinygrad/tinygrad/blob/a65049c3d2c8bb025b05ab706630c6c42f49cc06/tinygrad/runtime/autogen/am/am.py).
+Only the observed sizes and versions are accepted. Layout checks cannot
+authenticate firmware, prove residency or establish PSP readiness. The
+helper does no staging, register access, submission or waiting. Run
+`bash probe/host-tests/run.sh` from AnathemaRadeon for the synthetic test.
