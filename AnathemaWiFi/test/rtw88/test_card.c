@@ -587,8 +587,8 @@ static void ev_data(void *c, const u8 eth[14], const u8 *p, size_t len)
 	for (size_t k = 4; k < len; k++) good &= p[k] == (u8)(i * 7 + k);
 	rx_wrong += !good; rx_next = i + 1; rx_got++;
 }
-static volatile u32 mgmt_seen; static u32 mgmt_channels;
-static void ev_mgmt(void *c, const u8 *f, size_t len, int sig, int ch) { mgmt_seen++; if (ch == 36) mgmt_channels |= 1; }
+static volatile u32 mgmt_seen; static u32 mgmt_channels; static int mgmt_signal;
+static void ev_mgmt(void *c, const u8 *f, size_t len, int sig, int ch) { mgmt_signal = sig; mgmt_seen++; if (ch == 36) mgmt_channels |= 1; }
 static volatile u32 died; static void ev_fatal(void *c) { died++; }
 static volatile int space; static void ev_space(void *c) { space = 1; }
 static u32 lost; static void ev_lost(void *c) { lost++; }

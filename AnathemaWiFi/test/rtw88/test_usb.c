@@ -352,6 +352,27 @@ static void fuses(void)
 	fuse_stuck = false; host_quiet = 0;
 	OK(probe() == 0);
 }
+/* the signal comes from the 32 bytes before a frame: their first number says which form they have, the rate doesn't */
+static void levels(void)
+{
+	static const struct { u8 rate, form, a, b; int dbm; } t[] = {
+		{ 0, 0, 70, 0, -40 }, { 1, 0, 62, 0, -48 }, { 2, 0, 43, 0, -67 }, { 3, 0, 20, 99, -90 },	/* 1, 2, 5.5, 11 Mbit/s: one antenna */
+		{ 4, 1, 58, 40, -52 }, { 4, 1, 40, 58, -52 }, { 11, 1, 30, 30, -80 },
+	};
+	if (C->id != 0xb822) return;					/* (the others have forms of their own) */
+	OK(rtw_sta_start(NULL) == 0);
+	for (u32 i = 0; i < ARRAY_SIZE(t); i++) {
+		u8 f[32 + sizeof beacon + 4] = { t[i].form, t[i].a, t[i].b };
+		memcpy(f + 32, beacon, sizeof beacon);
+		u32 seen = mgmt_seen;
+		/* (the length in the first word is the frame's alone) */
+		rtw_os_lock(); u32 w[4] = { (u32)(sizeof f - 32) | 4u << 16 | 1u << 26, 0, 0, t[i].rate }; bool in = stick_rx(w, f, sizeof f); rtw_os_unlock();
+		for (int k = 0; k < 20000 && mgmt_seen == seen; k++) usleep(100);
+		OK(in && mgmt_seen == seen + 1); OK(mgmt_signal == t[i].dbm);
+		if (mgmt_signal != t[i].dbm) printf("  rate %u, form %u: %d dBm for %d\n", t[i].rate, t[i].form, mgmt_signal, t[i].dbm);
+	}
+	rtw_sta_stop();
+}
 /* at a port for USB 3 the stick starts as a USB 2 one and has to be sent there, once */
 static void to_usb3(void)
 {
@@ -388,6 +409,7 @@ int main(void)
 	printf("  firmware: %u bytes in %u pages, start %u ms\n", n.fw_bytes, n.pages, (u32)(most_ns / NSEC_PER_MSEC));
 	{ u8 mac[6]; char fw[32]; unsigned bands; rtw_sta_info(mac, fw, &bands); OK(!memcmp(mac, mymac, 6) && bands == 3); }
 	if (only("traffic")) traffic();
+	if (only("levels")) levels();
 	if (only("stalls")) stalls();
 	if (only("silence")) silence();
 	if (only("frames_stay")) frames_stay();
