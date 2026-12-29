@@ -1,6 +1,6 @@
 // The power and Sleep buttons most PCs have as "fixed hardware": two bits of the PM1 status register that latch a press
 // until somebody clears them (ACPI specification 4.8.2.2). Nobody else looks at them while macOS runs, so a press did
-// nothing. No IOKit in here: test_buttons.cpp runs it on the host.
+// nothing. The other kind is a device that sends Notify(0x80): AnathemaButtons::heard(). No IOKit in here: test_buttons.cpp runs it on the host.
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -66,6 +66,7 @@ struct FixedButtons {
     // mostly faster: nobody has asked it for this event, so it clears the press and switches the event off
     // (AcpiEvFixedEventDispatch). An event of ours that went off is therefore a press too.
     template <class H> uint16_t poll(H &h) {
+        if (!has) return 0;                                             // no ports either
         const uint16_t off = h.in(enable[0]) == 0xffff ? 0 : armed & ~enabled(h), now = read(h), pressed = now & ~stuck;
         const uint16_t taken = off & ~stuck & ~counted;                 // counted: that press, ACPICA was the slower one
         armed &= ~off;

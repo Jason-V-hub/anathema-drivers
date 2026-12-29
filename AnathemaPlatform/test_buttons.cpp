@@ -6,8 +6,8 @@
 static int bad;
 static void ok(bool yes, const char *what) { printf("%-72s %s\n", what, yes ? "ok" : "FAILED"); bad += !yes; }
 struct Chip {
-    std::map<uint16_t, uint16_t> r; uint16_t hung = 0; int writes = 0;
-    uint16_t in(uint16_t p) { return r.count(p) ? r[p] : 0xffff; }
+    std::map<uint16_t, uint16_t> r; uint16_t hung = 0; int writes = 0, reads = 0;
+    uint16_t in(uint16_t p) { reads++; return r.count(p) ? r[p] : 0xffff; }
     void out(uint16_t p, uint16_t v) { writes++; if (p == 0x600 || p == 0x700) r[p] &= ~v | hung; else r[p] = v; }
     // the three ways a press can go: a real chip always latches, QEMU only with the event on; with ACPI events running
     // ACPICA clears it and switches the event off (at once, or after our look at the status: late)
@@ -56,7 +56,7 @@ int main() {
     ok(two.take(t, 244) && two.has == (kButtonPower | kButtonSleep) && two.status[1] == 0x700, "two blocks, both buttons");
     c.r = {{0x600, 0}, {0x602, 0}, {0x700, 0x200}, {0x702, 0}};
     ok(two.poll(c) == kButtonSleep && c.r[0x602] == 0x300 && c.r[0x700] == 0, "a press in block b");
-    FixedButtons no;
+    FixedButtons no; c.writes = c.reads = 0; no.woke(c); ok(!no.poll(c) && !c.writes && !c.reads, "no such buttons: no port is touched");
     put(t + 112, 3 << 4); ok(!no.take(t, 244), "both are devices of their own: left alone");
     put(t + 112, 1 << 20); ok(!no.take(t, 244), "reduced hardware: left alone");
     put(t + 112, 0); ok(!no.take(t, 100) && !no.take(nullptr, 0), "a table cut short");

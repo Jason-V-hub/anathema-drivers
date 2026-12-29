@@ -4,7 +4,8 @@
 //                              AnathemaBatteryEmpty when it is time to shut down (launchd starts what does it)
 //   AnathemaLid       PNP0C0D  a closed lid turns the screen off, and the root domain is told of it, which sleeps the PC if
 //                              it can (boot-arg anlid_sleep=0: never)
-//   AnathemaButtons            the power and Sleep buttons of the PC's case, as keys (boot-arg anbuttons=0: not)
+//   AnathemaButtons            the power and Sleep buttons of the PC's case, as keys (boot-arg anbuttons=0: not): those in the
+//                              chipset's registers always, those that are devices (PNP0C0C, PNP0C0E) if Notify()s arrive
 //   AnathemaBacklight          the panel's _BCL/_BCM/_BQC as its display's brightness parameter, and its keys
 // They follow the firmware's Notify()s. Without ACPI events (boot-arg anacpi_events) they poll, and on a machine with an
 // embedded controller they do both: its firmware sends most Notify()s from the controller's query methods (_Qxx), which
@@ -80,12 +81,13 @@ static IOACPIPlatformDevice *findDevice(bool (*want)(IOACPIPlatformDevice *)) {
     return found;
 }
 
-static bool isEC(IOACPIPlatformDevice *d) {
-    OSString *matched = nullptr, *id = OSString::withCString("PNP0C09");
+static bool named(IOACPIPlatformDevice *d, const char *name) {
+    OSString *matched = nullptr, *id = OSString::withCString(name);
     bool yes = id && d->compareName(id, &matched);
     OSSafeReleaseNULL(id);
     return yes;
 }
+static bool isEC(IOACPIPlatformDevice *d) { return named(d, "PNP0C09"); }
 
 // ---------------------------------------------------------------- base: read the firmware again when it says so
 
@@ -770,25 +772,60 @@ OSDefineMetaClassAndStructors(AnathemaHotKeys, IOHIDDevice)
 class AnathemaButtons : public AnathemaPolled {
     OSDeclareDefaultStructors(AnathemaButtons)
     enum { kEvery = 250 };          // ms. A press latches, so none is lost in between
+    enum { kSettle = 2 };           // s after a wake in which the firmware may still tell of the press that caused it
     FixedButtons buttons;
     ButtonHold held;
     AnathemaHotKeys *keys;
     bool asleep;
     volatile bool fresh;            // just started or woken: what is latched is old
+    volatile UInt32 notified;       // the buttons a Notify() told of
+    uint64_t wokeAt;                // s
+
+    // Many PCs have a button both ways: the second word of a press comes while the key is held and belongs to it.
+    static IOReturn heard(void *target, void *button, UInt32 type, IOService *, void *argument, vm_size_t) {
+        AnathemaButtons *b = (AnathemaButtons *)target;
+        if (type != kIOACPIMessageDeviceNotification || !argument || *(UInt32 *)argument != 0x80) return kIOReturnSuccess;   // 2: it woke the PC
+        if (b->held.down) return kIOReturnSuccess;     // held: a poll out of turn would shorten it
+        OSBitOrAtomic((UInt32)(uintptr_t)button, &b->notified);
+        b->again();
+        return kIOReturnSuccess;
+    }
+    void listen(bool (*is)(IOACPIPlatformDevice *), uint16_t button) {
+        IOACPIPlatformDevice *d = findDevice(is);
+        if (d) d->registerInterest(gIOGeneralInterest, heard, this, (void *)(uintptr_t)button);
+        OSSafeReleaseNULL(d);
+    }
 
 protected:
+    void ready() override {
+        listen([](IOACPIPlatformDevice *d) { return named(d, "PNP0C0C"); }, kButtonPower);
+        listen([](IOACPIPlatformDevice *d) { return named(d, "PNP0C0E"); }, kButtonSleep);
+    }
     void poll() override {
         if (asleep) return;
-        if (fresh) { fresh = false; buttons.woke(*this); if (held.letGo()) tell(); return; }
-        const uint16_t pressed = buttons.poll(*this);
+        const uint16_t word = (uint16_t)OSBitAndAtomic(0, &notified);
+        if (fresh) {
+            fresh = false;
+            wokeAt = uptime();
+            buttons.woke(*this);
+            if (held.letGo()) tell();
+            hurry = 0;
+            return;
+        }
+        uint16_t pressed = buttons.poll(*this);
+        if (uptime() - wokeAt >= kSettle) pressed |= word;
         if (held.tick(pressed, kEvery, canSleep())) tell();
+        hurry = held.down ? kEvery : 0;
         if (!pressed) return;
         IOLog("AnathemaButtons:%s%s pressed\n", pressed & kButtonPower ? " power" : "", pressed & kButtonSleep ? " sleep" : "");
     }
     void tell() { keys->hold((held.down & kButtonPower ? AnathemaHotKeys::kPower : 0) | (held.down & kButtonSleep ? AnathemaHotKeys::kSleep : 0)); }
-    // the question IOPMrootDomain asks; no answer: another platform driver, take it that it can
+    // Sleep switched off (pmset disablesleep, which anathema-sleep-switch sets where the display can't come back) refuses it
+    // without a word, so then too the dialog. Otherwise the question IOPMrootDomain asks; no answer: another platform
+    // driver, take it that it can.
     bool canSleep() {
-        IOService *platform = getPlatform();
+        IOService *root = (IOService *)getPMRootDomain(), *platform = getPlatform();
+        if (root && root->getProperty("SleepDisabled") == kOSBooleanTrue) return false;
         return platform->callPlatformFunction("IOPMSetSleepSupported", false, nullptr, nullptr, nullptr, nullptr) != kIOReturnNotReady;
     }
 public:
@@ -802,7 +839,9 @@ public:
         OSData *fadt = tables ? OSDynamicCast(OSData, tables->getObject("FACP")) : nullptr;
         buttons = FixedButtons();
         held = ButtonHold();
-        if (!fadt || !buttons.take((const uint8_t *)fadt->getBytesNoCopy(), fadt->getLength())) return false;
+        if (!wanted) return false;
+        // none in the registers: there may be one that is a device, see ready()
+        if (!fadt || !buttons.take((const uint8_t *)fadt->getBytesNoCopy(), fadt->getLength())) buttons = FixedButtons();
         if (!AnathemaPolled::start(provider)) return false;
         keys = AnathemaHotKeys::publish(this);
         if (!keys) { IOService::stop(provider); return false; }
@@ -810,7 +849,7 @@ public:
         setProperty("AnathemaButtons", buttons.has, 16);
         hearOfSleep(provider);
         registerService();
-        run(1000, kEvery, kEvery);
+        run(1000, buttons.has ? kEvery : 0, buttons.has ? kEvery : 0);
         return true;
     }
     IOReturn setPowerState(unsigned long state, IOService *) override {

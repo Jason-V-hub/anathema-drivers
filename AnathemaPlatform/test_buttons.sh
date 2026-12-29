@@ -22,6 +22,7 @@ h.in(enable[0]) == 0xffff ? 0 : =>
 return pressed | taken; =>return pressed;
  & ~stuck & ~counted; => & ~stuck;
  & ~stuck & ~counted; => & ~counted;
+        if (!has) return 0; =>
 has & ~armed & ~stuck =>has & ~armed
         armed &= ~off; =>
 arm(h, again); =>;
