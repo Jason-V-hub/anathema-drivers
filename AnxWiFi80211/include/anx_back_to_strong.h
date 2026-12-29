@@ -29,6 +29,7 @@ struct AnxBackToStrong {
 		kCalmMs = 1800000,                      /* no move for this long: the next pause is a short one again */
 		kLeftAloneMs = 600000, kLeftAloneMaxMs = 36000000,
 		kHelpMs = 10000,                        /* macOS is shown the way to the new one no longer than this */
+		kHideMs = 5000,                         /* the one that asked us to go is not shown to macOS */
 		kCameBackMs = 20000,                    /* macOS takes a second or two; later than this it wasn't macOS by itself */
 		kLookLostMs = 15000,                    /* a card that never says that its scan has ended */
 	};
@@ -58,6 +59,7 @@ struct AnxBackToStrong {
 	uint8_t target[6] = {};
 	bool moved = false, awaiting = false;
 	bool helping = false;
+	bool hiding = false;            /* the last move was asked for by the access point */
 	uint8_t bestChannel = 0, targetChannel = 0;
 	uint64_t movedMs = 0, notBeforeMs = 0;
 	uint32_t pause = kPauseMs;
@@ -163,6 +165,7 @@ struct AnxBackToStrong {
 	/* it was cut short: what it didn't hear says nothing */
 	void cut() { listening = false; }
 
+	bool sameName(const anxwifi::WiFiScanResult &r) const { return nameLen && r.ssidLen == nameLen && !memcmp(r.ssid, name, nameLen); }
 	void heard(const anxwifi::WiFiScanResult &r, uint64_t now)
 	{
 		if (!linked || r.ssidLen != nameLen || memcmp(r.ssid, name, nameLen) || r.rssi >= 0)
@@ -217,19 +220,33 @@ struct AnxBackToStrong {
 		lookedMs = now;
 		if (++hits < 2)
 			return false;
+		go(bestBssid, bestChannel, false, now);
+		return true;
+	}
+
+	/* the access point asks us to move (anx_btm.h): one limit for both kinds of moves */
+	bool mayMove(uint64_t now) const { return !off && linked && now >= notBeforeMs && now >= strayMs; }
+	/* the link is given up for this one */
+	void go(const uint8_t *bssid, uint8_t channel, bool asked, uint64_t now)
+	{
 		if (!moved || now - movedMs >= kCalmMs)
 			pause = kPauseMs;
 		notBeforeMs = now + pause;
 		pause = 2 * pause > kPauseMaxMs ? (uint32_t)kPauseMaxMs : 2 * pause;
 		moved = awaiting = helping = true;
+		hiding = asked;
 		movedMs = now;
-		memcpy(target, bestBssid, 6);
-		targetChannel = bestChannel;
+		memcpy(target, bssid, 6);
+		targetChannel = channel;
 		hits = 0;
-		return true;
+	}
+	/* The one that asked us to go may be the strongest still, and macOS would join it again: it isn't shown for a moment. Not for long: the
+	 * new one may refuse us */
+	bool hidden(const uint8_t *bssid, uint64_t now) const
+	{
+		return hiding && awaiting && !linked && now - movedMs < kHideMs && !memcmp(bssid, own, 6);
 	}
 
-private:
 	bool leftAlone(const uint8_t *b, uint64_t now) const
 	{
 		for (auto &x : refuser)
@@ -237,6 +254,7 @@ private:
 				return now < x.untilMs;
 		return false;
 	}
+private:
 	void leaveAlone(const uint8_t *b, uint64_t now)
 	{
 		auto *e = &refuser[0];

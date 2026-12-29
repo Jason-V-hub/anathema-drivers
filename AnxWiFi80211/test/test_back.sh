@@ -5,9 +5,10 @@
 set -e; cd "$(dirname "$0")"; t=$1; shift; S=${SRC:-../src/AnxWiFiController.cpp} H=${HDR:-../include/anx_back_to_strong.h}
 body() { awk -v f="AnxWiFiController::$1(" 'index($0, f) && !/^\t/ {on=1} on {print} on && /^}/ {n++; exit} END {exit !n}' "$S"; }
 build() {
-	{ body stopScan; body onScanDone; body backLook; body backMove; body postJoinFailure; body onLink; body lqmStart; body lqmTick
+	{ body stopScan; body onScanDone; body backLook; body backMove; body onMoveAsked; body moveLook; body moveDecide; body moveTick; body moveEnds; body postJoinFailure; body onLink; body lqmStart; body lqmTick
 	  body reqScan; body reqScanAbort; body joinBegins; body reqAssociate; body reqLeave
 	  body setStationMac; body giveStationMac; } > "$t/back.inc"
+	awk '/^void AnxWiFiController::onScanResult\(/ {f=1} f && /^	back.heard\(/ {on=1} on && /^	if \(!|^	if \(scanActive|post\(/ {exit} on {print; n++} /^}/ {if (f) exit} END {exit n < 5}' "$S" > "$t/heard.inc"
 	cp "$H" "$t/anx_back_to_strong.h"
 	sed -n "s/.*case kEvqFatal: \(.*\) ALOG(.*/#define FATAL \1 onLink(kLinkDown, e)/p" "$S" > "$t/fatal.inc"
 	${CXX:-clang++} -std=gnu++17 -Wall -Wno-unused -Werror "$@" -I"$t" -I../include -I../../AnathemaWiFi/include test_back.cpp -o "$t/test_back"
@@ -17,6 +18,7 @@ if [ "$1" = mutants ]; then
 	n=0 bad=0 s0=$S h0=$H; F="-g -fsanitize=address,undefined"; mkdir -p "$t/m"; t=$t/m
 	build $F; "$t/test_back" || { echo "fails without a mutant"; exit 1; }
 	while IFS='|' read -r what file edit; do
+		[[ $what =~ ${ONLY:-.} ]] || continue
 		n=$((n + 1)) S=$s0 H=$h0; [ $file = H ] && f=$h0 || f=$s0
 		perl -0pe "$edit" "$f" > "$t/mut"; cmp -s "$f" "$t/mut" && { echo "changes nothing: $what"; bad=1; continue; }
 		[ $file = H ] && H=$t/mut || S=$t/mut
@@ -62,6 +64,22 @@ a leave of macOS is not told|S|s/\tsay\(trace.ends\(abort[^\n]*\n//
 a lost link is not told|S|s/\t\tsay\(trace.ends\("the card"[^\n]*\n//
 the strength is that of the join|S|s/\ttrace.rssi = rssi;\n//
 the scans of macOS never count|S|s/if \(back.ended\(false, uptimeMs\(\)\)\)/if (false)/
+an open network is promised to be left|S|s/p.security != kWiFiSecOpen && !back.off/!back.off/
+the switch doesn't stop the promise|S|s/p.security != kWiFiSecOpen && !back.off/p.security != kWiFiSecOpen/
+nothing is promised|S|s/\t\tp.flags \|= kJoinMoves;/\t\t(void)0;/
+an open network is left when asked|S|s/back.mayMove\(uptimeMs\(\)\), !joinSecured/back.mayMove(uptimeMs()), false/
+a refusal is not sent|S|s/if \(v == AnxBtm::kRefuse\) \{\n\t\tbe->sendAction[^\n]*\n/if (v == AnxBtm::kRefuse) {\n/
+no answer to a look|S|s/\tbtmLooking = false;\n\tbe->sendAction[^\n]*\n/\tbtmLooking = false;\n/
+what our look hears is not judged|S|s/\t\tbtm.heard\([^\n]*\n/\t\t;\n/
+another name is judged|S|s/looking && back.sameName\(r\)/looking/
+the old one is shown to macOS at once|S|s/if \(back.hidden\(r.bssid, uptimeMs\(\)\)\)\n\t\treturn;//
+the old one stays hidden|H|s/ && now - movedMs < kHideMs//;s/kHelpMs = 10000/kHelpMs = 100000/
+asked moves have no limit|H|s/return !off && linked && now >= notBeforeMs && now >= strayMs/return !off \&\& linked/
+the end of the look does not count|S|s/if \(btm.waiting && btmLooking\)/if (false)/
+the time that is left is not kept|S|s/btm.waiting && uptimeMs\(\) < btm.untilMs/btm.waiting \&\& !btmLooking/;s/btmLooking \|\| left < 200 \? left : 200/200/;s/else if \(btm.waiting && btmLooking && !btmCut\)/else if (false)/;s/else if \(btm.waiting\) \{\n\t\tmoveDecide/else if (false) {\n\t\tmoveDecide/
+a busy card is not asked again|S|s/\} else if \(btm.waiting && uptimeMs\(\) < btm.untilMs\) \{\n\t\tmoveLook\(\);/} else if (btm.waiting \&\& uptimeMs() < btm.untilMs) {\n/
+a look is never called off|S|s/\t+moveEnds\(\);\n//g
+the answer goes out after the move|S|s/btmGoing = true;\n\t\tmoveTimer->setTimeoutMS\(50\);/btmGoing = true;/
 M
 	[ $bad = 0 ] && echo "back: $n of $n mutants caught"; exit $bad
 fi

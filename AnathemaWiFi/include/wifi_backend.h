@@ -127,6 +127,7 @@ struct WiFiJoinParams {
 };
 enum : uint32_t {
 	kJoinExternalSupplicant = 1u << 0, /* the front end does the key agreement (EAPOL up, setKey down) */
+	kJoinMoves = 1u << 1,         /* (1.10) the front end follows 802.11v requests to move: say so in the association request (wpa/btm_cap.h) */
 };
 
 enum WiFiLinkState : uint32_t {
@@ -204,6 +205,9 @@ public:
 	 * frame from its frame control on, without the check sum; valid during the call. Only a beacon says whether a
 	 * network hides its name: a probe response to that name always carries it. */
 	virtual void wifiBeacon(const uint8_t *frame, size_t len) { (void)frame; (void)len; }
+	/* (1.10) an 802.11v action frame (category 10) from the access point we are with, to us alone, that anx_pmf_rx() let pass:
+	 * from its category on, without the MIC; valid during the call. SEALED: this link has protected management frames. */
+	virtual void wifiMoveAsked(const uint8_t *body, size_t len, bool sealed) { (void)body; (void)len; (void)sealed; }
 };
 
 class WiFiBackend {
@@ -266,6 +270,10 @@ public:
 	 * A backend that takes it applies the country's radio rules, and the world's strictest while it is "00".
 	 * Any time, before powerOn() too; returns at once. Pass only what someone said (the user, macOS): never a guess. */
 	virtual int setCountry(const char cc[2]) { (void)cc; return kWiFiErrUnsupported; }
+
+	/* (1.10) send an action frame to the access point we are with, BODY from its category on; protected where the link has
+	 * protected management frames. Only while the link is up. Copies it and never blocks; a disconnect() after it comes after it. */
+	virtual int sendAction(const uint8_t *body, size_t len) { (void)body; (void)len; return kWiFiErrUnsupported; }
 
 protected:
 	/* (1.9) the gate of send(). Shut until the backend says otherwise: one that never does sends nothing */

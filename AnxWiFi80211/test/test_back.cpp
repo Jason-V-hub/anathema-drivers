@@ -14,6 +14,7 @@
 #include "join_key.h"
 #include "anx_scan_plan.h"
 #include "anx_back_to_strong.h"
+#include "anx_btm.h"
 #include "anx_join_trace.h"
 #include "anx_station_mac.h"
 #include "fatal.inc"
@@ -63,6 +64,8 @@ struct Card {
 	void abortScan() { aborted = true; }
 	int join(const WiFiJoinParams &p);
 	int disconnect(uint16_t r);
+	struct Sent { uint64_t ms; std::vector<uint8_t> b; }; std::vector<Sent> sent; uint32_t flags = 0; bool deaf = false; int astray = 0;
+	int sendAction(const uint8_t *b, size_t l) { if (!in || req == kLeave) { astray++; return kWiFiErrUnsupported; } sent.push_back({ now, { b, b + l } }); return 0; }
 	void work();
 	void scanEnds();
 	void step(int left) { after(10, [this, left] { if (aborted || left <= 1) scanEnds(); else step(left - 1); }); }
@@ -79,7 +82,7 @@ struct IOTimerEventSource { uint64_t at = 0; std::function<void()> f; unsigned g
 struct Interface { void post(int ev, void *d, size_t l); };
 struct AnxWiFiController {
 	WiFiCapabilities caps = [] { WiFiCapabilities c{}; c.securities = ~0u; return c; }();
-	Card card, *be = &card; Interface i, *iface = &i; IOTimerEventSource jt, lt, *joinTimer = &jt, *lqmTimer = &lt;
+	Card card, *be = &card; Interface i, *iface = &i; IOTimerEventSource jt, lt, mt, *joinTimer = &jt, *lqmTimer = &lt, *moveTimer = &mt;
 	bool radioOn = true, scanActive = false, scanWaits = false, looking = false, moving = false, testJoined = false;
 	bool joinSecured = false, joinSAE = false, sent211 = false, leaving = false;
 	uint32_t backendLink = kLinkDown; bool oldLink = false; void joinBegins();
@@ -88,14 +91,17 @@ struct AnxWiFiController {
 	uint8_t joinBssid[6] = {}, joinName[32] = {}, joinNameLen = 0, curChannel = 0, lastChannel = 6;
 	enum JoinPhase { kIdle, kJoining, kAssociated, kConnected } phase = kIdle;
 	AnxScanPlan scanPlan{}; WiFiScanRequest scanReq{}; AnxBackToStrong back;
+	AnxBtm btm; bool btmLooking = false, btmCut = false, btmGoing = false, going = false;
+	void onMoveAsked(const uint8_t *, size_t, bool); void moveLook(); bool moveDecide(); void moveTick(IOTimerEventSource *); void moveEnds();
+	const uint8_t *ies = nullptr; size_t iesLen = 0; void onScanResult(const WiFiScanResult &r);
 	AnxJoinTrace trace; std::vector<std::string> said; void say(const char *line) { if (line) { said.push_back(line); ALOG("%s", line); } }
-	struct Bss { bool valid; WiFiScanResult r; } bss[1] = {}; static const int kMaxBss = 1; void keepJoined(const WiFiJoinParams &, const uint8_t *, size_t) {}
+	struct Bss { bool valid; WiFiScanResult r; const uint8_t *ies; uint32_t iesLen; } bss[1] = {}; const Bss *findBss(const uint8_t *b) { if (Ap *a = card.ap(b[5])) { bss[0].r.security = a->sec; return bss; } return nullptr; } static const int kMaxBss = 1; void keepJoined(const WiFiJoinParams &, const uint8_t *, size_t) {}
 	void stopScan(); void onScanDone(int); void backLook(); void backMove(); void postJoinFailure(uint16_t, int); void onLink(uint32_t, int);
 	void lqmStart(); void lqmTick(IOTimerEventSource *);
 	AnxStationMac stationMac; bool mockBackend = false; IOReturn setStationMac(const uint8_t *); int giveStationMac();
 	IOReturn reqScan(const uint8_t *); IOReturn reqScanAbort(); IOReturn reqAssociate(const uint8_t *); IOReturn reqLeave(const uint8_t *, bool);
 	void result(const Ap &a);
-	AnxWiFiController() { ctl = this; stationMac.begin(card.mac); lt.f = [this] { lqmTick(&lt); }; jt.f = [this] { if (phase == kJoining || phase == kAssociated) { leaving = true; be->disconnect(15); postJoinFailure(1, 4); phase = kIdle; } }; }
+	AnxWiFiController() { ctl = this; stationMac.begin(card.mac); lt.f = [this] { lqmTick(&lt); }; mt.f = [this] { moveTick(&mt); }; jt.f = [this] { if (phase == kJoining || phase == kAssociated) { leaving = true; be->disconnect(15); postJoinFailure(1, 4); phase = kIdle; } }; }
 	/* as drainGated */
 	void fatal(int e) { FATAL; stopScan(); }
 };
@@ -143,12 +149,19 @@ struct Mac {
 };
 static Mac *mac;
 void Interface::post(int ev, void *d, size_t) { mac->event(ev, d); }
+static const Ap *heardNow;
+/* as onScanResult does: the lines about our own looks are the source's, then macOS is told */
+void AnxWiFiController::onScanResult(const WiFiScanResult &r)
+{
+	Bss one = { true, r, nullptr, 0 }, *b = &one;
+#include "heard.inc"
+	if (scanActive) mac->found.push_back(*heardNow);
+}
 void AnxWiFiController::result(const Ap &a)
 {
 	WiFiScanResult r; memset(&r, 0, sizeof r);
 	r.bssid[5] = a.id; r.channel = a.ch; r.rssi = (int8_t)a.rssi; r.security = a.sec; r.ssidLen = (uint8_t)strlen(a.ssid); memcpy(r.ssid, a.ssid, r.ssidLen);
-	back.heard(r, now);
-	if (scanActive) mac->found.push_back(a);
+	heardNow = &a; onScanResult(r);
 }
 int Card::startScan(const WiFiScanRequest &r)
 {
@@ -160,7 +173,7 @@ int Card::startScan(const WiFiScanRequest &r)
 int Card::join(const WiFiJoinParams &p)
 {
 	if (req != kNone) return kWiFiErrBusy;
-	want = p.bssid[5]; req = kJoin; unsigned g = ++gen; after(scanning ? 100 : 1, [this, g] { if (g == gen) work(); });
+	want = p.bssid[5]; flags = p.flags; req = kJoin; unsigned g = ++gen; after(scanning ? 100 : 1, [this, g] { if (g == gen) work(); });
 	return 0;
 }
 int Card::disconnect(uint16_t r)
@@ -175,7 +188,7 @@ void Card::scanEnds()
 		for (int c = 0; a.on && c < (q.nChannels ? q.nChannels : 1); c++)
 			if (!q.nChannels || q.channels[c] == a.ch) ctl->result(a);
 	scanning = false;
-	if (loseDone) { loseDone = false; return; }
+	if (loseDone || deaf) { loseDone = false; return; }
 	ctl->onScanDone(0);
 }
 void Card::work()
@@ -270,6 +283,28 @@ int main()
 	    CHECK(f.m.in == B); CHECK(f.m.lost == l + 1); CHECK(f.m.gap < 6000); CHECK(f.c.card.joinedAs == last); run(hour); CHECK(f.m.lost == l + 1); } CHECK(f.m.refused == 0); }
 	{ Flat f("another address during a look", -90, -80); f.onB(); UNTIL(f.c.looking); const uint8_t m[6] = { 2, 0, 0, 0, 0, 7 }; CHECK(f.c.setStationMac(m) == 0); run(15000);
 	  CHECK(f.m.in == B); CHECK(f.m.lost == 1); CHECK(f.c.card.joinedAs == 7); }
+	/* ---- the access point asks us to move */
+	auto entry = [](int id, int ch, int pref) { return std::vector<uint8_t>{ 52, 16, 0, 0, 0, 0, 0, (uint8_t)id, 0, 0, 0, 0, 81, (uint8_t)ch, 7, 3, 1, (uint8_t)pref }; };
+	auto ask = [](Flat &f, uint8_t mode, std::vector<uint8_t> list = {}, unsigned beacons = 0) { static uint8_t token; std::vector<uint8_t> v = { 10, 7, ++token, mode, (uint8_t)beacons, (uint8_t)(beacons >> 8), 255 };
+		v.insert(v.end(), list.begin(), list.end()); f.c.onMoveAsked(v.data(), v.size(), false); };
+	auto said = [](Flat &f, int status, int target = 0) { if (f.c.card.sent.empty()) return false; auto &b = f.c.card.sent.back().b; return b[1] == 8 && b[3] == status && (status ? b.size() == 5 : b.size() == 11 && b[10] == target); };
+	{ Flat f("asked to move", -60, -50); f.onB(); CHECK(f.c.card.flags & kJoinMoves); int s = f.c.card.scans; ask(f, 7, entry(A, 11, 255), 100); run(8000);
+	  CHECK(said(f, 0, A)); CHECK(f.c.card.sent.size() == 1); CHECK(f.m.in == A); CHECK(f.m.lost == 1); CHECK(f.m.gap < 2500); CHECK(f.c.card.scans > s); CHECK(f.m.refused == 0); run(4 * hour); CHECK(f.m.lost == 1); }
+	{ Flat f("asked again and again", -60, -50); f.onB(); for (int i = 0; i < 3600; i++) { ask(f, 7, entry(f.m.in == A ? B : A, f.m.in == A ? 1 : 11, 255), 100); run(1000); }
+	  CHECK(f.m.lost >= 6 && f.m.lost <= 10); CHECK(f.m.in); }
+	{ Flat f("asked in an open network", -50, -60, 0); f.onB(); CHECK(!(f.c.card.flags & kJoinMoves)); int s = f.c.card.scans; ask(f, 7, entry(A, 11, 255), 50); run(9000); CHECK(said(f, 1)); CHECK(f.m.in == B); CHECK(f.m.lost == 0); CHECK(f.c.card.scans == s); }
+	for (uint32_t sec : { 0u, (uint32_t)kWiFiSecWEP, (uint32_t)kWiFiSecWPAPSK, (uint32_t)kWiFiSecWPA2PSK | kWiFiSecWPAPSK }) { Flat f("asked to go to a weaker one", -40, -60); f.onB(); f.ap(A).sec = sec; ask(f, 7, entry(A, 11, 255), 50); run(9000); CHECK(said(f, 7)); CHECK(f.m.in == B); CHECK(f.m.lost == 0); }
+	{ Flat f("asked to go to another name", -40, -60); f.onB(); f.ap(A).ssid = "evil"; ask(f, 7, entry(A, 11, 255), 50); run(9000); CHECK(said(f, 7)); CHECK(f.m.lost == 0); }
+	{ Flat f("asked with nobody there", -60, -50); f.onB(); f.ap(A).on = false; ask(f, 7, entry(A, 11, 255), 50); run(9000); CHECK(said(f, 7)); CHECK(f.m.lost == 0); ask(f, 1, entry(A, 11, 255)); run(9000); CHECK(f.c.card.sent.size() == 2); }
+	{ Flat f("asked without a list", -50, -60); f.onB(); ask(f, 0); run(12000); CHECK(said(f, 0, A)); CHECK(f.m.in == A); CHECK(f.m.lost == 1); }
+	{ Flat f("gone before it throws us out", -60, -50); f.onB(); uint64_t t = now; ask(f, 5, {}, 15); f.c.card.scanning = f.c.card.scanning; run(1536); CHECK(!f.c.card.sent.empty() && f.c.card.sent.back().ms - t < 1300); CHECK(f.m.lost <= 1); run(6000); CHECK(f.m.in); }
+	{ Flat f("the card never says that the look has ended", -60, -50); f.onB(); f.c.card.deaf = true; ask(f, 7, entry(A, 11, 255), 30); run(3072); CHECK(said(f, 0, A)); CHECK(f.m.lost == 1); f.c.card.deaf = false; run(9000); CHECK(f.m.in == A); }
+	{ Flat f("asked during a scan of macOS", -60, -50); f.onB(); int d = f.m.scansDone; CHECK(f.m.scan() == 0); run(50); ask(f, 7, entry(A, 11, 255), 100); run(15000); CHECK(f.m.scansDone + f.m.aborted > d); CHECK(said(f, 0, A)); CHECK(f.m.in == A); }
+	{ Flat f("macOS scans while we look for the access point", -60, -50); f.onB(); f.ap(A).on = false; int d = f.m.scansDone; ask(f, 1, entry(A, 11, 255)); run(20); CHECK(f.m.scan(1) == 0); run(3000); CHECK(said(f, 7)); CHECK(f.m.scansDone == d + 1); CHECK(f.m.in == B); }
+	{ Flat f("the link ends while we look", -60, -50); f.onB(); ask(f, 7, entry(A, 11, 255), 100); run(30); f.c.card.vanish(); run(9000); CHECK(f.c.card.sent.empty()); CHECK(!f.c.card.astray); CHECK(f.m.in == B); CHECK(f.m.lost == 1); CHECK(!f.c.btm.waiting); }
+	{ Flat f("macOS leaves between answer and move", -60, -50); f.onB(); ask(f, 7, entry(A, 11, 255), 100); UNTIL(!f.c.card.sent.empty()); f.m.autoJoin = false; int l = f.c.card.leaves; f.c.reqLeave(nullptr, false); f.m.in = 0; run(9000); CHECK(f.c.card.leaves == l + 1); CHECK(!f.c.moving); }
+	{ Flat f("the other one refuses", -60, -50); f.onB(); f.ap(A).refuses = true; ask(f, 7, entry(A, 11, 255), 100); run(20000); CHECK(f.m.in == B); CHECK(f.m.lost == 1); run(70000); ask(f, 7, entry(A, 11, 255), 100); run(20000); CHECK(said(f, 1) || said(f, 7)); CHECK(f.m.lost == 1); }
+	{ Flat f("the driver's switch is off", -60, -50); f.c.back.off = true; f.onB(); CHECK(!(f.c.card.flags & kJoinMoves)); ask(f, 7, entry(A, 11, 255), 100); run(9000); CHECK(said(f, 1)); CHECK(f.m.lost == 0); }
 	if (!bad) printf("back: the rule and its hooks hold\n");
 	return bad != 0;
 }

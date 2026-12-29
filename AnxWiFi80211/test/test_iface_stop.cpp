@@ -67,7 +67,7 @@ struct AnxWiFiController : Controller {
 	Backend *be = nullptr;
 	AnxStaInterface *iface = nullptr;
 	bool ifaceStarted = true, ifaceInFamily = true, ifaceAttached = true, baseStarted = true;
-	Timer *nameTimer = nullptr, *repostTimer = nullptr, *joinTimer = nullptr, *testTimer = nullptr, *restartTimer = nullptr, *lqmTimer = nullptr;
+	Timer *nameTimer = nullptr, *repostTimer = nullptr, *joinTimer = nullptr, *testTimer = nullptr, *restartTimer = nullptr, *lqmTimer = nullptr, *moveTimer = nullptr;
 	void *testCall = nullptr, *evSource = nullptr;
 	void detachInterface(AnxStaInterface *, bool) { letGo++; }
 	void teardown(IOService *provider);
