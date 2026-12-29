@@ -51,6 +51,8 @@ try 'a used receive buffer never goes back to the card' 'while (g->in < g->depth
 try 'the header says a wrong key number' '0x20 | key->keyidx << 6' '0x20 | 1 << 6'
 try 'a chip that reports faults without an end is set up for ever' 'if (++A->faults > 5)' 'if (false)'
 try 'an 802.11n network gets none of the old rates' 'a9k_rates_old(&A->rates, (u16)legacy);' ''
+try 'long frames keep their slow rates' '		a9k_rates_long(&A->rates, &c, b->air);
+		if (b->noack)' '		if (b->noack)'
 try 'aggregates although only the old rates arrive' '|| !a9k_rates_aggr(&A->rates)) {' ') {'
 H="-O1 -g -std=gnu11 -w -fno-strict-aliasing -fsanitize=address,undefined -fno-sanitize=alignment,shift,shift-base,function -I src/ath9k/hal -I src/ath9k/hal/ar9300 -I src/ath9k"
 S=src/ath9k/ath9k_hal_glue.c
@@ -88,6 +90,9 @@ rate() {	# WHAT, the text, what it becomes: seen by test_rate.c alone
 rate 'a silent link leaves it at the slowest rate for ever' 'if (!from)' 'if (0)'
 rate 'after silence it starts from the very top' 'from > 1 && t->r[from - 1].ht; from--' '0;'
 rate 'it does not step down on a silent link' '(uint8_t)(from ? from - 1 : 0)' '(uint8_t)(from ? from : 0)'
+rate 'long frames end at 1 Mbit/s every time' 'if (k && fits' 'if (0 && fits'
+rate 'three tries of 12 ms each' '		c->tries[k] = 1;' ''
+rate 'the last resort is gone where only it arrives' '|| !worth(t, at))' '|| 1)'
 hal() {		# the seam to the hardware layer, seen by test_hal
 	case $1 in *"$ONLY"*) ;; *) return ;; esac
 	S=src/ath9k/ath9k_hal_glue.c

@@ -40,6 +40,9 @@ void a9k_rates_alone(struct a9k_choice *c);			/* what was to be an aggregate is 
 void a9k_rates_report(struct a9k_rates *t, const struct a9k_choice *c, int series, int failed_there, bool arrived, unsigned frames, unsigned acked);
 const struct a9k_rate *a9k_rate_at(const struct a9k_rates *t, uint8_t place);
 
+/* right before a single frame of that many bytes goes out: a rate that needs longer than A9K_AIR_US for it gets one try, not three, and is
+ * something to fall back on only where it has worked */
+void a9k_rates_long(const struct a9k_rates *t, struct a9k_choice *c, uint32_t bytes);
 uint32_t a9k_rate_us(const struct a9k_rate *r, uint32_t bytes);		/* preamble and all */
 uint32_t a9k_aggr_most(const struct a9k_rates *t, const struct a9k_choice *c, uint8_t peer_factor);	/* bytes, for every rate chosen */
 /* empty delimiters behind a frame of AIR bytes. FIRST_RTS: the first one after an RTS on the chips that need more there */

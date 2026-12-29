@@ -358,6 +358,7 @@ static bool send_tid(u8 tid)
 		ieee80211_start_tx_ba_session(A->sta, tid, 0);
 	if (!t->on || !b->counted || !a9k_rates_aggr(&A->rates)) {
 		a9k_rates_pick(&A->rates, false, &c);
+		a9k_rates_long(&A->rates, &c, b->air);
 		if (b->noack)
 			basic_code(&c);
 		send_ppdu(t->ac, b, 1, &c, NULL, 0);
@@ -387,6 +388,7 @@ static bool send_tid(u8 tid)
 	}
 	if (n == 1) {
 		a9k_rates_alone(&c);
+		a9k_rates_long(&A->rates, &c, b->air);
 		send_ppdu(t->ac, b, 1, &c, NULL, 0);
 		return true;
 	}

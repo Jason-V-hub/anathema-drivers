@@ -193,6 +193,7 @@
 #define a9k_rates_aggr dv_a9k_rates_aggr
 #define a9k_rates_alone dv_a9k_rates_alone
 #define a9k_rates_report dv_a9k_rates_report
+#define a9k_rates_long dv_a9k_rates_long
 #define a9k_rate_us dv_a9k_rate_us
 #define a9k_aggr_most dv_a9k_aggr_most
 #define a9k_delims dv_a9k_delims

@@ -150,6 +150,7 @@ static void tx_report(int q, u32 id, u32 t2, u32 t3, u32 t8, u64 map)
 	raise(0x40 | 0x80000 | 0x40000000);
 }
 static u32 weak_first;							/* arrived at the first rate tried */
+static u32 slow_long;							/* rates given to single long frames: the check below had something to look at */
 static bool weak;							/* a weak link: only the four old rates arrive, and the acknowledgement of them */
 static void card_tx(void)							/* one chain of the highest queue that has any */
 {
@@ -199,6 +200,8 @@ static void card_tx(void)							/* one chain of the highest queue that has any *
 		if (weak && !n)
 			for (series = 0; series < 4 && !((d[13] >> (16 + 4 * series) & 15) && (d[14] >> 8 * series & 0xf8) == 0x18); ) series++;
 		if (weak && !n && !series) weak_first++;
+		for (int k = 0; !n && k < 4; k++)					/* more than 4 ms each */
+			if (len > 500 && (d[13] >> (16 + 4 * k) & 15) && ++slow_long && (d[14] >> 8 * k & 0xff) == 0x1b && (d[13] >> (16 + 4 * k) & 15) > 1) FAULT("a long frame several times at 1 Mbit/s");
 		if (series < 4) taken += ap_takes(f, len, word);
 		{ u32 next = d[1]; if (next) sentLookOver(d, 96); at = next; }		/* the last one's link is still to be written */
 	}
@@ -514,14 +517,14 @@ static void test_aggregates(u32 frames, u32 lose, u32 reports)
 static void test_weak_link(void)
 {
 	u32 holes, frames, a = 0, slowly = 0;
-	fresh(); OK(send_many(200, 5)); card_time(400000); OK(drained(8000));
+	fresh(); OK(send_many(1600, 5));	/* (they grow: from here on they are long ones) */ card_time(400000); OK(drained(8000));
 	holes = net.holes; frames = net.frames; OK(net.aggrs);
-	rtw_os_lock(); weak = true; rtw_os_unlock();
+	rtw_os_lock(); weak = true; slow_long = 0; rtw_os_unlock();
 	for (int i = 0; i < 40; i++) { if (i == 20) { a = net.aggrs; weak_first = 0; } OK(send_many(5, 5)); card_time(60000); slowly += 5; }
 	OK(drained(8000)); OK(net.aggrs - a <= 2); OK(weak_first >= 20);	/* (no aggregate would arrive; and the rate that works is tried first) */
 	printf("  weak link: %u aggregates in its second half, %u of 100 frames came at the first rate\n", net.aggrs - a, weak_first);
 	holes = net.holes - holes; frames = net.frames - frames;
-	OK(holes <= 5); OK(frames >= slowly - 5);
+	OK(holes <= 5); OK(frames >= slowly - 5); OK(slow_long >= 100);
 	rtw_os_lock(); weak = false; rtw_os_unlock();
 	a = net.aggrs;
 	for (int i = 0; i < 10; i++) { OK(send_many(200, 5)); card_time(120000); }

@@ -6,7 +6,8 @@ static int bad;
 #define CHECK(c) do { if (!(c)) { bad++; printf("FAIL line %d: %s\n", __LINE__, #c); } } while (0)
 static const uint8_t one[3] = { 0xff }, two[3] = { 0xff, 0xff }, three[3] = { 0xff, 0xff, 0xff };
 
-static double basic_arrives = 1;
+static unsigned length = 1500;
+static double basic_arrives = 1, air_ms;	/* the air the last run() took */
 /* a link where rate i arrives with chance p(i): how fast is it after S seconds of single frames or aggregates? */
 static double run(struct a9k_rates *t, const double *p, int frames, int rounds, uint64_t *now)
 {
@@ -17,10 +18,12 @@ static double run(struct a9k_rates *t, const double *p, int frames, int rounds, 
 		int s, f = 0, got = 0;
 		bool arrived = false;
 		a9k_rates_pick(t, frames > 1, &c);
+		if (frames == 1)
+			a9k_rates_long(t, &c, length);
 		for (s = 0; s < 4 && !arrived; s++)
 			for (f = 0; f < c.tries[s] && !arrived; f++) {
 				double q = c.rate[s] == A9K_BASIC ? basic_arrives : p[c.rate[s]];
-				us += a9k_rate_us(a9k_rate_at(t, c.rate[s]), 1500u * (unsigned)frames) + 100;
+				us += a9k_rate_us(a9k_rate_at(t, c.rate[s]), length * (unsigned)frames) + 100;
 				got = 0;
 				for (int k = 0; k < frames; k++)
 					got += drand48() < q;
@@ -33,6 +36,7 @@ static double run(struct a9k_rates *t, const double *p, int frames, int rounds, 
 		while (us / 1000 > (double)(*now - start)) (*now)++;
 		a9k_rates_update(t, *now);
 	}
+	air_ms = us / 1000;
 	return sent * 12000 / us;
 }
 
@@ -136,8 +140,8 @@ int main(void)
 			else CHECK(!w.open);
 		}
 	}
-	/* measured on a real AR9485 with a weak way back: long frames arrive at 5.5 and 11 now and then, at 1 never. After a moment without anything it must find them again by itself */
-	{
+	/* measured on a real AR9485 with a weak way back: long frames arrive at 5.5 and 11 now and then, at 1 never. After a moment without anything it must find them again by itself. And with shorter ones, that may be sent at 1 */
+	for (length = 1500; length; length = length == 1500 ? 400 : 0) {
 		uint64_t waited = 0, worst = 0;
 		basic_arrives = 0;
 		for (int k = 0; k < 40; k++) {
@@ -151,9 +155,36 @@ int main(void)
 			waited += now - from; worst = now - from > worst ? now - from : worst;
 		}
 		basic_arrives = 1;
-		printf("long frames after silence: first one after %u ms, at worst %u\n", (unsigned)(waited / 40), (unsigned)worst);
+		printf("%u bytes after silence: first one after %u ms, at worst %u\n", length, (unsigned)(waited / 40), (unsigned)worst);
 		CHECK(waited / 40 < 1500);
 	}
+	length = 1500;
+	/* the same link with ten long frames a second: what the frames cost in air. Slow ones never arrive, so none of them may be tried again and again */
+	{
+		double air = 0, most = 0; int slow = 0;
+		basic_arrives = 0;
+		for (int i = 0; i < 32; i++) p[i] = 0;
+		p[2] = 0.35; p[4] = 0.3; p[3] = 0.2; p[5] = 0.15;
+		a9k_rates_init(&t, 0xfff, 0x00f, one, false, false); a9k_rates_old(&t, 0xfff);
+		for (int k = 0; k < 4000; k++) {
+			run(&t, p, 1, 1, &now); air += air_ms; most = air_ms > most ? air_ms : most; now += 100;
+			a9k_rates_pick(&t, false, &c); a9k_rates_long(&t, &c, 1500);
+			for (int i = 0; i < 4; i++) slow += c.tries[i] && a9k_rate_us(a9k_rate_at(&t, c.rate[i]), 1500) > A9K_AIR_US ? c.tries[i] : 0;
+		}
+		basic_arrives = 1;
+		printf("ten long frames a second on that link: %.1f ms of air a frame, at most %.1f; %.2f slow tries a frame\n", air / 4000, most, slow / 4000.0);
+		CHECK(air / 4000 < 12); CHECK(slow < 4000 / 2);
+	}
+	/* where 1 Mbit/s is all that arrives it stays the last resort, once for a long frame; a short one has its three tries */
+	for (int i = 0; i < 32; i++) p[i] = 0;
+	p[0] = basic_arrives = 0.8;
+	a9k_rates_init(&t, 0xfff, 0x00f, one, false, false); a9k_rates_old(&t, 0xfff);
+	run(&t, p, 1, 400, &now); a9k_rates_pick(&t, false, &c); a9k_rates_long(&t, &c, 1500);
+	CHECK(t.best == 0); CHECK(c.rate[3] == A9K_BASIC && c.tries[3] == 1);
+	a9k_rates_init(&t, 0xfff, 0x00f, one, false, false); a9k_rates_old(&t, 0xfff);
+	a9k_rates_pick(&t, false, &c); a9k_rates_long(&t, &c, 150);
+	CHECK(c.rate[3] == A9K_BASIC && c.tries[3] == 3);
+	basic_arrives = 1;
 	CHECK(a9k_acked(4090, 1ull << 10, 4)); CHECK(!a9k_acked(4090, 1ull << 10, 5)); CHECK(!a9k_acked(4, ~0ull, 3)); CHECK(!a9k_acked(4, ~0ull, 68));
 	printf(bad ? "test_rate: %d FAILED\n" : "test_rate: passed\n", bad);
 	return bad != 0;

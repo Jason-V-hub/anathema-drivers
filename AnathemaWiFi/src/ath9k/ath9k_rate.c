@@ -181,6 +181,28 @@ uint32_t a9k_rate_us(const struct a9k_rate *r, uint32_t bytes)
 	return 20 + 4 * ((bits + 22 + r->kbps100 * 4u / 10 - 1) / (r->kbps100 * 4u / 10));
 }
 
+/* 1400 bytes take 12 ms at 1 Mbit/s. Seen with an AR9485: long frames never arrived at that rate, 11 and 5.5 did, and with three tries at the end of
+ * every series, sent again ten times, ten pings a second kept the card sending up to nine tenths of the time (its Linux driver: a quarter) */
+void a9k_rates_long(const struct a9k_rates *t, struct a9k_choice *c, uint32_t bytes)
+{
+	for (int k = 0; k < 4; k++) {
+		const struct a9k_rate *r = a9k_rate_at(t, c->rate[k]);
+		int at = 0, fits = 0;
+		if (!c->tries[k] || a9k_rate_us(r, bytes) <= A9K_AIR_US)
+			continue;
+		c->tries[k] = 1;
+		while (at < t->n && t->r[at].code != r->code)
+			at++;
+		while (fits < t->n && a9k_rate_us(&t->r[fits], bytes) > A9K_AIR_US)
+			fits++;
+		/* (the first may be slow: how else would it be found out that it works?) */
+		if (k && fits < t->n && (at == t->n || !worth(t, at))) {
+			c->rate[k] = (uint8_t)fits;
+			c->tries[k] = 3;
+		}
+	}
+}
+
 uint32_t a9k_aggr_most(const struct a9k_rates *t, const struct a9k_choice *c, uint8_t peer_factor)
 {
 	uint32_t most = (8192u << (peer_factor > 3 ? 3 : peer_factor)) - 1;
