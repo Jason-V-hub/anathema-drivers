@@ -45,7 +45,7 @@ struct PadFrame {
     struct Finger {
         uint32_t id;                    // the same as long as this finger is down
         int32_t x, y;                   // may lie a little outside the ranges
-        uint16_t major, minor;          // the ellipse it covers, 0.01 mm; 0: not known
+        uint16_t major, minor;          // the ellipse it touches, larger and smaller axis: the pad's raw numbers, of no known unit; 0: not known
         uint16_t pressure;              // as the pad gives it; 0: not known
         bool palm;                      // the pad itself says so
     } finger[kMost];

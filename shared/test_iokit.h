@@ -128,7 +128,8 @@ struct IOService : IORegistryEntry {
     virtual bool didTerminate(IOService *, IOOptionBits, bool *) { return true; }
     bool inPlane(const IORegistryPlane *) const { return false; } int addPowerChild(IOService *) { return 1; }
     virtual bool finalize(IOOptionBits) { return true; }
-    virtual bool terminate(IOOptionBits = 0) { inactive = true; bool defer = false; didTerminate(under, 0, &defer); stop(under); return true; }
+    static inline bool terminateMarks;             // terminate() only marks: the test does the rest itself, in IOKit's order
+    virtual bool terminate(IOOptionBits = 0) { inactive = true; if (terminateMarks) return true; bool defer = false; didTerminate(under, 0, &defer); stop(under); return true; }
 #else
     virtual bool start(IOService *) { return true; }
 #endif
@@ -214,7 +215,8 @@ struct IOHIDDevice : IOService {
     virtual IOReturn setReport(IOMemoryDescriptor *, IOHIDReportType, IOOptionBits = 0) { return 0; }
     virtual IOReturn getReport(IOMemoryDescriptor *, IOHIDReportType, IOOptionBits = 0) { return 0; }
     std::vector<uint8_t> last;
-    IOReturn handleReport(IOMemoryDescriptor *d, IOHIDReportType, IOOptionBits) { last = d->b; got++; late += stopped; return 0; }
+    unsigned bare = 0;                      // reports of a trackpad without any finger or button
+    IOReturn handleReport(IOMemoryDescriptor *d, IOHIDReportType, IOOptionBits) { last = d->b; got++; bare += last.size() == 12 && !(last[1] & 1); late += stopped; return 0; }
     void stop(IOService *p) override { stopped = true; IOService::stop(p); }
 };
 struct IOWorkLoop;

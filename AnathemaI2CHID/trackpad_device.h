@@ -22,6 +22,7 @@ public:
     TouchTrack track = {};
     TouchAssembler assembler;
     const char *transport = "I2C";
+    bool alone = false;                     // there is no mouse beside it: until multitouch is on it is one itself (plain)
     uint32_t location;
     uint8_t asked;                          // what feature report 1 was last asked about
     uint32_t refused;                       // reports already said no to, one log line each
@@ -84,17 +85,62 @@ public:
         }
     }
     // with multitouch off nobody hears of a lift: without this the finger is there again when it comes back on
-    void news() { if (on && switched) { switched = false; reset(); } }
+    void news() {
+        if (!switched) return;
+        if (on) { switched = false; if (held) { held = false; led = false; } reset(); }
+        else if (alone) { switched = false; led = false; track = TouchTrack{}; track.pad = mt.pad; mt.mask = 0; mt.pressed = false; }
+    }
     void feed(const uint8_t *p, size_t n) {
         news();
         if (assembler.take(mt.pad, p, n, nowTicks())) track.take(assembler.frame, tell());
     }
     // the same for a pad whose reports are no HID reports
-    void take(const TouchFrame &f) { news(); track.take(f, tell()); }
+    void take(const TouchFrame &f) {
+        news();
+        if (on) track.take(f, tell());
+        else if (alone) plain(f);
+    }
+    /* A mouse of the finger that was down first and the button, for as long as nobody has switched multitouch on: Apple's driver
+     * isn't there yet, or not in this macOS at all */
+    void plain(const TouchFrame &f) {
+        int dx = 0, dy = 0, k = -1;
+        for (unsigned i = 0; i < f.count && i < Touchpad::kSlots; i++) {
+            if (!f.finger[i].tip || f.finger[i].palm) continue;
+            if (k < 0 || (led && f.finger[i].id == leader)) k = (int)i;
+        }
+        if (k >= 0) {
+            const int x = mt.unitsX(f.finger[k].x), y = mt.unitsY(f.finger[k].y);      // 0.02 mm, y upwards
+            if (led && f.finger[k].id == leader) {
+                restX += x - lastX; restY += lastY - y;
+                dx = step(restX); dy = step(restY);
+            } else restX = restY = 0;
+            leader = f.finger[k].id; lastX = x; lastY = y;
+        }
+        led = k >= 0;
+        if (!dx && !dy && f.button == held) return;
+        held = f.button;
+        const uint8_t b[8] = {AppleTrackpad::kMouseReport, held, (uint8_t)dx, (uint8_t)dy};
+        IOBufferMemoryDescriptor *d = IOBufferMemoryDescriptor::withBytes(b, sizeof(b), kIODirectionOut);
+        if (d) { handleReport(d, kIOHIDReportTypeInput, 0); d->release(); }
+    }
+    static int step(int &rest) {            // 0.06 mm a count, about 400 to the inch
+        int n = rest / 3;
+        n = n > 127 ? 127 : n < -127 ? -127 : n;
+        rest -= n * 3;
+        return n;
+    }
+    bool led = false, held = false;
+    uint32_t leader = 0;
+    int lastX = 0, lastY = 0, restX = 0, restY = 0;
     // it was read, and had nothing new (repeats: only what it said last). Only then may a rest or a lost lift be guessed at:
     // a report that waits behind a late interrupt is no lost one
     void nothing(bool repeats, bool gone) { news(); track.nothing(nowTicks(), repeats, gone, tell()); }
-    void reset() { assembler.missing = 0; track.reset(tell()); }
+    void reset() {
+        assembler.missing = 0;
+        track.reset(tell());
+        if (alone && !on) plain(TouchFrame{});      // a button that is down goes up
+    }
+    bool touched() const { return track.down() || led || held; }
     struct Tell {
         TRACKPAD_CLASS *to;
         void operator()(const TouchFrame &f) const {
