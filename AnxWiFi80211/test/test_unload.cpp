@@ -92,7 +92,11 @@ struct IOInterruptEventSource : Source {
 	void enable() {} void interruptOccurred(void *, void *, int) { posted = true; }
 	void fire() override { act(owner, this, 1); }
 };
-struct IOTimerEventSource : Source { IOTimerEventSource() : Source("timer") {} void cancelTimeout() {} void disable() {} };
+struct IOTimerEventSource : Source {
+	bool ours = false, off = false;                                  /* ours: the driver's, which must be off before anything is taken down */
+	IOTimerEventSource() : Source("timer") {}
+	void cancelTimeout() { CHECK(!ours || off); } void disable() { off = true; }
+};
 #include "sleep_open.inc"
 struct IO80211WorkQueue : IOWorkLoop { IO80211WorkQueue() : IOWorkLoop("queue") {} };
 struct IOService : Obj {
@@ -371,7 +375,7 @@ struct AnxWiFiController : IO80211Controller {
 	bool useMock = false, baseStarted = false;
 	bool ifaceStarted = false, ifaceInFamily = false, ifaceAttached = false, going = false;
 	Backend *be = nullptr; Iface *iface = nullptr;
-	Timer *nameTimer = nullptr, *repostTimer = nullptr, *joinTimer = nullptr, *testTimer = nullptr, *restartTimer = nullptr, *lqmTimer = nullptr, *evSource = nullptr;
+	Timer *nameTimer = nullptr, *repostTimer = nullptr, *joinTimer = nullptr, *testTimer = nullptr, *restartTimer = nullptr, *lqmTimer = nullptr, *moveTimer = nullptr, *evSource = nullptr;
 	void detachInterface(Iface *i, bool) { if (i->provider) i->terminate(true); }
 	CCStream *getLogger() override { return logStream; }
 	IOWorkLoop *getWorkLoop() override { return wq; }
@@ -400,6 +404,7 @@ static bool match(AnxWiFiBus *bus, bool lateFailure)
 		i->glue = new Glue(s); s->release(); p->release(); i->registerService(); if (holdLate) { i->retain(); lateUser = i; }
 		c->ifaceAttached = c->ifaceInFamily = c->ifaceStarted = true;
 	}
+	if (ok) { c->moveTimer = new Timer; c->moveTimer->ours = true; c->wq->addEventSource(c->moveTimer); }
 	if (ok && lateFailure) { c->teardown(bus); ok = false; }         /* start()'s own way out after the base start */
 	if (ok) c->registerService(); else c->detach(bus);
 	c->release();

@@ -54,6 +54,9 @@ glue reference not given back|I:s/\tglue->release\(\);\n//
 sleeps with the gate closed|O:s/IOCommandGate \*gate = wl && wl->inGate\(\) \?/IOCommandGate *gate = false ?/
 does not wait for the marker|O:s/\(\(IOInterruptEventSource \*\)marker\)->interruptOccurred\(nullptr, nullptr, 0\);/(void)marker;/
 gate source left on the loop|O:s/\tif \(g\)\n\t\twl->removeEventSource\(gate\);\n//
+the timer of an asked move not switched off first|s/lqmTimer, moveTimer \}/lqmTimer }/
+the timer of an asked move left on the queue|s/\t\twq->removeEventSource\(moveTimer\);\n//
+the timer of an asked move not released|s/\t\tOSSafeReleaseNULL\(moveTimer\);\n//
 log pipe released twice|s/\tOSSafeReleaseNULL\(lp\);\n/\tlp->release();\n\tOSSafeReleaseNULL(lp);\n/
 M
 	echo "unload mutants: $i tried, $missed missed"; exit $((missed != 0))
