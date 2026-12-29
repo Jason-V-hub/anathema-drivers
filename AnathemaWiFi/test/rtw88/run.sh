@@ -39,4 +39,5 @@ for c in ${CHIPS:-8821c 8822b 8822c}; do case $c in 8723*) ;; *) CHIP=$c ASAN_OP
 for c in ${CHIPS:-8821c 8822b 8822c 8723d 8723b}; do for p in ${ODD:-messages frames indexes scan short slow lost starts paths}; do CHIP=$c ODD=$p ASAN_OPTIONS=detect_leaks=0 "$O/test_odd" || r=1; done; done
 bash test/rtw88/wpa3.sh || r=1
 [ $r != 0 ] || [ -n "${NO_MUTANTS:-}" ] || bash test/rtw88/mutants.sh || r=1
+[ $r != 0 ] || [ -n "${NO_MUTANTS:-}" ] || bash test/rtw88/mutants_usb.sh || r=1
 exit $r

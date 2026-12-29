@@ -19,7 +19,7 @@ static struct ep { u32 next, stall; bool stalled, dirty, held; int with; u32 got
 static struct { u8 b[2048]; u32 len; } fifo[64]; static u32 fin, fout;
 static int mute;				/* control requests time out: so many, or -1 */
 static u32 requests, unmarked, unpowered, aggregated, most_together, moved; static int mark = -1;
-static bool fuse_stuck, can_move, garbage; static u32 pad_ctrl, rnd_ = 1;
+static bool fuse_stuck, can_move, garbage, liar, again; static u32 asked_gone; static u32 pad_ctrl, rnd_ = 1;
 static void bus(void);
 static u32 given;
 static u32 rnd(void) { rnd_ ^= rnd_ << 13; rnd_ ^= rnd_ >> 17; rnd_ ^= rnd_ << 5; return rnd_; }
@@ -33,7 +33,7 @@ int rtw_os_usb_control(void *os, int in, u16 reg, void *buf, u16 len, u32 ms)
 {
 	u32 v = 0; bool always = reg < 0x100 || (reg >= 0x1000 && reg < 0x1100);
 	if (!host_locked()) FAULT("control request without the lock");
-	if (absent) return -ENODEV;
+	if (absent) { asked_gone++; return -ENODEV; }
 	if (mute) { if (mute > 0) mute--; rtw_os_delay_us(ms * 1000); return -ETIMEDOUT; }
 	requests++; bus();				/* (the stick goes on while the driver holds the lock) */
 	if (mark >= 0) { if ((in || reg != 0x4e0 || len != 1) && unmarked++ < 5) printf("  after %x came %x, not the mark\n", mark, reg); mark = -1; if (!in && reg == 0x4e0) return len; }
@@ -89,7 +89,7 @@ int rtw_os_usb_clear(void *os, int pipe)
 	if (absent) return -ENODEV;
 	if (mute) return -ETIMEDOUT;
 	rtw_os_usb_abort(os, pipe);
-	eps[pipe].dirty = eps[pipe].stalled = false; eps[pipe].clears++;
+	eps[pipe].dirty = false; eps[pipe].stalled = again && !pipe; eps[pipe].clears++;
 	return 0;
 }
 
@@ -177,6 +177,10 @@ static void bus(void)						/* with the lock */
 		for (u32 i = 0; i < at; i++) s->mem[i] = rnd() >> 8;
 		if (rnd() % 2) { s->mem[1] &= 0x01; s->mem[3] = 4; }		/* some with a length that could be */
 		if (rnd() % 4 == 0) s->mem[11] |= 0x10;				/* or as a message of the firmware */
+	}
+	if (liar) {					/* three long frames that are there, and a fourth that says it goes on behind the end */
+		memset(s->mem, 0, at = 32760);
+		for (u32 i = 0; i < 4; i++) put_unaligned_le32(10000, s->mem + i * 10024);
 	}
 	if (k > most_together) most_together = k;
 	e->got++; end(0, e->next, 0, at);
@@ -279,11 +283,9 @@ static void stalls(void)
 	}
 	/* one that stops again and again: the card starts anew */
 	died = 0;
-	for (int i = 0; i < 40 && !died; i++) {
-		rtw_os_lock(); eps[0].stalled = true; rtw_os_unlock();
-		a_second();
-	}
-	OK(died == 1); eps[0].stalled = false;
+	rtw_os_lock(); again = eps[0].stalled = true; rtw_os_unlock();
+	for (int i = 0; i < 40 && !died; i++) a_second();
+	OK(died == 1); again = eps[0].stalled = false;
 	host_quiet = 0;
 	quiet_end();
 	OK(rtw_sta_start(NULL) == 0); if (connect()) OK(sends()); quiet_end();
@@ -315,7 +317,7 @@ static void silence(void)
 static void frames_stay(void)
 {
 	OK(rtw_sta_start(NULL) == 0); if (!connect()) return;
-	died = 0; test_stuck(); died = 0;
+	died = 0; (void)TIMED((test_stuck(), 0)); WITHIN(12); died = 0;	/* (without the look at the transfers: 13 s, by way of the firmware) */
 	quiet_end();
 	OK(rtw_sta_start(NULL) == 0); if (connect()) OK(sends()); quiet_end();
 }
@@ -325,7 +327,9 @@ static void odd_bytes(void)
 	static const u8 f[40] = { 0x80 };
 	host_quiet = 1; garbage = true;
 	for (int i = 0; i < 3000; i++) { rtw_os_lock(); card_rx(0, 0, 0, 0, f, sizeof f); rtw_os_unlock(); usleep(30); }
-	garbage = false; usleep(2000); host_quiet = 0;
+	garbage = false; liar = true;
+	for (int i = 0; i < 20; i++) { rtw_os_lock(); card_rx(0, 0, 0, 0, f, sizeof f); rtw_os_unlock(); usleep(300); }
+	liar = false; usleep(2000); host_quiet = 0;
 	quiet_end();
 	OK(rtw_sta_start(NULL) == 0); if (connect()) { OK(sends()); rx_next = 0; OK(more_frames(200) == 200 && !rx_wrong); } quiet_end();
 }
@@ -335,12 +339,14 @@ static void pulled(void)
 	u8 eth[60] = { 2, 0, 0, 0, 0, 9, 0, 0xe0, 0x4c, 0x12, 0x34, 0x56, 8, 0, 0x45 };
 	for (int i = 0; i < 100; i++) rtw_sta_tx(eth, 60);
 	host_quiet = 1;
-	rtw_os_lock(); absent = true; rtw_os_unlock();
+	rtw_os_lock(); absent = true; asked_gone = 0; rtw_os_unlock();
 	for (int i = 0; i < 100; i++) rtw_sta_tx(eth, 60);
 	usleep(3000);
 	(void)TIMED((rtw_sta_leave(3), rtw_sta_stop(), rtw_sta_remove(), 0)); WITHIN(4);
-	gone(__LINE__);
+	OK(asked_gone <= 1);						/* one answer "gone" is enough */
+	gone(__LINE__); asked_gone = 0;
 	OK(TIMED(probe()) < 0); WITHIN(2); gone(__LINE__);
+	OK(asked_gone <= 1);
 	host_quiet = 0; absent = false; on = false; memset(eps, 0, sizeof eps); mark = -1;
 	OK(probe() == 0);
 }
@@ -384,7 +390,7 @@ static void to_usb3(void)
 	speed = 2; pad_ctrl = 1u << 20; moved = 0;
 	OK(probe() == -EAGAIN); OK(moved); OK((pad_ctrl >> 18 & 3) == 2); gone(__LINE__);
 	moved = 0; OK(probe() == 0); OK(!moved); OK(rtw_sta_start(NULL) == 0); if (connect()) OK(sends()); quiet_end();	/* the port has only USB 2 */
-	rtw_sta_remove(); speed = 3; pad_ctrl = 0;
+	rtw_sta_remove(); speed = 3; pad_ctrl = 1u << 20;	/* (it could move, but is there) */
 	OK(probe() == 0); OK(!moved); rtw_sta_remove();
 	memcpy(efuse, keep, sizeof keep);
 	OK(probe() == 0);
