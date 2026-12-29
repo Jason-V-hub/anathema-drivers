@@ -1,7 +1,7 @@
 /*
  * The render engine alone of an Intel HD 6000 (8086:1626), as tests/bdw_sim.h imagines it, for loading, unloading, sleep and faults of our kext in macOS. No display, no real shader runs,
  * and it knows only what the driver's authors knew: that a real chip does the same it can't show.
- * -device hd6000-3d. QOM: "plant" (write: none, frozen, never, hang, odd=N), "said" (read: what it has seen).
+ * -device hd6000-3d. QOM: "plant" (write: none, frozen, never, hang, odd=N, readonly, skip), "said" (read: what it has seen).
  * SPDX-License-Identifier: MIT
  */
 #include "qemu/osdep.h"

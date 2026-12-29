@@ -6,11 +6,14 @@
 #include "../hgt_regs.h"
 #include "../hgt_eu.h"
 #include "../hgt_kernels8.h"
+#include "bdw_skip.h"
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <set>
+#include <string>
 #include <vector>
 
 enum : uint32_t { BORDER = 65536, GPR = 0x2600, OP_SPIN = 0x7e, OP_WORK = 0x7d, OP_LOOK = 0x7c, IMAGE_AT = 0x40 };       // OP_SPIN: never ends. OP_WORK: us in the next dword. OP_LOOK: GPR = what is at that address
@@ -26,6 +29,8 @@ struct Sim {
 	uint32_t gpr = 0, ctx = 0;
 	uint64_t t = 0, busyUntil = 0, nextBus = 0xfff00000ull, nextDir = 0;
 	bool roIgnored = false;                                  // the chip lets clients write to read-only pages
+	bool skip = false;                                       // clients' drawing and dispatches are passed over (bdw_skip.h), for programs in tests/qemu; off, they are refused as ever
+	std::map<std::string, uint32_t> skipped; std::set<uint32_t> computed; uint32_t batches = 0, written = 0;       // by name; registers whose value would come from what was passed over; client batches that reached their end; stores done
 	int violations = 0, allocs = 0, live = 0, roWrites = 0, faults = 0, irqs = 0, resets = 0;
 	static inline bool thin = false;                         // a reset clears nothing beyond the engine and the waiting threads: modes and TLB stay, as far as anybody has promised
 	uint64_t asked = 0;                                      // whose shader has asked for a thread that hasn't started: every client's does, always. Only a reset forgets it
@@ -200,6 +205,70 @@ struct Sim {
 		}
 	}
 	void lri(const uint32_t *c, bool priv) { for (uint32_t i = 1; i + 1 < len(c[0]); i += 2) if (c[i] == GPR) gpr = c[i + 1]; else if (!priv) { if (c[i] == CACHE_MODE_1) masked(c[i], c[i + 1]); } else if (c[i] == L3CNTLREG) { if (l3 != 3) bad("the level 3 cache's split changes while it holds something"); reg[c[i]] = c[i + 1]; } else if (c[i] >= 0x2270 && c[i] < 0x2290) reg[c[i]] = c[i + 1]; else masked(c[i], c[i + 1]); }
+	// One command of a client while `skip` is on; how many dwords it had, 0: stop. State, drawing and dispatches are counted by name and nothing else. What the command streamer itself does with
+	// memory is done, in its order: stores, copies, registers, the write behind a flush. A value that only a unit could know (time, samples, a counter, arithmetic) is never made up: nothing is
+	// written, and that is counted under its own name
+	uint32_t pass(uint32_t va, const uint32_t *c)
+	{
+		const uint32_t h = c[0], op = h >> 23;
+		auto no = [&](const char *w) { bad(w, h); hung = true; return 0u; };
+		auto put = [&](uint64_t a, uint32_t v) { if (uint32_t *q = walk(a, true)) { *q = v; written++; } };
+		if (h >> 29 == 3) {
+			const SkipCmd *s = nullptr;
+			const uint32_t n = skipLen(h, &s);
+			if (!n) return no(s ? "command of a wrong length" : "command that the test doesn't know");
+			for (uint32_t i = 0; i < n; i++) if (!walk(va + i * 4, false)) return 0;
+			if (s->cmd != PIPE_CONTROL >> 16) { skipped[s->name]++; return n; }
+			if (c[1] & PC_TLB_INV) tlb.clear();
+			switch (c[1] >> 14 & 3) {
+			case 0: skipped["PIPE_CONTROL (nothing to wait for)"]++; break;
+			case 1: skipped["PIPE_CONTROL (its number written, nothing was waited for)"]++; put(c[2], c[4]); put(c[2] + 4, c[5]); break;
+			default: skipped[(c[1] >> 14 & 3) == 2 ? "PIPE_CONTROL (samples, NOT written)" : "PIPE_CONTROL (time, NOT written)"]++;
+			}
+			return n;
+		}
+		// lengths and flags: hgt_parse.cpp, hgtParseBatch for Gen8; genxml/gen80.xml MI_*
+		const uint32_t n = op == OP_NOOP ? 1 : op == 0xc ? 1 : op == 0x1a ? (h & 0x3f) + 2 : (h & 0xff) + 2;
+		auto is = [&](uint32_t want) { return n == want || no("command of a wrong length"); };
+		for (uint32_t i = 0; i < n; i++) if (!walk(va + i * 4, false)) return 0;
+		if (op != OP_NOOP && op != 0xc && op != 0x1a && op != 0x1c && h & MI_GLOBAL_GTT) return no("a client's command for the kernel's memory");
+		auto dw = [&](uint32_t i) { const uint32_t *p = walk(va + i * 4, false); return p ? *p : 0; };
+		auto load = [&](uint32_t r, uint32_t v) {
+			computed.erase(r);
+			if (r == GPR) gpr = v; else if (r == CACHE_MODE_1) masked(r, v);
+			else if (r > GPR && r < GPR + 0x80) reg[r] = v;
+			else skipped["register load (of a unit, not kept)"]++;
+		};
+		auto known = [&](uint32_t r) { return !computed.count(r) && r >= GPR && r < GPR + 0x80; };
+		auto value = [&](uint32_t r) { return r == GPR ? gpr : reg[r]; };
+		switch (op) {
+		case OP_NOOP: break;
+		case 0xc: skipped["MI_PREDICATE"]++; break;
+		case 0x1a: skipped["MI_MATH"]++; for (uint32_t r = GPR; r < GPR + 0x80; r += 4) computed.insert(r); break;
+		case OP_STORE_DW: if (!is(h & 1 << 21 ? 5 : n == 5 ? 5 : 4)) return 0; for (uint32_t i = 3; i < n; i++) put(c[1] + (i - 3) * 4, c[i]); break;
+		case OP_LRI: if (n < 3 || !(n & 1)) return no("command of a wrong length"); for (uint32_t i = 1; i < n; i += 2) load(dw(i), dw(i + 1)); break;
+		case OP_LRM: if (!is(4)) return 0; if (const uint32_t *q = walk(c[2], false)) load(c[1], *q); break;
+		case 0x2a: if (!is(3)) return 0; if (known(c[1])) load(c[2], value(c[1])); else { computed.insert(c[2]); skipped["MI_LOAD_REGISTER_REG (of a value nobody computed)"]++; } break;
+		case OP_SRM:
+			if (!is(4)) return 0;
+			if (h & 1 << 21) skipped["MI_STORE_REGISTER_MEM (under a condition nobody computed, NOT written)"]++;
+			else if (!known(c[1])) skipped["MI_STORE_REGISTER_MEM (of a value nobody computed, NOT written)"]++;
+			else put(c[2], value(c[1]));
+			break;
+		case 0x2e: if (!is(5)) return 0; if (const uint32_t *q = walk(c[3], false)) put(c[1], *q); break;
+		case 0x1c: {
+			if (!is(4)) return 0;
+			const uint32_t *q = walk(c[2], false), k = h >> 12 & 7, b = c[1];
+			if (!q) return 0;
+			const uint32_t a = *q;
+			if (!(k == 0 ? a > b : k == 1 ? a >= b : k == 2 ? a < b : k == 3 ? a <= b : k == 4 ? a == b : a != b)) return no("a wait that nothing here ends");
+			break; }
+		default: return no("command that the test doesn't know");
+		}
+		return n;
+	}
+	// what was passed over since power on, one line for each name
+	template <class F> void account(F line) { char b[160]; for (auto &s : skipped) { snprintf(b, sizeof b, "SKIPPED %u %s", s.second, s.first.c_str()); line(b); } snprintf(b, sizeof b, "client batches that reached their end %u, dwords written by them %u, violations %d, faults %d, read-only %d", batches, written, violations, faults, roWrites); line(b); }
 	void batch(uint32_t va)
 	{
 		if (units && units != pdp(0)) { secondClient = true; bad("a client finds another's data in the units"); }
@@ -212,10 +281,11 @@ struct Sim {
 			c[0] = *p;
 			for (uint32_t i = 1; i < len(c[0]) && i < 16; i++) { p = walk(va + i * 4, false); if (!p) return; c[i] = *p; }
 			reg[RING_ACTHD] = va;
+			if (skip && c[0] >> 23 != OP_BATCH_END) { const uint32_t l = pass(va, c); if (!l) { hung = true; return; } va += l * 4; continue; }
 			if (ofUnits(c[0])) { const uint32_t l = c[0] >> 16 == PIPELINE_SELECT >> 16 ? 1 : len(c[0]); if (l <= 16) unit(c, l, work, true); va += l * 4; continue; }
 			switch (c[0] >> 23) {
 			case OP_NOOP: break;
-			case OP_BATCH_END: return;
+			case OP_BATCH_END: batches++; return;
 			case OP_SPIN: hung = true; return;
 			case OP_WORK: busyUntil = (busyUntil > t ? busyUntil : t) + c[1] * 1000ull; break;
 			case OP_STORE_DW: if (c[0] & MI_GLOBAL_GTT) break; if (uint32_t *q = walk((uint64_t)c[2] << 32 | c[1], true)) *q = c[3]; break;
