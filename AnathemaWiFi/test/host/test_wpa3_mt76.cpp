@@ -239,7 +239,13 @@ static void once()
 	T(go() == kWiFiOK, "%s", kitLastLog); run(10); keysAre("joined", 1, 1, 1);
 	AP.to(AP.signedGroup(0xd0, B({ 8, 0, 1, 2 }), 4, 20), false); run(20);
 	T(B0->pmf.igtk[0].ipn == 20, "number %llu, not 20", (unsigned long long)B0->pmf.igtk[0].ipn);
-	for (int i = 0; i < 3; i++) { AP.rekeyPair(); run(300); T(!noKeys, "the group keys were taken out"); keysAre("a new pairwise key", 1, 0, 0); }
+	for (int i = 0; i < 3; i++) {
+		memset(B0->wpa.gtk_rsc, 0xa5, 8);
+		AP.rekeyPair(); run(300); T(!noKeys, "the group keys were taken out"); keysAre("a new pairwise key", 1, 0, 0);
+		/* two refuse the key that is in: wpa.c and startGroupKey(). Each hides that the other is gone, so wpa.c's is looked at by itself
+		 * (it writes the start number only for a key to be put in); the driver's: 'the same key is put in again' in mutants_groupkey.sh */
+		T(B0->wpa.gtk_rsc[0] == 0xa5 && B0->wpa.gtk_rsc[7] == 0xa5, "wpa.c gives the driver the group key it has");
+	}
 	T(B0->pmf.igtk[0].ipn == 20, "its numbers went back to %llu", (unsigned long long)B0->pmf.igtk[0].ipn);
 	AP.to(AP.signedGroup(0xc0, kBye7, 4, 19), false); run(100); T(joined(), "an old farewell was believed after new keys");
 	AP.igtk[0][0] ^= 1; AP.rekeyPair(); run(300); keysAre("another management key", 1, 0, 1);

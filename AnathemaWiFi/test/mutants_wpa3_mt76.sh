@@ -35,10 +35,11 @@ try() {         # FILE, WHAT, then pairs: the text, what it becomes
 # message 4 or the answer to a group key is lost, and the access point asks again (lostAnswers in wpa3_cases.h); clear key messages (clearKeys)
 CLEAR_RX='!anx_clear4_rx(&clear4, eth, len, mac, cur.r.bssid) && keysSet'
 . test/mutants_clear4.sh
-# (the driver refuses the key it has by itself too, and one of the two is enough: both go)
+try src/wpa/wpa.c 'wpa.c alone lets a group key in again' '!memcmp(w->gtk_in[id].key, d + 8, klen))' '0)'
+# the driver's own refusal alone: 'the same key is put in again' in mutants_groupkey.sh. One of the two is enough for the card, so here both go
 perl -0777 -i -pe 's/\tif \(same && idx == gtkIdx && gtkIn\)\n\t\treturn false;\n//' "$t/$B"
 ! cmp -s "$B" "$t/$B" || { echo "mutants_wpa3_mt76: startGroupKey() has no refusal of its own any more"; bad=1; }
-try src/wpa/wpa.c 'a group key that is in already goes in again' '!memcmp(w->gtk_in[id].key, d + 8, klen))' '0)'
+try src/wpa/wpa.c 'a group key that is in already goes in again, both refusals gone' '!memcmp(w->gtk_in[id].key, d + 8, klen))' '0)'
 cp "$B" "$t/$B"
 try $B 'every farewell is believed' "	if ((bye || sub == 0xd0) && !believed(f, &len, decrypted, keyId, pn, havePn))
 		return;" ''
