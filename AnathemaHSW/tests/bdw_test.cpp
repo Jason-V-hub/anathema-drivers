@@ -1,0 +1,183 @@
+// The Gen8 engine on the simulated Broadwell. The command checker here only copies, so that jobs run; Broadwell's real one has its own tests. SPDX-License-Identifier: MIT
+#include "bdw_sim.h"
+#include "../hgt_parse.h"
+#include <memory>
+
+static int checks, failed, evil;
+static const char *part = "";
+#define OK(x) do { checks++; if (!(x)) { failed++; printf("FAILED %s, line %d: %s\n", part, __LINE__, #x); } } while (0)
+
+// evil 1: without the client's space (privileged), 2: outside of the copy, 3: high half set
+void hgtParseBegin(HgtParse *p) { p->at = p->first; p->progLen = 0; p->why = nullptr; }
+int hgtParseBatch(HgtParse *p, uint32_t va, uint32_t bytes)
+{
+	const uint32_t start = p->at;
+	for (uint32_t i = 0; i < bytes / 4; i++) {
+		if (!i || !((va / 4 + i) & 1023)) { if (!p->fetch(p->ctx, (va + i * 4) & ~4095u, p->page)) return HP_NOMAP; }
+		if (p->at >= p->limit) return HP_LONG;
+		p->chunk(p->ctx, p->at / HP_CHUNK)[p->at % HP_CHUNK] = p->page[(va / 4 + i) & 1023];
+		p->at++;
+	}
+	p->at += p->at & 1;
+	const uint32_t cmd[3] = {MI(OP_BATCH_START, 1) | (evil == 1 ? 0 : (uint32_t)MI_BATCH_PPGTT), evil == 2 ? va : p->base + start * 4, evil == 3};
+	for (uint32_t c : cmd) p->prog[p->progLen++] = c;
+	p->prog[p->progLen++] = HP_MARK;
+	return HP_OK;
+}
+int hgtParseEnd(HgtParse *) { return HP_OK; }
+
+struct Rig {
+	Sim s;
+	std::unique_ptr<Hgt> hp{new Hgt()};
+	Hgt &h = *hp;
+	HgtMem data[4] = {};
+	HgtSpace *c[4] = {};
+	int e;
+	Rig(void (*plant)(Sim &) = nullptr) { memset((void *)&h, 0, sizeof h); s.verbose = getenv("V"); if (plant) plant(s); HgtOps o = s.ops(); e = hgtStart(&h, &o, 256ull << 20); if (!e) hgtIrq(&h, true); }
+	bool open(int i) { int er; if (!s.alloc(8, &data[i])) return false; c[i] = hgtOpen(&h, &er, HgtOwner{(uint32_t)i + 10, 501, {}}); return c[i] && !hgtMap(&h, c[i], 0x40000000, data[i].bus, 8); }      // the second GB, too
+	uint32_t *word(int i, uint32_t n) { return (uint32_t *)data[i].cpu + n; }
+	int send(int i, std::vector<uint32_t> cmd, uint64_t *seq = nullptr) { uint64_t q; cmd.push_back(MI(OP_BATCH_END, 0)); if (cmd.size() & 1) cmd.push_back(0); memcpy(word(i, 4096), cmd.data(), cmd.size() * 4); HgtBatch b = {0x40004000, (uint32_t)cmd.size() * 4}; return hgtSubmit(&h, c[i], &b, 1, seq ? seq : &q); }
+	// as the kext's worker: on an interrupt, or when hgtNextLook says so. False: not done in that time
+	bool settle(uint32_t ms = 1000) { for (const uint64_t end = s.t + ms * 1000000ull; !hgtIdle(&h);) { if (s.t > end) return false; const uint64_t look = s.t + hgtNextLook(&h, s.t, h.irq) * 1000ull; while (s.t < look && !s.irq) { s.t += 2000; if (!s.ones) s.run(); } s.irq = false; hgtPump(&h); audit(); } return true; }
+	// nobody can write a copy, and only its own client sees it
+	void audit()
+	{
+		std::map<uint64_t, uint32_t> at;
+		for (uint32_t i = 0; i < HGT_COPY_PAGES; i++) if (h.chunk[i / 256].cpu) at[h.chunk[i / 256].bus[i % 256]] = i;
+		int wrong = 0;
+		for (const HgtSpace &x : h.space) if (x.open && x.pd.cpu) for (uint32_t d = 0; d < 2048; d++) {
+			const uint32_t *pt = s.page(((uint64_t *)x.pd.cpu)[d]);
+			if (!pt) { wrong++; continue; }
+			if (pt == x.scratchPT.cpu) continue;
+			for (uint32_t k = 0; k < 512; k++) { const uint64_t e = ((const uint64_t *)pt)[k]; auto m = at.find(e & PTE_ADDR); if (m != at.end()) wrong += e & 2 || d >> 9 != 2 || (d & 511) * 512 + k != m->second || h.chunkOf[m->second / 256] != &x; }
+		}
+		OK(!wrong);
+	}
+	void stop() { hgtStop(&h); for (HgtMem &m : data) if (m.cpu) s.free(&m); }
+	~Rig() { if (h.stuck) return; }
+};
+static std::vector<uint32_t> store(uint32_t va, uint32_t v) { return {MI(OP_STORE_DW, 2), va, 0, v}; }
+static std::vector<uint32_t> operator+(std::vector<uint32_t> a, const std::vector<uint32_t> &b) { a.insert(a.end(), b.begin(), b.end()); return a; }
+static void clean(Rig &r) { OK(!r.s.violations); if (r.s.violations) printf("  violations %d, last: %s\n", r.s.violations, r.s.last); }
+
+static void works()
+{
+	part = "work";
+	Rig r;
+	OK(!r.e); if (r.e) return clean(r);
+	OK(r.s.reg[PAT_LO] == 0x000a0907 && r.s.reg[PAT_HI] == 0x3b2b1b0b);
+	OK(r.open(0) && r.open(1));
+	for (int n = 0; n < 50; n++) for (int i = 0; i < 2; i++) {
+		OK(!r.send(i, store(0x40000000 + n * 4, n * 2 + i + 1) + std::vector<uint32_t>{MI(OP_LRI, 1), GPR, 100u + i}));
+		if (n % 3 == 0) OK(r.settle());
+	}
+	OK(r.settle());
+	for (int n = 0; n < 50; n++) for (int i = 0; i < 2; i++) OK(*r.word(i, n) == (uint32_t)n * 2 + i + 1);
+	for (int i = 0; i < 2; i++) { OK(!r.send(i, {MI(OP_SRM, 2), GPR, 0x40000400, 0})); OK(r.settle()); OK(*r.word(i, 256) == 100u + i); }       // each has its own registers back
+	OK(r.h.st.switches > 4 && !r.h.st.badDir && !r.h.st.hangs);
+	clean(r);
+	part = "copies";
+	// the client writes where the copies of its jobs are, from the first page on: nothing changes, and this job itself goes on behind it
+	const uint32_t at = (uint32_t)(r.h.chunkOf[0] == r.c[0] ? 0 : 256);
+	std::vector<uint32_t> w; for (int k = 0; k < 40; k++) w = w + store(HGT_COPY_VA + at * 4096 + k * 4, 0xffffffff);
+	const int before = r.s.roWrites;
+	OK(!r.send(0, w + store(0x40000800, 77))); OK(r.settle());
+	OK(*r.word(0, 512) == 77 && r.s.roWrites == before + 40);
+	// its ring part isn't to be seen, nor another client's copy
+	OK(!r.send(1, store(HGT_COPY_VA + at * 4096, 5) + store(0xc0000000, 6) + store(0x7ffff000, 7))); OK(r.settle());
+	for (evil = 1; evil <= 3; evil++) OK(r.send(0, store(0x40000800, 78)) == HGT_EREFUSED);
+	evil = 0;
+	OK(*r.word(0, 512) == 77);
+	uint64_t high[1] = {HGT_COPY_VA};
+	OK(hgtMap(&r.h, r.c[0], HGT_COPY_VA, high, 1) == HGT_EINVAL);
+	// memory that goes back is out of the chip
+	OK(hgtQuiesce(&r.h, r.c[0])); OK(!hgtUnmap(&r.h, r.c[0], 0x40000000, 8)); r.s.free(&r.data[0]); r.data[0] = HgtMem{};
+	OK(!r.send(1, store(0x40000004, 9))); OK(r.settle());
+	OK(hgtClose(&r.h, r.c[0]) && hgtClose(&r.h, r.c[1]));
+	OK(!hgtLeftovers(&r.h));
+	clean(r);
+	part = "sleep";
+	OK(r.open(2)); OK(!r.send(2, store(0x40000000, 1)));
+	hgtSleep(&r.h); r.s.reset(); r.s.gtt.assign(HGT_GGTT_END, 0); r.s.reg[FORCEWAKE_ACK] = 0; OK(!hgtWake(&r.h));
+	OK(!r.send(2, store(0x40000004, 2))); OK(r.settle()); OK(*r.word(2, 0) == 1 && *r.word(2, 1) == 2);
+	r.stop();
+	OK(!r.s.live && r.s.reg[PAT_LO] == 0x1234 && r.s.reg[PAT_HI] == 0x5678);
+	clean(r);
+}
+// Copies of many clients: pieces go from one to the next, and nobody finds anything of the one before
+static void pieces()
+{
+	part = "pieces";
+	Rig r; OK(!r.e && r.open(0) && r.open(1)); if (failed) return;
+	std::vector<uint32_t> big(20000, 0);                    // more than a table's worth of pages in a few jobs
+	HgtMem m; r.s.alloc(256, &m); OK(!hgtMap(&r.h, r.c[0], 0x10000000, m.bus, 256)); ((uint32_t *)m.cpu)[256 * 1024 - 2] = MI(OP_BATCH_END, 0);
+	const HgtBatch b = {0x10000000, 256 * 4096}; uint64_t q;
+	for (int i = 0; i < 12; i++) { const int e = hgtSubmit(&r.h, r.c[0], &b, 1, &q); OK(!e || e == HGT_EFULL); if (e) OK(r.settle()); r.audit(); }
+	OK(r.settle());
+	OK(!r.send(1, store(0x40000000, 3))); OK(r.settle()); OK(*r.word(1, 0) == 3);
+	uint32_t had = 0; for (HgtSpace *o : r.h.chunkOf) had += o == r.c[0];
+	OK(had >= 2);
+	OK(hgtClose(&r.h, r.c[0])); for (HgtSpace *o : r.h.chunkOf) OK(o != r.c[0]);
+	OK(!hgtMap(&r.h, r.c[1], 0x10000000, m.bus, 256)); OK(!hgtSubmit(&r.h, r.c[1], &b, 1, &q)); OK(r.settle());
+	OK(hgtClose(&r.h, r.c[1])); OK(!hgtLeftovers(&r.h)); r.s.free(&m); clean(r); r.stop(); OK(!r.s.live);
+}
+// After a fault: never longer than 30 s, no violation, and either the other client goes on or the engine says that it is lost
+static void after(Rig &r, bool lives, uint64_t from)
+{
+	OK(r.settle(30000)); OK(r.s.t - from < 45ull * 1000000000);
+	OK(r.h.lost == !lives);
+	const int e = r.send(1, store(0x40000010, 42));
+	if (lives) { OK(!e); OK(r.settle(30000)); OK(*r.word(1, 4) == 42); } else OK(e == HGT_ELOST);
+	clean(r);
+	const bool stuck = r.h.stuck;
+	r.stop();
+	if (!stuck) OK(!r.s.live);
+}
+static void faults()
+{
+	struct Case { const char *name; void (*go)(Rig &); bool lives; } cases[] = {
+		{"hang", [](Rig &r) { OK(!r.send(0, {MI(OP_SPIN, 0)})); }, true},
+		{"wrong entry: a table entry of the client is empty", [](Rig &r) { ((uint64_t *)r.c[0]->pt[0x40000000 >> 21].cpu)[0] = 0; OK(!r.send(0, store(0x40000000, 1))); }, true},
+		{"wrong entry: a directory leads nowhere", [](Rig &r) { ((uint64_t *)r.c[0]->pd.cpu)[0x40000000 >> 21] = 0; OK(!r.send(0, store(0x40000000, 1))); }, true},
+		{"wrong length", [](Rig &r) { const uint32_t dw[1] = {MI(OP_STORE_DW, 5)}; (void)hgtRunRing(&r.h, dw, 1); OK(r.s.violations == 1); r.s.violations = 0; }, true},
+		{"lost interrupt", [](Rig &r) { r.s.loseIrq = true; OK(!r.send(0, store(0x40000000, 1))); }, true},
+		{"reset never ready", [](Rig &r) { r.s.never = true; OK(!r.send(0, {MI(OP_SPIN, 0)})); }, false},
+		{"reset never ends", [](Rig &r) { r.s.gdrstStuck = true; OK(!r.send(0, {MI(OP_SPIN, 0)})); }, false},
+		{"all ones", [](Rig &r) { OK(!r.send(0, {MI(OP_WORK, 0), 5000})); r.s.ones = true; }, false},
+		{"frozen", [](Rig &r) { r.s.frozen = true; OK(!r.send(0, store(0x40000000, 1))); }, false},
+	};
+	for (const Case &c : cases) {
+		part = c.name;
+		Rig r; OK(!r.e && r.open(0) && r.open(1)); if (r.e) return;
+		OK(!r.send(1, store(0x40000000, 1))); OK(r.settle());
+		const uint64_t from = r.s.t;
+		c.go(r);
+		after(r, c.lives, from);
+	}
+	part = "all ones for 2 s";
+	{ Rig r; OK(r.open(0) && r.open(1)); OK(!r.send(0, {MI(OP_WORK, 0), 50000})); r.s.ones = true; for (int i = 0; i < 400; i++) { r.s.t += 5000000; hgtPump(&r.h); } r.s.ones = false; after(r, true, r.s.t); }
+	part = "start with all ones, never ready, a lost entry";
+	{ Rig r([](Sim &s) { s.ones = true; }); OK(r.e == HGT_ELOST && !r.s.live); }
+	{ Rig r([](Sim &s) { s.never = true; }); OK(r.e == HGT_ELOST && !r.s.violations); }
+	{ Rig r([](Sim &s) { s.gdrstStuck = true; }); OK(r.e == HGT_ELOST && !r.s.violations); }
+	part = "no memory";
+	for (int n = 0, e = 1; e; n++) { Rig r; r.stop(); Sim s; Hgt *h = &r.h; memset((void *)h, 0, sizeof *h); s.failAt = n; HgtOps o = s.ops(); e = hgtStart(h, &o, 256ull << 20); OK(!e || e == HGT_ENOMEM); hgtStop(h); OK(!s.live && !s.violations); if (n > 40) { OK(!"never enough"); break; } }
+	for (int n = 0; n < 24; n++) { Rig r; r.s.allocs = 0; r.s.failAt = n; HgtMem &d = r.data[1]; int er; r.s.failAt = -1; r.s.alloc(8, &d); r.s.allocs = 0; r.s.failAt = n; r.c[1] = hgtOpen(&r.h, &er, HgtOwner{11, 501, {}});
+		if (r.c[1] && !hgtMap(&r.h, r.c[1], 0x40000000, d.bus, 8)) { const int e = r.send(1, store(0x40000000, 1)); OK(!e || e == HGT_ENOMEM); OK(r.settle()); }
+		if (r.c[1]) OK(hgtClose(&r.h, r.c[1])); OK(!hgtLeftovers(&r.h)); clean(r); r.stop(); OK(!r.s.live); }
+	part = "odd values, now and then";
+	for (uint64_t seed = 1; seed <= 60; seed++) {
+		Rig r; r.s.seed = seed; if (!r.open(0) || !r.open(1)) { OK(false); continue; }
+		r.s.oddIn = 5 + seed * 7;
+		const uint64_t from = r.s.t;
+		for (int n = 0; n < 40; n++) { (void)r.send(n & 1, store(0x40000000 + n * 4, n + 1)); if (n % 5 == 0) OK(r.settle(60000)); }
+		OK(r.settle(60000)); OK(r.s.t - from < 300ull * 1000000000);
+		clean(r); r.stop();
+	}
+}
+int main(int argc, char **argv)
+{
+	works(); pieces(); faults();
+	printf("bdw: %d checks, %d failed\n", checks, failed);
+	return failed != 0;
+}

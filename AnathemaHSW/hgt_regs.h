@@ -3,13 +3,26 @@
 // gt/intel_gtt.h, i915_reg.h), MIT licence, Copyright (c) 2003-2023 Intel Corporation and others: notice in hgt.cpp.
 #pragma once
 #include <stdint.h>
+#ifndef HGT_GEN
+#define HGT_GEN 75                      // 75: Haswell, 8: Broadwell. The same sources are built once for each
+#endif
 enum : uint32_t {
 	// PP_DIR_BASE reads back what is loaded. Its read-only twin 0x2518 is Gen6's: always 0 on a real HD 4600 (i915_gpu_error.c reads it on Gen6 only)
 	RCS = 0x2000, VCS = 0x12000, VECS = 0x1a000, BCS = 0x22000,
 	PSMI_CTL = 0x50, RING_TAIL = 0x2030, RING_HEAD = 0x2034, RING_START = 0x2038, RING_CTL = 0x203c, RING_IPEIR = 0x2064,
 	RING_IPEHR = 0x2068, RING_INSTDONE = 0x206c, INSTDONE_SPAWNER = 1 << 21, RING_ACTHD = 0x2074, RING_HWSTAM = 0x2098, RING_MI_MODE = 0x209c,
 	RING_IMR = 0x20a8, RING_EIR = 0x20b0, RING_INSTPM = 0x20c0, RING_BBADDR = 0x2140, PP_DIR_DCLV = 0x2220,
-	PP_DIR_BASE = 0x2228, GFX_MODE = 0x229c, RENDER_HWS_PGA = 0x4080, RING_FAULT = 0x4094,
+#if HGT_GEN == 8
+	PP_DIR_BASE = 0x2270,                   // the first of four directory pointers, 8 bytes each, high half at +4
+	RENDER_HWS_PGA = 0x2080, RESET_CTL = 0x20d0, RESET_REQUEST = 1, RESET_READY = 2, PAT_LO = 0x40e0, PAT_HI = 0x40e4,
+	INSTPM_FORCE_ORDERING = 1 << 7, HDC_CHICKEN0 = 0x7300, HDC_FENCE_DEST_SLM_DISABLE = 1 << 14, HDC_DONOT_FETCH_MEM_WHEN_MASKED = 1 << 11,
+	HDC_FORCE_CONTEXT_SAVE_RESTORE_NON_COHERENT = 1 << 5, HDC_FORCE_NON_COHERENT = 1 << 4, STC_OPT_4x4_DISABLE = 1 << 6,
+	ROW_CHICKEN = 0xe4f0, PARTIAL_INSTRUCTION_SHOOTDOWN_DISABLE = 1 << 8, STALL_DOP_GATING_DISABLE = 1 << 5,
+	ROW_CHICKEN2 = 0xe4f4, DOP_CLOCK_GATING_DISABLE = 1, SAMPLER_POWER_BYPASS_DIS = 1 << 1,
+#else
+	PP_DIR_BASE = 0x2228, RENDER_HWS_PGA = 0x4080,
+#endif
+	GFX_MODE = 0x229c, RING_FAULT = 0x4094,
 	HEAD_ADDR = 0x1ffffc, RING_VALID = 1, STOP_RING = 1 << 8, MODE_IDLE = 1 << 9, SYNC_FLUSH = 1 << 5, TLB_INVALIDATE = 1 << 9,
 	PPGTT_ENABLE = 1 << 9, REPLAY_MODE = 1 << 11, TLB_INVALIDATE_EXPLICIT = 1 << 13, ASYNC_FLIP_PERF_DISABLE = 1 << 14,
 	SLEEP_MSG_DISABLE = 1, PREDICATE_RESULT_2 = 0x2214, FF_THREAD_MODE = 0x20a0, FF_VS_REF_CNT_FFME = 1 << 15,
@@ -27,7 +40,12 @@ enum : uint32_t {
 	LCPLL_CTL = 0x130040, LCPLL_OFF = 1u << 31, LCPLL_LOCK = 1 << 30,
 	CACHE_MODE_1 = 0x7004, PIXEL_SUBSPAN_COLLECT_OPT_DISABLE = 1 << 6,
 	GAC_ECO_BITS = 0x14090, ECOBITS_PPGTT_CACHE64B = 3 << 8, GTIMR = 0x44014, GTIIR = 0x44018, GTIER = 0x4401c, PMIIR = 0x44028,
-	GT_RENDER_USER = 1, RP_STATE_CAP = 0x145998, GFX_FLSH_CNTL = 0x101008, GSM = 0x200000,
+	GT_RENDER_USER = 1, RP_STATE_CAP = 0x145998, GFX_FLSH_CNTL = 0x101008,
+#if HGT_GEN == 8
+	GSM = 0x800000,
+#else
+	GSM = 0x200000,
+#endif
 };
 static inline uint32_t mEn(uint32_t b) { return b << 16 | b; }          // registers whose upper half says which bits to change
 static inline uint32_t mDis(uint32_t b) { return b << 16; }
@@ -37,7 +55,11 @@ enum : uint32_t {
 	MI_BATCH_PPGTT = 1 << 8, MI_BATCH_NON_SECURE = 1 << 13,
 	OP_NOOP = 0, OP_USER_INTERRUPT = 2, OP_ARB_ON_OFF = 8, OP_BATCH_END = 0xa, OP_SET_CONTEXT = 0x18, OP_STORE_DW = 0x20,
 	OP_LRI = 0x22, OP_SRM = 0x24, OP_LRM = 0x29, OP_BATCH_START = 0x31,
+#if HGT_GEN == 8
+	PIPE_CONTROL = 3u << 29 | 3 << 27 | 2 << 24 | 4,                      // six dwords
+#else
 	PIPE_CONTROL = 3u << 29 | 3 << 27 | 2 << 24 | 2,                      // four dwords
+#endif
 	PC_DEPTH_FLUSH = 1, PC_SCOREBOARD = 1 << 1, PC_STATE_INV = 1 << 2, PC_CONST_INV = 1 << 3, PC_VF_INV = 1 << 4,
 	PC_DC_FLUSH = 1 << 5, PC_FLUSH_ENABLE = 1 << 7, PC_TEX_INV = 1 << 10, PC_INSN_INV = 1 << 11, PC_RT_FLUSH = 1 << 12,
 	PC_QW_WRITE = 1 << 14, PC_MEDIA_CLEAR = 1 << 16, PC_TLB_INV = 1 << 18, PC_CS_STALL = 1 << 20, PC_GLOBAL_GTT = 1 << 24,
@@ -49,5 +71,17 @@ enum : uint32_t {                                                         // for
 	// as clients can't change it (values: Mesa's intel_l3_config.c and genxml/gen75.xml, MIT)
 	L3SQCREG1_VALUE = 0xc << 19 | 4 << 14, L3CNTLREG2_VALUE = 1 | 16 << 1 | 1 << 7 | 16 << 14 | 16 << 21, L3CNTLREG3_VALUE = 0,
 };
+#if HGT_GEN == 8
+// Linux v4.9 i915_gem_gtt.c (gen8_pte_encode, gen8_pde_encode, bdw_setup_private_ppat), MIT. What a client maps has caching index 4 (write-back), directories 0; the global table always uses index 0
+typedef uint64_t HgtPte;
+enum : uint64_t { PTE_PRESENT = 1, PTE_WRITE = 2, PTE_CACHED = 1 << 7, PTE_ADDR = 0x7ffffff000ull, PAT_VALUE = 0x3b2b1b0b000a0907ull };
+static inline uint64_t pteOf(uint64_t a) { return a | PTE_CACHED | PTE_WRITE | PTE_PRESENT; }
+static inline uint64_t pteRO(uint64_t a) { return a | PTE_CACHED | PTE_PRESENT; }       // Gen8 keeps clients from writing there
+static inline uint64_t pdeOf(uint64_t a) { return a | PTE_WRITE | PTE_PRESENT; }
+#else
 static inline uint32_t hswPTE(uint64_t a) { return (uint32_t)a | (uint32_t)((a >> 28) & 0x7f0) | 2 << 1 | 1; }  // write-back, LLC
 static inline uint32_t hswPDE(uint64_t a) { return (uint32_t)a | (uint32_t)((a >> 28) & 0xff0) | 1; }
+typedef uint32_t HgtPte;
+static inline uint32_t pteOf(uint64_t a) { return hswPTE(a); }
+static inline uint32_t pdeOf(uint64_t a) { return hswPDE(a); }
+#endif

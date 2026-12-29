@@ -12,6 +12,9 @@
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
+#ifndef HGT_GEN
+#define HGT_GEN 75                      // 8: Broadwell, see hgt_regs.h
+#endif
 
 struct HgtMem {                         // DMA memory, zeroed, write-back cached (the chip shares the CPU's last level cache)
 	void *cpu;
@@ -38,7 +41,16 @@ enum {
 	HGT_GGTT_END = 524288,
 	HGT_SPACES = 128,                   // clients at once; [0] is the kernel's own
 	HGT_RING_PAGES = 64,
+#if HGT_GEN == 8
+	HGT_CTX_PAGES = 18,                 // GEN8_CXT_TOTAL_SIZE
+	HGT_PTS = 1024,                     // page tables for a client's 2 GB
+	HGT_COPY_PTS = 24,                  // and for the window behind them, where its jobs' checked copies are read-only
+	HGT_DIR_PLACES = 16,
+#else
 	HGT_CTX_PAGES = 17,                 // HSW_CXT_TOTAL_SIZE
+	HGT_PTS = 512,
+	HGT_DIR_PLACES = 4,
+#endif
 	HGT_JOBS = 256,                     // jobs waiting or running
 	HGT_JOB_BATCHES = 16,               // batches in one job
 	HGT_COPY_PAGES = 12288,             // 48 MB for the copies of all jobs' batches, in pieces of 1 MB, each taken when first needed
@@ -48,6 +60,9 @@ enum {
 	HGT_USER_SPACES = HGT_SPACES * 3 / 4, HGT_USER_JOBS = HGT_JOBS * 3 / 4, HGT_USER_COPY = HGT_COPY_PAGES * 3 / 4, HGT_USER_CHECKS = HGT_CHECKS - 1,
 };
 static const uint64_t HGT_VA_SIZE = 1ull << 31;       // addresses a client has
+#if HGT_GEN == 8
+static const uint32_t HGT_COPY_VA = 1u << 31;         // there it sees the copies of its own waiting and running jobs, and nobody can write them: page n of the copies' memory is page n of the window
+#endif
 
 enum { HGT_OK = 0, HGT_EINVAL = -1, HGT_ENOMEM = -2, HGT_EFULL = -3, HGT_EDEAD = -4, HGT_ELOST = -5, HGT_EREFUSED = -6, HGT_EAGAIN = -7 };
 
@@ -83,7 +98,11 @@ struct HgtSpace {
 	uint32_t pdPage;                    // GGTT entry where its 512 directory entries sit
 	uint32_t ctxGGTT;                   // its register image
 	HgtMem ctx, scratch, scratchPT;     // a scratch page of its own: a shared one would be a window between clients
-	HgtMem pt[512];
+	HgtMem pt[HGT_PTS];
+#if HGT_GEN == 8
+	HgtMem pd;                          // four directories: 0 and 1 the client's, 2 the copies, 3 leads nowhere
+	HgtMem copyPT[HGT_COPY_PTS];
+#endif
 	bool stale;                         // its directory has entries that the chip hasn't read: load it again before its next job
 	uint64_t leftNs;                    // when it left
 	bool hold, leaving;                 // hold: nothing more goes on the ring, someone waits for its end. leaving: nobody waits for its results
@@ -122,6 +141,9 @@ struct HgtJob {
 	uint32_t n;
 	HgtBatch b[HGT_JOB_BATCHES];        // only if unchecked
 	uint32_t copyPage, copyPages;       // the checked copy of its batches, and behind it what the ring does
+#if HGT_GEN == 8
+	uint32_t shown;                     // pages of the copy that its client's own space has, without the ring's part
+#endif
 	uint32_t progAt, progLen, progDone; // in dwords. progDone: that went on the ring
 	uint64_t partNs;                    // when its last part went there
 	bool open;                          // what went last there ended without waiting for its groups: `shut` comes before anybody else gets the engine
@@ -175,6 +197,11 @@ struct Hgt {
 	uint32_t ringDone;                  // the chip has read up to here
 	HgtMem chunk[HGT_COPY_PAGES / 256];                 // copies of batches
 	uint8_t copyUsed[HGT_COPY_PAGES];
+#if HGT_GEN == 8
+	HgtSpace *chunkOf[HGT_COPY_PAGES / 256];            // whose copies lie there: never two clients', so an entry that the chip still remembers shows nobody another's
+	uint64_t patWas;                    // the caching table before us
+	bool unclean;                       // said that nothing clears the execution units
+#endif
 	bool noSplit;                       // the level 3 cache didn't take its split: atomics stay out of it
 	bool irq;                           // the engine says when a job is done: set with hgtIrq
 	bool everyCut;                      // tests only: a job stops behind each dispatch and draw, dispatches are split in four, and the engine goes through a whole change of client there: what doesn't survive that shows
@@ -202,7 +229,7 @@ struct Hgt {
 	uint64_t sliceNs;                   // when the current one got the engine
 	uint64_t resetNs, wakeNs;           // the last reset and the last wake from a system sleep, 0: none
 	uint64_t partAt;
-	uint32_t goldenDirs, goldenDir[4];  // where the register image holds the directory's address
+	uint32_t goldenDirs, goldenDir[HGT_DIR_PLACES];  // where the register image holds the directory's address
 	HgtStats st;
 };
 

@@ -37,7 +37,15 @@ enum : uint32_t {                       // our GGTT range, in pages above the bo
 	P_CTX = 1024,                       // 32 pages a client
 	P_PD = 65536,                       // 512 entries a client: directory entries, not mappings
 	P_COPY = 131072,
-	RING_BYTES = HGT_RING_PAGES * 4096, JOB_DW = 64 + 2 * HGT_JOB_BATCHES, PART_DW = 8192,
+	RING_BYTES = HGT_RING_PAGES * 4096, PART_DW = 8192,
+#if HGT_GEN == 8
+	JOB_DW = 256 + 3 * HGT_JOB_BATCHES, DIR_DW = 2, NOT_YET = ~0u,       // DIR_DW: dwords that name a directory. NOT_YET: not said by the chip yet (the high half of an address may well be 0)
+	PT_SHIFT = 9,
+#else
+	JOB_DW = 64 + 2 * HGT_JOB_BATCHES, DIR_DW = 1, NOT_YET = 0,
+	PT_SHIFT = 10,
+#endif
+	PT_MASK = (1 << PT_SHIFT) - 1,
 };
 
 // A register of an engine that sleeps or is being reset must not be touched: at best it reads as 0, at worst the read never
@@ -59,10 +67,19 @@ uint32_t steady(Hgt *h, uint32_t r)
 	return v;
 }
 void rmw(Hgt *h, uint32_t r, uint32_t clr, uint32_t set) { wr(h, r, (steady(h, r) & ~clr) | set); }
+#if HGT_GEN == 8
+typedef uint64_t Dir;
+void ggtt(Hgt *h, uint32_t page, uint64_t e) { wr(h, GSM + page * 8 + 4, (uint32_t)(e >> 32)); wr(h, GSM + page * 8, (uint32_t)e); }       // nobody uses the entry meanwhile
+uint64_t ggttIs(Hgt *h, uint32_t page) { const uint32_t lo = rd(h, GSM + page * 8); return (uint64_t)rd(h, GSM + page * 8 + 4) << 32 | lo; }
+Dir ppDir(const HgtSpace *s, uint32_t n = 0) { return s->pd.bus[n]; }
+#else
+typedef uint32_t Dir;
 void ggtt(Hgt *h, uint32_t page, uint32_t e) { wr(h, GSM + page * 4, e); }
+uint32_t ggttIs(Hgt *h, uint32_t page) { return rd(h, GSM + page * 4); }
+Dir ppDir(const HgtSpace *s) { return s->pdPage * 4 << 10; }
+#endif
 // The last entry is always the same: if it isn't there, the chip is silent and hasn't got what was just written either
-void ggttFlush(Hgt *h) { if (rd(h, GSM + (HGT_GGTT_END - 1) * 4) != hswPTE(h->scratch.bus[0])) h->unbound = true; wr(h, GFX_FLSH_CNTL, 1); rd(h, GFX_FLSH_CNTL); }  // the chip forgets the entries it has read
-uint32_t ppDir(const HgtSpace *s) { return s->pdPage * 4 << 10; }
+void ggttFlush(Hgt *h) { if (ggttIs(h, HGT_GGTT_END - 1) != pteOf(h->scratch.bus[0])) h->unbound = true; wr(h, GFX_FLSH_CNTL, 1); rd(h, GFX_FLSH_CNTL); }  // the chip forgets the entries it has read
 void barrier() { __asm__ volatile("mfence" ::: "memory"); }
 
 bool until(Hgt *h, uint32_t r, uint32_t mask, uint32_t want, uint32_t us)      // it has to say so twice in a row, see steady()
@@ -80,7 +97,7 @@ bool until(Hgt *h, uint32_t r, uint32_t mask, uint32_t want, uint32_t us)      /
 bool alloc(Hgt *h, uint32_t pages, HgtMem *m) { return m->cpu || h->ops.alloc(h->ops.ctx, pages, m); }
 void drop(Hgt *h, HgtMem *m) { if (m->cpu && !h->stuck) h->ops.free(h->ops.ctx, m); *m = HgtMem{}; }
 void copy(void *d, const void *s, size_t n) { uint64_t *a = (uint64_t *)d; const uint64_t *b = (const uint64_t *)s; for (n /= 8; n--;) *a++ = *b++; }
-void bind(Hgt *h, uint32_t page, const HgtMem *m) { for (uint32_t i = 0; i < m->pages; i++) ggtt(h, page + i, hswPTE(m->bus[i])); }
+void bind(Hgt *h, uint32_t page, const HgtMem *m) { for (uint32_t i = 0; i < m->pages; i++) ggtt(h, page + i, pteOf(m->bus[i])); }
 
 bool forcewake(Hgt *h, bool on)
 {
@@ -100,8 +117,15 @@ bool resetting(Hgt *h) { return (h->ops.rd(h->ops.ctx, GDRST) | h->ops.rd(h->ops
 bool resetEngine(Hgt *h)
 {
 	bool ok = h->awake;
+#if HGT_GEN == 8                                            // it has to say that it may be reset: without that the reset can take the PC down (i915, gen8_reset_engines)
+	if (ok) {
+		wr(h, RESET_CTL, mEn(RESET_REQUEST));
+		ok = until(h, RESET_CTL, RESET_READY, RESET_READY, 2000) && rd(h, RESET_CTL) != ~0u;
+		if (!ok) { LOG(h, "the engine isn't ready for a reset (%x)", rd(h, RESET_CTL)); wr(h, RESET_CTL, mDis(RESET_REQUEST)); }
+	}
+#endif
 	h->awake = false;
-	for (int i = 0; ok && i < 2; i++) {                     // the second waits for the first to have settled (i915)
+	for (int i = HGT_GEN == 8; ok && i < 2; i++) {                     // the second waits for the first to have settled (i915)
 		h->ops.wr(h->ops.ctx, GDRST, GRDOM_RENDER);
 		uint64_t end = h->ops.now(h->ops.ctx) + 5000000;
 		while ((ok = !(h->ops.rd(h->ops.ctx, GDRST) & GRDOM_RENDER)) == false && h->ops.now(h->ops.ctx) < end) h->ops.delay(h->ops.ctx, 1);
@@ -113,6 +137,16 @@ bool resetEngine(Hgt *h)
 // Lost by a reset of the render domain, so written after each one
 void workarounds(Hgt *h)
 {
+#if HGT_GEN == 8                                            // Linux v4.9: gen8_init_workarounds, bdw_init_workarounds with the part for GT3, bdw_setup_private_ppat
+	wr(h, PAT_LO, (uint32_t)PAT_VALUE);
+	wr(h, PAT_HI, (uint32_t)(PAT_VALUE >> 32));
+	wr(h, RING_INSTPM, mEn(INSTPM_FORCE_ORDERING));
+	wr(h, ROW_CHICKEN, mEn(PARTIAL_INSTRUCTION_SHOOTDOWN_DISABLE | STALL_DOP_GATING_DISABLE));
+	wr(h, ROW_CHICKEN2, mEn(DOP_CLOCK_GATING_DISABLE));
+	wr(h, HALF_SLICE_CHICKEN3, mEn(SAMPLER_POWER_BYPASS_DIS));
+	wr(h, HDC_CHICKEN0, mEn(HDC_DONOT_FETCH_MEM_WHEN_MASKED | HDC_FORCE_NON_COHERENT | HDC_FORCE_CONTEXT_SAVE_RESTORE_NON_COHERENT | HDC_FENCE_DEST_SLM_DISABLE));
+	wr(h, CACHE_MODE_1, mEn(STC_OPT_4x4_DISABLE));
+#else
 	rmw(h, GAC_ECO_BITS, 0, ECOBITS_PPGTT_CACHE64B);
 	rmw(h, GAM_ECOCHK, 0, ECOCHK_PPGTT_WB | ECOCHK_ARB_PRIO_SOL);
 	wr(h, ARB_MODE, mDis(ARB_MODE_SWIZZLE));                // i915 may have left it on; programs that compute tiled addresses count on off
@@ -130,8 +164,11 @@ void workarounds(Hgt *h)
 	else LOG(h, "the level 3 cache keeps another split (%x %x): atomics stay slow", rd(h, L3CNTLREG2), rd(h, L3CNTLREG3));
 	rmw(h, FF_THREAD_MODE, FF_VS_REF_CNT_FFME, 0);          // WaVSRefCountFullforceMissDisable
 	wr(h, HALF_SLICE_CHICKEN3, mEn(SAMPLE_C_PERFORMANCE));
+#endif
 	wr(h, CACHE_MODE_0, mDis(HIZ_RAW_STALL_OPT_DISABLE));
+#if HGT_GEN != 8
 	wr(h, GFX_MODE, mEn(TLB_INVALIDATE_EXPLICIT | REPLAY_MODE));
+#endif
 	wr(h, GT_MODE, WIZ_HASHING_MASK << 16 | WIZ_HASHING_16x4);
 	wr(h, RING_MI_MODE, mEn(ASYNC_FLIP_PERF_DISABLE));
 	wr(h, RING_IMR, h->irq ? ~GT_RENDER_USER : ~0u);
@@ -175,18 +212,24 @@ bool stopEngine(Hgt *h)
 	return until(h, RING_HEAD, HEAD_ADDR, 0, 200) && idle;
 }
 
-// The ring is disabled: loads s's directory and starts from an empty ring
+// The ring is disabled: loads s's directory and starts from an empty ring. Gen8 has its directories from the ring: `load` comes first there
 bool startEngine(Hgt *h, HgtSpace *s)
 {
 	wr(h, RENDER_HWS_PGA, (h->border + P_HWS) << 12);
 	wr(h, RING_HWSTAM, ~0u);
 	rd(h, RENDER_HWS_PGA);
+#if HGT_GEN != 8
 	wr(h, RING_INSTPM, mEn(TLB_INVALIDATE | SYNC_FLUSH));
 	if (!until(h, RING_INSTPM, SYNC_FLUSH, 0, 2000)) { LOG(h, "TLB invalidation didn't finish"); return false; }     // entries of the client before: leads to a reset
+#else
+	(void)s;
+#endif
 	wr(h, RING_START, (h->border + P_RING) << 12);
+#if HGT_GEN != 8
 	wr(h, PP_DIR_DCLV, ~0u);                                // all 512 entries
 	wr(h, PP_DIR_BASE, ppDir(s));
 	rd(h, PP_DIR_BASE);
+#endif
 	wr(h, GFX_MODE, mEn(PPGTT_ENABLE));
 	for (int i = 0; i < 1000 && (wr(h, RING_HEAD, 0), rd(h, RING_HEAD)); i++) h->ops.delay(h->ops.ctx, 10);
 	wr(h, RING_TAIL, 0);
@@ -222,7 +265,17 @@ void end(Hgt *h, Out &o)
 	wr(h, RING_TAIL, h->tail);
 }
 
+#if HGT_GEN == 8
+void pipe(Out &o, uint32_t flags, uint32_t addr, uint32_t v) { put(o, PIPE_CONTROL); put(o, flags); put(o, addr); put(o, 0); put(o, v); put(o, 0); }
+void srm(Out &o, uint32_t r, uint32_t gg) { put(o, MI(OP_SRM, 2) | MI_GLOBAL_GTT); put(o, r); put(o, gg); put(o, 0); }
+__attribute__((always_inline)) inline void store(Out &o, uint32_t gg, uint32_t v) { put(o, MI(OP_STORE_DW, 2) | MI_GLOBAL_GTT); put(o, gg); put(o, 0); put(o, v); }
+__attribute__((always_inline)) inline void batch(Out &o, uint32_t va) { put(o, MI(OP_BATCH_START, 1) | MI_BATCH_PPGTT); put(o, va); put(o, 0); }       // in the client's own space, which is what takes its privileges away
+#else
 void pipe(Out &o, uint32_t flags, uint32_t addr, uint32_t v) { put(o, PIPE_CONTROL); put(o, flags); put(o, addr); put(o, v); }
+void srm(Out &o, uint32_t r, uint32_t gg) { put(o, MI(OP_SRM, 1) | MI_GLOBAL_GTT); put(o, r); put(o, gg); }
+__attribute__((always_inline)) inline void store(Out &o, uint32_t gg, uint32_t v) { put(o, MI(OP_STORE_DW, 2) | MI_GLOBAL_GTT); put(o, 0); put(o, gg); put(o, v); }
+__attribute__((always_inline)) inline void batch(Out &o, uint32_t va) { put(o, MI(OP_BATCH_START, 0) | MI_BATCH_PPGTT | MI_BATCH_NON_SECURE); put(o, va); }
+#endif
 const uint32_t FLUSH = PC_RT_FLUSH | PC_DEPTH_FLUSH | PC_DC_FLUSH | PC_FLUSH_ENABLE | PC_CS_STALL | PC_QW_WRITE | PC_GLOBAL_GTT;
 void flush(Out &o) { pipe(o, FLUSH, o.scratch, 0); }
 // keepMedia: a job goes on whose compute state was said before. PC_MEDIA_CLEAR keeps that state out of all register images until the program says it anew: it would be gone after the
@@ -233,13 +286,37 @@ void invalidate(Out &o, bool keepMedia = false)
 	pipe(o, PC_CS_STALL | PC_QW_WRITE | PC_GLOBAL_GTT | PC_TLB_INV | PC_INSN_INV | PC_TEX_INV | PC_VF_INV | PC_CONST_INV | PC_STATE_INV | (keepMedia ? 0 : PC_MEDIA_CLEAR),
 	     o.scratch, 0);
 }
-void srm(Out &o, uint32_t r, uint32_t gg) { put(o, MI(OP_SRM, 1) | MI_GLOBAL_GTT); put(o, r); put(o, gg); }
+// Which directory the chip uses, into the status page from dword dw on. Gen8: both halves, as two directories may differ above 4 GB only
+__attribute__((always_inline)) inline void srmDir(Out &o, uint32_t dw) { for (uint32_t i = 0; i < DIR_DW; i++) srm(o, PP_DIR_BASE + i * 4, o.hws + (dw + i) * 4); }
+#if HGT_GEN == 8
+// The four directories of s. A change of context without its registers (MI_RESTORE_INHIBIT) forgets them, so they come before and after each (i915, needs_pd_load_post)
+void load(Out &o, const HgtSpace *s)
+{
+	for (uint32_t n = 4; n--;) {
+		put(o, MI(OP_LRI, 1)); put(o, PP_DIR_BASE + n * 8 + 4); put(o, (uint32_t)(ppDir(s, n) >> 32));
+		put(o, MI(OP_LRI, 1)); put(o, PP_DIR_BASE + n * 8); put(o, (uint32_t)ppDir(s, n));
+	}
+}
+#else
+__attribute__((always_inline)) inline void load(Out &, const HgtSpace *) {}
+#endif
 void crumb(Out &o, uint32_t v)
 {
 	pipe(o, FLUSH, o.hws + HGT_HWS_CRUMB * 4, v);
 	put(o, MI(OP_USER_INTERRUPT, 0));
 	put(o, 0);
 }
+#if HGT_GEN == 8
+void setContext(Out &o, uint32_t page, uint32_t flags)      // the other engines aren't in use, and nobody has semaphores
+{
+	put(o, MI(OP_ARB_ON_OFF, 0));
+	put(o, 0);
+	put(o, MI(OP_SET_CONTEXT, 0));
+	put(o, page << 12 | MI_MM_SPACE_GTT | flags);
+	put(o, 0);
+	put(o, MI(OP_ARB_ON_OFF, 1));
+}
+#else
 void setContext(Out &o, uint32_t page, uint32_t flags)
 {
 	static const uint32_t other[3] = {VCS, BCS, VECS};
@@ -256,6 +333,7 @@ void setContext(Out &o, uint32_t page, uint32_t flags)
 	put(o, 0);
 	put(o, MI(OP_ARB_ON_OFF, 1));
 }
+#endif
 
 uint32_t hws(Hgt *h, uint32_t dw) { return ((volatile uint32_t *)h->hws.cpu)[dw]; }
 bool passed(Hgt *h, uint32_t c) { return (int32_t)(hws(h, HGT_HWS_CRUMB) - c) >= 0; }
@@ -268,12 +346,18 @@ bool waitCrumb(Hgt *h, uint32_t c, uint32_t us)
 	}
 	return true;
 }
-// What the chip stores in a dword that was 0. Its breadcrumb goes another way and may be there first
+// What the chip stores in a dword that was NOT_YET. Its breadcrumb goes another way and may be there first
 uint32_t stored(Hgt *h, uint32_t dw)
 {
-	for (int i = 0; i < 1000 && !hws(h, dw); i++) h->ops.delay(h->ops.ctx, 1);
+	for (int i = 0; i < 1000 && hws(h, dw) == NOT_YET; i++) h->ops.delay(h->ops.ctx, 1);
 	return hws(h, dw);
 }
+__attribute__((always_inline)) inline void askDir(Hgt *h, uint32_t dw) { for (uint32_t i = 0; i < DIR_DW; i++) ((volatile uint32_t *)h->hws.cpu)[dw + i] = NOT_YET; }     // an old value must not pass for the new one
+#if HGT_GEN == 8
+__attribute__((always_inline)) inline Dir storedDir(Hgt *h, uint32_t dw) { const uint32_t lo = stored(h, dw); return (Dir)stored(h, dw + 1) << 32 | lo; }
+#else
+__attribute__((always_inline)) inline Dir storedDir(Hgt *h, uint32_t dw) { return stored(h, dw); }
+#endif
 bool ringEmpty(Hgt *h) { return until(h, RING_MI_MODE, MODE_IDLE, MODE_IDLE, 2000) && until(h, RING_HEAD, HEAD_ADDR, h->tail, 200); }
 
 // Everything after a reset, up to an engine running in the kernel's own space
@@ -289,8 +373,10 @@ bool bringUp(Hgt *h)
 	stopEngine(h);
 	if (!startEngine(h, &h->space[0])) { LOG(h, "ring doesn't start: ctl %x head %x tail %x start %x", rd(h, RING_CTL), rd(h, RING_HEAD), rd(h, RING_TAIL), rd(h, RING_START)); return false; }
 	Out o = begin(h, JOB_DW);
+	load(o, &h->space[0]);
 	invalidate(o);
 	setContext(o, h->space[0].ctxGGTT, MI_RESTORE_INHIBIT);
+	load(o, &h->space[0]);
 	crumb(o, ++h->crumb);
 	end(h, o);
 	if (!waitCrumb(h, h->crumb, 100000)) return false;
@@ -522,6 +608,7 @@ bool leave(Hgt *h, bool patient)
 	Out o = begin(h, JOB_DW);
 	flush(o);
 	setContext(o, h->space[0].ctxGGTT, MI_RESTORE_INHIBIT);
+	load(o, &h->space[0]);                                  // the client's tables are out of reach before anything of them can go back
 	flush(o);
 	invalidate(o);
 	crumb(o, ++h->crumb);
@@ -533,12 +620,14 @@ bool leave(Hgt *h, bool patient)
 		if (!told) h->silences++;
 		if (told || !patient || !hear(h) || !stopEngine(h)) ended = false;
 	}
+#if HGT_GEN != 8                                            // whether Broadwell has this bit nobody has looked yet
 	// A shader may have asked for a thread that hasn't started: then no thread is there for the clearing to miss, and it would start in the next client's time. One bit tells: on the HD 4600
 	// it said "busy" in all of 1.28 million readings between and during the links of a relay, half of them with no thread at all, and "at rest" in all of a resting engine (relaybits, 2026-12-23)
 	if (!(rd(h, RING_INSTDONE) & INSTDONE_SPAWNER)) {
 		h->st.spawnWaits++;
 		if (!until(h, RING_INSTDONE, INSTDONE_SPAWNER, INSTDONE_SPAWNER, 2000)) { h->st.spawns++; LOG(h, "client %u: a thread it asked for hasn't started yet (instdone %x)", h->cur ? h->cur->idx : 0, rd(h, RING_INSTDONE)); ended = false; }
 	}
+#endif
 	part(h, 1);
 	return ended;
 }
@@ -548,6 +637,15 @@ bool leave(Hgt *h, bool patient)
 // the marks' value and table. Before: the ring is disabled and nobody's registers are live. After: the same.
 // tries: 1 the first time. A hardware thread that isn't reached has something of the client on it that didn't end with its job (never seen
 // on a real chip in 4 million clearings): the caller resets the engine, which ends it
+#if HGT_GEN == 8
+bool clearEU(Hgt *h, uint32_t)                              // MISSING: there are no programs for Broadwell's units yet. Until then a client can find what the last one left in their registers
+{
+	if (!h->unclean) LOG(h, "NOT SAFE for several users: nothing clears the execution units between two clients");
+	h->unclean = true;
+	h->residue = nullptr;
+	return true;
+}
+#else
 bool clearEU(Hgt *h, uint32_t tries)
 {
 	uint64_t t = h->ops.now(h->ops.ctx);
@@ -560,10 +658,10 @@ bool clearEU(Hgt *h, uint32_t tries)
 		HgtSpace *k = &h->space[0];
 		HgtMem &pt = k->pt[h->euPde];
 		if ((h->euVa >> 22) != h->euPde) {
-			ggtt(h, k->pdPage + h->euPde, hswPDE(k->scratchPT.bus[0]));
+			ggtt(h, k->pdPage + h->euPde, pdeOf(k->scratchPT.bus[0]));
 			k->pt[h->euVa >> 22] = pt; pt = HgtMem{};
 			h->euPde = h->euVa >> 22;
-			ggtt(h, k->pdPage + h->euPde, hswPDE(k->pt[h->euPde].bus[0]));
+			ggtt(h, k->pdPage + h->euPde, pdeOf(k->pt[h->euPde].bus[0]));
 			ggttFlush(h);
 			settle(h);
 		}
@@ -601,6 +699,7 @@ bool clearEU(Hgt *h, uint32_t tries)
 	h->st.clearNs += h->ops.now(h->ops.ctx) - t;
 	return true;
 }
+#endif
 
 // A change of client is paid by whoever it is made for: a tiny job costs the others far more than it runs, and whoever sends many from many connections would always have had the least
 void charge(HgtProgram *p, uint64_t ns) { if (p) { p->used += ns; p->user->used += ns; } }
@@ -649,22 +748,24 @@ bool enter(Hgt *h, HgtSpace *s)
 		if (!reset(h, true)) return false;
 	}
 	part(h, 5);
-	((volatile uint32_t *)h->hws.cpu)[HGT_HWS_DIR] = 0;     // the client may have had it before: an old value must not pass for the new one
+	askDir(h, HGT_HWS_DIR);
 	barrier();
 	Out o = begin(h, JOB_DW);
 	flush(o);
+	load(o, s);
 	invalidate(o);
 	setContext(o, s->ctxGGTT, MI_SAVE_EXT | MI_RESTORE_EXT);
+	load(o, s);
 	invalidate(o, true);                                    // its registers are back: a new job of it clears that itself
-	srm(o, PP_DIR_BASE, o.hws + HGT_HWS_DIR * 4);
+	srmDir(o, HGT_HWS_DIR);
 	crumb(o, ++h->crumb);
 	end(h, o);
 	h->cur = s;
 	// Nothing of the client runs before the chip has said that it uses the client's own directory
-	if (!came(h, 50000) || stored(h, HGT_HWS_DIR) != ppDir(s)) {
+	if (!came(h, 50000) || storedDir(h, HGT_HWS_DIR) != ppDir(s)) {
 		if (h->lost) return false;
 		// The ring itself has read it, after the restore of the client's registers, on an engine that was stopped when the directory was written
-		LOG(h, "client %u: directory %x instead of %x, head %x tail %x ipehr %x", s->idx, hws(h, HGT_HWS_DIR), ppDir(s), rd(h, RING_HEAD), h->tail, rd(h, RING_IPEHR));
+		LOG(h, "client %u: directory %x instead of %x, head %x tail %x ipehr %x", s->idx, hws(h, HGT_HWS_DIR), (uint32_t)ppDir(s), rd(h, RING_HEAD), h->tail, rd(h, RING_IPEHR));
 		wrongDir(h, s);
 		h->st.badDir++;
 		const bool nobody = quiet();
@@ -690,7 +791,7 @@ void issue(Hgt *h, HgtJob &j)
 	const bool tests = h->everyCut || h->onePiece;
 	const uint32_t most = tests ? 1 : j.s->pieces;
 	auto prog = [&](uint32_t i) { i += j.progAt; return ((uint32_t *)h->chunk[i / HP_CHUNK].cpu)[i % HP_CHUNK]; };
-	auto length = [](uint32_t c) { return c >> 23 == OP_BATCH_START ? 2 : (c & 0xff) + 2; };
+	auto length = [](uint32_t c) { return HGT_GEN != 8 && c >> 23 == OP_BATCH_START ? 2 : (c & 0xff) + 2; };
 	uint32_t to = j.progDone, marks = 0, marked = 0, kind = 0;
 	for (uint32_t n; to < j.progLen && marks < most; to += n) {       // whole commands
 		if (prog(to) == HP_MARK || prog(to) == HP_MARK_WALK) { n = 1; marks++; kind = prog(to); marked = to + 1; continue; }
@@ -708,18 +809,18 @@ void issue(Hgt *h, HgtJob &j)
 	if (!goesOn) invalidate(o, j.progDone);
 	HgtPart &p = partAt(h, h->partPut);
 	p.j = &j; p.crumb = ++h->crumb; p.last = last; p.pieces = j.progLen ? marks + last : 0;
-	p.dirs = HGT_HWS_JOBS + p.crumb % (2 * HGT_RING_JOBS) * 2;
-	((volatile uint32_t *)h->hws.cpu)[p.dirs] = ((volatile uint32_t *)h->hws.cpu)[p.dirs + 1] = 0;
-	srm(o, PP_DIR_BASE, o.hws + p.dirs * 4);
+	p.dirs = HGT_HWS_JOBS + p.crumb % (2 * HGT_RING_JOBS) * 2 * DIR_DW;
+	askDir(h, p.dirs); askDir(h, p.dirs + DIR_DW);
+	srmDir(o, p.dirs);
 	while (j.progDone < to) {
 		if (prog(j.progDone) == HP_MARK || prog(j.progDone) == HP_MARK_WALK) { j.progDone++; continue; }
 		for (uint32_t n = length(prog(j.progDone)); n--; j.progDone++) put(o, prog(j.progDone));       // whole commands: an operand may look like a mark
 	}
-	for (uint32_t i = 0; h->unchecked && i < j.n; i++) { put(o, MI(OP_BATCH_START, 0) | MI_BATCH_PPGTT | MI_BATCH_NON_SECURE); put(o, j.b[i].va); }
+	for (uint32_t i = 0; h->unchecked && i < j.n; i++) batch(o, j.b[i].va);
 	if (!j.open) flush(o);                                  // all of its threads have ended before the register is read again. An open one is looked at once more in `shut`
-	srm(o, PP_DIR_BASE, o.hws + (p.dirs + 1) * 4);
+	srmDir(o, p.dirs + DIR_DW);
 	if (!j.open) crumb(o, p.crumb);
-	else { put(o, MI(OP_STORE_DW, 2) | MI_GLOBAL_GTT); put(o, 0); put(o, o.hws + HGT_HWS_CRUMB * 4); put(o, p.crumb); put(o, MI(OP_USER_INTERRUPT, 0)); put(o, 0); }
+	else { store(o, o.hws + HGT_HWS_CRUMB * 4, p.crumb); put(o, MI(OP_USER_INTERRUPT, 0)); put(o, 0); }
 	end(h, o);
 	p.ringEnd = h->tail;
 	h->partPut++;
@@ -733,11 +834,11 @@ void shut(Hgt *h, HgtJob &j)
 	Out o = begin(h, JOB_DW);
 	HgtPart &p = partAt(h, h->partPut);
 	p.j = &j; p.crumb = ++h->crumb; p.last = false; p.pieces = 0;
-	p.dirs = HGT_HWS_JOBS + p.crumb % (2 * HGT_RING_JOBS) * 2;
-	((volatile uint32_t *)h->hws.cpu)[p.dirs] = ((volatile uint32_t *)h->hws.cpu)[p.dirs + 1] = 0;
-	srm(o, PP_DIR_BASE, o.hws + p.dirs * 4);
+	p.dirs = HGT_HWS_JOBS + p.crumb % (2 * HGT_RING_JOBS) * 2 * DIR_DW;
+	askDir(h, p.dirs); askDir(h, p.dirs + DIR_DW);
+	srmDir(o, p.dirs);
 	flush(o);
-	srm(o, PP_DIR_BASE, o.hws + (p.dirs + 1) * 4);
+	srmDir(o, p.dirs + DIR_DW);
 	crumb(o, p.crumb);
 	end(h, o);
 	p.ringEnd = h->tail;
@@ -757,17 +858,70 @@ bool room(Hgt *h, const HgtJob &j)
 bool fetch(void *c, uint32_t va, uint32_t *to)              // through the kernel's own copy of the client's page tables
 {
 	struct Both { Hgt *h; HgtSpace *s; } *b = (Both *)c;
-	const HgtMem &pt = b->s->pt[va >> 22];
-	uint32_t e = pt.cpu ? ((volatile uint32_t *)pt.cpu)[va >> 12 & 1023] : 0;
+#if HGT_GEN == 8
+	if (va >= HGT_VA_SIZE) return false;
+#endif
+	const HgtMem &pt = b->s->pt[va >> (12 + PT_SHIFT)];
+	HgtPte e = pt.cpu ? ((volatile HgtPte *)pt.cpu)[va >> 12 & PT_MASK] : 0;
+#if HGT_GEN == 8
+	uint64_t bus = e & PTE_ADDR;
+#else
 	uint64_t bus = (e & 0xfffff000u) | (uint64_t)(e & 0x7f0) << 28;
+#endif
 	return e && bus != b->s->scratch.bus[0] && b->h->ops.read(b->h->ops.ctx, bus, to);
 }
 uint32_t *chunk(void *c, uint32_t n) { Hgt *h = *(Hgt **)c; return n < HGT_COPY_PAGES / 256 ? (uint32_t *)h->chunk[n].cpu : nullptr; }    // hgtCheckBegin took those it needs
 
 void copyBack(Hgt *h, HgtProgram *p, uint32_t at, uint32_t pages) { for (uint32_t i = 0; i < pages; i++) h->copyUsed[at + i] = 0; p->copy -= pages; }
+#if HGT_GEN == 8
+// The pages of a copy, read-only, in its own client's space and nowhere else; or out of it again. What the chip remembers of them after that leads to pages that only this client's copies ever use
+// while its directory is loaded (chunkOf), and each job begins with forgetting it
+void show(Hgt *h, HgtSpace *s, uint32_t at, uint32_t pages, bool on)
+{
+	for (uint32_t p = at; p < at + pages; p++) ((volatile HgtPte *)s->copyPT[p >> PT_SHIFT].cpu)[p & PT_MASK] = on ? pteRO(h->chunk[p / 256].bus[p % 256]) : pteOf(s->scratch.bus[0]);
+	barrier();
+}
+bool copyTables(Hgt *h, HgtSpace *s, uint32_t at, uint32_t pages)
+{
+	for (uint32_t i = at >> PT_SHIFT; pages && i <= (at + pages - 1) >> PT_SHIFT; i++) if (!s->copyPT[i].cpu) {
+		if (!alloc(h, 1, &s->copyPT[i])) return false;
+		copy(s->copyPT[i].cpu, s->scratchPT.cpu, 4096);
+		barrier();
+		((volatile HgtPte *)s->pd.cpu)[2 * 512 + i] = pdeOf(s->copyPT[i].bus[0]);
+		barrier();
+		if (h->cur == s) s->stale = true;
+	}
+	return true;
+}
+// Room for a copy in pieces of memory that are this client's already, or nobody's
+bool copyRoom(Hgt *h, const HgtSpace *s, uint32_t pages, uint32_t *at)
+{
+	for (int fresh = 0; fresh < 2; fresh++) for (uint32_t i = 0, k = 0; i < HGT_COPY_PAGES; i++) {
+		const HgtSpace *o = h->chunkOf[i / 256];
+		k = h->copyUsed[i] || (o != s && !(fresh && !o)) ? 0 : k + 1;
+		if (k >= pages) { *at = i + 1 - k; return true; }
+	}
+	return false;
+}
+// Pieces without a job go back, but not those of the client that the chip has loaded
+void copyFree(Hgt *h, const HgtSpace *of)                   // of: nullptr: everybody's
+{
+	for (uint32_t i = 0; i < HGT_COPY_PAGES / 256; i++) {
+		HgtSpace *o = h->chunkOf[i];
+		if (!o || o == h->cur || (of && o != of)) continue;
+		uint32_t k = 0;
+		while (k < 256 && !h->copyUsed[i * 256 + k]) k++;
+		if (k == 256) h->chunkOf[i] = nullptr;
+	}
+}
+#endif
 void finish(Hgt *h, HgtJob &j)
 {
 	if (!j.s) return;
+#if HGT_GEN == 8
+	show(h, j.s, j.copyPage, j.shown, false);
+	j.shown = 0;
+#endif
 	copyBack(h, j.s->prog, j.copyPage, j.copyPages);
 	j.copyPages = 0;
 	j.s->prog->jobs--;
@@ -836,19 +990,26 @@ void hang(Hgt *h, const char *why)
 // client is out, and so is the one whose directory it was, whose memory nobody can trust any more. False: that was so
 bool ranAtHome(Hgt *h, const HgtPart &j)
 {
-	const uint32_t want = ppDir(h->cur), before = stored(h, j.dirs), after = stored(h, j.dirs + 1);
+	const Dir want = ppDir(h->cur), before = storedDir(h, j.dirs), after = storedDir(h, j.dirs + DIR_DW);
 	if (before == want && after == want) return true;
+#if HGT_GEN != 8                                            // nothing of the kind is known of Broadwell
 	// Read while it changes: the right address, but bit 0 set, and the register right when asked a moment later. 970 times in 19 million readings around jobs, no wrong word or sum (2026-12-23, README).
 	// The address names the space: such a job was at home
 	if (!(((before ^ want) | (after ^ want)) & 0xffff0000) && until(h, PP_DIR_BASE, ~0u, want, 100)) {
 		if (h->st.oddDir++ < 50) LOG(h, "client %u: directory read as %x before its job and %x after it, %x is right, and what the register says now", h->cur->idx, before, after, want);
 		return true;
 	}
+#endif
 	h->st.badDir++; h->st.wrongRuns++;
-	LOG(h, "client %u RAN with directory %x, afterwards %x, not %x: its job has failed", h->cur->idx, before, after, want);
+	LOG(h, "client %u RAN with directory %x, afterwards %x, not %x: its job has failed", h->cur->idx, (uint32_t)before, (uint32_t)after, (uint32_t)want);
 	wrongDir(h, h->cur);
 	for (uint32_t i = h->partDone; i != h->partPut; i++) for (uint32_t k = 0; k < 2; k++) {       // also those behind it on the ring
+#if HGT_GEN == 8
+		const uint32_t d = partAt(h, i).dirs + k * DIR_DW;
+		const Dir dir = (Dir)hws(h, d + 1) << 32 | (hws(h, d) & ~4095u);
+#else
 		const uint32_t dir = hws(h, partAt(h, i).dirs + k) & ~(512 * 4096u - 1);
+#endif
 		for (HgtSpace &x : h->space) if (x.open && x.idx && &x != h->cur && ppDir(&x) == dir) { if (!x.dead) LOG(h, "  that is client %u's (program %u): it is out, too", x.idx, x.owner.pid); x.dead = true; }
 	}
 	putOut(h, h->cur);
@@ -862,7 +1023,12 @@ void dropSpace(Hgt *h, HgtSpace *s)
 		s->prog->user->refs--;
 		*s->prog = HgtProgram{};
 	}
-	for (uint32_t i = 0; i < 512; i++) drop(h, &s->pt[i]);
+	for (uint32_t i = 0; i < HGT_PTS; i++) drop(h, &s->pt[i]);
+#if HGT_GEN == 8
+	copyFree(h, s);
+	for (HgtMem &m : s->copyPT) drop(h, &m);
+	drop(h, &s->pd);
+#endif
 	drop(h, &s->scratchPT);
 	drop(h, &s->scratch);
 	drop(h, &s->ctx);
@@ -872,13 +1038,17 @@ void dropSpace(Hgt *h, HgtSpace *s)
 void bindSpace(Hgt *h, HgtSpace *s)                         // its register image and directory
 {
 	bind(h, s->ctxGGTT, &s->ctx);
-	for (uint32_t k = 0; k < 512; k++) ggtt(h, s->pdPage + k, hswPDE(s->pt[k].cpu ? s->pt[k].bus[0] : s->scratchPT.bus[0]));
+#if HGT_GEN != 8
+	for (uint32_t k = 0; k < 512; k++) ggtt(h, s->pdPage + k, pdeOf(s->pt[k].cpu ? s->pt[k].bus[0] : s->scratchPT.bus[0]));
+#endif
 }
 
 void rebind(Hgt *h)                                         // all that changes while the driver runs
 {
+#if HGT_GEN != 8                                            // the copies aren't in the global table there
 	for (uint32_t i = 0; i < HGT_COPY_PAGES / 256; i++) if (h->chunk[i].cpu) bind(h, h->border + P_COPY + i * 256, &h->chunk[i]);
-	const uint32_t none = hswPTE(h->scratch.bus[0]);
+#endif
+	const HgtPte none = pteOf(h->scratch.bus[0]);
 	for (uint32_t i = 0; i < HGT_SPACES; i++) {
 		HgtSpace &s = h->space[i];
 		if (s.ctx.cpu && s.scratchPT.cpu) { bindSpace(h, &s); continue; }       // also one that is just being opened
@@ -906,13 +1076,26 @@ int newSpace(Hgt *h, uint32_t i)
 	s->idx = i;
 	s->pdPage = h->border + P_PD + i * 512;
 	s->ctxGGTT = h->border + P_CTX + i * 32;
-	if (!alloc(h, HGT_CTX_PAGES, &s->ctx) || !alloc(h, 1, &s->scratch) || !alloc(h, 1, &s->scratchPT)) { dropSpace(h, s); return HGT_ENOMEM; }
+	if (!alloc(h, HGT_CTX_PAGES, &s->ctx) || !alloc(h, 1, &s->scratch) || !alloc(h, 1, &s->scratchPT)
+#if HGT_GEN == 8
+	    || !alloc(h, 4, &s->pd)
+#endif
+	    ) { dropSpace(h, s); return HGT_ENOMEM; }
 	if (i && h->golden.cpu) {                               // the image carries its owner's directory along: this client's instead
 		copy(s->ctx.cpu, h->golden.cpu, HGT_CTX_PAGES * 4096);
 		uint32_t *d = (uint32_t *)s->ctx.cpu;
-		for (uint32_t k = 0; k < h->goldenDirs; k++) d[h->goldenDir[k]] = ppDir(s);
+		for (uint32_t k = 0; k < h->goldenDirs; k++) {
+#if HGT_GEN == 8
+			d[h->goldenDir[k]] = (uint32_t)(ppDir(s, k / 2) >> (k & 1 ? 32 : 0));
+#else
+			d[h->goldenDir[k]] = ppDir(s);
+#endif
+		}
 	}
-	for (uint32_t k = 0; k < 1024; k++) ((uint32_t *)s->scratchPT.cpu)[k] = hswPTE(s->scratch.bus[0]);
+	for (uint32_t k = 0; k <= PT_MASK; k++) ((HgtPte *)s->scratchPT.cpu)[k] = pteOf(s->scratch.bus[0]);
+#if HGT_GEN == 8
+	for (uint32_t k = 0; k < 4 * 512; k++) ((HgtPte *)s->pd.cpu)[k] = pdeOf(s->scratchPT.bus[0]);     // also where the parser lets no address through: a shader can form any
+#endif
 	barrier();
 	bindSpace(h, s);
 	ggttFlush(h);
@@ -924,7 +1107,11 @@ int newSpace(Hgt *h, uint32_t i)
 
 } // namespace
 
+#if HGT_GEN == 8
+bool hgtProbe(uint16_t d) { return d == 0x1626; }           // HD 6000, GT3
+#else
 bool hgtProbe(uint16_t d) { return d == 0x0412 || d == 0x0416 || d == 0x041a || d == 0x0a16 || d == 0x0d12; }  // GT2 only
+#endif
 
 int hgtStart(Hgt *h, const HgtOps *ops, uint64_t aperture)
 {
@@ -942,12 +1129,17 @@ int hgtStart(Hgt *h, const HgtOps *ops, uint64_t aperture)
 	if (clk == ~0u || clk & LCPLL_OFF || !(clk & LCPLL_LOCK)) { LOG(h, "the chip's main clock is off (%x): nothing touched", clk); hgtStop(h); return HGT_ELOST; }
 	if (!forcewake(h, true)) { LOG(h, "forcewake: no answer (ack %x threads %x)", rd(h, FORCEWAKE_ACK), rd(h, THREAD_STATUS)); hgtStop(h); return HGT_ELOST; }
 	h->up = true;
-	for (uint32_t p = h->border + HGT_GUARD; p < HGT_GGTT_END; p++) ggtt(h, p, hswPTE(h->scratch.bus[0]));     // an empty entry is a fault behind VT-d
+#if HGT_GEN == 8
+	h->patWas = steady(h, PAT_LO) | (uint64_t)steady(h, PAT_HI) << 32;
+#endif
+	for (uint32_t p = h->border + HGT_GUARD; p < HGT_GGTT_END; p++) ggtt(h, p, pteOf(h->scratch.bus[0]));     // an empty entry is a fault behind VT-d
 	swizzleOff(h);
 	int e = newSpace(h, 0);
+#if HGT_GEN != 8
 	h->euPde = 1;
 	if (!e) e = hgtMap(h, &h->space[0], 1 << 22, h->eu.bus, EU_PAGES);
 	h->euVa = 1 << 22;
+#endif
 	h->residue = HGT_NOBODY;                                // whoever used the chip before us
 	if (e) { hgtStop(h); return e; }
 	if (!reset(h)) { hgtStop(h); return HGT_ELOST; }
@@ -959,17 +1151,34 @@ int hgtStart(Hgt *h, const HgtOps *ops, uint64_t aperture)
 		if (!leave(h) || !startEngine(h, g)) e = HGT_ELOST;
 		else {
 			Out o = begin(h, JOB_DW);
+			load(o, g);
 			setContext(o, g->ctxGGTT, MI_SAVE_EXT | MI_RESTORE_INHIBIT);
+			load(o, g);
 			end(h, o);
 			h->cur = g;
 			if (!enter(h, &h->space[0]) || !leave(h) || !startEngine(h, &h->space[0])) e = HGT_ELOST;
 			copy(h->golden.cpu, g->ctx.cpu, HGT_CTX_PAGES * 4096);
 			const uint32_t *d = (const uint32_t *)h->golden.cpu;
 			uint32_t n = 0;
+#if HGT_GEN == 8
+			// Pairs of register and value. Each client's image must name its own directories in all of them: one that only looks similar isn't guessed at
+			uint32_t odd = 0;
+			for (uint32_t i = 0; i < 8; i++) {
+				const uint32_t v = (uint32_t)(ppDir(g, i / 2) >> (i & 1 ? 32 : 0)), r = PP_DIR_BASE + i * 4;
+				uint32_t found = 0;
+				for (uint32_t k = 1; k < HGT_CTX_PAGES * 1024; k++) if (d[k] == v && d[k - 1] == r) { if (!found++) h->goldenDir[i] = k; }
+				uint32_t all = 0;
+				for (uint32_t k = 0; !(i & 1) && k < HGT_CTX_PAGES * 1024; k++) all += d[k] == v;
+				n += found;
+				odd += found > 1 || (!(i & 1) && all != found);
+			}
+			if (odd || (n && n != 8)) { LOG(h, "a register image holds directories in %u places, %u of them odd: not used", n, odd); e = HGT_ELOST; }
+#else
 			for (uint32_t k = 0; k < HGT_CTX_PAGES * 1024; k++) if (d[k] == ppDir(g)) { if (n < 4) h->goldenDir[n] = k; n++; }
+#endif
 			LOG(h, "a register image holds the directory in %u places (first: dword %x)", n, n ? h->goldenDir[0] : 0);
 			h->goldenDirs = n;
-			if (n > 4) e = HGT_ELOST;
+			if (n > (HGT_GEN == 8 ? 8 : 4)) e = HGT_ELOST;
 		}
 	}
 	dropSpace(h, g);
@@ -991,6 +1200,9 @@ void hgtStop(Hgt *h)
 		if (h->stuck) LOG(h, "the engine doesn't answer: its memory stays taken");
 		if (h->swizzled) rmw(h, TILECTL, 0, TILECTL_SWZCTL);
 		h->swizzled = false;
+#if HGT_GEN == 8
+		if (h->awake) { wr(h, PAT_LO, (uint32_t)h->patWas); wr(h, PAT_HI, (uint32_t)(h->patWas >> 32)); }
+#endif
 		if (!h->stuck) {                                        // an engine that still runs writes through an empty entry into the firmware's memory (seen on the chip)
 			for (uint32_t p = h->border + HGT_GUARD; p < HGT_GGTT_END; p++) ggtt(h, p, 0);
 			ggttFlush(h);
@@ -1039,7 +1251,7 @@ int hgtWake(Hgt *h)
 	ok = ok && forcewake(h, true);
 	h->up = true;
 	if (!ok) { LOG(h, "after the sleep: no answer (clock %x)", clk); h->lost = true; hgtPump(h); return HGT_ELOST; }
-	for (uint32_t p = h->border + HGT_GUARD; p < HGT_GGTT_END; p++) ggtt(h, p, hswPTE(h->scratch.bus[0]));
+	for (uint32_t p = h->border + HGT_GUARD; p < HGT_GGTT_END; p++) ggtt(h, p, pteOf(h->scratch.bus[0]));
 	rebind(h);
 	swizzleOff(h);
 	if (!h->residue) h->residue = HGT_NOBODY;               // what the units hold after it is anybody's guess
@@ -1268,14 +1480,18 @@ void hgtLeave(Hgt *h, HgtSpace *s)
 uint32_t hgtLeftovers(Hgt *h)
 {
 	uint32_t n = 0;
-	const uint32_t e = hswPTE(h->scratch.bus[0]);
+	const HgtPte e = pteOf(h->scratch.bus[0]);
 	if (!h->up || h->lost) return 0;
 	for (uint32_t i = 1; i < HGT_SPACES; i++) {
 		if (h->space[i].open) continue;
-		for (uint32_t k = 0; k < HGT_CTX_PAGES; k++) n += rd(h, GSM + (h->border + P_CTX + i * 32 + k) * 4) != e;
-		for (uint32_t k = 0; k < 512; k++) n += rd(h, GSM + (h->border + P_PD + i * 512 + k) * 4) != e;
+		for (uint32_t k = 0; k < HGT_CTX_PAGES; k++) n += ggttIs(h, h->border + P_CTX + i * 32 + k) != e;
+		for (uint32_t k = 0; k < 512; k++) n += ggttIs(h, h->border + P_PD + i * 512 + k) != e;
 	}
 	for (uint32_t i = 0; h->done == h->put && i < HGT_COPY_PAGES; i++) n += h->copyUsed[i];
+#if HGT_GEN == 8
+	for (const HgtSpace &s : h->space) for (const HgtMem &m : s.copyPT) for (uint32_t k = 0; h->done == h->put && m.cpu && k < 512; k++) n += ((const HgtPte *)m.cpu)[k] != pteOf(s.scratch.bus[0]);
+	for (const HgtSpace *o : h->chunkOf) n += o && !o->open;
+#endif
 	return n;
 }
 
@@ -1283,8 +1499,8 @@ bool hgtClose(Hgt *h, HgtSpace *s)
 {
 	hgtLeave(h, s);
 	hgtQuiesce(h, s);
-	uint32_t e = hswPTE(h->scratch.bus[0]);
-	for (uint32_t k = 0; k < 512; k++) ggtt(h, s->pdPage + k, e);
+	HgtPte e = pteOf(h->scratch.bus[0]);
+	for (uint32_t k = 0; HGT_GEN != 8 && k < 512; k++) ggtt(h, s->pdPage + k, e);
 	for (uint32_t k = 0; k < HGT_CTX_PAGES; k++) ggtt(h, s->ctxGGTT + k, e);
 	ggttFlush(h);
 	if (h->residue == s) h->residue = HGT_NOBODY;           // the next client may get the same place
@@ -1298,15 +1514,20 @@ int hgtMap(Hgt *h, HgtSpace *s, uint64_t va, const uint64_t *bus, uint32_t pages
 	for (uint32_t i = 0; i < pages; i++) if (bus[i] >> 39 || bus[i] & 0xfff) return HGT_EINVAL;
 	uint32_t first = (uint32_t)(va >> 12), last = first + pages - 1;
 	bool fresh = false;
-	for (uint32_t d = first >> 10; d <= last >> 10; d++) {
+	for (uint32_t d = first >> PT_SHIFT; d <= last >> PT_SHIFT; d++) {
 		if (s->pt[d].cpu) continue;
 		if (!alloc(h, 1, &s->pt[d])) { if (fresh) { ggttFlush(h); if (h->cur == s) s->stale = true; } return HGT_ENOMEM; }
 		copy(s->pt[d].cpu, s->scratchPT.cpu, 4096);
 		barrier();
-		ggtt(h, s->pdPage + d, hswPDE(s->pt[d].bus[0]));
+#if HGT_GEN == 8
+		((volatile HgtPte *)s->pd.cpu)[d] = pdeOf(s->pt[d].bus[0]);
+		barrier();
+#else
+		ggtt(h, s->pdPage + d, pdeOf(s->pt[d].bus[0]));
+#endif
 		fresh = true;
 	}
-	for (uint32_t p = first; p <= last; p++) ((volatile uint32_t *)s->pt[p >> 10].cpu)[p & 1023] = hswPTE(bus[p - first]);
+	for (uint32_t p = first; p <= last; p++) ((volatile HgtPte *)s->pt[p >> PT_SHIFT].cpu)[p & PT_MASK] = pteOf(bus[p - first]);
 	barrier();
 	if (fresh) {
 		ggttFlush(h);
@@ -1319,8 +1540,8 @@ int hgtUnmap(Hgt *h, HgtSpace *s, uint64_t va, uint32_t pages)
 {
 	(void)h;
 	if (va & 0xfff || va >= HGT_VA_SIZE || pages > (HGT_VA_SIZE - va) >> 12) return HGT_EINVAL;
-	uint32_t e = hswPTE(s->scratch.bus[0]);
-	for (uint32_t p = (uint32_t)(va >> 12), n = pages; n--; p++) if (s->pt[p >> 10].cpu) ((volatile uint32_t *)s->pt[p >> 10].cpu)[p & 1023] = e;
+	HgtPte e = pteOf(s->scratch.bus[0]);
+	for (uint32_t p = (uint32_t)(va >> 12), n = pages; n--; p++) if (s->pt[p >> PT_SHIFT].cpu) ((volatile HgtPte *)s->pt[p >> PT_SHIFT].cpu)[p & PT_MASK] = e;
 	barrier();
 	return HGT_OK;
 }
@@ -1349,13 +1570,26 @@ int hgtCheckBegin(Hgt *h, HgtSpace *s, const HgtBatch *b, uint32_t n, HgtCheck *
 	if (!c || h->put - h->done + h->checks >= HGT_JOBS) return HGT_EFULL;
 	if (p->who.pid && (users.jobs >= (p->jobs ? HGT_USER_JOBS * 3 / 4 : HGT_USER_JOBS) || users.checks >= HGT_USER_CHECKS || users.copy + pages > (p->copy ? HGT_USER_COPY * 3 / 4 : HGT_USER_COPY))) return HGT_EFULL;
 	uint32_t at = 0;
+#if HGT_GEN == 8
+	if (pages && !copyRoom(h, s, pages, &at)) {
+		copyFree(h, nullptr);
+		if (!copyRoom(h, s, pages, &at)) return HGT_EFULL;
+	}
+	if (!copyTables(h, s, at, pages)) return HGT_ENOMEM;
+#else
 	for (uint32_t i = 0, k = 0; k < pages; i++) { if (i == HGT_COPY_PAGES) return HGT_EFULL; k = h->copyUsed[i] ? 0 : k + 1; at = i + 1 - k; }
+#endif
 	if (!alloc(h, HP_PROG_MAX / 1024, &c->prog) || !alloc(h, 1, &c->page)) return HGT_ENOMEM;
 	for (uint32_t i = at / 256; pages && i <= (at + pages - 1) / 256; i++) if (!h->chunk[i].cpu) {
 		if (!alloc(h, 256, &h->chunk[i])) return HGT_ENOMEM;
+#if HGT_GEN != 8
 		bind(h, h->border + P_COPY + i * 256, &h->chunk[i]);
 		ggttFlush(h);
+#endif
 	}
+#if HGT_GEN == 8
+	for (uint32_t i = at / 256; pages && i <= (at + pages - 1) / 256; i++) if (h->chunkOf[i] != s) { __builtin_memset(h->chunk[i].cpu, 0, 256 * 4096); h->chunkOf[i] = s; }     // its new client can read it: nothing of the one before
+#endif
 	for (uint32_t i = 0; i < pages; i++) h->copyUsed[at + i] = 1;
 	s->wantedAt = 0;
 	s->checking = true;
@@ -1375,7 +1609,11 @@ void hgtCheck(Hgt *h, HgtCheck *c)
 	HgtParse p;
 	p.ctx = &both; p.fetch = fetch; p.chunk = chunk;
 	p.first = c->at * 1024; p.limit = p.first + (room < HP_COPY_MAX ? room : (uint32_t)HP_COPY_MAX);
+#if HGT_GEN == 8
+	p.base = HGT_COPY_VA;
+#else
 	p.base = (h->border + P_COPY) << 12;
+#endif
 	p.prog = (uint32_t *)c->prog.cpu; p.page = (uint32_t *)c->page.cpu;
 	const uint64_t t = h->ops.now(h->ops.ctx);
 	p.compute = c->s->compute;
@@ -1390,6 +1628,14 @@ void hgtCheck(Hgt *h, HgtCheck *c)
 	const bool most = c->pages == HGT_OWN_COPY;
 	if (!e && c->progAt + c->progLen > (c->at + c->pages) * 1024) e = HP_LONG;
 	for (uint32_t i = 0; !e && i < p.progLen; i++) { const uint32_t d = c->progAt + i; chunk(&both, d / HP_CHUNK)[d % HP_CHUNK] = p.prog[i]; }
+#if HGT_GEN == 8
+	// The second line of defence, whatever the parser did: a batch runs in the client's own space, which takes its privileges away, and only from this job's copy
+	for (uint32_t i = 0; !e && i < p.progLen;) {
+		const uint32_t cmd = p.prog[i], n = cmd == HP_MARK || cmd == HP_MARK_WALK ? 1 : (cmd & 0xff) + 2;
+		if (cmd >> 23 == OP_BATCH_START && (i + 3 > p.progLen || cmd != (MI(OP_BATCH_START, 1) | MI_BATCH_PPGTT) || p.prog[i + 2] || p.prog[i + 1] < HGT_COPY_VA + c->at * 4096 || p.prog[i + 1] >= HGT_COPY_VA + c->end * 4)) { e = HP_REFUSED; p.why = "a batch outside of the job's copy"; p.badCmd = cmd; }
+		i += n;
+	}
+#endif
 	if (e == HP_NOMEM || (e == HP_LONG && !most)) c->e = HGT_EAGAIN;           // over the end of its room
 	else if (e) { c->e = HGT_EREFUSED; c->why = p.why ? p.why : "copy too long"; c->badVa = p.badVa; c->badCmd = p.badCmd; }
 	c->ns = h->ops.now(h->ops.ctx) - t;
@@ -1427,6 +1673,10 @@ int hgtCheckEnd(Hgt *h, HgtCheck *c, uint64_t *seq)
 	j.n = c->n;
 	for (uint32_t i = 0; i < c->n; i++) j.b[i] = c->b[i];
 	j.copyPage = c->at; j.copyPages = keep;
+#if HGT_GEN == 8
+	j.shown = c->pages ? c->progAt / 1024 - c->at : 0;      // not the ring's part behind it
+	show(h, s, j.copyPage, j.shown, true);
+#endif
 	if (c->pages) s->compute = c->compute;
 	j.progAt = c->progAt; j.progLen = c->progLen; j.progDone = 0; j.bound = j.open = false;
 	*seq = j.seq = ++s->submitted;
