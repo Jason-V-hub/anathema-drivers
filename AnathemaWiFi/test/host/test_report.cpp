@@ -127,6 +127,11 @@ static void reports(B *b)
 		T(says(b, to, 0, 0, how, 0x888e) == 0, "way %d, to %s: a protected frame that was not opened, before the keys", how, whom);
 		if (to == me)
 			T(says(b, to, 0, 0, how | CLEAR, 0x888e) == 1, "way %d: the key agreement in clear", how);
+		/* (asked before the keys too: with keys the rule for messages in clear stops it as well) */
+		if (how && to == me) {
+			T(says(b, to, 0, 0, how | NO_FC, 0x888e) == 1, "the key agreement as an Ethernet frame, without its frame control");
+			T(says(b, to, 1u << 23, 0, how | NO_FC, 0x888e) == 0, "an Ethernet frame under another key, before the keys");
+		}
 		b->keysSet = true;
 		T(says(b, to, 0, 0, how, 0x888e) == 0, "way %d, to %s: a protected frame that was not opened, with keys", how, whom);
 		if (how)

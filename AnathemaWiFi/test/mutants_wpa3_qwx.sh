@@ -36,7 +36,7 @@ try() {         # FILE, WHAT, the text, what it becomes
 # message 4 or the answer to a group key is lost, and the access point asks again (lostAnswers in wpa3_cases.h); clear key messages (clearKeys)
 CLEAR_RX='!anx_clear4_rx(&clear4, eth, 14 + payload, mac, cur.r.bssid) && (keysSet || keyDue)'
 . test/mutants_clear4.sh
-# (a group key that is in goes in again: in MediaTek's list; here installKey() refuses the same key once more by itself)
+# (a group key that is in goes in again: in MediaTek's list, with its driver's own refusal out; here installKey() refuses the same key once more by itself)
 # the pairwise key goes into the card once message 4 has got there (keyWaits in test_wpa3_qwx.cpp)
 try $B 'the key goes in at once' '	return got || ms >= kFourthMs;' '	return true;'
 try $B 'the key waits for an acknowledgement for ever' '	return got || ms >= kFourthMs;' '	return got;'
