@@ -161,8 +161,13 @@ IOService *AnathemaHSW::probe(IOService *provider, SInt32 *score)
 {
 	IOPCIDevice *d = OSDynamicCast(IOPCIDevice, provider);
 	const uint16_t device = d ? d->configRead16(kIOPCIConfigDeviceID) : 0;
+#if HGT_GEN == 8
+	uint32_t on = 0;                                        // never by itself: nothing clears the execution units between clients yet, and no chip has run this
+	PE_parse_boot_argn("anbdw3d", &on, sizeof on);
+#else
 	uint32_t on = intelDeskDefault(device);
 	PE_parse_boot_argn("anhsw", &on, sizeof on);
+#endif
 	if (!d || !on || !hgtProbe(device) || anxOff("hsw") || !IOService::probe(provider, score)) return nullptr;
 	hswByDefault = intelDeskDefault(device);
 	if (hswClientLevel() >= HSW_CLIENT_DESKTOP) d->setProperty(kIntelDeskWait, true);       // until the worker knows more; this early: intel_desk.h
@@ -187,7 +192,7 @@ bool AnathemaHSW::startOn(IOService *provider)
 	gLock = lock;
 	gWake = &ending;
 	h = (Hgt *)IOMallocZero(sizeof(Hgt));             // halt() reads it, also when something else is missing
-	if (!aperture || !bar || bar->getLength() < 0x400000 || !lock || !h) { HLOG("BARs or memory missing"); halt(); IOService::stop(provider); return false; }
+	if (!aperture || !bar || bar->getLength() < (HGT_GEN == 8 ? 0x1000000u : 0x400000u) || !lock || !h) { HLOG("BARs or memory missing"); halt(); IOService::stop(provider); return false; }
 	mmio = (volatile uint8_t *)bar->getVirtualAddress();
 	pci->setBusMasterEnable(true);
 	desktop = hswClientLevel() >= HSW_CLIENT_DESKTOP;
@@ -232,9 +237,14 @@ void AnathemaHSW::onInterrupt(void *self)
 {
 	AnathemaHSW *me = (AnathemaHSW *)self;
 	auto r = [me](uint32_t a) { return (volatile uint32_t *)(me->mmio + a); };
+#if HGT_GEN == 8
+	const uint32_t gt = *r(GT0_IIR);                        // the render engine's half; the other groups stay masked
+	if (gt) *r(GT0_IIR) = gt;
+#else
 	uint32_t gt = *r(GTIIR), pm = *r(PMIIR);
 	if (gt) *r(GTIIR) = gt;
 	if (pm) *r(PMIIR) = pm;
+#endif
 	if (gt & GT_RENDER_USER) { me->irqs++; thread_call_enter(me->wake); }
 }
 
