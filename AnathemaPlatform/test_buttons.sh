@@ -22,6 +22,7 @@ h.in(enable[0]) == 0xffff ? 0 : =>
 return pressed | taken; =>return pressed;
  & ~stuck & ~counted; => & ~stuck;
  & ~stuck & ~counted; => & ~counted;
+        if (!has) return 0; =>
 has & ~armed & ~stuck =>has & ~armed
         armed &= ~off; =>
 arm(h, again); =>;
@@ -32,6 +33,8 @@ kSleep = 750 =>kSleep = 0
 kSleep = 750 =>kSleep = 1500
 kDialog = 2000 =>kDialog = 750
 canSleep ? kSleep : kDialog =>kSleep
+kLight = 100 =>kLight = 400
+dark ? kLight : =>
         down = pressed; =>        down |= kButtonPower;
 if (down) { =>if (down && !pressed) {
 down = 0; left = 0; return was; =>left = 0; return was;

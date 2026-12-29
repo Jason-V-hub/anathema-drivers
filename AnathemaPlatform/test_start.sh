@@ -32,6 +32,22 @@ levels[i] < least) continue; => false) continue;
 { OSSafeReleaseNULL(panel); return false; } => return false;
         if (asleep) return; =>
         if (state && asleep) fresh = true; =>
+ || *(UInt32 *)argument != 0x80) => )
+        if (b->held.down) return kIOReturnSuccess; =>
+        OSBitOrAtomic((UInt32)(uintptr_t)button, &b->notified); =>
+        listen([](IOACPIPlatformDevice *d) { return named(d, "PNP0C0C"); }, kButtonPower); =>
+"PNP0C0E"); }, kButtonSleep => "PNP0C0E"); }, kButtonPower
+(uint16_t)OSBitAndAtomic(0, &notified) => (uint16_t)notified
+if (uptime() - wokeAt >= kSettle) pressed => pressed
+        hurry = held.down ? (held.left < kEvery ? held.left : kEvery) : 0; =>
+held.left < kEvery ? held.left : kEvery => kEvery
+pressed && dark() => false
+getPowerState() < 3 => getPowerState() < 4
+getPowerState() < 3 => getPowerState() < 2
+        OSSafeReleaseNULL(e);\n        return off; =>        return off;
+if (root && root->getProperty("SleepDisabled") == kOSBooleanTrue) return false; =>
+root->getProperty("SleepDisabled") == kOSBooleanTrue => root->getProperty("SleepDisabled")
+run(1000, buttons.has ? kEvery : 0, buttons.has ? kEvery : 0) => run(1000, kEvery, kEvery)
         fresh = true;\n => 
 if (v > kBrightnessRange) return kIOReturnBadArgument; =>
 if (chosen) return kIOReturnBusy; =>

@@ -6,8 +6,8 @@
 static int bad;
 static void ok(bool yes, const char *what) { printf("%-72s %s\n", what, yes ? "ok" : "FAILED"); bad += !yes; }
 struct Chip {
-    std::map<uint16_t, uint16_t> r; uint16_t hung = 0; int writes = 0;
-    uint16_t in(uint16_t p) { return r.count(p) ? r[p] : 0xffff; }
+    std::map<uint16_t, uint16_t> r; uint16_t hung = 0; int writes = 0, reads = 0;
+    uint16_t in(uint16_t p) { reads++; return r.count(p) ? r[p] : 0xffff; }
     void out(uint16_t p, uint16_t v) { writes++; if (p == 0x600 || p == 0x700) r[p] &= ~v | hung; else r[p] = v; }
     // the three ways a press can go: a real chip always latches, QEMU only with the event on; with ACPI events running
     // ACPICA clears it and switches the event off (at once, or after our look at the status: late)
@@ -56,7 +56,7 @@ int main() {
     ok(two.take(t, 244) && two.has == (kButtonPower | kButtonSleep) && two.status[1] == 0x700, "two blocks, both buttons");
     c.r = {{0x600, 0}, {0x602, 0}, {0x700, 0x200}, {0x702, 0}};
     ok(two.poll(c) == kButtonSleep && c.r[0x602] == 0x300 && c.r[0x700] == 0, "a press in block b");
-    FixedButtons no;
+    FixedButtons no; c.writes = c.reads = 0; no.woke(c); ok(!no.poll(c) && !c.writes && !c.reads, "no such buttons: no port is touched");
     put(t + 112, 3 << 4); ok(!no.take(t, 244), "both are devices of their own: left alone");
     put(t + 112, 1 << 20); ok(!no.take(t, 244), "reduced hardware: left alone");
     put(t + 112, 0); ok(!no.take(t, 100) && !no.take(nullptr, 0), "a table cut short");
@@ -70,6 +70,10 @@ int main() {
         ok(changes == 2 && (sleeps ? ms > 500 && ms < 1250 : ms >= 1750 && ms < 3000), sleeps ? "held as long as it takes to sleep" : "a PC that can't sleep: as long as it takes to be asked");
         ok(!h.tick(0, 250, sleeps) && h.tick(kButtonSleep, 250, sleeps) && h.down == kButtonSleep, "and the next press counts");
         ok(h.letGo() && !h.down && !h.letGo() && !h.tick(0, 250, sleeps), "let go at once, and once");
+    }
+    for (int sleeps = 0; sleeps < 2; sleeps++) {
+        ButtonHold h; ok(h.tick(kButtonPower, 250, sleeps, true) && h.left > 0 && h.left < 300, "a dark display: a mistake to loginwindow, which leaves it lit");
+        ok(h.tick(0, 250, sleeps, true) && !h.down && h.tick(kButtonPower, 250, sleeps) && h.left >= 500, "and the next press counts as ever");
     }
     puts(bad ? "buttons: FAILED" : "buttons: ok");
     return bad != 0;
