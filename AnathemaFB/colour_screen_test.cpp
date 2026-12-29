@@ -4,7 +4,7 @@
 #include "colour_screen.cpp"
 #include <assert.h>
 
-namespace kit { void (*sync)(); uint64_t now = 1, slow; int failAt, live, refuse; bool keep; unsigned lines; int task, bootArg = -1; void (*drawing)(); IOMemoryMap *fault; bool soon; void broke(const char *w) { printf("BROKE: %s\n", w); exit(1); } }
+namespace kit { void (*sync)(); uint64_t now = 1, slow; int failAt, live, refuse; bool keep; unsigned lines; int task, bootArg = 1; void (*drawing)(); IOMemoryMap *fault; bool soon; void broke(const char *w) { printf("BROKE: %s\n", w); exit(1); } }
 std::set<IOMemoryMap *> IOMemoryMap::all; int IOMemoryMap::made; IOMemoryMap *IOMemoryMap::last;
 std::vector<Mem> IODeviceMemory::cards;
 #define CHECK(x) do { if (!(x)) { printf("line %d: %s\n", __LINE__, #x); exit(1); } } while (0)
@@ -214,7 +214,14 @@ int main()
 	{
 		Screen s(Screen::H, true); kit::task = 1; IODeviceMemory *d = s.video(); kit::task = kernel_task; CHECK(d == s.ap && d->_length == Screen::S * Screen::H); d->release();
 	}
-	kit::bootArg = 0; CHECK(!AnathemaFBColourScreen::make(nullptr, "test")); kit::bootArg = -1;     // ancolour=0
+	kit::bootArg = 0; CHECK(!AnathemaFBColourScreen::make(nullptr, "test")); CHECK(!AnathemaFBColourScreen::make(nullptr, "test", true));     // ancolour=0
+	kit::bootArg = -1; CHECK(!AnathemaFBColourScreen::make(nullptr, "test"));     // without it: only a chip with a table of its own, and that one never exchanges
+	{ AnathemaFBColourScreen *s = AnathemaFBColourScreen::make(nullptr, "test", true); CHECK(s); s->stop(); s->release(); }
+	kit::bootArg = 1;
+	{   // that chip turns out to keep no table: still no exchange
+		Screen s; s.c->hardware(chipLoad, nullptr); chip = {}; chip.ret = s.c->kNever; kit::bootArg = -1;
+		s.table(true); s.run(5000); CHECK(!s.owner->shown && !kit::fault); s.draw(s.ws, 1, 1, 0x0f0f0f); s.run(100); CHECK(s.card(1, 1) == 0x0f0f0f); kit::bootArg = 1;
+	}
 	// a table before there is a picture, a fade that never stands still, more WindowServers than are remembered
 	{ Screen s(Screen::H, false, false); s.table(true); s.run(1000); s.map(); s.draw(s.ws, 1, 1, 0x0f0f0f); s.run(1000); CHECK(s.card(1, 1) == 0xf0f0f0); }     // a table before the screen is on
 	{ Screen s(Screen::H, false, false); s.table(true); s.run(1000); s.c->setAwake(true); s.run(1000); s.c->stop(); s.c->stop(); }

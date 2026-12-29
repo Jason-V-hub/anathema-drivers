@@ -392,7 +392,7 @@ bool AnathemaFB::start(IOService *provider)
 	}
 	if (!ok) return false;
 	// Intel with Metal shows frames that never pass through the memory macOS draws into with the processor
-	if ((hw.kind == kFBBochs || (hw.intel && !metalOn())) && (colours = AnathemaFBColourScreen::make(this, "AnathemaFB"))) {
+	if ((hw.kind == kFBBochs || (hw.intel && !metalOn())) && (colours = AnathemaFBColourScreen::make(this, "AnathemaFB", hw.intel))) {
 		if (hw.intel) colours->hardware([](void *me, const AnaRamp *t, bool all) { return intelColour(&((AnathemaFB *)me)->hw, t, all); }, this);
 		setProperty(kIOFBGammaWidthKey, 16, 32);
 		setProperty(kIOFBGammaCountKey, 256, 32);
