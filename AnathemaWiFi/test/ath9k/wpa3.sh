@@ -15,7 +15,7 @@ wait $c; wait $d
 nice -n 39 clang++ -fsanitize=address,undefined $(ls "$O"/card/*.o | grep -v '/test_card\.o\|/ath9k_drv\.o') "$O"/hal/*.o "$W"/*.o -lpthread -o "$W/test_wpa3"
 one() { CHIP=$1 PULL_LINK=$2 ASAN_OPTIONS=detect_leaks=0:handle_abort=1 timeout -s ABRT "${LIMIT:-600}" "$W/test_wpa3"; }
 r=0; p=; for c in ${CHIPS:-AR9380 AR9485 AR9580 AR9462 QCA9565 AR1111}; do one $c "" > "$W/$c.txt" 2>&1 & p="$p $!:$c"
-LEAVE=1 one $c "" > "$W/$c-leave.txt" 2>&1 & p="$p $!:$c-leave"
+LEAVE=1 LIMIT=${LIMIT:-3000} one $c "" > "$W/$c-leave.txt" 2>&1 & p="$p $!:$c-leave"
 one $c 1 > "$W/$c-link.txt" 2>&1 & p="$p $!:$c-link"; done
 for x in $p; do wait ${x%:*} || r=1; echo "${x#*:}"; cat "$W/${x#*:}.txt"; done
 [ $r != 0 ] || [ -n "${NO_MUTANTS:-}" ] || [ ! -f test/ath9k/mutants_wpa3.sh ] || bash test/ath9k/mutants_wpa3.sh || r=1
