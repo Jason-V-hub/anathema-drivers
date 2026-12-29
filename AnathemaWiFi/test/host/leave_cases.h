@@ -62,13 +62,44 @@ static void after(bool wpa3)
 	rigLater(1, [wpa3] { after(wpa3); });
 }
 static void loop() { BE->ctlLoop(); BE->quitting = false; BE->events &= ~EV_QUIT; }
+/* Every case ends: whatever it waits for (message 3, the link) may never come. Times count from the case's beginning, the clock can start anywhere */
+static const uint64_t kCaseMs = 60000;          /* simulated */
+static uint64_t beganAt; static unsigned cases;
+static void watch(unsigned n)
+{
+	if (n != cases) return;
+	const uint64_t ran = nowMs() - beganAt;
+	if (ran >= kCaseMs) {
+		T(false, "the case did not end within %llu s of simulated time", (unsigned long long)(kCaseMs / 1000));
+		if (ran >= 2 * kCaseMs) { printf("FAIL %s: nor when told to stop\n", what); fflush(stdout); _exit(1); }
+		end();
+	}
+	rigLater(ran < kCaseMs ? 100 : (unsigned)kCaseMs, [n] { watch(n); });
+}
+/*
+ * A PC that has been up a long time: the clock starts beyond 2^32 ms. LEAVE_UP_S=seconds moves it on by something else, 0 not at all.
+ * kitNs is the rigs' clock; the ones on a made-up card take it from os_host.c's, which is moved on by the second call.
+ */
+#define FAR_NAME_(x) #x
+#define FAR_NAME(x) FAR_NAME_(x)                        /* (rtw88, ath9k, ath10k rename the symbol by a macro) */
+static void farDelay(uint32_t us) __attribute__((weakref(FAR_NAME(rtw_os_delay_us))));
+static void clockOn()
+{
+	const char *e = getenv("LEAVE_UP_S");
+	const uint64_t s = e ? strtoull(e, nullptr, 10) : 5000000;
+	kitNs += s * 1000000000ull;
+	for (uint64_t us = s * 1000000, n; farDelay && us; us -= n) { n = us < 4000000000u ? us : 4000000000u; farDelay((uint32_t)n); }
+}
 static void begins(const char *name, bool wpa3)
 {
 	what = name;
+	cases++;
 	leftAt = takenAt = anewAt = upAt = 0; keysLeft = anew = false; turnedDown = 0; rigThree = nullptr;
 	rigStart(wpa3);
 	LC.states.clear();
 	BE->client = &LC;
+	beganAt = nowMs();
+	watch(cases);
 }
 static void ends()
 {
@@ -88,12 +119,13 @@ static void ends()
 static void keying(unsigned ms, bool wpa3)              /* MS after the handshake began */
 {
 	if (BE->linkState == kLinkKeying) rigLater(ms, [wpa3] { leaveNow(); after(wpa3); });
-	else if (nowMs() < 100000000) rigLater(1, [ms, wpa3] { keying(ms, wpa3); });
+	else if (nowMs() - beganAt < kCaseMs) rigLater(1, [ms, wpa3] { keying(ms, wpa3); });
 }
 
 static void allLeaves()
 {
 	static char name[80];
+	clockOn();
 	for (int w = 0; w < 2; w++) {
 		for (unsigned ms : { 0, 1, 50, 499, 700, 2500 }) {
 			snprintf(name, sizeof name, "%s, left %u ms after message 1", w ? "WPA3" : "WPA2", ms);
