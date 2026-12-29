@@ -1822,6 +1822,7 @@ static void testBroadwellPanel()
 		const uint32_t pages = broadwell(&h, as), first = (uint32_t)(regs.size() * 2), last = pages - 1;
 		if (as == kTiled) reg(0x70184) = 0x3000;                 // a tiled plane doesn't use it
 		CHECK(intelProbe(&h) && !h.surfOffset && !I(&h)->fwHoles);
+		if (as == kTiled) reg(0x70184) = 0;                      // else the flips are refused for that, not for the tiles
 		CHECK(h.stride == (as == kTiled ? 6144u : 5760u) && h.surfMax == h.stride * 900u && I(&h)->d.fence.used == (as == kTiled));
 		I(&h)->d.trans = panel ? 3 : 0;
 		h.flags |= kANFBScaled;
