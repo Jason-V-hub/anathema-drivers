@@ -39,7 +39,12 @@ levels[i] < least) continue; => false) continue;
 "PNP0C0E"); }, kButtonSleep => "PNP0C0E"); }, kButtonPower
 (uint16_t)OSBitAndAtomic(0, &notified) => (uint16_t)notified
 if (uptime() - wokeAt >= kSettle) pressed => pressed
-        hurry = held.down ? kEvery : 0; =>
+        hurry = held.down ? (held.left < kEvery ? held.left : kEvery) : 0; =>
+held.left < kEvery ? held.left : kEvery => kEvery
+pressed && dark() => false
+getPowerState() < 3 => getPowerState() < 4
+getPowerState() < 3 => getPowerState() < 2
+        OSSafeReleaseNULL(e);\n        return off; =>        return off;
 if (root && root->getProperty("SleepDisabled") == kOSBooleanTrue) return false; =>
 root->getProperty("SleepDisabled") == kOSBooleanTrue => root->getProperty("SleepDisabled")
 run(1000, buttons.has ? kEvery : 0, buttons.has ? kEvery : 0) => run(1000, kEvery, kEvery)

@@ -90,20 +90,21 @@ struct FixedButtons {
 
 // How long macOS sees the button held. The registers latch a press and never tell when it ends, so the length is made up
 // here. macOS 27.3 (loginwindow's log) takes less than 0.35 s for a mistake, up to 1.5 s for "sleep", and shows the
-// dialog with Shut Down, Restart and Sleep from there on: that one for a PC that can't sleep.
+// dialog with Shut Down, Restart and Sleep from there on: that one for a PC that can't sleep. Any press lights a dark
+// display; one that macOS takes for more would darken it again at once, so there it is the mistake.
 struct ButtonHold {
-    enum { kSleep = 750, kDialog = 2000 };      // ms
+    enum { kLight = 100, kSleep = 750, kDialog = 2000 };        // ms
     uint16_t down = 0;                          // what macOS believes to be held
     uint32_t left = 0;                          // ms
     // every `ms`; true: `down` is new and has to be reported. Presses during one belong to it.
-    bool tick(uint16_t pressed, uint32_t ms, bool canSleep) {
+    bool tick(uint16_t pressed, uint32_t ms, bool canSleep, bool dark = false) {
         if (down) {
             if (left > ms) { left -= ms; return false; }
             return letGo();
         }
         if (!pressed) return false;
         down = pressed;
-        left = canSleep ? kSleep : kDialog;
+        left = dark ? kLight : canSleep ? kSleep : kDialog;
         return true;
     }
     bool letGo() { const bool was = down; down = 0; left = 0; return was; }

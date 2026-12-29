@@ -71,6 +71,10 @@ int main() {
         ok(!h.tick(0, 250, sleeps) && h.tick(kButtonSleep, 250, sleeps) && h.down == kButtonSleep, "and the next press counts");
         ok(h.letGo() && !h.down && !h.letGo() && !h.tick(0, 250, sleeps), "let go at once, and once");
     }
+    for (int sleeps = 0; sleeps < 2; sleeps++) {
+        ButtonHold h; ok(h.tick(kButtonPower, 250, sleeps, true) && h.left > 0 && h.left < 300, "a dark display: a mistake to loginwindow, which leaves it lit");
+        ok(h.tick(0, 250, sleeps, true) && !h.down && h.tick(kButtonPower, 250, sleeps) && h.left >= 500, "and the next press counts as ever");
+    }
     puts(bad ? "buttons: FAILED" : "buttons: ok");
     return bad != 0;
 }

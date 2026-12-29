@@ -77,8 +77,8 @@ struct IORegistryEntry : OSObject {
     template <class K, class V> void setProperty(K, V, int = 0) {} template <class K> OSObject *getProperty(K k) { if constexpr (std::is_convertible_v<K, const char *>) return !strcmp(k, "SleepDisabled") ? sleepOff : strcmp(k, "ACPI Tables") ? nullptr : acpiTables; return nullptr; } template <class K> OSObject *copyProperty(K) { return nullptr; }
     template <class K> void removeProperty(K) {}
     // the device tree's /product, for as long as a test puts one there
-    static inline IORegistryEntry *product; uint32_t battery; int says;
-    static IORegistryEntry *fromPath(const char *path, const IORegistryPlane *p) { if (!product || p != gIODTPlane || strcmp(path, "/product")) return nullptr; product->retain(); return product; }
+    static inline IORegistryEntry *product, *theWrangler; uint32_t battery; int says;
+    static IORegistryEntry *fromPath(const char *path, const IORegistryPlane *p) { if (p == gIOServicePlane && !strcmp(path, "/IOResources/IODisplayWrangler")) { if (theWrangler) theWrangler->retain(); return theWrangler; } if (!product || p != gIODTPlane || strcmp(path, "/product")) return nullptr; product->retain(); return product; }
     void setProperty(const char *k, uint32_t *v, size_t n) { if (strcmp(k, "builtin-battery")) return; says++; battery = 0; memcpy(&battery, v, n < 4 ? n : 4); }
 };
 static std::vector<IORegistryEntry *> plane;        // the devices in the ACPI plane
@@ -103,7 +103,7 @@ struct IOService : IORegistryEntry {
     int shown; void registerService() { shown = product ? 1 + product->says : 1; }     // 2: /product had been told by then
     void PMinit() { powerTree.insert(this); } void PMstop() { powerTree.erase(this); }
     void joinPMtree(IOService *) {} void makeUsable() {} void registerPowerDriver(IOService *, IOPMPowerState *, unsigned) {}
-    unsigned long getPowerState() { return 2; }
+    unsigned long lit = 2; unsigned long getPowerState() { return lit; }
     Interest hears; void *who, *ref; void registerInterest(int, Interest f, void *w, void *r = nullptr) { hears = f; who = w; ref = r; }
     IOService *getPlatform() { return this; }
     static inline IOPMrootDomain *domain; static IOPMrootDomain *getPMRootDomain() { return domain; }
@@ -305,6 +305,10 @@ int main()
     notify(power, 0x80); pm1 = 0x100; down("told of and latched", 0x100); soon = 0; notify(power, 0x80); if (soon) { puts("  FAILED: a second word shortens the hold"); bad++; } let("one press, its second word is no other", 3); down("nothing after it", 0);
     IOService::domain = new IOPMrootDomain; pm1 = 0x100; down("sleep allowed", 0x100); let("sleep allowed", 3); sleepOff = kOSBooleanFalse; pm1 = 0x100; down("said to be allowed", 0x100); let("said to be allowed", 3);
     sleepOff = kOSBooleanTrue; pm1 = 0x100; down("sleep switched off", 0x100); let("sleep switched off: the dialog", 8); sleepOff = nullptr; IOService::domain = nullptr;
+    auto *screen = new IOService; IORegistryEntry::theWrangler = screen; const int screens = screen->refs;
+    for (unsigned long state : {4, 3}) { screen->lit = state; pm1 = 0x100; down("display on or dimmed", 0x100); let("display on or dimmed", 3); }
+    for (OSBoolean *off : {(OSBoolean *)nullptr, kOSBooleanTrue}) for (unsigned long state : {2, 1, 0}) { screen->lit = state; sleepOff = off; pm1 = 0x100; down("display off", 0x100); if (b->hurry != 100) { printf("  FAILED: buttons, display off: let go after %u ms\n", (unsigned)b->hurry); bad++; } let("display off: light only", 1); }
+    if (screen->refs != screens) { puts("  FAILED: buttons, the wrangler is still held"); bad++; } sleepOff = nullptr; IORegistryEntry::theWrangler = nullptr;
     fadt->b[112] = 0x30; const int touched = pm1on; pm1 = 0x300; b = new AnathemaButtons; if (!b->start(panel)) { puts("  FAILED: not started for a button that is a device"); bad++; }
     if (b->period || b->every) { puts("  FAILED: polls registers it doesn't have"); bad++; }
     b->ready(); b->poll(); seconds = 20; down("registers without buttons are left alone", 0); if (pm1 != 0x300 || pm1on != touched) { puts("  FAILED: registers without buttons touched"); bad++; }

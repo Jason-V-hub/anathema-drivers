@@ -814,12 +814,20 @@ protected:
         }
         uint16_t pressed = buttons.poll(*this);
         if (uptime() - wokeAt >= kSettle) pressed |= word;
-        if (held.tick(pressed, kEvery, canSleep())) tell();
-        hurry = held.down ? kEvery : 0;
+        if (held.tick(pressed, kEvery, canSleep(), pressed && dark())) tell();
+        hurry = held.down ? (held.left < kEvery ? held.left : kEvery) : 0;
         if (!pressed) return;
         IOLog("AnathemaButtons:%s%s pressed\n", pressed & kButtonPower ? " power" : "", pressed & kButtonSleep ? " sleep" : "");
     }
     void tell() { keys->hold((held.down & kButtonPower ? AnathemaHotKeys::kPower : 0) | (held.down & kButtonSleep ? AnathemaHotKeys::kSleep : 0)); }
+    // The display is off: IOGraphics' wrangler, whose states are 4 (on), 3 (dimmed) and off below that. None: take it as on.
+    static bool dark() {
+        IORegistryEntry *e = IORegistryEntry::fromPath("/IOResources/IODisplayWrangler", gIOServicePlane);
+        IOService *wrangler = OSDynamicCast(IOService, e);
+        const bool off = wrangler && wrangler->getPowerState() < 3;
+        OSSafeReleaseNULL(e);
+        return off;
+    }
     // Sleep switched off (pmset disablesleep, which anathema-sleep-switch sets where the display can't come back) refuses it
     // without a word, so then too the dialog. Otherwise the question IOPMrootDomain asks; no answer: another platform
     // driver, take it that it can.
