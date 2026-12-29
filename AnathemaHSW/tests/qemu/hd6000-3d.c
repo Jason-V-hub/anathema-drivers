@@ -17,7 +17,7 @@
 
 #define TYPE_HD6000_3D "hd6000-3d"
 OBJECT_DECLARE_SIMPLE_TYPE(Hd6000State, HD6000_3D)
-struct Hd6000State { PCIDevice pci; MemoryRegion bar, gtt, aperture; void *sim; char *first; };
+struct Hd6000State { PCIDevice pci; MemoryRegion bar, gtt, aperture; void *sim; char *first; unsigned written; };
 
 static uint32_t *ram(void *of, uint64_t bus)
 {
@@ -30,7 +30,7 @@ static uint32_t *ram(void *of, uint64_t bus)
     return (uint32_t *)((char *)memory_region_get_ram_ptr(mr) + at);
 }
 static uint64_t rd(void *o, hwaddr a, unsigned n) { Hd6000State *s = o; return bdwRead(s->sim, a, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)); }
-static void wr(void *o, hwaddr a, uint64_t v, unsigned n) { Hd6000State *s = o; bdwWrite(s->sim, a, v, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)); }
+static void wr(void *o, hwaddr a, uint64_t v, unsigned n) { Hd6000State *s = o; s->written++; bdwWrite(s->sim, a, v, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)); }
 static const MemoryRegionOps ops = { .read = rd, .write = wr, .endianness = DEVICE_LITTLE_ENDIAN, .valid = { 4, 4 }, .impl = { 4, 4 } };
 static uint64_t none(void *o, hwaddr a, unsigned n) { return ~0ull; }
 static void nothing(void *o, hwaddr a, uint64_t v, unsigned n) { }
@@ -54,7 +54,17 @@ static void realize(PCIDevice *d, Error **errp)
 }
 static void gone(PCIDevice *d) { Hd6000State *s = HD6000_3D(d); bdwEnd(s->sim); s->sim = NULL; }
 static void again(DeviceState *d) { Hd6000State *s = HD6000_3D(d); if (s->sim) { bdwPower(s->sim); memset(memory_region_get_ram_ptr(&s->gtt), 0, 8 * MiB); } }
-static char *said(Object *o, Error **e) { Hd6000State *s = HD6000_3D(o); char b[400] = "not there"; if (s->sim) bdwSaid(s->sim, b, sizeof b); return g_strdup(b); }
+static char *said(Object *o, Error **e)
+{
+    Hd6000State *s = HD6000_3D(o);
+    char b[400] = "not there";
+    uint64_t sum = 0;
+    if (!s->sim) return g_strdup(b);
+    bdwSaid(s->sim, b, sizeof b);
+    const uint64_t *g = memory_region_get_ram_ptr(&s->gtt);         /* the table is memory, its writes aren't seen one by one: its sum, and all writes to registers */
+    for (int i = 0; i < 1 * MiB; i++) sum = sum * 31 + g[i];
+    return g_strdup_printf("%s written %u table %016" PRIx64, b, s->written, sum);
+}
 static void plant(Object *o, const char *v, Error **e) { Hd6000State *s = HD6000_3D(o); if (s->sim) bdwFault(s->sim, v); else { g_free(s->first); s->first = g_strdup(v); } }
 static const VMStateDescription kept = { .name = TYPE_HD6000_3D, .unmigratable = 1 };
 static void init(ObjectClass *c, const void *data)
