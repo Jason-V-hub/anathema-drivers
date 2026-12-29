@@ -314,7 +314,11 @@ static void holdOver(uint64_t end, Chan *ended)
         const bool dear = ns >= NVC_SHARE_LONG_MS * kMsec;
         if (dear && c->jobSince > from) finishedLocked(c, ns);
         else if (dear) c->owes = ns;    // its end isn't seen yet: it was interrupted, or the card has ended it, which its error will say
-        if (!c->yielding) { blocksLocked(c); offUntil = end + (dear ? longTurns.pause(ns, end, takeTurns(c)) : ns); }    // yielding: it is about to get buffers
+        if (!c->yielding) {             // else it is about to get buffers
+            blocksLocked(c);
+            if (!dear) offUntil = end + ns;
+            else if (!c->leaving || !nvc_accel_rule(NVC_RULE_NEW)) offUntil = end + longTurns.pause(ns, end, takeTurns(c));     // troublePause has done it: one job counts once
+        }
     }
     holdFrom = 0; holder = nullptr; holderSeen = 0; holdSure = holdBlind = holdMany = looked = false;
 }
