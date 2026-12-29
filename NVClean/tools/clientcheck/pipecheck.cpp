@@ -448,6 +448,39 @@ int main(int argc, char **argv)
     scan_destroy(p);
     CHECK(pictureOver == 1);
 
+    /* the accelerator lets go of the display, or copies a frame itself: what is drawn then goes into the first surface, and that one is on the screen,
+       also when the way back is not reported. A new picture is shown as ever */
+    for (int copies = 0; copies < 2; copies++) for (int lose = 0; lose < 2; lose++) for (int frames = 1; frames < 4; frames++) {
+        onScreen = 0; flipTo = -1; unreported = 0; lateMs = 5; shownSecond = 0; dropFlips = 0;
+        p = scan_create(0, two, 128, 128, 512);
+        AnaScanoutFrame f = {};
+        const auto show = [&](uint8_t colour, uint32_t layout) {
+            IOMemoryDescriptor *md = OSTypeAlloc(IOMemoryDescriptor);
+            md->length = sizeof two[0];
+            md->bytes = (uint8_t *)malloc(md->length);
+            memset(md->bytes, colour, md->length);
+            f = {};
+            f.sid = 7; f.w = 128; f.h = 128; f.stride = 512; f.format = 0x42475241; f.md = md; f.surface = md; f.addressFormat = layout;
+            const IOReturn r = scan_show(p, &f);
+            const uint64_t t0 = mk_now_ns();
+            while (!r && (!scan_done(p, f.seq) || md->getRetainCount() != 1) && mk_now_ns() - t0 < 1000000000ull) usleep(100);
+            md->release();
+            return r;
+        };
+        for (int i = 0; i < frames; i++) CHECK(show(0x80, 0) == kIOReturnSuccess);
+        for (int k = 0; k < 100 && (displayRuns(), onScreen != frames % 2); k++) usleep(1000);
+        CHECK(onScreen == frames % 2);
+        dropFlips = lose && frames % 2;
+        if (copies) CHECK(show(0x80, 1) == kIOReturnUnsupported); else scan_release(p);
+        for (int k = 0; k < 2500 && (displayRuns(), onScreen); k++) usleep(1000);
+        CHECK(!onScreen);
+        CHECK(show(0x55, 0) == kIOReturnSuccess);
+        for (int k = 0; k < 500 && (displayRuns(), ((uint8_t *)two[onScreen])[5000] != 0x55); k++) usleep(1000);
+        CHECK(((uint8_t *)two[onScreen])[5000] == 0x55);
+        scan_destroy(p);
+    }
+    lateMs = 0;
+
     /* the desktop goes on without the card: whichever surface is shown, the framebuffer's own comes back, and nothing is shown after it. A card
        that refuses (it is gone): said, not taken for done */
     for (int refuse = 0; refuse < 2; refuse++) for (int frames = 0; frames < 4; frames++) {
