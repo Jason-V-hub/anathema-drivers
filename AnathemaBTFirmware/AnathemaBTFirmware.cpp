@@ -39,6 +39,7 @@ typedef uint32_t IOPMDriverAssertionLevel;
 #include <sys/vnode.h>
 #include "../shared/anx_off.h"
 #include "../shared/fw_file.h"
+#include "btagain.h"
 #include "btboard.h"
 #include "btfw.h"
 #include "btid.h"
@@ -123,12 +124,21 @@ static uint64_t gUp;                    /* the last sleep ended then, 0: none ye
 static bool gDown;                      /* macOS is going down */
 enum { kAckMs = 5000, kPullMs = 2500, kGuardMs = 60000 };
 
+class AnathemaBTFirmware;
+static struct btagain gAgain;           /* btagain.h, about gOut */
+static int gUser;                       /* the service that has gOut, as last seen */
+static AnathemaBTFirmware *gSettling;   /* is at it now, retained by the thread below */
+static thread_t gOurs[8];               /* threads in the middle of closing an adapter of ours: that is no reader's end */
+static void breakOff();                 /* gSettling ends within one request's time limit; under gPastLock, waits for nothing */
+
 /* told twice: with everyone (`last` null), when a sleep can still be called off, and with the priority clients, when it can't */
 static IOReturn sleepHeard(void *last, void *, UInt32 type, IOService *, void *arg, vm_size_t)
 {
 	if (type == kIOMessageSystemWillPowerOff || type == kIOMessageSystemWillRestart) {
 		IOLockLock(gPastLock);
 		gDown = true;
+		breakOff();
+		IOLockWakeup(gPastLock, &gSleep, false);
 		IOLockUnlock(gPastLock);
 	}
 	if (type != kIOMessageSystemWillSleep && type != kIOMessageSystemWillNotSleep && type != kIOMessageSystemHasPoweredOn)
@@ -141,6 +151,8 @@ static IOReturn sleepHeard(void *last, void *, UInt32 type, IOService *, void *a
 	}
 	else if (gGuard)
 		btsleep_down(&gSleep, there && gSleeping, nowMs());
+	if (type == kIOMessageSystemWillSleep)
+		breakOff();
 	if (type == kIOMessageSystemWillSleep && gGuard && last && arg) {
 		if (btsleep_take(&gSleep, true, nowMs()))
 			gPull = true;
@@ -549,6 +561,7 @@ bool AnathemaBTKeeper::finalize(IOOptionBits options)
 	bool wait = busy;
 	ending = true;
 	later = options;
+	breakOff();
 	IOLockWakeup(gPastLock, &gSleep, false);
 	IOLockUnlock(gPastLock);
 	return wait ? true : IOService::finalize(options);
@@ -575,6 +588,86 @@ void AnathemaBTKeeper::done()
 	release();
 }
 
+/* ---- the next reader (btagain.h) ---- */
+
+/* in the middle of the end of whoever had the adapter: his process waits for us, so we only take note */
+static IOReturn closeHeard(void *, void *, UInt32 type, IOService *from, void *, vm_size_t)
+{
+	if (type != kIOMessageServiceWasClosed)
+		return kIOReturnUnsupported;
+	IOLockLock(gPastLock);
+	bool ours = false;
+	for (thread_t t : gOurs)
+		ours |= t == current_thread();
+	if (!ours && from == gOut) {
+		/* macOS's own threads close for a process that ends, too: then only gUser says who it was */
+		int self = proc_selfpid(), by = gUser ? gUser : self > 0 ? self : 0;
+		btagain_closed(&gAgain, by, nowMs());
+		gUser = 0;
+		IOLockWakeup(gPastLock, &gSleep, false);
+	}
+	IOLockUnlock(gPastLock);
+	return kIOReturnSuccess;
+}
+
+static void closing(bool begins)
+{
+	IOLockLock(gPastLock);
+	for (thread_t &t : gOurs)
+		if (t == (begins ? nullptr : current_thread())) {
+			t = begins ? current_thread() : nullptr;
+			break;
+		}
+	IOLockUnlock(gPastLock);
+}
+
+static int userOf(IOUSBHostDevice *d)   /* the service that has it, 0: nobody or somebody else */
+{
+	OSObject *o = d->copyProperty(kUSBHostPropertyExclusiveOwner);
+	OSString *t = OSDynamicCast(OSString, o);
+	int pid = t ? btname_service(t->getCStringNoCopy()) : 0;
+	OSSafeReleaseNULL(o);
+	return pid;
+}
+
+static bool lives(int pid)
+{
+	proc_t p = pid > 1 ? proc_find(pid) : nullptr;  /* not one that is ending */
+	if (p)
+		proc_rele(p);
+	return p != nullptr;
+}
+
+static enum btagain_end settleNow(IOUSBHostDevice *d);
+
+static void again(IOUSBHostDevice *d)
+{
+	bool open = openedBy(d, false);
+	int user = open ? userOf(d) : 0;
+	IOLockLock(gPastLock);
+	int by = gAgain.by;
+	if (user && gOut == d)
+		gUser = user;
+	IOLockUnlock(gPastLock);
+	bool alive = lives(by);
+	IOLockLock(gPastLock);
+	enum btagain_next n = gOut == d && !d->isInactive() ? btagain_look(&gAgain, nowMs(), alive && by == gAgain.by, open, gDown || gSleep.asleep) : BTAGAIN_NO;
+	uint32_t times = gAgain.times;
+	uint64_t at = gAgain.at;
+	IOLockUnlock(gPastLock);
+	if (n != BTAGAIN_NOW)
+		return;
+	uint64_t t = nowMs();
+	enum btagain_end e = settleNow(d);
+	IOLockLock(gPastLock);
+	btagain_ended(&gAgain, e, times, t, nowMs());
+	bool through = !gAgain.left;
+	IOLockUnlock(gPastLock);
+	if (e != BTAGAIN_TAKEN || through)
+		LOG("%s, %llu ms after its last reader (%d) closed it (took %llu ms)", e == BTAGAIN_DONE ? "the adapter is ready for the next one" :
+		    e == BTAGAIN_TAKEN ? "the adapter could not be had" : "broken off", nowMs() - at, by, nowMs() - t);
+}
+
 /* runs while the service has an adapter, and a minute longer; the kext stays loaded that long, unless unloaded by hand */
 static void guard(void *arg, wait_result_t)
 {
@@ -582,6 +675,8 @@ static void guard(void *arg, wait_result_t)
 	bool hears = gHears[0] && gHears[1];
 	uint64_t none = 0;
 	bool named = true;              /* perhaps */
+	IOUSBHostDevice *heard = nullptr;       /* we are told when this one is closed */
+	IONotifier *hear = nullptr;
 	IOLockLock(gPastLock);
 	while (hears) {
 		IOUSBHostDevice *d = gOut;
@@ -607,6 +702,27 @@ static void guard(void *arg, wait_result_t)
 		}
 		if (k->ending)
 			break;
+		if (gOut != heard) {
+			if (d)
+				d->retain();
+			IOLockUnlock(gPastLock);
+			if (hear)
+				hear->remove();         /* waits for closeHeard(), which wants the lock */
+			OSSafeReleaseNULL(heard);
+			heard = d;
+			hear = d && !anxOff("btagain") ? d->registerInterest(gIOGeneralInterest, closeHeard, nullptr) : nullptr;
+			IOLockLock(gPastLock);
+			continue;
+		}
+		if (gOut && hear && (gAgain.left || !gUser)) {
+			d->retain();
+			IOLockUnlock(gPastLock);
+			again(d);
+			d->release();
+			IOLockLock(gPastLock);
+			if (gPull || gOut != d || d->isInactive() || k->ending)
+				continue;
+		}
 		if (gOut && gWatching && !gWatch.over) {
 			d->retain();
 			IOLockUnlock(gPastLock);
@@ -633,7 +749,7 @@ static void guard(void *arg, wait_result_t)
 		else if (nowMs() - none > kGuardMs)
 			break;
 		uint64_t end;
-		clock_interval_to_deadline(gSleep.pending || (gOut && gWatching && btwatch_soon(&gWatch)) ? 200 : gOut && gWatching && !gWatch.over ? 1000 : gOut ? 30000 : 5000, kMillisecondScale, &end);
+		clock_interval_to_deadline(gOut && gAgain.left && !gSleep.asleep && !gDown ? btagain_wait(&gAgain, nowMs()) : gSleep.pending || (gOut && gWatching && btwatch_soon(&gWatch)) ? 200 : gOut && ((gWatching && !gWatch.over) || (hear && !gUser)) ? 1000 : gOut ? 30000 : 5000, kMillisecondScale, &end);
 		IOLockSleepDeadline(gPastLock, &gSleep, end, THREAD_UNINT);
 	}
 	gGuard = false;                 /* from here sleepHeard() asks for nothing */
@@ -641,6 +757,9 @@ static void guard(void *arg, wait_result_t)
 	IOUSBHostDevice *d = gOut;
 	gOut = nullptr;
 	IOLockUnlock(gPastLock);
+	if (hear)
+		hear->remove();
+	OSSafeReleaseNULL(heard);
 	if (!hears) {
 		LOG("not told of sleep, Bluetooth may be dead after one");
 		boardStays(true);       /* nobody would take it away with the adapter */
@@ -673,6 +792,8 @@ static void given(IOUSBHostDevice *d, bool ours)
 	gSleeping = sleep;
 	gWatching = look;
 	btwatch_new(&gWatch, before);
+	btagain_new(&gAgain, nowMs());
+	gUser = 0;
 	gCame = nowMs();
 	if (ours)
 		btsleep_given(&gSleep);
@@ -734,6 +855,8 @@ private:
 
 	bool take(IOUSBHostDevice *d);
 	void letGo();
+	friend enum btagain_end settleNow(IOUSBHostDevice *d);
+	friend void breakOff();
 	bool endLoad();
 	void giveBack();
 	void showAs();
@@ -921,6 +1044,13 @@ IOService *AnathemaBTFirmware::probe(IOService *provider, SInt32 *score)
 	const StandardUSB::DeviceDescriptor *dd = d ? d->getDeviceDescriptor() : nullptr;
 	if (!dd || !super::probe(provider, score))
 		return nullptr;
+	if (gPastLock) {
+		IOLockLock(gPastLock);
+		bool given = d == gOut;
+		IOLockUnlock(gPastLock);
+		if (given)
+			return nullptr; /* offered again after settleNow() */
+	}
 	/* the personalities for a class are there for Realtek's and MediaTek's own ids, the others have one each */
 	uint16_t vendor = OSSwapLittleToHostInt16(dd->idVendor);
 	if (getProperty("AnathemaOwnIdsOnly") && vendor != kVendorRealtek && vendor != kVendorMediaTek) {
@@ -1001,10 +1131,12 @@ void AnathemaBTFirmware::letGo()
 	intfOpen = devOpen = false;
 	IOLockWakeup(lock, &arrived, false);
 	IOLockUnlock(lock);
+	closing(true);
 	if (i)
-		intf->close(this);
+		intf->close(this);      /* closes the device, too, in the interface's name */
 	if (d)
 		dev->close(this);
+	closing(false);
 }
 
 /* start() does not want it: the next driver gets the device as it came. Interfaces of the configuration we chose would
@@ -1016,6 +1148,7 @@ void AnathemaBTFirmware::giveBack()
 	bool i = intfOpen;
 	intfOpen = false;
 	IOLockUnlock(lock);
+	closing(true);
 	if (i)
 		intf->close(this);
 	OSSafeReleaseNULL(evtPipe);
@@ -1027,6 +1160,68 @@ void AnathemaBTFirmware::giveBack()
 	OSSafeReleaseNULL(evtBuf);
 	OSSafeReleaseNULL(ioBuf);
 	letGo();
+	closing(false);
+}
+
+static void breakOff()
+{
+	if (!gSettling)
+		return;
+	IOLockLock(gSettling->lock);
+	gSettling->gone = true;
+	IOLockWakeup(gSettling->lock, &gSettling->arrived, false);
+	IOLockUnlock(gSettling->lock);
+}
+
+/* between two readers. An object of ours that isn't in the registry: the adapter isn't offered to anybody, it is only busy for a
+ * moment, and the launcher doesn't take it for one that still gets its firmware */
+static enum btagain_end settleNow(IOUSBHostDevice *d)
+{
+	bool hidden = false;
+	uint32_t shown = 0;
+	auto *me = new AnathemaBTFirmware;
+	if (!me || !me->init(nullptr)) {
+		OSSafeReleaseNULL(me);
+		return BTAGAIN_TAKEN;
+	}
+	IOLockLock(gPastLock);
+	bool off = gDown || gSleep.asleep;
+	if (!off)
+		gSettling = me;
+	IOLockUnlock(gPastLock);
+	enum btagain_end how = off ? BTAGAIN_BROKEN : BTAGAIN_TAKEN;
+	if (!off && me->take(d)) {
+		/* a service that finds it busy tries again and never comes to an end with it (26C62: opened once a second, given up after
+		 * 16). With a number nobody drives the launcher doesn't start the service, and waits for the adapter to be offered */
+		OSNumber *v = OSDynamicCast(OSNumber, d->getProperty("idVendor")), *p = OSDynamicCast(OSNumber, d->getProperty("idProduct"));
+		if (v && p) {
+			shown = v->unsigned32BitValue() << 16 | (p->unsigned32BitValue() & 0xffff);
+			hidden = true;
+			me->number(0xffffffff);
+		}
+		btfw_init(&me->core, &AnathemaBTFirmware::ops, me, BTFW_REALTEK, 0);     /* RESET is the same for every maker */
+		int e = btfw_settle_soon(&me->core);
+		IOLockLock(me->lock);
+		bool broken = me->gone;
+		IOLockUnlock(me->lock);
+		how = broken ? BTAGAIN_BROKEN : BTAGAIN_DONE;
+		if (e && !broken) {
+			/* while we have it: closed, it answers "not ready". It comes back as a new device, start() looks at it anew */
+			IOReturn r = d->reset();
+			LOG("no answer to a reset between two readers, the adapter is enumerated anew: %x", r);
+		}
+		me->quiet();
+	}
+	IOLockLock(gPastLock);
+	gSettling = nullptr;
+	IOLockUnlock(gPastLock);
+	me->giveBack();
+	if (hidden) {
+		me->number(shown);
+		d->registerService();   /* probe() declines, but whoever waits for an adapter looks again */
+	}
+	me->release();
+	return how;
 }
 
 /* before giveBack(): from then on Apple's service may look. It reads the node's properties, not the descriptor; we, and

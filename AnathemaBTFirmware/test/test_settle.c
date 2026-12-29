@@ -12,6 +12,9 @@ static struct { uint8_t d[16]; int n; } q[4096];
 static unsigned head, tail;
 static uint64_t now;
 static bool searching;                  /* goes on telling of results until it is reset */
+static bool swallows;                   /* reset in a search: an odd event, and the answer never comes. Once */
+static int late;                        /* so many answers come after the reader has given up on them */
+static int owed;
 static int lost, refuse, broken, answer_status, resets, commands;
 
 static void tell(const uint8_t *e, int n)
@@ -40,9 +43,17 @@ static int control(void *c, const uint8_t *d, uint32_t n, uint32_t ms)
 	if (n == 3 && d[0] == 3 && d[1] == 0x0c) {
 		resets++;
 		if (lost > 0) { lost--; return (int)n; }
+		if (searching && swallows) {
+			static const uint8_t odd[3] = { 0x3e, 1, 0 };
+			searching = false;
+			tell(odd, 3);
+			return (int)n;
+		}
+		if (late > 0) { late--; owed++; return (int)n; }
 		searching = false;
 		uint8_t e[6] = { 0x0e, 4, 1, 3, 0x0c, (uint8_t)answer_status };
 		tell(e, 6);
+		while (owed) { owed--; tell(e, 6); }
 	} else if (n == 3 && d[0] == 1 && d[1] == 0x10) {
 		uint8_t e[14] = { 0x0e, 12, 1, 1, 0x10, 0 };
 		tell(e, 14);
@@ -68,7 +79,7 @@ static const struct btfw_ops ops = { .control = control, .event = event, .now_ms
 static struct btfw b;
 static void fresh(const char *w)
 {
-	what = w; head = tail = 0; searching = small = false; lost = refuse = broken = answer_status = resets = commands = 0;
+	what = w; head = tail = 0; searching = small = swallows = false; late = owed = lost = refuse = broken = answer_status = resets = commands = 0;
 	btfw_init(&b, &ops, 0, BTFW_REALTEK, 0x8771);
 }
 /* like Apple's service: collects bytes, trusts the length at the start, never looks for its way again. Does it see the answer? */
@@ -123,6 +134,25 @@ int main(void)
 	fresh("command refused"); refuse = 1; IS(btfw_settle(&b), -1); IS(commands, 1);
 	fresh("pulled out"); broken = 1; IS(btfw_settle(&b), -1); IS(resets, 1);
 	fresh("the chip says no"); answer_status = 0x0c; IS(btfw_settle(&b), -1);
+	/* between two readers: the same, and quick */
+	for (int i = 0; i < 300; i++) {
+		fresh("the next reader");
+		srand((unsigned)i);
+		for (int k = 0; k < 1 + i % 40; k++)
+			result();
+		head += (unsigned)(1 + i % 2);
+		searching = i & 1; swallows = i & 2; now = 0;
+		IS(btfw_settle_soon(&b), 0); IS(head, tail); IS(service(), true);
+	}
+	fresh("the next reader, a quiet chip"); now = 0;
+	IS(btfw_settle_soon(&b), 0); IS(resets, 1); IS(now < 20, true);
+	fresh("the next reader, the answer is swallowed"); searching = swallows = true; now = 0;
+	IS(btfw_settle_soon(&b), 0); IS(resets, 2); IS(now < 400, true); IS(service(), true);
+	fresh("the next reader, late answers"); late = 2;
+	IS(btfw_settle_soon(&b), 0); IS(resets, 3); IS(head, tail);
+	fresh("the next reader, never an answer"); lost = 100; searching = true; now = 0;
+	IS(btfw_settle_soon(&b), BTFW_TIMEOUT); IS(now <= 1900, true);
+	fresh("the next reader, pulled out"); broken = 1; IS(btfw_settle_soon(&b), -1); IS(resets, 1);
 	/* looking at a chip that never falls silent and answers nothing must end: start() waits for it */
 	fresh("identify, a search without end"); lost = 100; searching = small = true; now = 0;
 	struct btfw_ops deaf = ops; deaf.control = 0;
