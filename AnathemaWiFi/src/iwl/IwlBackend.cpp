@@ -441,7 +441,7 @@ public:
 	uint8_t rxSoft[2400];
 	/* who decrypted the group frames since the join: the card, nobody (left encrypted), ourselves, and what we couldn't read */
 	struct { uint32_t card, left, soft, unread; } groupRx = {};
-	uint32_t oddCipher = 0;                 /* protected frames "opened" with a cipher we have no key for, since the join */
+	uint32_t oddCipher = 0;                 /* cipher and kind of the frames "opened" with one we have no key for, told since the join */
 	uint64_t groupToldAt = 0;       /* when the sum of them was logged for this link, 30 s after it came up */
 	uint64_t linkUpMs = 0;
 
@@ -482,6 +482,7 @@ public:
 	virtual bool readRfId();
 	/* where the 8000 family differs from everything newer (gen1/IwlGen8000.inc); these are the newer ones' answers */
 	virtual bool pre9000() const { return false; }  /* an 8 KiB BAR and no MSI-X */
+	virtual bool groupAsGcm() const { return false; }       /* the 9000 family: may call its CCMP group frames GCM (handleRxMpdu) */
 	/* true: the causes were in CSR_INT, and are handled. COUNT: the messages that came, 0: a look without one */
 	virtual bool legacyInterrupt(int count) { return false; }
 	/* a card that interrupts without end and has no mask over its messages (the MSI-X cards: irqHeld) */
@@ -1855,11 +1856,20 @@ void IwlBackend::handleRxMpdu(const uint8_t *p, uint32_t len)
 	}
 	/* the card has CCMP keys only (installKey): "done" with any other cipher, none or 7 (could not be opened) is not a frame it opened
 	 * (iwx_rx_hwdecrypt). The padding above goes by the bit alone */
-	if ((status & IWL_RX_MPDU_STATUS_SEC_MASK) != IWL_RX_MPDU_STATUS_SEC_CCM) {
-		const uint32_t opened = IWL_RX_MPDU_STATUS_DECRYPTED | IWL_RX_MPDU_STATUS_MIC_OK;
-		if ((f[1] & 0x40) && (status & opened) == opened && !oddCipher++)      /* no card is known to do this: a user's report shall show it */
-			LOG("the card calls a frame opened, with another cipher than ours: not taken (status 0x%08x, frame 0x%02x)", status, f[0]);
-		status &= ~(uint32_t)(IWL_RX_MPDU_STATUS_DECRYPTED | IWL_RX_MPDU_STATUS_MIC_OK);
+	const uint32_t cipher = (status & IWL_RX_MPDU_STATUS_SEC_MASK) >> 8, opened = IWL_RX_MPDU_STATUS_DECRYPTED | IWL_RX_MPDU_STATUS_MIC_OK;
+	if (cipher != IWL_RX_MPDU_STATUS_SEC_CCM >> 8) {
+		const bool data = (f[0] & 0x0c) == 0x08, group = f[4] & 1;
+		/* but group data on the 9000 family: no public source says that those cards always name CCM there, and Intel's own driver takes
+		 * GCM alike (iwl_mvm_rx_crypto). With our keys in the card and both bits set, that is a frame it opened */
+		const bool take = cipher == IWL_RX_MPDU_STATUS_SEC_GCM >> 8 && groupAsGcm() && data && group && keysSet;
+		const uint32_t kind = 1u << (cipher * 4 + data * 2 + group);
+		if ((f[1] & 0x40) && (status & opened) == opened && !(oddCipher & kind)) {      /* no card is known to do this: a user's report shall show it */
+			oddCipher |= kind;
+			LOG("cipher report: %s card, %s frame to %s opened under cipher %u, our keys are 2: %s", gen3 ? "AX210 or newer" : groupAsGcm() ? "9000" : "AX200",
+			    data ? "data" : "management", group ? "all" : "us", cipher, take ? "taken" : "not taken");
+		}
+		if (!take)
+			status &= ~opened;
 	}
 	deliverMpdu(f, mpduLen, status, rssi, chan);
 }

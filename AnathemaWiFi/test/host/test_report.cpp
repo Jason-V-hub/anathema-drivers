@@ -28,6 +28,8 @@ static uint32_t air(uint8_t *f, const uint8_t *to, uint8_t fc1, bool iv, uint16_
 }
 
 #if defined(INTEL)
+static int tolds;
+static char told[2048];
 /* STATUS as the card writes it. The 8000 family's own report ends in the same place by way of rx_legacy.h (test_rx_legacy.c) */
 static unsigned says(B *b, const uint8_t *to, uint32_t status, uint8_t fc1 = 0x42)
 {
@@ -39,9 +41,10 @@ static unsigned says(B *b, const uint8_t *to, uint32_t status, uint8_t fc1 = 0x4
 	b->handleRxMpdu(p, d + n);
 	return handed - before;
 }
-static void reports(B *b)
+static void reports(B *b, const char *card)
 {
-	enum { WHOLE = 3, OPENED = 1 << 11 | 1 << 6, CCM = 2 << 8, GOOD = WHOLE | OPENED | CCM };
+	enum { WHOLE = 3, OPENED = 1 << 11 | 1 << 6, CCM = 2 << 8, GCM = 5 << 8, GOOD = WHOLE | OPENED | CCM };
+	const bool g9000 = !strcmp(card, "9260");
 	for (const uint8_t *to : { me, all }) {
 		const char *whom = to == me ? "us" : "all";
 		T(says(b, to, GOOD) == 1, "to %s: a good frame was not handed on", whom);
@@ -49,8 +52,17 @@ static void reports(B *b)
 		T(says(b, to, ~0u) == 0, "to %s: a report of all ones", whom);
 		for (uint32_t c = 0; c < 8; c++)
 			if (c != 2)
-				T(says(b, to, WHOLE | OPENED | c << 8) == 0, "to %s: opened with cipher %u", whom, c);
-		T(strstr(kitAllLog, "another cipher"), "to %s: nothing said of the other ciphers", whom);
+				T(says(b, to, WHOLE | OPENED | c << 8) == (g9000 && c == 5 && to == all), "%s, to %s: opened with cipher %u", card, whom, c);
+		if (g9000 && to == all) {                       /* Intel's own driver takes GCM there too: with both bits and keys only */
+			T(says(b, to, WHOLE | GCM | 1 << 11) == 0, "group GCM without MIC OK");
+			T(says(b, to, WHOLE | GCM | 1 << 6) == 0, "group GCM without DEC");
+			T(says(b, to, WHOLE | GCM) == 0, "group GCM without either");
+			b->keysSet = false;
+			T(says(b, to, WHOLE | OPENED | GCM) == 0, "group GCM without a key of ours");
+			b->keysSet = true;
+		}
+		T(strstr(told, to == me ? "data frame to us opened under cipher 5, our keys are 2: not taken" : g9000 ? "9000 card, data frame to all opened under cipher 5, our keys are 2: taken" : "data frame to all opened under cipher 5, our keys are 2: not taken"), "%s, to %s: nothing said of the other ciphers", card, whom);
+		T(tolds == (to == me ? 7 : 14), "%s, to %s: said %d times", card, whom, tolds);
 		for (int need : { 0, 1, 6, 11 }) {                     /* each bit that says all is well, missing, with every other bit set */
 			T(says(b, to, GOOD & ~(1u << need)) == 0, "to %s: without bit %d", whom, need);
 			for (int i = 0; i < 32; i++)
@@ -132,11 +144,13 @@ int main()
 	static Host host;
 	kitQuiet = !getenv("LOUD");
 #if defined(INTEL)
-	for (int g = 0; g < 2; g++) {
-	IOPCIDevice *pci = fakePci(kCards[1]);
+	kitOnLog = [](const char *s) { if (strstr(s, "cipher report")) { tolds++; strncat(told, s, sizeof told - 1 - strlen(told)); } };
+	for (int g = 0; g < 3; g++) {           /* 9260, AX200, AX210 */
+	IOPCIDevice *pci = fakePci(kCards[g]);
+	tolds = 0; told[0] = 0;
 	B *b = (B *)anxwifi_intel_create((IOService *)pci, (OSObject *)pci, &host);
 	KIT_CHECK(b, "no backend: %s", kitLastLog);
-	*const_cast<bool *>(&b->gen3) = g;
+	*const_cast<bool *>(&b->gen3) = g == 2;
 #else
 	{
 	IOPCIDevice *pci = new IOPCIDevice;
@@ -153,7 +167,11 @@ int main()
 	b->linkState = kLinkUp;
 	b->keysSet = b->assocDone = true;
 	anx_ccmp_replay_reset(&b->rxPtk, 0);
+#if defined(INTEL)
+	reports(b, kCards[g].name);
+#else
 	reports(b);
+#endif
 	}
 	printf("test_report: %d failed\n", bad2);
 	return bad2 != 0;

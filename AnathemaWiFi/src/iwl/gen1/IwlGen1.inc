@@ -79,6 +79,7 @@ public:
 	/* the 8000 family's side (IwlGen8000.inc); each hands on to IwlBackend for the 9000 family */
 	bool readRfId() override;
 	bool pre9000() const override { return f8000; }
+	bool groupAsGcm() const override { return !f8000; }
 	bool legacyInterrupt(int count) override;
 	void legacyCauses();
 	AnaStorm storm = {};

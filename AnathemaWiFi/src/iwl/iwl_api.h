@@ -640,6 +640,7 @@ struct iwl_tx_cmd_gen2 {
 #define IWL_RX_MPDU_STATUS_MIC_OK       IWL_BIT(6)
 #define IWL_RX_MPDU_STATUS_SEC_MASK     (0x7 << 8)
 #define IWL_RX_MPDU_STATUS_SEC_CCM      (0x2 << 8)
+#define IWL_RX_MPDU_STATUS_SEC_GCM      (0x5 << 8)
 #define IWL_RX_MPDU_STATUS_DECRYPTED    IWL_BIT(11)
 
 /* ---- fw/api/scan.h: SCAN_REQ_UMAC version 15 (struct iwl_scan_req_umac_v17, "_VER_17 - 14") */

@@ -28,11 +28,19 @@ if [ $def = MEDIATEK ]; then
 	try 'an Ethernet frame, key mismatch' ' || (d1 & MT_RXD1_NORMAL_CM)' ''
 fi
 if [ $def = INTEL ]; then
-	try same '!= IWL_RX_MPDU_STATUS_SEC_CCM)' '!= IWL_RX_MPDU_STATUS_SEC_CCM)'
-	try 'any cipher' '!= IWL_RX_MPDU_STATUS_SEC_CCM)' '== 0x900)'
-	try 'only none refused' '!= IWL_RX_MPDU_STATUS_SEC_CCM)' '== 0)'
-	try 'only 7 refused' '!= IWL_RX_MPDU_STATUS_SEC_CCM)' '== IWL_RX_MPDU_STATUS_SEC_MASK)'
-	try 'neither bit taken away' 'status &= ~(uint32_t)(IWL_RX_MPDU_STATUS_DECRYPTED | IWL_RX_MPDU_STATUS_MIC_OK);' 'status &= ~0u;'
+	N='cipher != IWL_RX_MPDU_STATUS_SEC_CCM >> 8)'; G='cipher == IWL_RX_MPDU_STATUS_SEC_GCM >> 8 && groupAsGcm() && data && group && keysSet;'
+	try same "$N" "$N"
+	try 'any cipher' "$N" 'cipher == 9)'
+	try 'only none refused' "$N" 'cipher == 0)'
+	try 'only 7 refused' "$N" 'cipher == 7)'
+	try 'neither bit taken away' 'status &= ~opened;' ';'
+	try '9000, group: GCM refused' "$G" 'false;'
+	try '9000, group: any cipher' "$G" 'groupAsGcm() && data && group && keysSet;'
+	try 'GCM on every card' "$G" 'cipher == 5 && data && group && keysSet;'
+	try 'GCM to us alone' "$G" 'cipher == 5 && groupAsGcm() && data && keysSet;'
+	try 'GCM without a key of ours' "$G" 'cipher == 5 && groupAsGcm() && data && group;'
+	try 'GCM: opened without both bits' "$G" 'cipher == 5 && groupAsGcm() && data && group && keysSet; if (take) status |= opened;'
+	try 'said for every frame' 'oddCipher |= kind;' ';'
 fi
 echo "mutants_report, $def: $n tried"
 exit $bad
