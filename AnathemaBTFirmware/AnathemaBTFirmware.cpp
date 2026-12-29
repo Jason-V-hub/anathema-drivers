@@ -486,20 +486,38 @@ static bool boardStays(bool now)
 	return stays;
 }
 
+/* from the kext's start routine. Asked for once and not by each guard(): macOS looks up whose handler it is under the lock that
+ * an unload by hand holds until our objects are gone (26C62), so a guard that began in the middle of one waited for the unload,
+ * and the unload for it. Without an adapter it only notes the time */
+static IONotifier *gHears[2];
+
+extern "C" void btfwStart(void)
+{
+	gPastLock = IOLockAlloc();
+	gBoardLock = IOLockAlloc();
+	if (!gPastLock || !gBoardLock || !IOService::getPMRootDomain())
+		return;
+	gHears[0] = registerSleepWakeInterest(sleepHeard, nullptr);
+	gHears[1] = registerPrioritySleepWakeInterest(sleepHeard, &gSleep);
+}
+
 /* ---- what keeps the kext loaded while a thread below runs ----
  * Without an object of ours macOS unloads the kext after a minute. A hold on the kext itself refuses that, but an unload by
  * hand as well, for as long as an adapter is in. This object carries the kext's name, so an unload by hand ends it like a
- * driver (XNU IOCatalogue::terminateDrivers); its stop() tells the thread to end and waits for it. One for each thread */
+ * driver (XNU IOCatalogue::terminateDrivers): finalize() tells the thread to end, and the thread goes on with it when it is
+ * through. Nobody waits in stop(): that is macOS's one thread that ends objects, everybody's, and ours may need one ended
+ * first (26C62: unloaded in the middle of a load, neither came back and no USB device could go any more). One for each thread */
 class AnathemaBTKeeper : public IOService {
 	OSDeclareDefaultStructors(AnathemaBTKeeper)
 public:
 	static AnathemaBTKeeper *make(IOUSBHostDevice *of);
-	void stop(IOService *provider) override;
+	bool finalize(IOOptionBits options) override;
 	bool asked();                   /* the kext is unloaded by hand: end */
 	void done();                    /* from the thread, its last use of this */
 
 	IOUSBHostDevice *of;            /* the thread's, not retained here */
 	bool ending, busy;              /* under gPastLock */
+	IOOptionBits later;
 };
 OSDefineMetaClassAndStructors(AnathemaBTKeeper, IOService)
 
@@ -525,15 +543,15 @@ AnathemaBTKeeper *AnathemaBTKeeper::make(IOUSBHostDevice *of)
 	return k;
 }
 
-void AnathemaBTKeeper::stop(IOService *provider)
+bool AnathemaBTKeeper::finalize(IOOptionBits options)
 {
 	IOLockLock(gPastLock);
+	bool wait = busy;
 	ending = true;
+	later = options;
 	IOLockWakeup(gPastLock, &gSleep, false);
-	while (busy)
-		IOLockSleep(gPastLock, &busy, THREAD_UNINT);
 	IOLockUnlock(gPastLock);
-	IOService::stop(provider);
+	return wait ? true : IOService::finalize(options);
 }
 
 bool AnathemaBTKeeper::asked()
@@ -546,24 +564,26 @@ bool AnathemaBTKeeper::asked()
 
 void AnathemaBTKeeper::done()
 {
-	if (!asked())
-		terminate();
-	release();                      /* before stop() goes on: an object left over refuses the unload. While we are busy the one who ends us holds us */
 	IOLockLock(gPastLock);
+	bool byHand = ending;
 	busy = false;
-	IOLockWakeup(gPastLock, &busy, false);
 	IOLockUnlock(gPastLock);
+	if (!byHand)
+		terminate();
+	else                            /* nobody else holds us by now, and detach() still uses us after the registry let go */
+		IOService::finalize(later);
+	release();
 }
 
 /* runs while the service has an adapter, and a minute longer; the kext stays loaded that long, unless unloaded by hand */
 static void guard(void *arg, wait_result_t)
 {
 	auto *k = (AnathemaBTKeeper *)arg;
-	IONotifier *n = registerSleepWakeInterest(sleepHeard, nullptr), *l = registerPrioritySleepWakeInterest(sleepHeard, &gSleep);
+	bool hears = gHears[0] && gHears[1];
 	uint64_t none = 0;
 	bool named = true;              /* perhaps */
 	IOLockLock(gPastLock);
-	while (n && l) {
+	while (hears) {
 		IOUSBHostDevice *d = gOut;
 		if (!gPull && btsleep_take(&gSleep, false, nowMs()))
 			gPull = true;
@@ -621,11 +641,7 @@ static void guard(void *arg, wait_result_t)
 	IOUSBHostDevice *d = gOut;
 	gOut = nullptr;
 	IOLockUnlock(gPastLock);
-	if (n)
-		n->remove();
-	if (l)
-		l->remove();
-	if (!n || !l) {
+	if (!hears) {
 		LOG("not told of sleep, Bluetooth may be dead after one");
 		boardStays(true);       /* nobody would take it away with the adapter */
 	}
@@ -870,13 +886,6 @@ bool AnathemaBTFirmware::init(OSDictionary *d)
 {
 	if (!super::init(d))
 		return false;
-	IOLock **const locks[] = { &gPastLock, &gBoardLock };
-	for (auto to : locks)
-		if (!*to) {
-			IOLock *l = IOLockAlloc();
-			if (l && !OSCompareAndSwapPtr(nullptr, l, to))
-				IOLockFree(l);
-		}
 	lock = IOLockAlloc();
 	return lock && gPastLock && gBoardLock;
 }
@@ -1364,6 +1373,13 @@ void AnathemaBTFirmware::worker(void *me, wait_result_t)
 /* from the kext's stop routine, when no object is left */
 extern "C" void btfwStop(void)
 {
+	for (auto &x : gHears) {
+		if (x)
+			x->remove();            /* waits for one that is being told */
+		x = nullptr;
+	}
+	if (gBoardLock && !gPastLock)
+		IOLockFree(gBoardLock);
 	if (!gPastLock)
 		return;
 	IOLockLock(gPastLock);
