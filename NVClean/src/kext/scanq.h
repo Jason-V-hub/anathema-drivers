@@ -69,12 +69,6 @@ static inline uint32_t scan_rows(uint32_t w, uint32_t h, uint32_t stride, uint64
     return n < h ? (uint32_t)n : h;
 }
 
-// The copy engine needs every row, including at nonzero offsets in a second surface.
-static inline bool scan_fits(uint32_t w, uint32_t h, uint32_t stride, uint64_t offset, uint64_t length)
-{
-    return h && offset < length && scan_rows(w, h, stride, length - offset) == h;
-}
-
 // The rows that fit into one window of at most max bytes, starting at row y whose first byte is at off in the surface's
 // memory. The window starts at the page before off (*start) and is *len bytes long. At least one row.
 static inline uint32_t scan_window(uint64_t off, uint32_t px, uint32_t stride, uint32_t left, uint64_t max, uint64_t *start,

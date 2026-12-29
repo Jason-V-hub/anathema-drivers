@@ -1,15 +1,11 @@
 <!-- SPDX-License-Identifier: MIT -->
 # GPU contribution license
 
-All original contributions in [commit 7f07c187bef1900061372b0a2a029e12189d1bc4](https://github.com/Jason-V-hub/anathema-drivers/commit/7f07c187bef1900061372b0a2a029e12189d1bc4)
-are licensed under the MIT License below, including the changes as originally
-published. This covers the AnathemaFB diagnostics and version metadata, the
-NVClean boot surface checks and simulated probe cases, the offline SDMA
-encoder, tests, scripts and documentation.
-
-The [NVClean copyright and license notices](../../NVClean/LICENSE) remain
-in effect. Existing third-party components and external firmware retain
-their own licenses. This notice grants no additional rights to them.
+The MIT license below covers the diagnostic changes to
+`AnathemaFB/AnathemaFB.cpp`, `AnathemaFB/Info.plist` and `AnathemaFB/info.c`,
+the new `AnathemaFB/navi31.h`, `AnathemaFB/navi31_test.cpp` and
+`AnathemaFB/NAVI31.md`, and this directory's `README.md`, `LICENSE.md`,
+`gpu_test.cpp`, `probe_test.cpp` and `run.sh`. Existing notices remain in effect.
 
 MIT License
 

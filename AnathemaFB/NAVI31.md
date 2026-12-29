@@ -1,9 +1,10 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Framebuffer diagnostics in 1.0.2
 
-AnathemaFB declines these PCI pairs even when anfb bit 0 is set. The diagnostic
-branch reads console information and PCI memory descriptors. It does not map
-memory, touch GPU registers or start a device. Other drivers decide independently.
+An optional log records console geometry for three PCI pairs. It reads the
+console parameters and a PCI memory descriptor. The normal `anfb` policy runs
+afterward, even if either read fails. A policy decision to probe still needs a
+supported framebuffer implementation. These checks add no new display modes.
 
 | PCI ID | Log label | Window | Diagnostic selection |
 |---|---|---|---|
@@ -16,7 +17,7 @@ ID alone does not identify every board variant. Look for the label following
 "AnathemaFB: " in the kernel log. An absent message is inconclusive.
 
 A fit means the page-rounded, pitched 32-bit image fits inside one physical
-segment. It establishes neither format, tiling, ownership nor acceleration.
+segment. Pixel format, tiling, ownership and acceleration need separate verification.
 A virtual console address may appear outside the aperture. The aperture length
 is not total VRAM. Physical addresses are omitted from diagnostic logs.
 

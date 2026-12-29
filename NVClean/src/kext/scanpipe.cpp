@@ -114,8 +114,6 @@ static bool copy(ScanPipe *p, const AnaScanoutFrame &f)
     if (rows > p->h) rows = p->h;
     if (!rows) return false;
     const bool ten = scan_ten(f.format);
-    // Copy and clear the same surface even after the copy engine stops flipping.
-    uint8_t *const visible = p->va + (p->atSecond ? p->second : 0);
     for (uint32_t y = 0; y < rows;) {
         uint64_t start, len;
         const uint64_t off = f.mdOffset + (uint64_t)y * f.stride;
@@ -126,7 +124,7 @@ static bool copy(ScanPipe *p, const AnaScanoutFrame &f)
         const uint64_t t1 = mk_now_ns();
         const uint8_t *src = (const uint8_t *)map->getVirtualAddress() + (off - start);
         for (uint32_t k = 0; k < n; k++, y++) {
-            uint8_t *out = visible + (size_t)y * p->pitch;
+            uint8_t *out = p->va + (p->atSecond ? p->second : 0) + (size_t)y * p->pitch;
             scan_line((uint32_t *)out, (const uint32_t *)(src + (size_t)k * f.stride), px, ten);
             if (px < p->w) bzero(out + (size_t)px * 4, (size_t)(p->w - px) * 4);
         }
@@ -134,7 +132,7 @@ static bool copy(ScanPipe *p, const AnaScanoutFrame &f)
         map->release();
         p->mapNs += t1 - t0 + (mk_now_ns() - t2);
     }
-    for (uint32_t y = rows; y < p->h; y++) bzero(visible + (size_t)y * p->pitch, (size_t)p->w * 4);
+    for (uint32_t y = rows; y < p->h; y++) bzero(p->va + (size_t)y * p->pitch, (size_t)p->w * 4);
     __asm__ volatile("sfence" ::: "memory");
     return true;
 }

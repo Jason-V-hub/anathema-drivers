@@ -66,7 +66,6 @@ static nvc_dev dev;
 nvc_dev *nvc_the_dev = &dev;
 #define DOORBELL (DRF_BASE(NV_VIRTUAL_FUNCTION_FULL_PHYS_OFFSET) + NV_VIRTUAL_FUNCTION_DOORBELL)
 int model_turing;                       /* 2: Ampere, which differs from Turing in its classes only */
-int model_gb205;                       /* same Blackwell engines, different PCI and chip identity */
 #define CHAN_CLASS (model_turing == 2 ? 0xc56fu : model_turing ? 0xc46fu : 0xca6fu)
 #define PARTNER NV2080_ENGINE_TYPE_COPY2     /* not COPY0: a fallback shows */
 static NvU32 strayReg;
@@ -80,9 +79,8 @@ int model_refuse;       /* the method that starts an engine: the card refuses it
 static void model_init(void)
 {
     dev.started = 1;
-    dev.desc.vendor = 0x10de;
-    dev.desc.device = model_turing == 2 ? 0x25a0 : model_turing ? 0x2188 : model_gb205 ? 0x2f04 : 0x2d04;
-    boot0Reg = model_turing == 2 ? 0x177000a1 : model_turing ? 0x168000a1 : model_gb205 ? 0x1b5000a1 : 0x1b6000a1;
+    dev.desc.vendor = 0x10de; dev.desc.device = model_turing == 2 ? 0x25a0 : model_turing ? 0x2188 : 0x2d04;
+    if (model_turing) boot0Reg = model_turing == 2 ? 0x177000a1 : 0x168000a1;
     dev.desc.bar[0].phys = BAR0; dev.desc.bar[0].size = 0x4000000;
     dev.desc.bar[1].phys = BAR1; dev.desc.bar[1].size = 0x10000000;
     nvc_r = nvc_regs_for(model_turing == 2 ? NVC_FAMILY_GA10X_AD10X : model_turing ? NVC_FAMILY_TURING : NVC_FAMILY_GB20X);

@@ -23,7 +23,7 @@ static inline const char *n31Check(uint64_t bar, uint64_t size, uint64_t base,
 	return "geometry fits";
 }
 
-// Exact PCI pairs only. A selected target always declines the framebuffer.
+// Exact PCI pairs only. The normal anfb policy still decides whether to probe.
 enum class DiagGPU { Other, Navi31, Integrated, RTX5070 };
 static inline DiagGPU diagGPU(uint16_t vendor, uint16_t device)
 {
