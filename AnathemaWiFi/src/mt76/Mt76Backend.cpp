@@ -358,6 +358,7 @@ public:
 	uint64_t gtkFrom = 0;                   /* where that key's numbers start */
 	uint8_t gtk[16] = {};
 	bool gtkIn = false;                     /* the chip took it */
+	uint8_t igtkIn = 0;                     /* the number of the key for management frames to all that the chip holds, 0 for none; its bytes: pmf, which a join empties */
 	bool gtkSeen = false, gtkOdd = false;   /* what the chip calls this key was logged */
 
 	WiFiStats stats{};
@@ -499,7 +500,7 @@ public:
 	bool groupFresh(int keyId, int ctr, uint64_t pn);
 	bool numbersLost(const struct anx_ccmp_replay *r, bool group, int ctr, uint64_t pn, bool fresh);
 	int removeGroupKey();
-	void installIgtk(bool newGtk);
+	void installIgtk();
 	bool txDrained(uint32_t ms, bool mgmtToo);
 	int sendNull();
 	/* a full queue takes longer than a second at the lowest rates, and it is worth the wait while it gets shorter: the
@@ -3107,6 +3108,7 @@ void Mt76Backend::openGroupKey(uint8_t idx, const uint8_t *key, const uint8_t *r
 
 int Mt76Backend::removeGroupKey()
 {
+	igtkIn = 0;                     /* all keys of that record go, also when the chip gives no answer */
 	StaCmd c(kBmcWcid, 0xe);
 	struct mt76_sta_rec_sec *s = (struct mt76_sta_rec_sec *)c.tlv(STA_REC_KEY_V2, 8);
 	s->add = 1;
@@ -3114,16 +3116,18 @@ int Mt76Backend::removeGroupKey()
 }
 
 /* The key for the access point's management frames to everyone; it came with a group key. This driver checks those frames itself, and without
- * a right key believes none. The card gets it too, behind the group key it has already: a command names both. After every new group key,
- * for the old one may have been taken out with all that is in its record; not when the access point only repeats itself: no key goes in twice */
-void Mt76Backend::installIgtk(bool newGtk)
+ * a right key believes none. The card gets it too, behind the group key it has already: a command names both. Once: every handshake brings
+ * the key again, and the card gets it again only if it is another one or if the group key was taken out with all that is in its record */
+void Mt76Backend::installIgtk()
 {
 	IOLockLock(evLock);
 	int r = anx_pmf_set_igtk(&pmf, (unsigned)wpa.igtk_id, wpa.igtk_ipn, wpa.igtk, sizeof wpa.igtk);
 	IOLockUnlock(evLock);
-	int card = -1;
-	bool again = !r && !newGtk;
-	if (r >= 0 && !again && gtkIdx >= 0 && gtkIn) {
+	const bool has = !r && igtkIn == wpa.igtk_id;
+	int card = has ? 0 : -1;
+	if (r >= 0 && !has)
+		igtkIn = 0;
+	if (r >= 0 && !has && gtkIdx >= 0 && gtkIn) {
 		StaCmd c(kBmcWcid, 0xe);
 		struct mt76_sta_rec_sec *s = (struct mt76_sta_rec_sec *)c.tlv(STA_REC_KEY_V2, sizeof *s);
 		s->n_cipher = 2;
@@ -3136,9 +3140,12 @@ void Mt76Backend::installIgtk(bool newGtk)
 		memcpy(s->key[1].key, wpa.igtk, 16);
 		card = mcu(MCU_UNI_CMD(MCU_UNI_CMD_STA_REC_UPDATE), c.d, c.n, true);
 		anxWipe(c.d, sizeof c.d);
+		if (!card)
+			igtkIn = (uint8_t)wpa.igtk_id;
 	}
-	LOG("key %d for the access point's management frames: %s%s", wpa.igtk_id, r < 0 ? "not usable" : r ? "installed" : "in use already",
-	    r < 0 || !card || again ? "" : ", the card did not take it");
+	LOG("key %d for the access point's management frames: %s%s", wpa.igtk_id, r < 0 ? "not usable" : r ? "installed" :
+	    has ? "in use already" : "in use already, given to the card again",
+	    r < 0 || !card ? "" : ", the card did not take it");
 }
 
 /* The end of a scan. The access point's key messages are answered by this thread, and it gives up after some three seconds, sooner than
@@ -3658,7 +3665,7 @@ int Mt76Backend::joinOnce(const WiFiJoinParams &p)
 		if (ev & ANX_WPA_EV_INSTALL_GTK)
 			installKey(false, (uint8_t)wpa.gtk_idx, wpa.gtk, (uint32_t)wpa.gtk_len, wpa.gtk_rsc);
 		if (w3.protect && (ev & (ANX_WPA_EV_INSTALL_IGTK | ANX_WPA_EV_INSTALL_GTK)))
-			installIgtk(true);
+			installIgtk();
 	}
 	if (joinCancelled()) {  /* also one that came with message 3: nobody hears of a link he has left */
 		LOG("join: called off");
@@ -3846,7 +3853,7 @@ void Mt76Backend::groupRekey()
 		LOG("group key %d from the AP (%s)", wpa.gtk_idx, r ? "not installed" : "installed");
 	}
 	if (w3.protect && (ev & (ANX_WPA_EV_INSTALL_IGTK | ANX_WPA_EV_INSTALL_GTK)))
-		installIgtk(ev & ANX_WPA_EV_INSTALL_GTK);
+		installIgtk();
 }
 
 void Mt76Backend::ctlMain(void *arg, wait_result_t)

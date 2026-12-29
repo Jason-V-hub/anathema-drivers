@@ -64,6 +64,8 @@ struct Ap {
 	unsigned tries = 0, question = 0, fours = 0, twos = 0, unread = 0, bare = 0, uncalled = 0, threw = 0;  /* UNREAD: sealed, and it has no key; BARE: in clear, and it has one */
 	unsigned open = 0, shut = 0;                                                    /* all key messages of the station, in clear and sealed */
 	Bytes first3;                                                                   /* the first message 3, for somebody who sends it again */
+	uint8_t gtkMore = 0;                                                            /* GTKMORE: another group key under the same number */
+	bool oneIgtk = false; unsigned ik() const { return oneIgtk ? 0 : kid; }         /* it never changes its key for management frames */
 	/* what happened */
 	std::vector<Sent> sent;
 	std::vector<std::pair<uint64_t, std::function<void()>>> later;
@@ -71,6 +73,7 @@ struct Ap {
 	unsigned sae = 0, lost = 0, tokens = 0, forgedPn = 0;
 	uint8_t pmk[32], ptk[48], igtk[2][16];
 	uint64_t pn = 0, ipn[2] = { 6, 0 }, theirs = 0;
+	unsigned times = 0;                                                             /* new pairwise keys: another nonce each time, or it is the old key */
 	uint8_t replay = 0; unsigned kid = 0; uint16_t seq = 0;
 	struct anx_sae s;
 
@@ -175,8 +178,8 @@ struct Ap {
 	static Bytes kde(int type, const Bytes &d) { return B({ 0xdd, (int)d.size() + 4, 0, 0x0f, 0xac, type }) + d; }
 	Bytes groupKeys()
 	{
-		return kde(1, B({ 1 + (int)kid, 0 }) + Bytes(16, (char)(0x61 + kid + 2 * fresh))) + (pmf && withIgtk ?
-		    kde(9, B({ 4 + (int)kid, 0, (int)ipn[kid], 0, 0, 0, 0, 0 }) + Bytes((char *)igtk[kid], (size_t)igtkLen)) : Bytes());
+		return kde(1, B({ 1 + (int)kid, 0 }) + Bytes(16, (char)(0x61 + kid + 2 * fresh + gtkMore))) + (pmf && withIgtk ?
+		    kde(9, B({ 4 + (int)ik(), 0, (int)ipn[ik()], 0, 0, 0, 0, 0 }) + Bytes((char *)igtk[ik()], (size_t)igtkLen)) : Bytes());
 	}
 	bool pmf = false;                               /* the station's association asked for it, and so do we */
 	void eapol(uint16_t info, bool nonce, Bytes kd)
@@ -194,7 +197,7 @@ struct Ap {
 		}
 		if (three) info &= ~7;
 		p[3] = (uint8_t)(95 + n); p[4] = 2; p[5] = (uint8_t)(info >> 8); p[6] = (uint8_t)info; p[8] = 16; p[16] = ++replay;
-		if (nonce) memset(p + 17, 0x33 + kid, 32);
+		if (nonce) memset(p + 17, 0x33 + kid + 2 * times, 32);
 		p[98] = (uint8_t)n;
 		if ((info & 0x100) && three) {
 			AES_CMAC_CTX h; AES_CMAC_Init(&h); AES_CMAC_SetKey(&h, ptk); AES_CMAC_Update(&h, p, (unsigned)(99 + n)); AES_CMAC_Final(p + 81, &h);
@@ -251,7 +254,7 @@ struct Ap {
 		if (!strict) { one(); return; }
 		fresh++; question++; tries = 0; awaits = kTwo; ask();
 	}
-	void rekeyPair() { up = false; eapol(0x008a, true, {}); }
+	void rekeyPair(bool fresh = true) { up = false; times += fresh; eapol(0x008a, true, {}); }
 
 	/* ---- a frame of the station. ENC: the card puts the pairwise key on it, and it is seen here before that ---- */
 	void heard(const Bytes &whole, bool enc)
@@ -271,10 +274,14 @@ struct Ap {
 			T(w.size() > 40, "a protected frame of %zu bytes", w.size());
 			if (w.size() <= 40) return;
 			for (int i : { 7, 6, 5, 4, 1, 0 }) n = n << 8 | f[24 + i];
+			const Bytes shut = w;
 			open = !enc && anx_ccmp_mgmt_open(ptk + 32, (uint8_t *)&w[0], w.size());
+			const bool was = !open && !enc && had && (w = shut, anx_ccmp_mgmt_open(before + 32, (uint8_t *)&w[0], w.size()));
+			open |= was;
 			T(open, "a protected frame we cannot open (%02x)", sub);
-			T(n > theirs, "packet number %llu after %llu", (unsigned long long)n, (unsigned long long)theirs);
-			theirs = n;
+			uint64_t &top = was ? theirsBefore : theirs;
+			T(n > top, "packet number %llu after %llu", (unsigned long long)n, (unsigned long long)top);
+			top = n;
 			w = w.substr(0, 24) + w.substr(32, w.size() - 40);
 		}
 		const uint8_t *q = (const uint8_t *)w.data() + 24;
@@ -282,7 +289,7 @@ struct Ap {
 		sent.push_back({ sub, (f[1] & 0x40) != 0, open, w.substr(24), now() });
 		if (sub == 0xc0) there = false;                                         /* a new exchange may begin */
 		if (sub == 0xb0) {
-			keyedUp = up = false;
+			keyedUp = up = had = false;
 			akmNow = q[0] == 3 ? 8 : 2;
 			if (q[0] == 3) { auth(q, n); return; }
 			if (dead) return;
@@ -304,11 +311,12 @@ struct Ap {
 	void data(const uint8_t *q, uint32_t n, bool sealed)
 	{
 		if (n >= 8 + 99 && q[6] == 0x88 && q[7] == 0x8e) (sealed ? shut : open)++;
+		if (n >= 8 + 99 && q[6] == 0x88 && q[7] == 0x8e && (q[8 + 6] & 8) && !q[8 + 97] && !q[8 + 98]) had = false;      /* message 4 */
 		if (strict && n == 8 + 99 && q[6] == 0x88 && q[7] == 0x8e) { answer(q + 8, sealed); return; }
 		if (n <= 8 + 99 || q[6] != 0x88 || q[7] != 0x8e || up) return;
 		if (!q[8 + 98]) return;                                                 /* message 2 has data */
 		uint8_t an[32], ctx[76];
-		memset(an, 0x33 + kid, 32);
+		memset(an, 0x33 + kid + 2 * times, 32);
 		const uint8_t *sn = q + 8 + 17;
 		const bool low = memcmp(us, mac, 6) < 0, less = memcmp(sn, an, 32) < 0;
 		memcpy(ctx, low ? us : mac, 6); memcpy(ctx + 6, low ? mac : us, 6);
@@ -318,12 +326,15 @@ struct Ap {
 		up = true;
 		if (silent3) { silent3--; return; }
 		/* message 3 goes out under the key before (if there is one), signed with the new one */
+		had = keyedUp;
+		if (had) { memcpy(before, ptk, 48); theirsBefore = theirs; }
 		memcpy(ptk, next, 48);
 		if (strict && !keyedUp) { pn = 0; theirs = 0; question++; tries = 0; awaits = kFour; first3.clear(); ask(); return; }
 		three();
 		keyedUp = true; pn = 0; theirs = 0;
 	}
 	uint8_t next[48];
+	uint8_t before[48]; uint64_t theirsBefore = 0; bool had = false;                /* the pairwise key before: good until message 4 to the new one */
 	unsigned count(uint8_t sub) { unsigned n = 0; for (auto &x : sent) n += x.sub == sub; return n; }
 	const Sent *last(uint8_t sub) { for (size_t i = sent.size(); i--;) if (sent[i].sub == sub) return &sent[i]; return nullptr; }
 };
