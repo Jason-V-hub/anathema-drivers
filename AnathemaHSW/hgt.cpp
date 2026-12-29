@@ -1181,9 +1181,11 @@ int hgtStart(Hgt *h, const HgtOps *ops, uint64_t aperture)
 			if (n > (HGT_GEN == 8 ? 8 : 4)) e = HGT_ELOST;
 		}
 	}
-#if HGT_GEN == 8
-	if (!h->stuck) { for (uint32_t k = 0; k < HGT_CTX_PAGES; k++) ggtt(h, h->border + P_CTX + 32 + k, pteOf(h->scratch.bus[0])); ggttFlush(h); }     // or place 1 leads to memory given back until its first client
-#endif
+	if (!h->stuck) {                                        // or place 1 leads to memory given back until its first client
+		for (uint32_t k = 0; HGT_GEN != 8 && k < 512; k++) ggtt(h, h->border + P_PD + 512 + k, pteOf(h->scratch.bus[0]));
+		for (uint32_t k = 0; k < HGT_CTX_PAGES; k++) ggtt(h, h->border + P_CTX + 32 + k, pteOf(h->scratch.bus[0]));
+		ggttFlush(h);
+	}
 	dropSpace(h, g);
 	if (e) { hgtStop(h); return e; }
 	uint32_t cap = steady(h, RP_STATE_CAP);
