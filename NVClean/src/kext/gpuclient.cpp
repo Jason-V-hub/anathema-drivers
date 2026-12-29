@@ -137,7 +137,8 @@ struct Chan {
     uint64_t turnAt;            // its place in the queue: when it came, or when the pause after its last turn was over; on its turn: since when
     bool hadTurn;               // and hasn't queued up again yet
     uint32_t asks;              // EXECs that want to queue something behind the job it has out
-    uint64_t mayEnd;            // on the runlist until then, so that its only job can report its end
+    uint64_t mayEnd, mayEndJob, mayEndFrom; // on the runlist until then, so that this job, its only one, can report its end. For one hold: not the next job
+    bool pieces;                // a job of its went on after such a time: it has several long pieces, which would all run without a pause
     uint64_t atWork;            // seen at work then, when it was to go off the runlist
     bool out;                   // its program is out: what it has queued never starts (shareThread)
     uint64_t runAt;             // RM refused to take it off or put it on: not before this again
@@ -505,9 +506,12 @@ static void shareThread(void *)
         if (aside) troubleLocked(now, !holdSure);
         // Off the runlist a job runs to its end, but the card's word that it is done comes behind it in the ring, so only with the next turn. Whoever
         // has nothing behind it loses no turn that way and breaks no rule by staying (pollAsk)
-        if (nvc_accel_rule(NVC_RULE_NEW) && holdFrom && holdSure && holder && !holder->off && !holder->asks && holder->submitted == holder->jobDone + 1) holder->mayEnd = now + 50 * kMsec;
+        if (nvc_accel_rule(NVC_RULE_NEW) && holdFrom && holdSure && holder && !holder->off && !holder->asks && holder->submitted == holder->jobDone + 1) {
+            if (holder->mayEndJob == holder->submitted && holder->mayEndFrom != holdFrom) { holder->pieces = true; holder->mayEnd = 0; }
+            else if (!holder->pieces) { holder->mayEnd = now + 50 * kMsec; holder->mayEndJob = holder->submitted; holder->mayEndFrom = holdFrom; }
+        }
         auto shut = [&](const Chan *x) {
-            if (!x->out && now < x->mayEnd && !x->asks && x->submitted == x->jobDone + 1) return false;
+            if (!x->out && now < x->mayEnd && !x->asks && x->submitted == x->mayEndJob && x->submitted == x->jobDone + 1) return false;
             return x->out || (x->blocks && x != onTurn) || (aside && x->uid != kWindowServer && (x->off || workOut(x)));
         };
         if (now < offUntil && now < wsBusyAt + longTurns.idle()) onTurn = nullptr;

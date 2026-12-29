@@ -59,6 +59,7 @@ static struct chan {
     int waiting;
     int level;                          /* interleave level, -1: never set */
     int slow;                           /* each of its jobs takes so many ms */
+    int piece;                          /* of its job, see model_pieces */
     NvU64 busyUntil;                    /* the one it is at */
     NvU64 ctx, ctxSize;                 /* buffers for being interrupted inside a job: with them others go on meanwhile */
     NvU64 gpfifo;
@@ -83,6 +84,8 @@ int model_dumps;       /* stuck channels reported to the end */
 int model_ops, model_fail_op, model_interrupts, model_hang, model_bad_copy, model_bad_program, model_old_data;
 int model_lenient, model_ignored;       /* gpumodel.h */
 int model_slow_ms;      /* channels made from now on have jobs of that length */
+int model_start_short;  /* but the job a channel starts with takes no time */
+int model_pieces;       /* a job has so many pieces of that length: between two of them others get in */
 int model_no_run;      /* channels whose jobs take so many ms: RM refuses to put them back on the runlist */
 int usleep(unsigned us);
 int model_sched_ms;       // so long takes each switch on the runlist
@@ -605,12 +608,13 @@ int model_gpu(void)
         if (model_endless && ch->get != userd[USERD_GP_PUT / 4]) { model_endless = 0; stuckChan = i; stuckSince = modelMs(); break; }
         while (ch->get != userd[USERD_GP_PUT / 4]) {
             NvU32 e[2];
-            if (ch->slow && !ch->busyUntil) {
+            if (ch->slow && !ch->busyUntil && (ch->get || !model_start_short)) {
                 ch->busyUntil = modelMs() + (NvU64)ch->slow;
                 if (!ch->ctx || model_solid) { stuckChan = i; stuckSince = modelMs(); break; }
             }
             if (ch->slow && modelMs() < ch->busyUntil) { ch->waiting = 1; break; }     /* it lets the others in meanwhile */
-            ch->busyUntil = 0;
+            if (ch->busyUntil && ++ch->piece < model_pieces) { ch->busyUntil = 0; ch->waiting = 1; break; }
+            ch->busyUntil = 0; ch->piece = 0;
             CHECK(userd[USERD_GP_PUT / 4] < ch->entries);
             if (!gpuRead(ch->client, ch->gpfifo + ch->get * 8, e, 8) ||
                 (rc = gm_push(&engines[i], (e[0] & ~3u) | (NvU64)(e[1] & 0xff) << 32, e[1] >> 10 & 0x1fffff, &ch->at)) == GM_FAULT || rc == GM_REFUSED) {
