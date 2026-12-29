@@ -317,6 +317,9 @@ anxwifi::WiFiBackend *anxwifi_ath10k_create(IOService *owner, void *pci, anxwifi
 anxwifi::WiFiBackend *anxwifi_dvm_create(IOService *owner, void *pci, anxwifi::WiFiBackendClient *client);
 /* (1.4) the backend for whatever card PCI is, among those this kext was built with (src/backend_select.cpp): what a
  * front end calls */
-anxwifi::WiFiBackend *anxwifi_backend_create(IOService *owner, void *pci, anxwifi::WiFiBackendClient *client);
+/* DEV: an IOPCIDevice, or an IOUSBHostInterface that is open */
+anxwifi::WiFiBackend *anxwifi_backend_create(IOService *owner, void *dev, anxwifi::WiFiBackendClient *client);
+/* the device is being pulled (willTerminate): whatever is under way to it ends now */
+void anxwifi_backend_gone(IOService *dev);
 
 #endif /* ANX_WIFI_BACKEND_H */

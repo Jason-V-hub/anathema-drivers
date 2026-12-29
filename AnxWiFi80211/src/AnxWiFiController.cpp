@@ -38,12 +38,21 @@ bool AnxWiFiBus::start(IOService *provider)
 	if (anxOff("io80211"))
 		return false;
 	pci = OSDynamicCast(IOPCIDevice, provider);
-	if (!pci || !IOService::start(provider))
+	usb = pci ? nullptr : provider;
+	if (!IOService::start(provider)) {
+		pci = nullptr;
+		usb = nullptr;
 		return false;
-	pci->retain();
+	}
+	provider->retain();
+	if (usb && !(usbOpen = usb->open(this))) {
+		ALOG("bus: the USB interface is in use");
+		return false;
+	}
 	wq = anx_IO80211WorkQueue_workQueue();
 	if (!wq) {
 		ALOG("bus: IO80211WorkQueue::workQueue() failed");
+		closeUsb();
 		return false;
 	}
 	ALOG("bus: work queue %p, thread %p", wq, wq->getThread());
@@ -56,7 +65,31 @@ void AnxWiFiBus::stop(IOService *provider)
 {
 	anxFwGone(this);                        /* a thread waiting for our firmware holds us: the kext could not be unloaded */
 	anxOfferAgain(provider);
+	closeUsb();
 	IOService::stop(provider);
+}
+
+/* The stick is being pulled. What is under way ends here, and nothing new begins: the controller's stop(), and whoever is in the
+ * middle of a request, then have an answer at once. stop() comes only when the interface is closed, so that is done in didTerminate() */
+bool AnxWiFiBus::willTerminate(IOService *provider, IOOptionBits options)
+{
+	if (usb && provider == usb)
+		anxwifi_backend_gone(usb);
+	return IOService::willTerminate(provider, options);
+}
+
+bool AnxWiFiBus::didTerminate(IOService *provider, IOOptionBits options, bool *defer)
+{
+	if (usb && provider == usb)
+		closeUsb();
+	return IOService::didTerminate(provider, options, defer);
+}
+
+void AnxWiFiBus::closeUsb()
+{
+	if (usbOpen)
+		usb->close(this);
+	usbOpen = false;
 }
 
 /* unloaded by hand: the next load must find the card (shared/pci_again.h) */
@@ -70,6 +103,7 @@ void AnxWiFiBus::free()
 {
 	OSSafeReleaseNULL(wq);
 	OSSafeReleaseNULL(pci);
+	OSSafeReleaseNULL(usb);
 	IOService::free();
 }
 
@@ -325,10 +359,11 @@ bool AnxWiFiController::start(IOService *provider)
 {
 	ALOG("start (clean-room IO80211 front end)");
 	bus = OSDynamicCast(AnxWiFiBus, provider);
-	if (!bus || !bus->pci)
+	if (!bus || !(bus->pci || bus->usb))
 		return false;
 	pci = bus->pci;
-	pci->retain();
+	if (pci)
+		pci->retain();
 	char bk[16] = {};
 	if (PE_parse_boot_argn("anx80211_backend", bk, sizeof bk - 1) && !strncmp(bk, "mock", 4))
 		useMock = true;
@@ -387,9 +422,10 @@ bool AnxWiFiController::start(IOService *provider)
 	if (useMock) {
 		be = anxwifi_mock_create(this, &client);
 	} else {
-		pci->setMemoryEnable(true);
+		if (pci)
+			pci->setMemoryEnable(true);
 		anaPCIQuiet(pci);               /* the back end switches it on, once the card has our addresses only */
-		be = anxwifi_backend_create(this, pci, &client);
+		be = anxwifi_backend_create(this, pci ? (IOService *)pci : bus->usb, &client);
 	}
 	if (!be) {
 		ALOG("no backend");

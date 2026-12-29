@@ -9,10 +9,26 @@
 #include "../include/wifi_backend.h"
 #include "mlme/card_back.h"
 #include "rtw89/rtw89_cards.h"
+#ifdef ANX_HAVE_USB
+#include <IOKit/usb/IOUSBHostInterface.h>
+#include "rtw88/rtw88_usb_xnu.h"
+anxwifi::WiFiBackend *anxwifi_rtw88_usb_create(IOUSBHostInterface *dev, anxwifi::WiFiBackendClient *client);
+#endif
+
+void anxwifi_backend_gone(IOService *dev)
+{
+#ifdef ANX_HAVE_USB
+	rtw88_usb_gone(dev);
+#endif
+}
 
 anxwifi::WiFiBackend *anxwifi_backend_create(IOService *owner, void *pciv, anxwifi::WiFiBackendClient *client)
 {
 	IOPCIDevice *pci = OSDynamicCast(IOPCIDevice, (OSObject *)pciv);
+#ifdef ANX_HAVE_USB
+	if (IOUSBHostInterface *usb = OSDynamicCast(IOUSBHostInterface, (OSObject *)pciv))
+		return anxwifi_rtw88_usb_create(usb, client);
+#endif
 	uint16_t vendor = pci ? pci->configRead16(kIOPCIConfigVendorID) : 0;
 	if (pci)
 		CardBack::found(pci);

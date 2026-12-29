@@ -22,6 +22,7 @@ struct rtw_hci_ops {
 	void (*write_firmware_page)(struct rtw_dev *rtwdev, u32 page,
 				    const u8 *data, u32 size);
 	int (*wrong_answers)(struct rtw_dev *rtwdev, int reads);	/* Anathema; may be NULL */
+	void (*quiet)(struct rtw_dev *rtwdev);	/* ANX: before the card is switched off; may be NULL */
 
 	int (*write_data_rsvd_page)(struct rtw_dev *rtwdev, u8 *buf, u32 size);
 	int (*write_data_h2c)(struct rtw_dev *rtwdev, u8 *buf, u32 size);

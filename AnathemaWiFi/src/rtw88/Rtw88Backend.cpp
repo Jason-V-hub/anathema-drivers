@@ -8,6 +8,10 @@
 #include "rtw88_names.h"
 #define RTW_OTHER_CARDS
 #include "../rtw89/Rtw89Backend.cpp"
+#ifdef RTW88_USB
+#include <IOKit/usb/IOUSBHostInterface.h>
+extern "C" const char *rtw88_usb_firmware(uint16_t vendor, uint16_t device);
+#endif
 
 namespace {
 /* PROTECTS: the card joins WPA3 networks and protects management frames. All of these encrypt data only: management frames are sealed, opened
@@ -22,6 +26,7 @@ const struct Card { uint16_t id; const char *chip, *fw; bool protects; } cards[]
 class Rtw88Card : public Rtw88Backend {
 public:
 	Rtw88Card(IOPCIDevice *p, WiFiBackendClient *c, const Card &k) : Rtw88Backend(p, c), card(k) { protects = k.protects; }
+	void onUsb(IOUSBHostInterface *i, uint16_t vendor, uint16_t product) { usb = i; usbVendor = vendor; usbProduct = product; }
 	void getCapabilities(WiFiCapabilities *c) const override
 	{
 		Rtw88Backend::getCapabilities(c);
@@ -46,6 +51,25 @@ private:
 };
 }
 
+static anxwifi::WiFiBackend *create(IOPCIDevice *pci, anxwifi::WiFiBackendClient *client, const Card &k, IOUSBHostInterface *usb, uint16_t vendor, uint16_t product)
+{
+	const uint8_t *fw;
+	size_t fwLen;
+	if (rtw_os_firmware(k.fw, &fw, &fwLen)) {
+		anx_fw_need(&k.fw, 1);         /* the front end waits for it (anxFwAwait) and starts the card again */
+		IOLog("AnathemaWiFi: no Realtek firmware for %s in this build, nor read from the disk yet\n", k.chip);
+		return nullptr;
+	}
+	Rtw88Card *b = new Rtw88Card(pci, client, k);
+	if (b && usb)
+		b->onUsb(usb, vendor, product);
+	if (b && !b->attach()) {
+		delete b;
+		b = nullptr;
+	}
+	return b;
+}
+
 anxwifi::WiFiBackend *anxwifi_rtw88_create(IOService *, void *pciv, anxwifi::WiFiBackendClient *client)
 {
 	IOPCIDevice *pci = OSDynamicCast(IOPCIDevice, (OSObject *)pciv);
@@ -60,17 +84,37 @@ anxwifi::WiFiBackend *anxwifi_rtw88_create(IOService *, void *pciv, anxwifi::WiF
 		return nullptr;
 	}
 	rtw_xnu_reserve();
-	const uint8_t *fw;
-	size_t fwLen;
-	if (rtw_os_firmware(k->fw, &fw, &fwLen)) {
-		anx_fw_need(&k->fw, 1);         /* the front end waits for it (anxFwAwait) and starts the card again */
-		IOLog("AnathemaWiFi: no Realtek firmware for %s in this build, nor read from the disk yet\n", k->chip);
-		return nullptr;
-	}
-	Rtw88Card *b = new Rtw88Card(pci, client, *k);
-	if (b && !b->attach()) {
-		delete b;
-		b = nullptr;
-	}
-	return b;
+	return create(pci, client, *k, nullptr, 0, 0);
 }
+
+#ifdef RTW88_USB
+/* A stick: DEV is the interface, open already. The chips that nobody has seen working yet need anxusbwifi=1 */
+anxwifi::WiFiBackend *anxwifi_rtw88_usb_create(IOUSBHostInterface *dev, anxwifi::WiFiBackendClient *client)
+{
+	static const Card sticks[] = {
+		{ 0xb82c, "Realtek RTL8822BU Wi-Fi 5", "rtw8822b_fw.bin", true },
+		{ 0xc811, "Realtek RTL8821CU Wi-Fi 5", "rtw8821c_fw.bin", true },
+		{ 0xc82c, "Realtek RTL8822CU Wi-Fi 5", "rtw8822c_fw.bin", true },
+	};
+	uint16_t id[2] = {};
+	for (int i = 0; i < 2; i++) {
+		OSObject *o = dev->copyProperty(i ? "idProduct" : "idVendor");
+		if (OSNumber *n = OSDynamicCast(OSNumber, o))
+			id[i] = n->unsigned16BitValue();
+		OSSafeReleaseNULL(o);
+	}
+	const char *fw = rtw88_usb_firmware(id[0], id[1]);
+	for (const Card &c : sticks) {
+		if (!fw || strcmp(strchr(fw, '/') + 1, c.fw))
+			continue;
+		int tried = 0;
+		if (&c != sticks && !(PE_parse_boot_argn("anxusbwifi", &tried, sizeof tried) && tried)) {
+			IOLog("AnathemaWiFi: %04x:%04x, %s: not tried by anybody yet, left alone (anxusbwifi=1 drives it)\n", id[0], id[1], c.chip);
+			return nullptr;
+		}
+		return create(nullptr, client, c, dev, id[0], id[1]);
+	}
+	IOLog("AnathemaWiFi: USB device %04x:%04x is not supported\n", id[0], id[1]);
+	return nullptr;
+}
+#endif
