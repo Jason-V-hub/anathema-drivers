@@ -1433,6 +1433,47 @@ static void testHaswellThree()
 	joins = 1;
 }
 
+// A larger monitor plugged in later: a Metal frame must reach the memory the chip shows, flipped by us or copied by the accelerator into
+// what intelFlipMemory gives. It went into the first one's screens, which nobody shows, and 4K stayed black (the real HD 4600, 12-28)
+static void testFlipGrows()
+{
+	FBHW h;
+	joins = 1;
+	sockets(2, 1, 0, 0);
+	pipeAtStart = true;
+	firmware(&h, 1024, 768, 4096);
+	nobodysTable();
+	for (uint32_t i = 0; i < 768; i++) reg(0x200000 + i * 4) = 0x40000001 + i * 4096;
+	offered[0] = rate(1920, 1080, 60000);
+	offeredN = 1;
+	CHECK(intelProbe(&h) && intelStart(&h) && intelSetMode(&h, 0));
+	auto frame = [&h](uint32_t w, uint32_t ht) {
+		IOMemoryDescriptor surface;
+		surface.b.resize((size_t)w * ht * 4);
+		AnaScanoutFrame f = {};
+		f.md = &surface; f.w = w; f.h = ht; f.stride = w * 4; f.format = 'BGRA';
+		CHECK(h.modes[h.curMode].srcW == w && h.modes[h.curMode].srcH == ht);
+		const uint64_t before = intelFlipFrames(&h);
+		if (intelFlipShow(&h, &f) == kIOReturnSuccess) return reg(PLANE_SURF) != I(&h)->fbGGTT && screensMapped(&h) && intelFlipFrames(&h) == before + 1;
+		return intelFlipMemory(&h) == I(&h)->fb && reg(PLANE_SURF) == I(&h)->fbGGTT;
+	};
+	CHECK(intelFlipMemory(&h) && frame(1920, 1080) && frame(1920, 1080));
+	auto plug = [&h](uint8_t edid, uint32_t w, uint32_t ht) {
+		offered[0] = rate(w, ht, 30000);
+		sockets(2, edid, 0, 0);
+		CHECK(intelReplug(&h) == 3);
+		for (uint32_t i = 0; i < h.modeCount; i++) if (h.modes[i].srcW == w && h.modes[i].srcH == ht) return intelSetMode(&h, i);
+		return false;
+	};
+	CHECK(plug(7, 3840, 2160));
+	CHECK(frame(3840, 2160) && frame(3840, 2160));
+	CHECK(plug(5, 1920, 1080) && frame(1920, 1080));                  // and back
+	intelStop(&h);
+	for (uint32_t i = (0xa800000 >> 12) - SCREEN_GUARD; i < 0xf800000 >> 12; i++) CHECK(!reg(0x200000 + i * 4) || reg(0x200000 + i * 4) == FILLER);
+	intelFree(&h);
+	CHECK(!locks);
+}
+
 static void off(FBHW *a, FBHW *b) { intelStop(b); intelFree(b); intelStop(a); intelFree(a); CHECK(!locks && !b->intel); }
 
 // two framebuffers on one Gen9 chip
@@ -1570,6 +1611,7 @@ int main(int argc, char **argv)
 	if (!only || only == 22) testTwo();
 	if (!only || only == 25) testThree();
 	if (!only || only == 26) testHaswellThree();
+	if (!only || only == 28) testFlipGrows();
 	if (!only || only == 23) testTake();
 	if (!only || only == 1) testFlipWhileOff();
 	if (!only || only == 1) testStop();
