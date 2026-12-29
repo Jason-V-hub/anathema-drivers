@@ -21,8 +21,8 @@ int cez_mutant;
 static const char *const names[P_N] = { "noflip", "nocount", "gone", "goneflip", "gonehalf", "underflow", "nobl", "inuse", "s3", "s3bl", "wake", "screens",
 	"odd", "oddreg", "oddn", "irqlost", "irqlate", "irqtwice", "irqflood", "irqunasked", "irqkind", "clk", "clkreg", "clkpct", "clkdrop",
 	"hpd0", "hpd1", "hpd2", "hpd3", "hpd4", "hpdbounce", "hpdbouncems", "hpddeaf", "hpdones", "hpdstart",
-	"edid", "edidfile", "edidsum", "scdc", "i2cnone", "i2cstuck", "i2cnack", "i2cslow", "i2cpull", "i2ctimes", "dark",
-	"hz", "vstartup", "fbbase", "count", "immediate", "blframe", "blaux", "blus", "pitch", "panel" };
+	"edid", "edidfile", "edidsum", "scdc", "i2cnone", "i2cstuck", "i2cnack", "i2cslow", "i2cpull", "i2ctimes", "pixclk", "dark",
+	"hz", "vstartup", "fbbase", "count", "immediate", "blframe", "blaux", "blus", "pitch", "two", "panel" };
 
 /* 0: a real laptop's, read from its chip on 2026-12-27; what else it held is in cez_dcn_real.h. All others are invented, so that nobody gets used to the
  * first; 2 to 4 have the times of VESA's DMT list (0x4c, 0x51, 0x50), read in the MIT-licensed drm_edid.c, and rows that are not all as wide as the picture */
@@ -71,10 +71,12 @@ timing(struct cez *c)
 static uint64_t
 clock_hz(struct cez *c)
 {
+	if (c->main != NULL)
+		return (c->two.hz);
 	return (M(CLOCK_600) ? 600000000ull * c->r[DCN_DP_DTO0_PHASE] / c->r[DCN_DP_DTO0_MODULO] : c->r[DCN_DP_DTO0_PHASE]);
 }
 
-static int running(struct cez *c) { return (c->r[DCN_OTG0_OTG_CONTROL] & 1); }
+static int running(struct cez *c) { return (c->main != NULL ? c->two.on : c->r[DCN_OTG0_OTG_CONTROL] & 1); }
 
 static uint64_t
 pixels(struct cez *c)
@@ -119,16 +121,18 @@ dark(struct cez *c)
 {
 	if (M(BLANK_SHOWS))
 		return (0);
+	if (c->main != NULL)
+		return (cez_two_missing(c->main) != NULL);
 	return (!running(c) || (c->r[DCN_HUBP0_DCHUBP_CNTL] & 5) || (c->r[DCN_OTG0_OTG_BLANK_CONTROL] & 0x100));
 }
 
 /* ---- interrupts: irq_service_dcn21.c, dcn_2_1_0_sh_mask.h, irqsrcs_dcn_1_0.h ---- */
 
 enum { EV_VSTARTUP, EV_FLIP, EV_VUPDATE, EV_N, UNASKED = 0x100 };
-static const struct event { uint32_t reg, on, hit, status, clear; int src; } events[EV_N] = {
-	{ DCN_OTG0_OTG_GLOBAL_SYNC_STATUS, 1 << 0, 1 << 2, 1 << 3, 1 << 4, 0x3c },
-	{ DCN_HUBPREQ0_DCSURF_SURFACE_FLIP_INTERRUPT, 1 << 0, 1 << 16, 1 << 17, 1 << 8, 0x4f },
-	{ DCN_OTG0_OTG_GLOBAL_SYNC_STATUS, 1 << 12, 1 << 14, 1 << 15, 1 << 16, 0x57 } };
+static const struct event { uint32_t reg, on, hit, status, clear; int src, src1; } events[EV_N] = {
+	{ DCN_OTG0_OTG_GLOBAL_SYNC_STATUS, 1 << 0, 1 << 2, 1 << 3, 1 << 4, 0x3c, 0x3d },
+	{ DCN_HUBPREQ0_DCSURF_SURFACE_FLIP_INTERRUPT, 1 << 0, 1 << 16, 1 << 17, 1 << 8, 0x4f, 0x50 },
+	{ DCN_OTG0_OTG_GLOBAL_SYNC_STATUS, 1 << 12, 1 << 14, 1 << 15, 1 << 16, 0x57, 0x58 } };
 
 static int asked(struct cez *c, int k) { return ((c->r[events[k].reg] & events[k].on) != 0); }
 static int ours(struct cez *c, int k) { return (c->dcn.set[P_IRQKIND] == 0 || (c->dcn.set[P_IRQKIND] >> k & 1)); }	/* the fault switches mean this one */
@@ -254,12 +258,15 @@ room(struct cez *c)
 static void
 deliver(struct cez *c, uint32_t kind, int fault)
 {
-	if (!(c->r[OSSSYS_IH_RB_CNTL] & 1) || (fault && !room(c))) {
+	struct cez *h = c->main != NULL ? c->main : c;
+	const struct event *e = &events[M(IRQ_WRONG_SOURCE) ? (kind + 1) % EV_N : kind];
+
+	if (!(h->r[OSSSYS_IH_RB_CNTL] & 1) || (fault && !room(h))) {
 		c->dcn.irq_lost++;
 		return;
 	}
 	c->dcn.irq_sent++;
-	cez_iv(c, 4, events[M(IRQ_WRONG_SOURCE) ? (kind + 1) % EV_N : kind].src, 0, 0, NULL);	/* client 4: the display, soc15_ih_clientid.h */
+	cez_iv(h, 4, c->main != NULL && !M(TWO_SOURCES) ? e->src1 : e->src, 0, 0, NULL);	/* client 4: the display, soc15_ih_clientid.h */
 }
 
 static int
@@ -273,8 +280,8 @@ flood_of(struct cez *c)
 	return (-1);
 }
 
-void
-cez_panel_tick(struct cez *c)
+static void
+pipe_tick(struct cez *c)
 {
 	struct dcn *d = &c->dcn;
 	uint64_t now = c->op.now_ns(c->ctx);
@@ -307,8 +314,20 @@ cez_panel_tick(struct cez *c)
 		d->flood_at = now + 1000000000 / (uint64_t)d->set[P_IRQFLOOD];
 }
 
-uint64_t
-cez_panel_next(struct cez *c)
+void
+cez_panel_tick(struct cez *c)
+{
+	struct cez *k = cez_second(c);
+
+	pipe_tick(c);
+	if (k != NULL) {
+		k->gone = c->gone;
+		pipe_tick(k);
+	}
+}
+
+static uint64_t
+pipe_next(struct cez *c)
 {
 	struct dcn *d = &c->dcn;
 	uint64_t next = NEVER, at;
@@ -333,6 +352,19 @@ cez_panel_next(struct cez *c)
 			next = at;
 	}
 	return (next);
+}
+
+uint64_t
+cez_panel_next(struct cez *c)
+{
+	struct cez *k = cez_second(c);
+	uint64_t a = pipe_next(c), b = NEVER;
+
+	if (k != NULL) {
+		k->gone = c->gone;
+		b = pipe_next(k);
+	}
+	return (b < a && !M(TWO_NOT_WAITED) ? b : a);
 }
 
 /* whoever runs the model has a new time to wait for */
@@ -514,6 +546,8 @@ cez_panel_end(struct cez *c)
 	if (d->unchecked != 0)
 		cez_err(c, "%u flips were never checked: nobody has said where the driver's screens are%s", d->unchecked,
 		    d->lost ? ", or they went to more places than the model remembers" : "");
+	if (cez_second(c) != NULL)
+		cez_panel_end(cez_second(c));
 	if (!c->gone && (c->r[DCN_BL_PWM_GRP1_REG_LOCK] & 1))
 		cez_err(c, "the backlight's registers were left locked");
 }
@@ -541,7 +575,7 @@ flip(struct cez *c, uint32_t low)
 	d->high_fresh = 0;
 	if (d->pending && !given_up(c) && !M(OVERWRITE))
 		cez_err(c, "flip to %#llx while the one to %#llx is still pending", (unsigned long long)a, (unsigned long long)d->armed);
-	if (!running(c) && !M(FLIP_WHILE_OFF))
+	if (!running(c) && c->main == NULL && !M(FLIP_WHILE_OFF))	/* pipe 1 starts without a picture: its first address waits for the timing */
 		cez_err(c, "flip to %#llx on a pipe without timing: it will never be taken over", (unsigned long long)a);
 	/* dcn20_hwseq.c: that would be an "immediate enable", which the chip does not have */
 	if (now_type && (c->r[DCN_HUBP0_DCHUBP_CNTL] & 5) && !M(IMM_WHILE_BLANK))
@@ -556,7 +590,7 @@ flip(struct cez *c, uint32_t low)
 	d->stuck = d->set[P_NOFLIP] != 0;
 	if (d->set[P_NOFLIP] > 0)
 		d->set[P_NOFLIP]--;
-	if (!running(c))
+	if (!running(c) || (c->two.locked && !now_type))
 		d->latch = NEVER;
 	else if (now_type && !M(IMM_AT_VUPDATE))
 		d->latch = M(IMM_AT_ONCE) ? p : (p / t.ht + 1) * t.ht;	/* at the next line, wherever the picture is */
@@ -744,7 +778,7 @@ dcn_read(struct cez *c, uint32_t reg)
 	uint32_t v = c->r[reg], line = (uint32_t)(p % t.frame / t.ht), x = (uint32_t)(p % t.ht), sync;
 	int vblank = line >= t.vbs || line < t.vbe, hblank = x >= t.hbs || x < t.hbe, quiet, k;
 
-	if (cez_i2c_read(c, reg, &v) || cez_out_read(c, reg, &v))
+	if (cez_two_read(c, reg, &v) || cez_i2c_read(c, reg, &v) || cez_out_read(c, reg, &v))
 		return (v);
 	switch (reg) {
 	case DCN_OTG0_OTG_STATUS_FRAME_COUNT:	/* one more at each vsync: amdgpu_kms.c */
@@ -975,7 +1009,7 @@ dcn_write(struct cez *c, uint32_t reg, uint32_t v)
 	uint32_t old = c->r[reg];
 	int rest = flip_rest(c, reg, v);
 
-	if (rest >= 0 || (rest = cez_i2c_write(c, reg, v)) >= 0 || (rest = cez_out_write(c, reg, v)) >= 0)
+	if (rest >= 0 || (rest = cez_two_write(c, reg, v)) >= 0 || (rest = cez_i2c_write(c, reg, v)) >= 0 || (rest = cez_out_write(c, reg, v)) >= 0)
 		return (rest);
 	if (M(ODD_WRITES_LOST) && d->set[P_ODD])
 		return (1);
@@ -1061,6 +1095,91 @@ cez_dcn_write(struct cez *c, uint32_t reg, uint32_t v)
 
 	wake_up(c);
 	return (ok);
+}
+
+/* ---- pipe 1's chip (cez_two.c) ---- */
+
+uint64_t cez_pipe_advance(struct cez *k) { return (advance(k)); }
+int cez_pipe_write(struct cez *k, uint32_t reg, uint32_t v) { return (dcn_write(k, reg, v)); }
+uint32_t cez_pipe_row(struct cez *k) { return (row(k)); }
+
+void
+cez_pipe_forget(struct cez *k)
+{
+	struct timing t = timing(k);
+	uint64_t p = pixels(k);
+
+	k->dcn.nev[EV_VSTARTUP] = p >= t.vst ? (p - t.vst) / t.frame + 1 : 0;
+	k->dcn.nev[EV_VUPDATE] = p >= t.upd0 ? (p - t.upd0) / t.frame + 1 : 0;
+	if (k->dcn.pending && !k->dcn.armed_now && k->dcn.latch != NEVER) {
+		k->dcn.latch = NEVER;
+		cez_pipe_rearm(k);
+	}
+}
+
+void
+cez_pipe_rearm(struct cez *k)
+{
+	struct dcn *d = &k->dcn;
+	struct timing t = timing(k);
+	uint64_t p = pixels(k);
+
+	if (!d->pending || !running(k) || d->armed_now)
+		return;
+	if (k->two.locked)
+		d->latch = NEVER;
+	else if (d->latch == NEVER) {
+		d->latch = p / t.frame * t.frame + t.upd;
+		if (d->latch <= p)
+			d->latch += t.frame;
+	}
+}
+
+/* the timing generator starts, stops or gets another clock: times count from now on, the frame count goes on (assumed) */
+void
+cez_pipe_clock(struct cez *k, int on, uint64_t hz)
+{
+	struct dcn *d = &k->dcn;
+
+	if (running(k))
+		d->count0 = (d->count0 + (uint32_t)(pixels(k) / timing(k).frame)) & 0xffffff;
+	k->two.on = on;
+	k->two.hz = hz;
+	d->t0 = d->armed_at = k->op.now_ns(k->ctx);
+	d->froze = 0;
+	d->froze_count = d->count0;
+	d->shown[0] = (struct shown){ d->inuse, 0, 0 };
+	d->nshown = d->nsettled = 1;
+	d->earliest = d->inuse;
+	d->torn_frame = d->uf_frame = d->crc_frame = NEVER;
+	d->crc_from = 1;
+	d->nev[EV_VSTARTUP] = d->nev[EV_VUPDATE] = 0;
+	if (d->pending) {
+		d->latch = NEVER;
+		if (on && d->armed_now)
+			d->latch = timing(k).ht;
+		cez_pipe_rearm(k);
+	}
+}
+
+/* pipe 1 after a start: off, no picture. Its switches and what was said of its screens stay */
+void
+cez_pipe_new(struct cez *k, uint64_t base)
+{
+	struct dcn *d = &k->dcn;
+
+	if (d->set[P_ODD] == 0)
+		d->set[P_ODDN] = -1;
+	d->base = d->fw = base;
+	d->second = k->r[DCN_HUBPREQ0_DCSURF_SECONDARY_SURFACE_ADDRESS_HIGH];
+	d->inuse = d->armed = d->latch = 0;
+	d->count0 = 0;
+	d->pending = d->stuck = d->high_fresh = d->armed_now = 0;
+	d->hi[0] = d->hi[1] = 0;
+	d->crc[0] = d->crc[1] = 0;
+	d->bl_due = d->flood_at = 0;
+	d->nq = 0;
+	cez_pipe_clock(k, 0, 0);
 }
 
 /* ---- how the firmware leaves it ---- */
@@ -1154,6 +1273,8 @@ cez_dcn_start(struct cez *c, int darkness)
 	d->nq = 0;
 	cez_out_start(c);
 	cez_i2c_start(c);
+	if (cez_second(c) != NULL)
+		cez_two_start(c);
 }
 
 void
@@ -1179,13 +1300,27 @@ cez_panel_set(struct cez *c, const char *text)
 	int i, light = 0, named = 0;
 
 	memcpy(r, d->range, sizeof(r));
-	cez_i2c_now(c);
+	if (c->main == NULL)
+		cez_i2c_now(c);
 
 	while (*s) {
 		n = strcspn(s, "=, \n");
+		if (c->main == NULL && n == 4 && strncmp(s, "pipe=1", 6) == 0 && (s[6] == 0 || strchr(", \n", s[6]) != NULL)) {	/* the rest of the text is pipe 1's */
+			if (cez_second(c) == NULL)
+				return (-1);
+			if (light)
+				cez_dcn_start(c, d->dark);
+			light = 0;
+			cez_second(c)->gone = c->gone;
+			if (cez_panel_set(cez_second(c), s + 6 + strspn(s + 6, ", \n")) != 0)
+				return (-1);
+			break;
+		}
 		for (i = 0; i < P_N && !(strlen(names[i]) == n && memcmp(names[i], s, n) == 0); i++)
 			;
 		if (i == P_N || s[n] != '=')
+			return (-1);
+		if (c->main != NULL ? !(i <= P_NOCOUNT || i == P_UNDERFLOW || i == P_INUSE || (i >= P_SCREENS && i <= P_IRQKIND) || i == P_PIXCLK) : i == P_PIXCLK)
 			return (-1);
 		if (i == P_SCREENS) {	/* all of one text count together, at its end */
 			if ((s = screens_value(c, s + n + 1, r, &nr)) == NULL)
@@ -1215,7 +1350,7 @@ cez_panel_set(struct cez *c, const char *text)
 		s = e + strspn(e, ", \n");
 		m = &modes[d->set[P_PANEL]];
 		if ((i == P_HZ && (v < 1 || v > (M(HZ_ANY) ? 1000 : MODULO_REAL / (m->ht * m->vt)))) || (i == P_VSTARTUP && (v < 1 || v > m->vt - m->vbs + m->vbe)) ||
-		    ((i == P_IRQTWICE || i == P_IRQUNASKED || i == P_INUSE) && (v < 0 || v > 1)) || (i == P_PANEL && (v < 0 || v >= NMODE)) ||
+		    ((i == P_IRQTWICE || i == P_IRQUNASKED || i == P_INUSE) && (v < 0 || v > 1)) || (i == P_PANEL && (v < 0 || v >= NMODE)) || (i == P_TWO && (v < 0 || v > 1)) || (i == P_PIXCLK && (v < 0 || v > 600000000)) ||
 		    (i == P_PITCH && (v < 0 || ((v + 1) & ~63) < (M(PITCH_TOO_SMALL) ? 1280 : (int64_t)m->w) || v > 0x3fff)) || (i == P_ODD && (v < 0 || v > 5)) || (i == P_ODDREG && (v < 0 || v > 255)) ||
 		    ((i == P_ODDN || i == P_IRQLOST) && v < -1) || (i == P_IRQLATE && (v < 0 || v > 5000000)) || (i == P_IRQFLOOD && (v < 0 || v > 100000)) || (i == P_IRQKIND && (v < 0 || v > 7)) || (i == P_CLK && (v < 0 || v > 2)) || (i == P_CLKREG && (v < 0 || v > 15)) ||
 		    (i == P_CLKPCT && (v < 0 || v > 99)) || (i == P_CLKDROP && (v < 0 || v > 86400)) || (i >= P_HPD0 && i <= P_HPD4 && (v < 0 || v > 1)) || ((i == P_HPDDEAF || i == P_HPDONES) && (v < 0 || v >= 1 << NPLUG)) || (i == P_HPDBOUNCE && (v < 0 || v > 1000)) ||
@@ -1268,6 +1403,8 @@ cez_panel_set(struct cez *c, const char *text)
 			cez_reset(c, 1);
 		else if (i == P_DARK)
 			cez_dcn_start(c, (int)v);
+		if (i == P_PIXCLK)	/* cez_two.c */
+			cez_two_settle(c->main);
 		light |= i > P_DARK;
 	}
 	if (light)
@@ -1335,4 +1472,16 @@ cez_panel_text(struct cez *c, char *buf, unsigned int len)
 	    o.flips, o.latched, o.pending, o.level * 100 / 65536, o.level * 1000 / 65536 % 10, o.lamp, places(&c->dcn), o.gone, o.torn, o.unchecked, c->st.errors, c->st.kinds, c->dcn.irq_sent, c->dcn.irq_lost,
 	    c->dcn.clk_reads, c->dcn.clk_bad, (unsigned int)(p[0].in | p[1].in << 1 | p[2].in << 2 | p[3].in << 3 | p[4].in << 4), p[0].reads, p[1].reads, p[2].reads, p[3].reads, p[4].reads,
 	    i->gos, i->bad, i->bytes, i->nedid, i->mon.scdc[0x20]);
+	if (cez_second(c) != NULL && strlen(buf) < len)
+		cez_two_text(c, buf + strlen(buf), len - (unsigned int)strlen(buf));
+}
+
+int
+cez_panel2(struct cez *c, struct cez_panel *o)
+{
+	if (cez_second(c) == NULL)
+		return (0);
+	cez_second(c)->gone = c->gone;
+	cez_panel(cez_second(c), o);
+	return (1);
 }

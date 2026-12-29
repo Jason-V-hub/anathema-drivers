@@ -47,6 +47,16 @@ cez_err(struct cez *c, const char *fmt, ...)
 	va_start(ap, fmt);
 	vsnprintf(s, sizeof(s), fmt, ap);
 	va_end(ap);
+	if (c->main != NULL) {	/* pipe 1 runs pipe 0's code */
+		static const char *const unit[] = { "OTG0_", "HUBP0_", "HUBPREQ0_", "HUBPRET0_" };
+		char *p;
+
+		for (i = 0; i < 4; i++)
+			if ((p = strstr(s, unit[i])) != NULL)
+				p[strlen(unit[i]) - 2] = '1';
+		cez_err(c->main, "pipe 1: %s", s);
+		return;
+	}
 	kind_key(s, key);
 	for (i = 0; i < c->st.kinds && strcmp(c->kind[i].key, key) != 0 && !M(ONE_KIND); i++)
 		;
@@ -810,7 +820,7 @@ power_on(struct cez *c)
 struct cez *
 cez_new(const struct cez_ops *ops, void *ctx, uint8_t *vram, uint64_t fb_pa)
 {
-	struct cez *c = calloc(1, sizeof(*c));
+	struct cez *c = calloc(2, sizeof(*c));	/* the second for display pipe 1 */
 
 	c->op = *ops;
 	c->ctx = ctx;

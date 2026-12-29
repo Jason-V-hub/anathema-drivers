@@ -76,6 +76,7 @@ struct cez_panel {		/* what somebody in front of it sees */
 };
 void cez_panel(struct cez *c, struct cez_panel *p);
 void cez_panel_text(struct cez *c, char *buf, unsigned int len);	/* the same in one line */
+int cez_panel2(struct cez *c, struct cez_panel *p);	/* what display pipe 1 sends out; 0: there is none (switch two=1) */
 /* The display's interrupts, only for who wants them: _next says at what now_ns the next message is due (~0: none; ask again after a kick), _tick sends what is due */
 uint64_t cez_panel_next(struct cez *c);
 void cez_panel_tick(struct cez *c);

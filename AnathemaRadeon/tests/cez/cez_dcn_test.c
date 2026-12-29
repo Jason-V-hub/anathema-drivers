@@ -1044,15 +1044,15 @@ t_clocks(void)
 static uint32_t rptr;
 
 static void
-ring_on(const char *how)
+ring_only(void)
 {
-	lit(how);
 	memset(ring, 0, sizeof(ring));
 	rptr = 0;
 	wr(OSSSYS_IH_RB_BASE, RING >> 8);
 	wr(OSSSYS_IH_RB_BASE_HI, 0);
 	wr(OSSSYS_IH_RB_CNTL, 1u << 28 | 1 << 17 | 10 << 1 | 1);
 }
+static void ring_on(const char *how) { lit(how); ring_only(); }
 
 /* let the time go to a moment as a machine with a timer does; what came in the ring since the last look */
 static unsigned int
@@ -1677,6 +1677,222 @@ t_i2c(void)
 	CHECK(errs == 0);
 }
 
+/* ---- display pipe 1 (cez_two.c): dcn20_hwseq.c's order, 1920x1080 at 60 Hz, 148.5 MHz ---- */
+static const struct { uint32_t reg, v; const char *why; } up[] = {
+	{ DCN_DC_IP_REQUEST_CNTL, 1, NULL }, { DCN_DOMAIN3_PG_CONFIG, 0, "dpp-power" }, { DCN_DOMAIN2_PG_CONFIG, 0, "hubp-power" }, { DCN_DC_IP_REQUEST_CNTL, 0, NULL },
+	{ DCN_OPP_PIPE1_OPP_PIPE_CONTROL, 1, "opp-clock" }, { DCN_ODM1_OPTC_DATA_SOURCE_SELECT, 0x100, "optc-source" }, { DCN_ODM1_OPTC_INPUT_CLOCK_CONTROL, 3, "optc-clock" },
+	{ DCN_OTG1_OTG_CLOCK_CONTROL, 3, "otg-clock" }, { DCN_OTG1_OTG_H_TOTAL, 2199, NULL }, { DCN_OTG1_OTG_V_TOTAL, 1124, NULL },
+	{ DCN_OTG1_OTG_H_BLANK_START_END, 192 << 16 | 2112, "timing" }, { DCN_OTG1_OTG_V_BLANK_START_END, 41 << 16 | 1121, "timing" },
+	{ DCN_OTG1_OTG_V_SYNC_A, 5 << 16, NULL }, { DCN_OTG1_OTG_VSTARTUP_PARAM, 30, NULL }, { DCN_OTG1_OTG_VUPDATE_PARAM, 200 << 16 | 100, NULL },
+	{ DCN_VTG1_CONTROL, 1u << 31, "vtg-off" }, { DCN_OTG1_OTG_CONTROL, 1, "otg-off" },
+	{ DCN_HUBP1_HUBP_CLK_CNTL, 1, "hubp-clock" }, { DCN_DPP_TOP1_DPP_CONTROL, 0x10, "dpp-clock" },
+	{ DCN_MPCC1_MPCC_BOT_SEL, 15, NULL }, { DCN_MPCC1_MPCC_TOP_SEL, 1, "mpcc-top" }, { DCN_MPCC1_MPCC_OPP_ID, 1, "mpcc-opp" }, { DCN_MPC_OUT1_MUX, 1, "mpc-out" },
+	{ DCN_HUBP1_DCSURF_SURFACE_CONFIG, 8, "format" }, { DCN_HUBP1_DCSURF_PRI_VIEWPORT_DIMENSION, 1080 << 16 | 1920, NULL }, { DCN_HUBPREQ1_DCSURF_SURFACE_PITCH, 1919, NULL },
+	{ DCN_HUBPREQ1_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH, 0xf4, NULL }, { DCN_HUBPREQ1_DCSURF_PRIMARY_SURFACE_ADDRESS, 0x4000000, "no-address" },
+	{ DCN_HUBP1_DCHUBP_CNTL, 1 << 4, "hubp-blank" } };
+enum { NUP = sizeof(up) / sizeof(up[0]) };
+#define FRAME1 (2200ull * 1125)
+static uint64_t since;		/* when pipe 1's timing began */
+
+static struct cez_panel seen2(void) { struct cez_panel p; memset(&p, 0, sizeof(p)); cez_panel2(chip, &p); return (p); }
+static uint32_t count2(void) { return (rd(DCN_OTG1_OTG_STATUS_FRAME_COUNT)); }
+static int pending2(void) { return (rd(DCN_HUBPREQ1_DCSURF_FLIP_CONTROL) >> 8 & 1); }
+static void to2(uint64_t frame, uint64_t line) { now = since + ((frame * 1125 + line) * 2200 + 1100) * 1000 / 148500 * 1000 + 1000; }
+
+static int
+says(const char *what)
+{
+	char t[1600];
+
+	cez_panel_text(chip, t, sizeof(t));
+	return (strstr(t, what) != NULL);
+}
+
+static void
+flip2(uint64_t a)
+{
+	wr(DCN_HUBPREQ1_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH, (uint32_t)(a >> 32));
+	wr(DCN_HUBPREQ1_DCSURF_PRIMARY_SURFACE_ADDRESS, (uint32_t)a);
+}
+
+/* all steps but one */
+static void
+bring_up(const char *how, int without)
+{
+	char t[300];
+	int i;
+
+	snprintf(t, sizeof(t), "two=1,screens=0 pipe=1 pixclk=148500000 screens=0x4000000:0x800000:3 %s", how ? how : "");
+	lit(NULL);
+	CHECK(cez_panel_set(chip, t) == 0);
+	since = now;
+	for (i = 0; i < NUP; i++)
+		if (i != without)
+			wr(up[i].reg, up[i].v);
+	to2(2, 500);
+}
+
+static void
+t_two(void)
+{
+	uint32_t a, b, c1, *v = (uint32_t *)(void *)(vram + 0x4000000);
+	unsigned int i, e, n;
+	uint64_t was;
+
+	/* without the switch nothing of it is there */
+	lit(NULL);
+	CHECK(!says("pipe1") && cez_panel2(chip, &(struct cez_panel){ 0 }) == 0);
+	CHECK(cez_panel_set(chip, "pipe=1 noflip=1") == -1 && cez_panel_set(chip, "pixclk=5") == -1 && cez_panel_set(chip, "two=2") == -1);
+	for (i = 0; i < NUP; i++)
+		REFUSED("write to the display", wr(up[i].reg, up[i].v));
+
+	bring_up(NULL, -1);
+	CHECK(errs == 0 && says("pipe1=lit vram1=0x4000000 size1=1920x1080"));
+	CHECK(seen2().lit && seen2().offset == 0x4000000 && seen2().stride == 7680 && seen().lit && seen().offset == 0 && seen().flips == 0);
+	CHECK(rd(DCN_DOMAIN2_PG_STATUS) == 0x10000000 && (rd(DCN_OPP_PIPE1_OPP_PIPE_CONTROL) & 2) && (rd(DCN_ODM1_OPTC_INPUT_CLOCK_CONTROL) & 4) && rd(DCN_MPCC1_MPCC_STATUS) == 2 && (rd(DCN_OTG1_OTG_CLOCK_CONTROL) & 0x100));
+	CHECK((rd(DCN_OTG1_OTG_STATUS_POSITION) & 0x7fff) == 500 && count2() == 2);
+	/* each pipe at its own rate */
+	a = count(), b = count2();
+	now += 1000000000;
+	CHECK(count2() - b == 60 && count() - a >= pan->hz - 1 && count() - a <= pan->hz + 1);
+
+	/* every link of the chain */
+	for (i = 0; i < NUP; i++) {
+		char w[60];
+
+		if (up[i].why == NULL || (pan == panels && strstr(up[i].why, "-power")))	/* the real chip's firmware leaves the power on */
+			continue;
+		bring_up(NULL, (int)i);
+		/* what firmware left without power has forgotten the link to the timing too */
+		snprintf(w, sizeof(w), "pipe1=dark:%s ", pan != panels && i == NUP - 1 ? "hubp-vtg" : up[i].why);
+		CHECK(says(w) && !seen2().lit && seen().lit);
+	}
+	bring_up("pixclk=0", -1);
+	CHECK(says("pipe1=dark:pixel-clock ") && count2() == 0);
+	wr(DCN_DP_DTO1_MODULO, 598875000), wr(DCN_DP_DTO1_PHASE, 148500000), wr(DCN_OTG1_PIXEL_RATE_CNTL, 0x10);
+	was = now;
+	now += 1000000000;
+	CHECK(says("pipe1=lit") && count2() == 60 && now > was);
+	bring_up(NULL, -1);
+	wr(DCN_HUBP1_DCSURF_PRI_VIEWPORT_DIMENSION, 1080 << 16 | 1280);
+	CHECK(says("pipe1=dark:size "));
+	bring_up(NULL, -1);
+	wr(DCN_HUBP1_DCHUBP_CNTL, 0);
+	CHECK(says("pipe1=dark:hubp-vtg "));
+
+	bring_up("screens=0x1f000000:0x1000000:1", -1);
+	flip2(BASE + 0x1f800000);
+	to2(3, 500);
+	CHECK(says("pipe1=lit vram1=0x1f800000 "));
+	wr(DCN_HUBPREQ1_DCSURF_SURFACE_PITCH, 0x3fff);
+	CHECK(says("pipe1=dark:beyond-memory ") && !seen2().lit);
+
+	/* power */
+	bring_up(NULL, -1);
+	REFUSED("without DC_IP_REQUEST_CNTL", wr(DCN_DOMAIN2_PG_CONFIG, 0x100));
+	wr(DCN_DC_IP_REQUEST_CNTL, 1);
+	REFUSED("that is drawing", wr(DCN_DOMAIN2_PG_CONFIG, 0x100));
+	wr(DCN_HUBP1_DCHUBP_CNTL, 0x11);
+	e = errs;
+	wr(DCN_DOMAIN2_PG_CONFIG, 0x100), wr(DCN_DOMAIN3_PG_CONFIG, 0x100);
+	CHECK(errs == e && rd(DCN_DOMAIN2_PG_STATUS) >> 30 == 2 && rd(DCN_HUBPREQ1_DCSURF_SURFACE_PITCH) == 0);
+	REFUSED("HUBP has no power", wr(DCN_HUBPREQ1_DCSURF_SURFACE_PITCH, 1919));
+	REFUSED("DPP has no power", wr(DCN_DPP_TOP1_DPP_CONTROL, 0x10));
+	wr(DCN_DOMAIN2_PG_CONFIG, 0);
+	CHECK(rd(DCN_HUBPREQ1_DCSURF_SURFACE_PITCH) == 0 && (rd(DCN_HUBP1_DCHUBP_CNTL) & 1) && !seen2().lit);
+
+	/* refusals */
+	bring_up(NULL, -1);
+	REFUSED("another timing", wr(DCN_OTG1_OTG_V_TOTAL, 1200));
+	REFUSED("clock of another pipe", wr(DCN_DPPCLK_DTO_CTRL, rd(DCN_DPPCLK_DTO_CTRL) ^ 1));
+	REFUSED("only be read", wr(DCN_OTG1_OTG_STATUS, 0));
+	REFUSED("pipe 1: flip to", flip2(BASE + 0x6000000));
+	CHECK(strstr(last, "VRAM 0x6000000") != NULL);
+	REFUSED("pipe 1: HUBPREQ1_VMID_SETTINGS_0", wr(DCN_HUBPREQ1_VMID_SETTINGS_0, 1));
+	REFUSED("write to the display: DIG1", wr(DCN_DIG1_DIG_FE_CNTL, 1));
+
+	/* flips: only this pipe's, at its own VUPDATE; none while the lock is held */
+	bring_up(NULL, -1);
+	flip2(BASE + 0x4800000);
+	CHECK(pending2() && !pending() && seen2().offset == 0x4000000);
+	to2(3, 100);
+	CHECK(!pending2() && seen2().offset == 0x4800000 && seen().offset == 0 && errs == 0);
+	wr(DCN_OTG1_OTG_MASTER_UPDATE_LOCK, 1);
+	CHECK(rd(DCN_OTG1_OTG_MASTER_UPDATE_LOCK) == 0x101);
+	flip2(BASE + 0x4000000);
+	to2(4, 500);
+	CHECK(pending2() && seen2().offset == 0x4800000);
+	wr(DCN_OTG1_OTG_MASTER_UPDATE_LOCK, 0);
+	CHECK(pending2());
+	to2(5, 100);
+	CHECK(!pending2() && seen2().offset == 0x4000000 && errs == 0);
+
+	/* two pictures, two checksums */
+	bring_up(NULL, -1);
+	memset(v, 0, 0x800000);
+	wr(DCN_OTG1_OTG_CRC0_WINDOWA_X_CONTROL, 1920 << 16), wr(DCN_OTG1_OTG_CRC0_WINDOWA_Y_CONTROL, 8 << 16);
+	wr(DCN_OTG1_OTG_CRC_CNTL, 0x11);
+	to2(8, 500);
+	a = rd(DCN_OTG1_OTG_CRC0_DATA_RG);
+	v[5] = 0x123456;
+	to2(9, 500);
+	b = rd(DCN_OTG1_OTG_CRC0_DATA_RG);
+	to2(10, 500);
+	CHECK(a != b && b == rd(DCN_OTG1_OTG_CRC0_DATA_RG) && rd(DCN_OTG0_OTG_CRC0_DATA_RG) == 0);
+	v[5] = 0;
+
+	/* the faults, one pipe at a time */
+	bring_up("nocount=1", -1);
+	a = count2(), c1 = count();
+	to2(9, 500);
+	CHECK(count2() == a && count() != c1 && seen2().lit);
+	bring_up("noflip=1 inuse=1", -1);	/* spoils the first address */
+	CHECK(says("dark:no-address") && pending2());
+	bring_up(NULL, -1);
+	CHECK(cez_panel_set(chip, "noflip=-1") == 0);
+	flip2(BASE + 0x4800000);
+	to2(4, 500);
+	CHECK(!pending2() && seen2().latched == 2);
+	CHECK(cez_panel_set(chip, "noflip=0 pipe=1 noflip=-1,odd=2,oddreg=1") == 0);
+	flip2(BASE + 0x4000000);
+	to2(6, 500);
+	CHECK(pending2() && count2() == 0xffffffff && count() < 0xffffff);
+	CHECK(cez_panel_set(chip, "pipe=1 odd=0 underflow=3") == 0 && rd(DCN_HUBP1_DCHUBP_CNTL) >> 28 == 3 && rd(DCN_HUBP0_DCHUBP_CNTL) >> 28 == 0);
+	wr(DCN_HUBP1_DCHUBP_CNTL, rd(DCN_HUBP1_DCHUBP_CNTL) | 1u << 31);
+	CHECK(rd(DCN_HUBP1_DCHUBP_CNTL) >> 28 == 0 && cez_panel_set(chip, "pipe=1 panel=1") == -1 && cez_panel_set(chip, "pipe=1 hz=60") == -1);
+
+	/* messages have the pipe's own number, and whoever runs the model is told when */
+	bring_up(NULL, -1);
+	ring_only();
+	allow(DCN_OTG1_OTG_GLOBAL_SYNC_STATUS, 1, 1 << 4, 1);
+	was = cez_panel_next(chip);
+	CHECK(was > now && was < now + 17000000);
+	now = was;
+	cez_panel_tick(chip);
+	CHECK((ring[0] & 0xffff) == (0x3d << 8 | 4) && says("irqs1=1 noirq1=0"));
+	bring_up("irqlost=1", -1);
+	ring_only();
+	allow(DCN_OTG1_OTG_GLOBAL_SYNC_STATUS, 1, 1 << 4, 1);
+	now = cez_panel_next(chip);
+	cez_panel_tick(chip);
+	CHECK(ring[0] == 0 && says("irqs1=0 noirq1=1"));
+
+	/* gone, off and on again, a restart */
+	CHECK(cez_panel_set(chip, "gone=1") == 0 && rd(DCN_OTG1_OTG_CONTROL) == 0xffffffff && cez_panel_set(chip, "gone=0") == 0);
+	bring_up(NULL, -1);
+	a = count2();
+	wr(DCN_OTG1_OTG_CONTROL, 0);
+	now += 1000000000;
+	CHECK(count2() == a && says("dark:otg-off") && seen().lit);
+	wr(DCN_OTG1_OTG_CONTROL, 1);
+	now += 1000000000;
+	CHECK(count2() == a + 60 && seen2().lit && errs == 0);
+	cez_reset(chip, 0);
+	n = says("pipe1=dark:otg-clock ");
+	CHECK(n && seen().lit && errs == 0);
+	free(chip), chip = NULL;
+}
+
 static void
 all(void)
 {
@@ -1700,6 +1916,7 @@ again:
 	t_irqs();
 	t_plug();
 	t_i2c();
+	t_two();
 	if (pan++ == panels)
 		goto again;
 	pan = panels;

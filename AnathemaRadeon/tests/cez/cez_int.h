@@ -48,9 +48,9 @@ enum { NRING = 11 };		/* graphics, the kernel's own queue, eight compute, the co
 enum { P_NOFLIP, P_NOCOUNT, P_GONE, P_GONEFLIP, P_GONEHALF, P_UNDERFLOW, P_NOBL, P_INUSE, P_S3, P_S3BL, P_WAKE, P_SCREENS,
 	P_ODD, P_ODDREG, P_ODDN, P_IRQLOST, P_IRQLATE, P_IRQTWICE, P_IRQFLOOD, P_IRQUNASKED, P_IRQKIND, P_CLK, P_CLKREG, P_CLKPCT, P_CLKDROP,
 	P_HPD0, P_HPD1, P_HPD2, P_HPD3, P_HPD4, P_HPDBOUNCE, P_HPDBOUNCEMS, P_HPDDEAF, P_HPDONES, P_HPDSTART,
-	P_EDID, P_EDIDFILE, P_EDIDSUM, P_SCDC, P_I2CNONE, P_I2CSTUCK, P_I2CNACK, P_I2CSLOW, P_I2CPULL, P_I2CTIMES, P_DARK,
+	P_EDID, P_EDIDFILE, P_EDIDSUM, P_SCDC, P_I2CNONE, P_I2CSTUCK, P_I2CNACK, P_I2CSLOW, P_I2CPULL, P_I2CTIMES, P_PIXCLK, P_DARK,
 	/* from here on: how the firmware left it; setting one lights the panel anew */
-	P_HZ, P_VSTARTUP, P_FBBASE, P_COUNT, P_IMMEDIATE, P_BLFRAME, P_BLAUX, P_BLUS, P_PITCH, P_PANEL, P_N };
+	P_HZ, P_VSTARTUP, P_FBBASE, P_COUNT, P_IMMEDIATE, P_BLFRAME, P_BLAUX, P_BLUS, P_PITCH, P_TWO, P_PANEL, P_N };
 
 /* at most one flip lands per line, and the checksum looks back two frames at most */
 enum { SHOWN = 4096 };
@@ -141,7 +141,11 @@ struct cez {
 		uint32_t n;
 		char key[300], first[320];
 	} kind[KINDS];
+	/* display pipe 1 is a second struct cez right behind the first, of which only dcn and pipe 0's display registers are used (cez_two.c). In that one: */
+	struct cez *main;	/* the first; NULL in the first itself */
+	struct { int on, locked; uint64_t hz; } two;	/* the timing generator runs; the driver holds the update lock; its pixel clock */
 };
+static inline struct cez *cez_second(struct cez *c) { return (c->main == NULL && c->dcn.set[P_TWO] ? c + 1 : NULL); }
 
 extern const struct hub cez_hubs[2];
 void cez_err(struct cez *c, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
@@ -159,6 +163,21 @@ void cez_dcn_woke(struct cez *c);
 uint32_t cez_dcn_read(struct cez *c, uint32_t reg);
 uint32_t cez_clk_read(struct cez *c, uint32_t reg);
 int cez_dcn_write(struct cez *c, uint32_t reg, uint32_t v);	/* 0: refused */
+/* the same for pipe 1's chip; registers are pipe 0's numbers */
+uint64_t cez_pipe_advance(struct cez *k);
+int cez_pipe_write(struct cez *k, uint32_t reg, uint32_t v);
+uint32_t cez_pipe_row(struct cez *k);
+void cez_pipe_new(struct cez *k, uint64_t base);
+void cez_pipe_clock(struct cez *k, int on, uint64_t hz);
+void cez_pipe_rearm(struct cez *k);	/* a waiting flip, after the lock */
+void cez_pipe_forget(struct cez *k);	/* events of the past do not come again under another timing */
+/* cez_two.c; c is the first chip */
+void cez_two_start(struct cez *c);
+void cez_two_settle(struct cez *c);
+const char *cez_two_missing(struct cez *c);
+void cez_two_text(struct cez *c, char *buf, unsigned int len);
+int cez_two_read(struct cez *c, uint32_t reg, uint32_t *v);	/* as below */
+int cez_two_write(struct cez *c, uint32_t reg, uint32_t v);
 /* cez_i2c.c */
 void cez_i2c_start(struct cez *c);
 void cez_i2c_now(struct cez *c);
