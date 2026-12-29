@@ -20,7 +20,7 @@ int cez_mutant;
 
 static const char *const names[P_N] = { "noflip", "nocount", "gone", "goneflip", "gonehalf", "underflow", "nobl", "inuse", "s3", "s3bl", "wake", "screens",
 	"odd", "oddreg", "oddn", "irqlost", "irqlate", "irqtwice", "irqflood", "irqunasked", "irqkind", "clk", "clkreg", "clkpct", "clkdrop",
-	"hpd", "hpdbounce", "hpdbouncems", "hpddeaf", "hpdones", "hpdstart", "dark",
+	"hpd0", "hpd1", "hpd2", "hpd3", "hpd4", "hpdbounce", "hpdbouncems", "hpddeaf", "hpdones", "hpdstart", "dark",
 	"hz", "vstartup", "fbbase", "count", "immediate", "blframe", "blaux", "blus", "pitch", "panel" };
 
 /* 0: a real laptop's, read from its chip on 2026-12-27; what else it held is in cez_dcn_real.h. All others are invented, so that nobody gets used to the
@@ -1205,7 +1205,7 @@ cez_panel_set(struct cez *c, const char *text)
 		    ((i == P_IRQTWICE || i == P_IRQUNASKED || i == P_INUSE) && (v < 0 || v > 1)) || (i == P_PANEL && (v < 0 || v >= NMODE)) ||
 		    (i == P_PITCH && (v < 0 || ((v + 1) & ~63) < (M(PITCH_TOO_SMALL) ? 1280 : (int64_t)m->w) || v > 0x3fff)) || (i == P_ODD && (v < 0 || v > 5)) || (i == P_ODDREG && (v < 0 || v > 255)) ||
 		    ((i == P_ODDN || i == P_IRQLOST) && v < -1) || (i == P_IRQLATE && (v < 0 || v > 5000000)) || (i == P_IRQFLOOD && (v < 0 || v > 100000)) || (i == P_IRQKIND && (v < 0 || v > 7)) || (i == P_CLK && (v < 0 || v > 2)) || (i == P_CLKREG && (v < 0 || v > 15)) ||
-		    (i == P_CLKPCT && (v < 0 || v > 99)) || (i == P_CLKDROP && (v < 0 || v > 86400)) || ((i == P_HPD || i == P_HPDDEAF || i == P_HPDONES) && (v < 0 || v > 1)) || (i == P_HPDBOUNCE && (v < 0 || v > 1000)) ||
+		    (i == P_CLKPCT && (v < 0 || v > 99)) || (i == P_CLKDROP && (v < 0 || v > 86400)) || (i >= P_HPD0 && i <= P_HPD4 && (v < 0 || v > 1)) || ((i == P_HPDDEAF || i == P_HPDONES) && (v < 0 || v >= 1 << NPLUG)) || (i == P_HPDBOUNCE && (v < 0 || v > 1000)) ||
 		    (i == P_HPDBOUNCEMS && (v < 0 || v > 10000)) || (i == P_HPDSTART && (v < 0 || v > 2)) || (i == P_FBBASE && (v < 0 || v > 0xffffff - (CEZ_VRAM >> 24))))
 			return (-1);
 		advance(c);
@@ -1241,8 +1241,8 @@ cez_panel_set(struct cez *c, const char *text)
 		}
 		if (i == P_CLK || i == P_CLKDROP)
 			d->clk_t = c->op.now_ns(c->ctx);
-		if (i == P_HPD)
-			cez_hpd_hand(c);
+		if (i >= P_HPD0 && i <= P_HPD4)
+			cez_hpd_hand(c, i - P_HPD0);
 		if (i == P_GONE)
 			c->gone = v != 0;
 		else if (i == P_UNDERFLOW)
@@ -1307,10 +1307,11 @@ cez_panel(struct cez *c, struct cez_panel *o)
 void
 cez_panel_text(struct cez *c, char *buf, unsigned int len)
 {
+	const struct plug *p = c->dcn.plug;
 	struct cez_panel o;
 
 	cez_panel(c, &o);
-	snprintf(buf, len, "lit=%d vram=%#x frames=%u flips=%u latched=%u pending=%d level=%u.%u%% lamp=%d screens=%u gone=%d torn=%u unchecked=%u errors=%u kinds=%u irqs=%u noirq=%u clkreads=%u clkbad=%u hpd=%d hpdreads=%u", o.lit, o.offset, o.frames,
+	snprintf(buf, len, "lit=%d vram=%#x frames=%u flips=%u latched=%u pending=%d level=%u.%u%% lamp=%d screens=%u gone=%d torn=%u unchecked=%u errors=%u kinds=%u irqs=%u noirq=%u clkreads=%u clkbad=%u plugs=%#x hpdreads=%u/%u/%u/%u/%u", o.lit, o.offset, o.frames,
 	    o.flips, o.latched, o.pending, o.level * 100 / 65536, o.level * 1000 / 65536 % 10, o.lamp, places(&c->dcn), o.gone, o.torn, o.unchecked, c->st.errors, c->st.kinds, c->dcn.irq_sent, c->dcn.irq_lost,
-	    c->dcn.clk_reads, c->dcn.clk_bad, c->dcn.hpd_in, c->dcn.hpd_reads);
+	    c->dcn.clk_reads, c->dcn.clk_bad, (unsigned int)(p[0].in | p[1].in << 1 | p[2].in << 2 | p[3].in << 3 | p[4].in << 4), p[0].reads, p[1].reads, p[2].reads, p[3].reads, p[4].reads);
 }

@@ -817,6 +817,7 @@ cez_new(const struct cez_ops *ops, void *ctx, uint8_t *vram, uint64_t fb_pa)
 	c->vram = vram;
 	c->fb_pa = fb_pa;
 	power_on(c);
+	cez_out_new(c);
 	cez_dcn_start(c, 0);
 	return (c);
 }
