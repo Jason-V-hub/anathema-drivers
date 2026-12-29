@@ -79,10 +79,21 @@ int main()
 	{       /* without a list: all channels, a clearly better one; in a hurry those where the name was heard */
 		M m; CHECK(ask(m, req(1, 0), 0) == M::kLook && scans(m, {}, 1 << 3)); hear(m, B, 11, -55); CHECK(stays(m));
 		M n; ask(n, req(1, 0), 0); hear(n, B, 11, -54); hear(n, C, 6, -50); CHECK(went(n, C, 6));
-		M o; CHECK(ask(o, req(1, 4), 0) == M::kLook && scans(o, { 3, 6 }, 1 << 3 | 1 << 6)); hear(o, B, 11, -82); CHECK(went(o, B, 11));
-		M p; ask(p, req(1, 4), 0); hear(p, B, 11, -83); CHECK(stays(p));
+		const V pmf = rsn(0x80);
+		M o; auto safe = link(); safe.sealed = true; CHECK(ask(o, req(1, 4), 0, safe) == M::kLook && scans(o, { 3, 6 }, 1 << 3 | 1 << 6)); hear(o, B, 11, -82, kWiFiSecWPA2PSK, pmf); CHECK(went(o, B, 11));
+		M p; ask(p, req(1, 4), 0, safe); hear(p, B, 11, -83, kWiFiSecWPA2PSK, pmf); CHECK(stays(p));
+		/* anybody could have sent it: not to one we would try to get away from, unless ours is no better */
+		M t; ask(t, req(1, 4), 0); hear(t, B, 11, -76); CHECK(stays(t)); M u; ask(u, req(1, 4), 0); hear(u, B, 11, -75); CHECK(went(u, B, 11));
+		M v; auto far = link(); far.rssi = -80; ask(v, req(1, 4), 0, far); hear(v, B, 11, -80); CHECK(went(v, B, 11));
 		M s; ask(s, req(1, 4), 0); hear(s, own, 1, -40); CHECK(stays(s));
 		M q; ask(q, req(1, 0), 0); hear(q, own, 1, -80); hear(q, B, 11, -74); CHECK(went(q, B, 11));    /* ours as heard now */
+	}
+	{       /* looks that find nobody get rarer, up to 5 minutes; not for protected requests; anew with a good one or another link */
+		M m; uint64_t now = 0; uint8_t tok = 1; auto safe = link(); safe.sealed = true;
+		for (uint64_t w : { 20000, 40000, 80000, 160000, 300000, 300000 }) { CHECK(ask(m, req(tok++, 0), now) == M::kLook); CHECK(stays(m)); CHECK(ask(m, req(tok++, 0), now + w - 1) == M::kRefuse); now += w; }
+		CHECK(ask(m, req(tok++, 0), now - 290000, safe) == M::kLook); CHECK(stays(m)); now += 10000;
+		CHECK(ask(m, req(tok++, 0), now) == M::kLook); hear(m, B, 11, -40); CHECK(went(m, B, 11)); CHECK(ask(m, req(tok++, 0), now + 10000) == M::kLook); CHECK(stays(m));
+		m.gone(); CHECK(ask(m, req(tok++, 0), now + 20000) == M::kLook);
 	}
 	{       /* the list: its word among good ones, not a worse one, the signal among poor ones */
 		const V two = ap(B, 11, 200) + ap(C, 6, 100);

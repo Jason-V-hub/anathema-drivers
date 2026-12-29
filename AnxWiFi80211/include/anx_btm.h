@@ -19,12 +19,12 @@ struct AnxBtm {
 	enum : uint8_t { kWnm = 10, kRequest = 7, kResponse = 8 };
 	enum : uint8_t { kList = 1, kAbridged = 2, kImminent = 4, kTermination = 8, kUrl = 16 };       /* request mode */
 	enum : uint8_t { kAccept = 0, kUnspecified = 1, kNoCandidate = 7 };                             /* status */
-	enum : uint32_t { kLookMs = 10000,
+	enum : uint32_t { kLookMs = 10000, kLookRareMs = 300000,        /* between two looks: twice as long after each that found nobody, unless the request is protected */
 		kLookMaxMs = 8000,              /* a look that takes longer is cut short, and what it heard counts */
 		kAheadMs = 400,                 /* we are gone this long before it throws us out */
 		kShortestMs = 100,
 		kRefuseMs = 200 };              /* between two refusals */
-	enum : int { kGood = -70, kMore = 6, kFaint = -82 };    /* dBm: good wherever we are now; better than ours; not even in need */
+	enum : int { kGood = -70, kMore = 6, kFaint = -82, kPoor = -75 };    /* dBm: good wherever we are now; better than ours; not even in need; not on the word of a request that anybody can forge */
 	enum { kMost = 16, kAnswerMax = 11 };
 	enum Verdict { kIgnore, kRefuse, kLook };       /* kRefuse: send reply now; kLook: scan with request(), then ended() */
 
@@ -48,6 +48,7 @@ struct AnxBtm {
 	int replyLen = 0;
 	bool looked = false, refused = false;
 	uint64_t refusedMs = 0, lookedMs = 0, untilMs = 0;             /* untilMs: the look must have ended */
+	uint32_t lookWait = kLookMs;
 	Link link = {};
 	uint8_t own[6] = {};
 	int best = 0, bestRank = 0;                     /* 0: none */
@@ -72,7 +73,7 @@ struct AnxBtm {
 			return refuse(token, kUnspecified, now);
 		if (onlyList && !anybody())
 			return refuse(token, kNoCandidate, now);
-		if (!l.mayMove || (looked && now - lookedMs < kLookMs))
+		if (!l.mayMove || (looked && now - lookedMs < (l.sealed ? (uint32_t)kLookMs : lookWait)))
 			return refuse(token, kUnspecified, now);
 		looked = waiting = true;
 		lookedMs = now;
@@ -115,6 +116,10 @@ struct AnxBtm {
 		const int w = wanted(r.bssid);
 		if (w < 0 || r.rssi < kFaint)
 			return;
+		/* without protected management frames the request may be anybody's. We would be held there for the minutes between two moves;
+		 * a real access point that throws us out leaves the choice to macOS, as ever */
+		if (!link.sealed && r.rssi < kPoor && r.rssi < link.rssi)
+			return;
 		if (!imminent && (w ? r.rssi < kGood && r.rssi < link.rssi : r.rssi < link.rssi + kMore))
 			return;
 		/* among good ones the access point's word counts, else what we hear */
@@ -132,14 +137,17 @@ struct AnxBtm {
 	{
 		waiting = false;
 		answer(token, bestRank ? kAccept : kNoCandidate);
-		if (!bestRank)
+		if (!bestRank) {
+			lookWait = 2 * lookWait > kLookRareMs ? (uint32_t)kLookRareMs : 2 * lookWait;
 			return false;
+		}
+		lookWait = kLookMs;
 		memcpy(reply + 5, bestBssid, 6);
 		replyLen = 11;
 		return true;
 	}
 	/* the link is over: nobody waits for an answer */
-	void gone() { waiting = false; n = 0; }
+	void gone() { waiting = false; n = 0; lookWait = kLookMs; }
 
 	/* does the RSN element among IES offer protected management frames? */
 	static bool offersPmf(const uint8_t *p, size_t len)

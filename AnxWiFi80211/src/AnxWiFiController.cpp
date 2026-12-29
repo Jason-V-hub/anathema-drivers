@@ -956,15 +956,18 @@ void AnxWiFiController::backMove()
 
 void AnxWiFiController::onMoveAsked(const uint8_t *body, size_t len, bool sealed)
 {
-	if (phase != kConnected || moving || going || !iface)
-		return;
+	if (phase != kConnected || moving || btmGoing || going || !iface)
+		return;         /* btmGoing: a refusal now would take the place of our yes */
 	const Bss *b = findBss(joinBssid);
 	AnxBtm::Link l = { joinBssid, back.mayMove(uptimeMs()), !joinSecured, back.wpa3, sealed, b ? b->r.security : 0, back.signal() };
 	AnxBtm::Verdict v = btm.asked(body, len, l, uptimeMs());
 	if (v == AnxBtm::kIgnore)
 		return;
-	ALOG("the access point asks us to move%s%s: %s", btm.imminent ? ", it will end the link" : "", sealed ? " (protected)" : "",
-	    v == AnxBtm::kLook ? "looking" : "refused");
+	if (v == AnxBtm::kLook || !btmSaidMs || uptimeMs() - btmSaidMs >= 10000) {
+		btmSaidMs = v == AnxBtm::kRefuse ? uptimeMs() : 0;
+		ALOG("the access point asks us to move%s%s: %s", btm.imminent ? ", it will end the link" : "", sealed ? " (protected)" : "",
+		    v == AnxBtm::kLook ? "looking" : "refused");
+	}
 	if (v == AnxBtm::kRefuse) {
 		be->sendAction(btm.reply, (size_t)btm.replyLen);
 		return;

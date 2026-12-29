@@ -229,6 +229,7 @@ private:
 	bool btmLooking = false;        /* the scan that runs is for a request to move */
 	bool btmCut = false;            /* ... and was told to end */
 	bool btmGoing = false;          /* the answer is on its way, then we go */
+	uint64_t btmSaidMs = 0;         /* the last line about a refusal: anybody may send requests, the log is not theirs */
 	AnxJoinTrace trace;
 	void say(const char *line);
 	bool looking = false, moving = false;

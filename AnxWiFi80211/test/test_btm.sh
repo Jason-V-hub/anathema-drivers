@@ -18,7 +18,14 @@ a request without a token is read|s/len < 3/len < 2/
 open networks are followed|s/l.open \|\| //
 a broken request is followed|s/ \|\| !read\(body \+ 3, len - 3, &left\)/ || (read(body + 3, len - 3, \&left), false)/
 the limit on moves is not asked|s/!l.mayMove \|\| //
-no pause between looks|s/looked && now - lookedMs < kLookMs/false/
+no pause between looks|s/looked && now - lookedMs < \([^;]*?lookWait\)/false/
+looks that find nobody stay as frequent|s/\t\t\tlookWait = 2 \* lookWait[^\n]*\n//
+and get rarer without end|s/2 \* lookWait > kLookRareMs \? \(uint32_t\)kLookRareMs : //
+protected requests wait as well|s/l.sealed \? \(uint32_t\)kLookMs : lookWait/lookWait/
+a good look does not end the long pause|s/\t\tlookWait = kLookMs;\n//
+another link does not end the long pause|s/n = 0; lookWait = kLookMs;/n = 0;/
+a request anybody can forge leads to a poor one|s/if \(!link.sealed && r.rssi < kPoor/if (false \&\& r.rssi < kPoor/
+a poor one is refused though ours is no better|s/ && r.rssi < link.rssi\)\n\t\t\treturn;\n\t\tif/)\n\t\t\treturn;\n\t\tif/
 a flood is answered|s/refused && now - refusedMs < kRefuseMs/false/
 a repeat is answered|s/if \(body\[2\] == token\)/if (false)/
 a second one in a look is not answered|s/if \(body\[2\] == token\)/if (true)/

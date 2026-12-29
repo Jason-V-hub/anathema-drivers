@@ -11,6 +11,8 @@ build() {
 	awk '/^void AnxWiFiController::onScanResult\(/ {f=1} f && /^	back.heard\(/ {on=1} on && /^	if \(!|^	if \(scanActive|post\(/ {exit} on {print; n++} /^}/ {if (f) exit} END {exit n < 5}' "$S" > "$t/heard.inc"
 	cp "$H" "$t/anx_back_to_strong.h"
 	sed -n "s/.*case kEvqFatal: \(.*\) ALOG(.*/#define FATAL \1 onLink(kLinkDown, e)/p" "$S" > "$t/fatal.inc"
+	sed -n "s/.*case kEvqMove: *\(.*\)break;.*/#define MOVE \1/p" "$S" > "$t/move.inc"
+	echo "#define MOVE_ON_LOOP $(grep -c 'addSource(wq, moveTimer)' "$S")" >> "$t/move.inc"
 	${CXX:-clang++} -std=gnu++17 -Wall -Wno-unused -Werror "$@" -I"$t" -I../include -I../../AnathemaWiFi/include test_back.cpp -o "$t/test_back"
 }
 if [ "$1" = mutants ]; then
@@ -85,6 +87,15 @@ the time that is left is not kept|S|s/btm.waiting && uptimeMs\(\) < btm.untilMs/
 a busy card is not asked again|S|s/\} else if \(btm.waiting && uptimeMs\(\) < btm.untilMs\) \{\n\t\tmoveLook\(\);/} else if (btm.waiting \&\& uptimeMs() < btm.untilMs) {\n/
 a look is never called off|S|s/\t+moveEnds\(\);\n//g
 the answer goes out after the move|S|s/btmGoing = true;\n\t\tmoveTimer->setTimeoutMS\(50\);/btmGoing = true;/
+a request to move is thrown away|S|s/case kEvqMove: onMoveAsked\([^\n]*?\); break;/case kEvqMove: break;/
+the event does not say that the request was protected|S|s/onMoveAsked\(s->data, s->len, s->a != 0\)/onMoveAsked(s->data, s->len, false)/
+the rules do not hear that the request was protected|S|s/back\.wpa3, sealed, b \?/back.wpa3, false, b ?/
+the rules do not hear that the link is WPA3|S|s/!joinSecured, back\.wpa3, sealed/!joinSecured, false, sealed/
+a request before the link is up counts|S|s/if \(phase != kConnected \|\| moving \|\| btmGoing/if (moving || btmGoing/
+gone before the answer is out|S|s/moveTimer->setTimeoutMS\(50\)/moveTimer->setTimeoutMS(0)/
+a refusal after the yes|S|s/moving \|\| btmGoing \|\| going/moving || going/
+the timer of a move is not on the work loop|S|s/\t\tok = addSource\(wq, moveTimer\) && ok;\n//
+a line for every refusal|S|s/if \(v == AnxBtm::kLook \|\| !btmSaidMs[^\n]*\{/{/
 M
 	[ $bad = 0 ] && echo "back: $n of $n mutants caught"; exit $bad
 fi
