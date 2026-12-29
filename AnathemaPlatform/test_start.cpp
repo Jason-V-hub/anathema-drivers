@@ -159,11 +159,23 @@ struct IOTimerEventSource : IOEventSource { bool on; template <class A> static I
     void setTimeoutMS(UInt32) { armed += !on; on = true; } void free() override { armed -= on; OSObject::free(); } };
 struct IOLock {}; static IOLock *IOLockAlloc() { if (refused("lock")) return nullptr; locks++; return new IOLock; } static void IOLockFree(IOLock *l) { locks--; delete l; } static void IOLockLock(IOLock *) {} static void IOLockUnlock(IOLock *) {}
 static int lines; static void IOLog(const char *, ...) { lines++; }
-static void IODelay(unsigned) {} static void IOSleep(unsigned) {} static void clock_get_uptime(uint64_t *t) { *t = 0; } static void absolutetime_to_nanoseconds(uint64_t a, uint64_t *n) { *n = a; }
+static void IODelay(unsigned) {} static void IOSleep(unsigned) {} static uint64_t clockNow; static void clock_get_uint64(uint64_t *t) { *t = clockNow; }
+#define clock_get_uptime clock_get_uint64
+ static void absolutetime_to_nanoseconds(uint64_t a, uint64_t *n) { *n = a; }
 static void clock_get_system_nanotime(clock_sec_t *s, clock_nsec_t *n) { *s = 0; *n = 0; }
 static void clock_get_calendar_microtime(clock_sec_t *s, clock_usec_t *u) { *s = 0; *u = 0; }
-static bool queries; static bool PE_parse_boot_argn(const char *n, void *v, int) { if (!queries || strcmp(n, "anec_query")) return false; *(uint32_t *)v = 100; return true; }
+static int muteArg = -1;
+static bool queries; static bool PE_parse_boot_argn(const char *n, void *v, int) { if (!strcmp(n, "anec_mute") && muteArg >= 0) { *(uint32_t *)v = (uint32_t)muteArg; return true; } if (!queries || strcmp(n, "anec_query")) return false; *(uint32_t *)v = 100; return true; }
 
+// the embedded controller's ports; without a model the status reads 0: takes everything, answers nothing
+static struct { bool on, silent, keeps; uint8_t ram[256], status, out, command, at; int step, writes, touched; } ecm;
+static uint8_t ecIn(uint16_t p) { ecm.touched++; if (p == 0x62) { ecm.status = 0; return ecm.out; } return ecm.status; }
+static void ecOut(uint16_t p, uint8_t v) {
+    ecm.touched++; if (!ecm.on || ecm.silent) return;
+    if (p == 0x66) { ecm.command = v; ecm.step = 1; }
+    else if (ecm.step == 1) { ecm.at = v; ecm.step = 2; if (ecm.command == 0x80) { ecm.out = ecm.ram[v]; ecm.status = 1; ecm.step = 0; } }
+    else if (ecm.step == 2) { if (!ecm.keeps) ecm.ram[ecm.at] = v; ecm.writes++; ecm.step = 0; }
+}
 #define protected public      // poll() by hand
 #define private public
 #include "driver.inc"
@@ -218,6 +230,32 @@ int main()
     plane = {ec, lid, battery, panel};
     every<AnathemaEC>("embedded controller", ec);
     queries = true; every<AnathemaEC>("embedded controller with queries", ec); queries = false;
+    {   // the mute key of a ThinkPad: the latch in the controller, named by the firmware
+        auto check = [&](bool ok, const char *what) { if (!ok) { printf("  FAILED: mute latch: %s\n", what); bad++; } };
+        auto *hkey = new IOACPIPlatformDevice; hkey->id = "LEN0268";
+        every<AnathemaMuteLatch>("mute latch", hkey);
+        int from = 0x30, bit = 0x40;        // where the firmware's HMUT lies
+        auto *e = new IOACPIPlatformDevice; e->says["_REG"] = number(0);
+        e->says["HMUT"] = [&]() -> OSObject * { UInt64 b = 0; IOACPIAddress a; a.addr64 = (uint64_t)from; AnathemaEC::handle(0, a, &b, 8, 0, e->handler); auto *n = new OSNumber; n->v = (b & bit) != 0; return n; };
+        ecm.on = true;
+        auto begin = [&](int arg) { AnathemaEC::withLatch = nullptr; ecm.writes = 0; ecm.silent = false; clockNow += 1000000000ull * 3600; (new AnathemaEC)->start(e); muteArg = arg; auto *m = new AnathemaMuteLatch; bool up = m->start(hkey); return up ? m : nullptr; };
+        auto polls = [&](AnathemaMuteLatch *m, int n) { while (n--) { clockNow += 500000000; m->poll(); } };
+        ecm.ram[0x30] = 0x4a; auto *m = begin(1); polls(m, 1); check(ecm.ram[0x30] == 0x0a && ecm.writes == 1, "left by Windows, not lifted at the start");
+        polls(m, 5); check(ecm.writes == 1, "written though it is clear"); ecm.ram[0x30] |= 0x40; polls(m, 1); check(ecm.ram[0x30] == 0x0a, "set by the key, not lifted");
+        m->setPowerState(0, nullptr); ecm.ram[0x30] |= 0x40; ecm.touched = 0; polls(m, 5); check(!ecm.touched, "touches the controller while asleep");
+        m->setPowerState(1, nullptr); polls(m, 1); check(ecm.ram[0x30] == 0x0a, "not lifted after a sleep");
+        ecm.keeps = true; ecm.ram[0x30] |= 0x40; ecm.writes = 0; polls(m, 100); check(ecm.writes == 3, "a controller that keeps it: not three writes");
+        m->setPowerState(0, nullptr); m->setPowerState(1, nullptr); polls(m, 100); check(ecm.writes == 6, "a sleep doesn't give it another chance"); ecm.keeps = false; ecm.ram[0x30] = 0x0a; polls(m, 2);
+        ecm.silent = true; ecm.ram[0x30] |= 0x40; ecm.writes = 0; polls(m, 200); int quiet = 0; for (int i = 0; i < 20; i++) { ecm.touched = 0; polls(m, 1); quiet += !ecm.touched; } check(quiet >= 15 && !ecm.writes, "goes on at a dead controller");
+        ecm.silent = false; polls(m, 400); check(ecm.ram[0x30] == 0x0a, "not lifted once the controller answers again");
+        ecm.ram[0x30] = 0x4a; m = begin(-1); polls(m, 50); check(ecm.ram[0x30] == 0x4a && !ecm.writes, "written without being asked");
+        check(!begin(0), "starts with anec_mute=0");
+        from = 0x31; ecm.ram[0x31] = 0x40; m = begin(1); polls(m, 50); check(!ecm.writes, "written though the firmware has the bit in another byte");
+        from = 0x30; bit = 0x20; m = begin(1); polls(m, 50); check(!ecm.writes, "written though the firmware's bit is another one");
+        bit = 0x40; ecm.ram[0x30] = 0xff; m = begin(1); polls(m, 50); check(!ecm.writes, "written to a byte of all ones");
+        ecm.ram[0x30] = 0x4a; e->says.erase("HMUT"); m = begin(1); polls(m, 50); check(!ecm.writes, "written though the firmware doesn't know the bit");
+        ecm.on = false; ecm.status = 0; muteArg = -1; AnathemaEC::withLatch = nullptr;
+    }
     every<AnathemaBattery>("battery", battery);
     {   // /product says "a built-in battery" once the first one is found, before anybody can see its power source, and once only
         auto check = [&](bool ok, const char *what) { if (!ok) { printf("  FAILED: battery in the device tree: %s\n", what); bad++; } };

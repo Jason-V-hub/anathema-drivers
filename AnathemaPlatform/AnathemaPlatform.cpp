@@ -30,6 +30,7 @@ typedef uint32_t IOPMDriverAssertionLevel;
 #include "acpi_power.h"
 #include "buttons.h"
 #include "ec_query.h"
+#include "mute_latch.h"
 #include "panel_call.h"
 #include "laptop_glue.h"
 #include "storage_trace.h"
@@ -223,6 +224,7 @@ private:
     uint64_t queries;
     bool held;
     uint8_t lastQuery;
+    volatile uint32_t muteReads;        // how often the firmware's methods read the byte with the mute latch
     uint8_t seen[256];          // how often each query came in, for the log
     void runQuery(uint8_t query) {
         char name[5];
@@ -295,6 +297,7 @@ private:
             uint8_t at = (uint8_t)(address.addr64 + i);
             if (ec_quiet(&ec->health, now())) { r = kIOReturnNotResponding; break; }
             bool ok = ec_access(&ec->ports, at, bytes + i, write);
+            if (ok && !write && at == MUTE_AT) ec->muteReads++;
             ec->result(ok, write ? "write" : "read", at);
             if (!ok) r = kIOReturnTimeout;
         }
@@ -324,9 +327,32 @@ public:
         OSSafeReleaseNULL(res);
         OSSafeReleaseNULL(args[0]);
         OSSafeReleaseNULL(args[1]);
+        if (!withLatch && namesLatch()) withLatch = this;
         registerService();
         startQueries();
         return true;
+    }
+    // ---- the mute latch of a ThinkPad (AnathemaMuteLatch)
+    static AnathemaEC *withLatch;       // never goes away again: see terminate()
+    // Is the bit where the BSD drivers have it? The firmware's own name for it is read, and has to come by here as that byte.
+    bool namesLatch() {
+        uint64_t named = 0;
+        uint8_t value = 0;
+        uint32_t before = muteReads;
+        if (device->validateObject("HMUT") != kIOReturnSuccess || !integer(device, "HMUT", &named) || named > 1 || muteReads == before)
+            return false;
+        MuteLook now = latch(false, &value);
+        return now == (named ? MUTE_ON : MUTE_OFF);
+    }
+    MuteLook latch(bool lift, uint8_t *value) {
+        MuteLook r = MUTE_NO_ANSWER;
+        IOLockLock(lock);
+        if (!ec_quiet(&health, now())) {
+            r = lift ? mute_lift(&ports, value) : mute_look(&ports, value);
+            result(r != MUTE_NO_ANSWER, lift ? "mute" : "read", MUTE_AT);
+        }
+        IOLockUnlock(lock);
+        return r;
     }
     void free() override {
         if (lock) IOLockFree(lock);
@@ -335,6 +361,64 @@ public:
     }
 };
 OSDefineMetaClassAndStructors(AnathemaEC, IOService)
+AnathemaEC *AnathemaEC::withLatch;
+
+// ---------------------------------------------------------------- the mute key of a ThinkPad
+
+// Sits on the hot-key device, which only ThinkPads have (IBM0068, LEN0068, LEN0268). anec_mute=1: the latch is kept off
+// (mute_latch.h). Without it the latch is only read, and the log says when it goes on or off: whether a T14s and its
+// contemporaries still use the bit isn't known, and a write to somebody's controller has to be asked for. anec_mute=0: nothing.
+class AnathemaMuteLatch : public AnathemaPolled {
+    OSDeclareDefaultStructors(AnathemaMuteLatch)
+    enum { kLogged = 16, kLooksForEC = 20 };
+    MuteLatch latch;
+    MuteLook said;
+    uint32_t lift, lines, misses;
+    volatile bool asleep, woken;
+
+    void poll() override {
+        if (asleep) return;
+        if (woken) { woken = false; latch.woke(); }
+        AnathemaEC *ec = AnathemaEC::withLatch;
+        if (!ec) {      // it starts after this one, or there is none, or its firmware has no such bit there
+            hurry = ++misses < kLooksForEC ? 1000 : 3600000;
+            return;
+        }
+        hurry = lift ? 500 : 1000;
+        uint64_t t, ns;
+        clock_get_uptime(&t);
+        absolutetime_to_nanoseconds(t, &ns);
+        uint8_t value = 0;
+        MuteLook now = ec->latch(lift && latch.may(ns / 1000000), &value);
+        latch.result(now);
+        if (now == said || now == MUTE_NO_ANSWER) return;       // the controller's own silence is AnathemaEC's to report
+        if (now != MUTE_ODD) setProperty("AnathemaMuteLatch", now == MUTE_ON || now == MUTE_REFUSED);
+        said = now;
+        if (lines++ >= kLogged) return;
+        IOLog("AnathemaMute: the keyboard's own mute is %s (0x%02x)%s\n",
+              now == MUTE_LIFTED ? "lifted" : now == MUTE_REFUSED ? "on and stays on" : now == MUTE_ON ? "on" : now == MUTE_OFF ? "off" : "not to be read",
+              value, now == MUTE_ON && !lift ? ": no sound until anec_mute=1 or the key takes it away" : "");
+    }
+
+public:
+    bool start(IOService *provider) override {
+        uint32_t mode = 2;
+        bootArg("anec_mute", &mode);
+        if (!mode || !AnathemaPolled::start(provider)) return false;
+        lift = mode == 1;
+        said = MUTE_NO_ANSWER;
+        hearOfSleep(provider);
+        registerService();
+        run(2000, 0, 0);
+        return true;
+    }
+    IOReturn setPowerState(unsigned long state, IOService *) override {
+        if (state && asleep) { woken = true; asleep = false; again(); }
+        asleep = state == 0;
+        return IOPMAckImplied;
+    }
+};
+OSDefineMetaClassAndStructors(AnathemaMuteLatch, AnathemaPolled)
 
 // ---------------------------------------------------------------- battery
 
