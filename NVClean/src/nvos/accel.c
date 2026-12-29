@@ -312,7 +312,7 @@ static void eventInit(void)
  *   SHARE: what can't be interrupted and still ends in time, such as one large draw of 900 ms after the other, keeps to a quarter of the
  *   card while WindowServer has work, all such programs together (gpuclient.cpp).
  * A rule that RM refuses is said in the log and left out: the card works without it as it did before. */
-int nvc_accel_rule(uint32_t rule) { static int r = -1; if (r < 0) r = (int)mk_boot_arg("nvc_rules", 0xff); return !!(r & rule); }
+int nvc_accel_rule(uint32_t rule) { static int r = -1; if (r < 0) r = (int)mk_boot_arg("nvc_rules", 0x1ff); return !!(r & rule); }
 uint32_t nvc_accel_limit_ms(void)
 {
     static NvU32 ms;
