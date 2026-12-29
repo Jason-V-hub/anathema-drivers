@@ -17,10 +17,10 @@ enum {
 	BTAGAIN_ECHO_MS = 1000,         /* closed so soon after we had it, and no reader seen: that was still us. The
 	                                 * interfaces of a configuration that ends close the device in their own time, from macOS's threads */
 	BTAGAIN_UNKNOWN_MS = 1500,      /* a reader nobody saw may still be there and open it again: it had it for less than a second, no search yet */
-	BTAGAIN_SLOW_MS = 150,          /* a chip that takes longer, or never answers, is seen as gone by the launcher meanwhile (hidden),
+	BTAGAIN_SLOW_MS = 250,          /* a chip that takes longer, or never answers, is seen as gone by the launcher meanwhile (hidden),
 	                                 * and its count of short runs begins anew. So that is not done for good: */
-	BTAGAIN_SLOWS = 4,              /* so many in a row, each soon after the one before, then the chip is left as it is for a while */
-	BTAGAIN_SOON_AFTER_MS = 180000,
+	BTAGAIN_SLOWS = 6,              /* so many in a row, each soon after the one before, then the chip is left as it is for a while */
+	BTAGAIN_SOON_AFTER_MS = 120000, /* the launcher's own limit for a short run */
 	BTAGAIN_REST_MS = 600000,
 	BTAGAIN_TRIES = 7,              /* to open it, 20 ms to 1.3 s apart: a dying process closes one thing after the other */
 };

@@ -104,12 +104,12 @@ int main(void)
 			btagain_new(&a, t);     /* never answered, enumerated anew */
 		}
 	}
-	CHECK(done >= 4 * 5 && done <= 4 * 7);
-	t += BTAGAIN_REST_MS;           /* three slow ones and a quick one: no rest */
+	CHECK(done >= BTAGAIN_SLOWS * 4 && done <= BTAGAIN_SLOWS * 6);
+	t += BTAGAIN_REST_MS;           /* five slow ones and a quick one: no rest */
 	for (int i = 0; i < 40; i++) {
 		btagain_closed(&a, 502, t += 1000);
 		CHECK(look(false, false, false) == BTAGAIN_NOW);
-		btagain_ended(&a, BTAGAIN_DONE, a.times, t - (i % 4 == 3 ? 17 : 1900), t);
+		btagain_ended(&a, BTAGAIN_DONE, a.times, t - (i % 6 == 5 ? 17 : 1900), t);
 	}
 	printf("again: %d checks, %s\n", n, bad ? "FAILED" : "ok");
 	return bad;
