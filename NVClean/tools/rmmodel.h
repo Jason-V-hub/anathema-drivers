@@ -616,7 +616,7 @@ int model_gpu(void)
         else if (s->busyUntil && modelMs() >= s->busyUntil) { firstChan = stuckChan + 1; stuckChan = -1; }     /* its job is done */
         else {
             for (int i = 0; i < NCHAN; i++)
-                if (chans[i].h && i != stuckChan && chans[i].sched && !chans[i].dead && chans[i].get != ((volatile NvU32 *)memAt(chans[i].userd, CHAN_USERD))[USERD_GP_PUT / 4]) {
+                if (chans[i].h && i != stuckChan && chans[i].sched && !chans[i].dead && wants(&chans[i])) {     /* who stands at a shut gate doesn't: RTX 3070, 36 s */
                     others = 1;
                     if (next < 0 || (chans[i].level == 2) == !model_next_any) next = i;
                 }
