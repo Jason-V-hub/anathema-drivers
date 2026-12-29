@@ -60,6 +60,7 @@ struct Ap {
 	unsigned loseM4 = 0, loseG2 = 0;
 	enum { kNothing, kFour, kTwo } awaits = kNothing;
 	unsigned tries = 0, question = 0, fours = 0, twos = 0, unread = 0, bare = 0, uncalled = 0, threw = 0;  /* UNREAD: sealed, and it has no key; BARE: in clear, and it has one */
+	unsigned open = 0, shut = 0;                                                    /* all key messages of the station, in clear and sealed */
 	Bytes first3;                                                                   /* the first message 3, for somebody who sends it again */
 	/* what happened */
 	std::vector<Sent> sent;
@@ -299,6 +300,7 @@ struct Ap {
 	}
 	void data(const uint8_t *q, uint32_t n, bool sealed)
 	{
+		if (n >= 8 + 99 && q[6] == 0x88 && q[7] == 0x8e) (sealed ? shut : open)++;
 		if (strict && n == 8 + 99 && q[6] == 0x88 && q[7] == 0x8e) { answer(q + 8, sealed); return; }
 		if (n <= 8 + 99 || q[6] != 0x88 || q[7] != 0x8e || up) return;
 		if (!q[8 + 98]) return;                                                 /* message 2 has data */

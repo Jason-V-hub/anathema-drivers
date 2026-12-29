@@ -36,6 +36,9 @@ try() {         # FILE, WHAT, the text, what it becomes
 	else bad=1; fi
 	cp "$1" "$t/$1"; build "$1"
 }
+try $S 'clear: the next key message of ours leaves in clear, whatever it is' 'S.secure && anx_clear4_tx(&S.clear4, eth + 14, len - 14)' 'S.secure && S.clear4.asked'
+try $S 'clear: an access point without a key gets a sealed answer' 'S.secure && anx_clear4_tx(&S.clear4, eth + 14, len - 14)' 'false'
+try $S 'clear: the use of the key is not noted' 'anx_clear4_keyed(&S.clear4);' ';'
 LEAVE=1 try $B 'a leave that comes with message 3 is not seen' 'if (joinCancelled()) {  /* also one' 'if (!wpa.done && joinCancelled()) {  /* also one'
 LEAVE=1 try $B 'the end of a link is told after the next join was taken' 'bool r = req == REQ_JOIN;' 'bool r = false;'
 try $C 'the nonce without its bit for management frames' 'nonce[0] = 0x10' 'nonce[0] = 0'

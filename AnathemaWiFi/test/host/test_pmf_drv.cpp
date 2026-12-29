@@ -59,6 +59,7 @@ struct Ap {
 	int akm = 2;                                    /* 8: WPA3 (test_sae_drv.cpp), with this RSN extension element */
 	bool both = false;                              /* ... and WPA2 beside it: the kind of join decides which it is */
 	Bytes xe, xe3;
+	size_t spoil = 0;                               /* this byte of its next key messages is changed on the way */
 	std::function<bool(uint8_t, const uint8_t *, uint32_t)> first;          /* hears a frame before the access point; true: it was for him */
 
 	Ap(const FakeCard &c, Net n, int sw) : old(c.device == k7260.device), gen1(old || c.device == 0x2526), net(n)
@@ -152,6 +153,7 @@ struct Ap {
 		if (keyed) { pn++; f = B({ (int)pn, (int)(pn >> 8), 0, 0x20, 0, 0, 0, 0 }) + f; }
 		f = frame(0x08, f, kUs, keyed ? 0x42 : 0x02);
 		static uint8_t seq; f[22] = (char)(++seq << 4);
+		if (spoil) f[spoil] ^= 1;
 		rx(f, keyed ? kGood : 3);
 	}
 #ifdef PLAIN_ONLY                                       /* (an older driver has no pmf) */
@@ -160,8 +162,9 @@ struct Ap {
 	Bytes groupKeys() { return kde(1, B({ 1 + (int)kid, 0 }) + Bytes(16, (char)(0x61 + kid))) + (net && b->pmf.on ?
 	    kde(9, B({ 4 + (int)kid, 0, (int)ipn[kid], 0, 0, 0, 0, 0 }) + Bytes((char *)igtk[kid], 16)) : Bytes()); }
 #endif
-	void rekeyGroup() { kid ^= 1; eapol(0x1382, false, groupKeys()); }
-	void rekeyPair() { up = false; eapol(0x008a, true, {}); }
+	/* (it has our message 4 by then, so all it says is sealed) */
+	void rekeyGroup() { keyed = true; kid ^= 1; eapol(0x1382, false, groupKeys()); }
+	void rekeyPair() { keyed = true; up = false; eapol(0x008a, true, {}); }
 	void heard(uint8_t sub, bool marked, bool enc, const uint8_t *q, uint32_t n)
 	{
 		if ((sub & 0x0c) == 0) sent.push_back({ sub, marked, enc, Bytes((const char *)q, n), nowMs() });
@@ -267,7 +270,7 @@ struct Ap {
 		memcpy(p.ssid, "net", 3); p.ssidLen = 3; p.security = kWiFiSecWPA2PSK; p.flags = flags; p.hasPMK = true;
 		memcpy(p.pmk, pmk, 32);
 		if (pass) { p.hasPMK = false; p.security = akm == 8 || both ? kWiFiSecWPA3SAE : kWiFiSecWPA2PSK; strlcpy(p.passphrase, pass, sizeof p.passphrase); }
-		up = false; replay = 0; kid = 0;
+		up = keyed = false; replay = 0; kid = 0;
 		return b->doJoin(p);
 	}
 	bool joined() { return b->linkState == kLinkUp; }
@@ -470,6 +473,73 @@ static void lostAnswers(const FakeCard &c)
 	}
 }
 
+/* The access point has not used the key yet: which key messages in clear are answered, and that nothing but message 4 to its message 3 leaves in
+ * clear. Then it uses the key, and none is (clearKeys() of wpa3_cases.h, for this card) */
+static void clearKeys(const FakeCard &c)
+{
+	Ap a(c, kPlain, -1);
+	unsigned open = 0, shut = 0, was = 0;
+	a.first = [&](uint8_t sub, const uint8_t *q, uint32_t n) {
+		if ((sub & 0x0c) != 8 || n < 8 + 99 || q[6] != 0x88 || q[7] != 0x8e) return false;
+		(a.hidden ? shut : open)++;
+		return a.up;                                    /* the join's own message 2 goes on to the access point, its message 4 is lost */
+	};
+	T(a.join() == kWiFiOK && a.joined(), "join");
+	a.run(100);
+	const size_t h = 24 + 8;                                /* where the EAPOL packet begins */
+	auto three = [&] { a.eapol(0x13ca, true, a.rsn() + a.groupKeys()); };
+	auto one = [&] { a.eapol(0x008a, true, {}); };
+	auto came = [&](const char *name, std::function<void()> say, size_t at, unsigned wantOpen, unsigned wantShut) {
+		open = shut = 0; was = a.cl.packets; a.spoil = at;
+		say(); a.spoil = 0; a.run(300);
+		T(open == wantOpen && shut == wantShut, "%s: %u answers in clear, %u sealed", name, open, shut);
+		T(a.joined(), "%s: the link is gone", name);
+	};
+	came("a forged message 1", one, 0, 0, 0);
+	came("message 3 with a wrong check value", three, h + 81, 0, 0);
+	came("message 3 from another sender", three, 21, 0, 0);
+	came("message 3 from another access point", three, 15, 0, 0);
+	came("a group key", [&] { a.eapol(0x1382, false, a.groupKeys()); }, 0, 0, 0);
+	came("a good message 3", three, 0, 1, 0);
+	came("a good message 3 once more", three, 0, 1, 0);
+	/* macOS agrees on the keys: only it knows the check value, so what it says to a message 3 is looked at */
+	a.b->externalSupplicant = true;
+	auto says = [&](const char *name, unsigned info, unsigned counter, unsigned extra, bool clear) {
+		uint8_t s[14 + 99 + 24] = {}, *p = s + 14;
+		memcpy(s, kAp, 6); memcpy(s + 6, kUs, 6); s[12] = 0x88; s[13] = 0x8e;
+		p[0] = 2; p[1] = 3; p[3] = (uint8_t)(95 + extra); p[4] = 2; p[5] = (uint8_t)(info >> 8); p[6] = (uint8_t)info;
+		p[16] = (uint8_t)counter; p[98] = (uint8_t)extra;
+		open = shut = 0;
+		int r = a.b->tx(s, 14 + 99 + extra); a.run(20);
+		T(r == kWiFiOK && open == clear && shut == !clear, "macOS says %s: %d, %u in clear, %u sealed", name, r, open, shut);
+	};
+	came("message 1, macOS", one, 0, 0, 0); T(a.cl.packets == was, "macOS was given a message 1 in clear");
+	came("message 3 from another sender, macOS", three, 21, 0, 0); T(a.cl.packets == was, "macOS was given it");
+	came("message 3, macOS", three, 0, 0, 0); T(a.cl.packets == was + 1, "macOS was not given message 3");
+	const unsigned n = a.replay;
+	says("message 2", 0x10a, n, 24, false);
+	says("message 2, secure", 0x30a, n, 24, false);
+	says("something without a check value", 0x20a, n, 0, false);
+	says("the answer to a group key", 0x302, n, 0, false);
+	says("message 4 to another message 3", 0x30a, n + 1, 0, false);
+	says("message 4", 0x30a, n, 0, true);
+	/* the access point uses the key */
+	Bytes ip = a.sealed(0x08, B({ 0xaa, 0xaa, 3, 0, 0, 0, 8, 0 }) + Bytes(60, 0x45), ++a.pn); ip[1] = 0x42;
+	was = a.cl.packets; a.rx(ip, kGood); a.run(20);
+	T(a.cl.packets == was + 1, "sealed data did not come through");
+	says("message 4 after the first sealed frame", 0x30a, n, 0, false);
+	came("message 3 after the first sealed frame, macOS", three, 0, 0, 0); T(a.cl.packets == was, "macOS was given it");
+	a.b->externalSupplicant = false;
+	came("message 3 after the first sealed frame", three, 0, 0, 0);
+	came("message 1 after the first sealed frame", one, 0, 0, 0);
+	/* the next link begins anew */
+	a.b->doDisconnect(3, true);
+	T(a.join() == kWiFiOK && a.joined(), "join again");
+	a.run(100);
+	came("a good message 3 on the next link", three, 0, 1, 0);
+	came("a group key, sealed", [&] { a.rekeyGroup(); }, 0, 0, 1);
+}
+
 static void leaving(const FakeCard &c)
 {
 	Ap a(c, kRequired, 1);
@@ -578,6 +648,7 @@ int main(int argc, char **argv)
 		T(off == plain(c, kPlain, 0), "anxwifi_pmf=0");
 		T(plain(c, kOptional, 0).size() == off.size(), "a network with optional protection, switch off");
 		T(plain(c, kOptional, -1) == plain(c, kOptional, 0), "a network with optional protection sees that we could");
+		clearKeys(c); if (getenv("CLEAR_KEYS")) continue;
 		lostAnswers(c); if (getenv("LOST")) continue;
 		joins(c); silence(c); forged(c); group(c); leaving(c); forgotten(c); scanning(c); again(c); refused(c); station(c);
 #endif

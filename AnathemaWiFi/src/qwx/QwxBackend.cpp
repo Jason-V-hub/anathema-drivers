@@ -242,9 +242,7 @@ public:
 	uint32_t mgmtLen = 0;
 	uint8_t eapolFrame[512];
 	uint32_t eapolLen = 0;
-	/* the last EAPOL frame came encrypted: the answer goes the same way. An access point that missed our message 4 has no
-	 * key yet, asks again in clear and can read nothing else */
-	volatile bool eapolProtected = false;
+	struct anx_clear4 clear4 = {};         /* which key message in clear is answered in clear (../wpa/rx_rules.h) */
 	uint8_t earlyEapol[14 + 512];
 	uint32_t earlyEapolLen = 0;
 	struct anx_bss_params heard{};                          /* the AP's beacon, as last heard (EV_BSS) */
@@ -1557,6 +1555,8 @@ void QwxBackend::handleData(const uint8_t *f, uint32_t len, uint32_t flags, cons
 			stats.rxDropped++;
 			return;
 		}
+		if (!(f[4] & 1))
+			anx_clear4_keyed(&clear4);
 	}
 	if (n < 8 || memcmp(p, llcSnap, 3) || 14 + n - 8 > sizeof rxEth)
 		return;
@@ -1568,8 +1568,9 @@ void QwxBackend::handleData(const uint8_t *f, uint32_t len, uint32_t flags, cons
 	memcpy(eth + 6, f + 16, 6);                             /* SA = addr3 */
 	memcpy(eth + 12, p + 6, 2);
 	memcpy(eth + 14, p + 8, payload);
-	if (keysSet && !(flags & kRxiHwDecrypted) && !anx_rx_clear_ok(eth, 14 + payload, mac)) {
-		stats.rxDropped++;                      /* the port is protected: only EAPOL for us may come in clear */
+	/* (looked at without keys too: they may be in before the answer leaves) */
+	if (!(flags & kRxiHwDecrypted) && !anx_clear4_rx(&clear4, eth, 14 + payload, mac, cur.r.bssid) && keysSet) {
+		stats.rxDropped++;                      /* the port is protected */
 		return;
 	}
 	if (eapol && externalSupplicant && early) {
@@ -1583,7 +1584,6 @@ void QwxBackend::handleData(const uint8_t *f, uint32_t len, uint32_t flags, cons
 	}
 	if (eapol && !externalSupplicant) {
 		IOLockLock(evLock);
-		eapolProtected = flags & kRxiHwDecrypted;       /* (with its frame, under the lock) */
 		eapolLen = payload < sizeof eapolFrame ? payload : (uint32_t)sizeof eapolFrame;
 		memcpy(eapolFrame, eth + 14, eapolLen);
 		events |= EV_EAPOL;
@@ -1593,8 +1593,6 @@ void QwxBackend::handleData(const uint8_t *f, uint32_t len, uint32_t flags, cons
 	}
 	if (linkState != kLinkUp && !eapol)
 		return;
-	if (eapol)
-		eapolProtected = flags & kRxiHwDecrypted;
 	stats.rxPackets++;
 	(f[4] & 1 ? rxAll : rxOurs)++;
 	stats.rxBytes += 14 + payload;
@@ -1701,7 +1699,7 @@ int QwxBackend::tx(const void *frame, size_t len)
 		unlock();
 		return kWiFiErrBusy;
 	}
-	int r = sendData(eth, eth + 12, len - 12, !eapol || eapolProtected);
+	int r = sendData(eth, eth + 12, len - 12, !(eapol && anx_clear4_tx(&clear4, eth + 14, len - 14)));
 	if (r == kWiFiOK) {
 		stats.txPackets++;
 		stats.txBytes += len;
@@ -2104,7 +2102,8 @@ int QwxBackend::joinOnce(const WiFiJoinParams &p)
 	cur = *b;
 	externalSupplicant = (p.flags & kJoinExternalSupplicant) != 0;
 	openNet = p.security == kWiFiSecOpen;
-	keysSet = eapolProtected = false;
+	keysSet = false;
+	anx_clear4_reset(&clear4);
 	if (!openNet && !externalSupplicant) {
 		memcpy(wpa.spa, mac, 6);
 		if ((r = w3.prepare(&wpa, p, cur.r, cur.ies)))
@@ -2583,7 +2582,6 @@ void QwxBackend::rekey()
 	IOLockLock(evLock);
 	inLen = eapolLen;
 	memcpy(in, eapolFrame, inLen);
-	bool sealed = eapolProtected;
 	IOLockUnlock(evLock);
 	/* message 1 of a pairwise rekey needs a fresh SNonce (IEEE 802.11 12.7.6.2), a repeat of it the same one */
 	if (anx_wpa_wants_snonce(&wpa, in, inLen))
@@ -2602,7 +2600,7 @@ void QwxBackend::rekey()
 		return;
 	}
 	if (ev & ANX_WPA_EV_SEND)
-		sendEapol(out, outLen, sealed);
+		sendEapol(out, outLen, !anx_clear4_tx(&clear4, out, outLen));
 	if ((ev & ANX_WPA_EV_INSTALL_PTK) && changePairwise(anx_wpa_tk(&wpa), 16)) {
 		doDisconnect(1, true);
 		return;

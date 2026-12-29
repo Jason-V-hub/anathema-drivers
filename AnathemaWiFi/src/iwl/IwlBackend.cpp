@@ -68,6 +68,7 @@ typedef uint64_t IOPMDriverAssertionID;
 #include "../wpa/sae_fails.h"
 #include "../wpa/ccmp_replay.h"
 #include "../wpa/replay_row.h"
+#include "../wpa/rx_rules.h"
 extern "C" {
 #include "../crypto/obsd_compat.h"      /* first: it gives the names that the kernel has too another one */
 #include "../crypto/aes.h"
@@ -381,7 +382,7 @@ public:
 	uint16_t lastSeq[ANX_RX_SEQ_COUNTS];
 	bool openNet = false;                 /* joined without encryption */
 	bool saeLink = false;                 /* ... or with WPA3 */
-	volatile bool eapolProtected = false; /* the last EAPOL frame came protected: the answer goes the same way */
+	struct anx_clear4 clear4 = {};         /* which key message in clear is answered in clear (../wpa/rx_rules.h) */
 	/* the keys in the firmware: the same one again is not installed a second time (pairwise, then group 0-3) */
 	struct { uint8_t key[32]; bool valid; } keyIn[5] = {};
 	bool keysSet = false, externalSupplicant = false;
@@ -2242,14 +2243,9 @@ void IwlBackend::handleData(const uint8_t *f, uint32_t len, uint32_t status)
 			stats.dropReplayed++;
 			return;
 		}
+		if (!(f[4] & 1))
+			anx_clear4_keyed(&clear4);
 		hl += 8;
-	} else if (keysSet) {
-		/* the port is protected: only EAPOL may come in clear */
-		if (len < hl + 8 || f[hl + 6] != 0x88 || f[hl + 7] != 0x8e) {
-			stats.rxDropped++;
-			stats.dropClear++;
-			return;
-		}
 	}
 	if (len < hl + 8 || f[hl] != 0xaa || f[hl + 1] != 0xaa || f[hl + 2] != 0x03)
 		return;
@@ -2260,8 +2256,12 @@ void IwlBackend::handleData(const uint8_t *f, uint32_t len, uint32_t status)
 	memcpy(eth + 6, f + 16, 6);                             /* SA = addr3 */
 	memcpy(eth + 12, f + hl + 6, 2);
 	memcpy(eth + 14, f + hl + 8, payload);
-	if (eth[12] == 0x88 && eth[13] == 0x8e)
-		eapolProtected = (fc & 0x4000) != 0;
+	/* (looked at without keys too: they may be in before the answer leaves) */
+	if (!(fc & 0x4000) && !anx_clear4_rx(&clear4, eth, 14 + payload, mac, cur.r.bssid) && keysSet) {
+		stats.rxDropped++;                              /* the port is protected */
+		stats.dropClear++;
+		return;
+	}
 	if (eth[12] == 0x88 && eth[13] == 0x8e && externalSupplicant && early) {
 		/* the front end's supplicant starts on kLinkKeying: hand this over right after that (join()) */
 		IOLockLock(evLock);
@@ -2400,9 +2400,8 @@ int IwlBackend::tx(const void *frame, size_t len)
 	memcpy(body + 6, eth + 12, 2);
 	memcpy(body + 8, eth + 14, len - 14);
 	/* keysSet goes true only once the pairwise key is installed, after message 4 left: from then on EAPOL too is
-	 * encrypted (the group key handshake), unless the AP asked in clear: it repeats message 3 that way when message 4
-	 * was lost, and has no key yet to read a protected answer with */
-	int r = sendFrame(hdr, 24, body, (uint32_t)(len - 14 + 8), keysSet && (!eapol || eapolProtected), false, !eapol);
+	 * encrypted (the group key handshake), except message 4 to an AP that has no key yet (rx_rules.h) */
+	int r = sendFrame(hdr, 24, body, (uint32_t)(len - 14 + 8), keysSet && !(eapol && anx_clear4_tx(&clear4, eth + 14, len - 14)), false, !eapol);
 	if (r == kWiFiErrBusy) {
 		IOSimpleLockLock(txLock);
 		/* a TX response may have come in since sendFrame looked: then there is room already */
@@ -2442,8 +2441,8 @@ int IwlBackend::sendEapol(const uint8_t *eapol, size_t len, bool protect)
 	memcpy(body, snap, 8);
 	memcpy(body + 8, eapol, len);
 	/* EAPOL of the 4-way handshake goes out unencrypted (the PTK is installed after message 4); later ones (the
-	 * group key handshake) are protected with the PTK, as 802.11 wants once a pairwise key is in place. A message the
-	 * AP sent in clear although we have the key is a repeat by an AP that has not: it is answered in clear */
+	 * group key handshake) are protected with the PTK, as 802.11 wants once a pairwise key is in place. Message 4 once
+	 * more to an AP that has no key yet goes in clear (rx_rules.h) */
 	return sendFrame(hdr, 24, body, (uint32_t)(8 + len), protect, true);
 }
 
@@ -3695,7 +3694,7 @@ int IwlBackend::joinOnce(const WiFiJoinParams &p, bool psk)
 	saeLink = wpa3;
 	keysSet = false;
 	bzero(keyIn, sizeof keyIn);
-	eapolProtected = false;
+	anx_clear4_reset(&clear4);
 	for (auto &q : lastSeq)
 		q = 0xffff;
 	pmfStart(protect > 0);
@@ -4244,7 +4243,7 @@ void IwlBackend::groupRekey()
 		return;
 	}
 	if (ev & ANX_WPA_EV_SEND)
-		sendEapol(out, outLen, eapolProtected);
+		sendEapol(out, outLen, !anx_clear4_tx(&clear4, out, outLen));
 	if (ev & ANX_WPA_EV_INSTALL_PTK) {
 		if (changePairwise(anx_wpa_tk(&wpa), 16)) {
 			doDisconnect(1, true);

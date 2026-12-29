@@ -335,9 +335,7 @@ public:
 	uint32_t mgmtLen = 0;
 	uint8_t eapolFrame[512];
 	uint32_t eapolLen = 0;
-	/* the last EAPOL frame came encrypted: the answer goes the same way. An access point that missed our message 4 has no
-	 * key yet, asks again in clear and can read nothing else */
-	volatile bool eapolProtected = false;
+	struct anx_clear4 clear4 = {};         /* which key message in clear is answered in clear (../wpa/rx_rules.h) */
 	bool assocDone = false;
 	uint8_t earlyEapol[14 + 512];
 	uint32_t earlyEapolLen = 0;
@@ -2539,7 +2537,9 @@ void Mt76Backend::deliver(const uint8_t *eth, uint32_t len, bool multicast, uint
 			stats.rxDropped++;
 			return;
 		}
-	} else if (keysSet && !anx_rx_clear_ok(eth, len, mac)) {
+		if (!multicast)
+			anx_clear4_keyed(&clear4);
+	} else if (!anx_clear4_rx(&clear4, eth, len, mac, cur.r.bssid) && keysSet) {      /* (looked at without keys too: they may be in before the answer leaves) */
 		stats.rxDropped++;                          /* the port is protected */
 		return;
 	}
@@ -2558,7 +2558,6 @@ void Mt76Backend::deliver(const uint8_t *eth, uint32_t len, bool multicast, uint
 	}
 	if (eapol && !externalSupplicant) {
 		IOLockLock(evLock);
-		eapolProtected = decrypted;             /* (with its frame, under the lock) */
 		eapolLen = len - 14 < sizeof eapolFrame ? len - 14 : sizeof eapolFrame;
 		memcpy(eapolFrame, eth + 14, eapolLen);
 		events |= EV_EAPOL;
@@ -2568,8 +2567,6 @@ void Mt76Backend::deliver(const uint8_t *eth, uint32_t len, bool multicast, uint
 	}
 	if (linkState != kLinkUp && !eapol)
 		return;
-	if (eapol)
-		eapolProtected = decrypted;
 	stats.rxPackets++;
 	stats.rxBytes += len;
 	client->wifiRxPacket(eth, len);
@@ -2682,7 +2679,7 @@ int Mt76Backend::tx(const void *frame, size_t len)
 	uint32_t o = dataHeader(buf, cur.r.bssid, mac, eth);
 	memcpy(buf + o, eth + 12, len - 12);
 	o += (uint32_t)(len - 12);
-	bool protect = keysSet && (!eapol || eapolProtected);
+	bool protect = keysSet && !(eapol && anx_clear4_tx(&clear4, eth + 14, len - 14));
 	if (protect)
 		buf[1] |= 0x40;                         /* protected: the chip adds the CCMP header and encrypts */
 	int r = sendFrame(buf, o, 24, eapol ? TX_EAPOL : TX_DATA, protect, kApWcid);
@@ -3387,7 +3384,8 @@ int Mt76Backend::joinOnce(const WiFiJoinParams &p)
 	externalSupplicant = (p.flags & kJoinExternalSupplicant) != 0;
 	openNet = p.security == kWiFiSecOpen;
 	const bool own = !openNet && !externalSupplicant;
-	keysSet = eapolProtected = false;
+	keysSet = false;
+	anx_clear4_reset(&clear4);
 	aid = 0;
 	IOSimpleLockLock(pnLock);
 	anx_ccmp_replay_reset(&rxPtk, 0);
@@ -3811,7 +3809,6 @@ void Mt76Backend::groupRekey()
 	IOLockLock(evLock);
 	inLen = eapolLen;
 	memcpy(in, eapolFrame, inLen);
-	bool sealed = eapolProtected;
 	IOLockUnlock(evLock);
 	if (anx_wpa_wants_snonce(&wpa, in, inLen)) {
 		read_random(wpa.snonce, sizeof wpa.snonce);             /* message 1 of a pairwise rekey: a fresh nonce */
@@ -3833,7 +3830,7 @@ void Mt76Backend::groupRekey()
 		return;
 	}
 	if (ev & ANX_WPA_EV_SEND)
-		sendEapol(out, outLen, sealed);
+		sendEapol(out, outLen, !anx_clear4_tx(&clear4, out, outLen));
 	if ((ev & ANX_WPA_EV_INSTALL_PTK) && changePairwise(anx_wpa_tk(&wpa), 16)) {
 		doDisconnect(1, true);
 		return;

@@ -33,12 +33,10 @@ try() {         # FILE, WHAT, the text, what it becomes
 	else bad=1; fi
 	cp "$1" "$t/$1"
 }
-# message 4 or the answer to a group key is lost, and the access point asks again (lostAnswers in wpa3_cases.h)
-try $B 'an access point without a key gets a sealed answer' '	bool sealed = eapolProtected;' '	bool sealed = true;'
-try $B 'the answer to a group key goes in clear' '	bool sealed = eapolProtected;' '	bool sealed = false;'
-try $B 'how a key message came is not noted' '		eapolProtected = flags & kRxiHwDecrypted;       /*' '		/*'
+# message 4 or the answer to a group key is lost, and the access point asks again (lostAnswers in wpa3_cases.h); clear key messages (clearKeys)
+CLEAR_RX='!anx_clear4_rx(&clear4, eth, 14 + payload, mac, cur.r.bssid) && keysSet'
+. test/mutants_clear4.sh
 # (a group key that is in goes in again: in MediaTek's list; here installKey() refuses the same key once more by itself)
-try $B 'any frame in clear is taken once the key is in' '!anx_rx_clear_ok(eth, 14 + payload, mac)' 'false'
 try $Q 'what the card could not decrypt is handed on' 'WMI_RX_STATUS_ERR_DECRYPT |' '0 |'
 try $Q 'what it had no key for is handed on' 'WMI_RX_STATUS_ERR_KEY_CACHE_MISS |' '0 |'
 try $Q 'a wrong MIC is handed on' 'if (rx_ev.status & WMI_RX_STATUS_ERR_MIC) {' 'if (0) {'

@@ -17,6 +17,7 @@
 #include "rtw89_sta.h"
 #include "../wpa/ccmp_replay.h"
 #include "../wpa/replay_row.h"
+#include "../wpa/rx_rules.h"
 #include "../mlme/reorder.h"
 #include "../mlme/tx_meter.h"
 #include "../wpa/pmf.h"
@@ -57,7 +58,7 @@ static struct sta_ctx {
 	/* protected management frames (../wpa/pmf.h): judged here, before anybody acts on them. What there is to say goes out in sa_worker() */
 	struct anx_pmf pmf; struct wiphy_delayed_work sa_work;
 	struct { bool reply, ask; u8 reply_body[4], ask_body[4]; } sa;
-	bool ap_keyed, clear_answer; u8 repeats;	/* it has sent to us under the pairwise key; message3_again() */
+	struct anx_clear4 clear4; u8 repeats;		/* message3_again(); wpa/rx_rules.h */
 	/* reception */
 	struct rx_ba rx_ba[NTIDS]; struct wiphy_delayed_work reorder_work; u16 last_sc[NTIDS + 1];
 	struct mlme mlme;
@@ -835,8 +836,7 @@ static int tx_eth(const u8 *eth, size_t len)
 	s->protocol = get_unaligned_le16(eth + 12);
 	s->priority = tid;
 	if (eapol) {
-		bool clear = S.clear_answer;			/* message 4 once more, as it went out the first time */
-		S.clear_answer = false;
+		bool clear = S.secure && anx_clear4_tx(&S.clear4, eth + 14, len - 14);	/* message 4 once more, as the first time */
 		IEEE80211_SKB_CB(s)->control.flags = IEEE80211_TX_CTRL_PORT_CTRL_PROTO | (clear ? RTW_TX_CTRL_IN_CLEAR : 0);
 		return tx_now(s, clear ? NULL : S.ptk);
 	}
@@ -1098,12 +1098,14 @@ static bool message3_again(const struct sk_buff *s)
 	const struct ieee80211_hdr *h = (const void *)s->data;
 	u32 hl = ieee80211_hdrlen(h->frame_control);
 	const u8 *p = s->data + hl;
-	if (!S.secure || S.ap_keyed || ieee80211_has_protected(h->frame_control) || (h->addr1[0] & 1) ||
-	    !ether_addr_equal(h->addr3, S.sta->addr) || (ieee80211_is_data_qos(h->frame_control) && (s->data[24] & 0x80)))
+	u8 eth[14 + 99];
+	if (!S.secure || ieee80211_has_protected(h->frame_control) || (ieee80211_is_data_qos(h->frame_control) && (s->data[24] & 0x80)) ||
+	    s->len < hl + 8 + 99 || memcmp(p, rfc1042_header, 6))
 		return false;
-	/* LLC/SNAP and the EAPOL type; an EAPOL-Key frame with its fixed part whole; pairwise, install, ack, MIC */
-	return s->len >= hl + 8 + 99 && !memcmp(p, rfc1042_header, 6) && get_unaligned_be16(p + 6) == ETH_P_PAE &&
-	    p[8 + 1] == 3 && (get_unaligned_be16(p + 8 + 5) & 0x01c8) == 0x01c8;
+	memcpy(eth, h->addr1, 6);
+	memcpy(eth + 6, h->addr3, 6);
+	memcpy(eth + 12, p + 6, 2 + 99);
+	return anx_clear4_rx(&S.clear4, eth, sizeof eth, S.vif->addr, S.sta->addr);
 }
 
 /* everything that is next goes on */
@@ -1427,7 +1429,6 @@ void ieee80211_rx_napi(struct ieee80211_hw *hw, struct ieee80211_sta *sta, struc
 		u32 hl = ieee80211_hdrlen(fc);
 		if (S.repeats < 8 && ++S.repeats)
 			rtw_os_log(RTW_LOG_NAME ": message 3 again, in clear: message 4 was lost, it is answered in clear\n");
-		S.clear_answer = true;
 		to_host(h->addr1, h->addr3, s->data + hl, s->len - hl);
 		kfree_skb(s);
 		return;
@@ -1437,10 +1438,8 @@ void ieee80211_rx_napi(struct ieee80211_hw *hw, struct ieee80211_sta *sta, struc
 		return;
 	}
 	if (!(h->addr1[0] & 1)) {
-		if (pn) {
-			S.ap_keyed = true;
-			S.clear_answer = false;
-		}
+		if (pn)
+			anx_clear4_keyed(&S.clear4);
 		/* (before the port is open only key messages get through, from whomever: they stay out of the window) */
 		if (tid < NTIDS && S.rx_ba[tid].r.on && S.authorized) {
 			reorder(tid, s, pn);
@@ -2113,7 +2112,8 @@ static bool leave(int reason)
 	key_off(&S.ptk, true);
 	for (int i = 0; i < 4; i++)
 		key_off(&S.gtk[i], false);
-	S.secure = S.keyless = S.ap_keyed = S.clear_answer = false;
+	S.secure = S.keyless = false;
+	anx_clear4_reset(&S.clear4);
 	S.repeats = 0;
 	anx_pmf_start(&S.pmf, S.zero_mac, S.zero_mac, 0);	/* and the key for the management frames */
 	memset(&S.sa, 0, sizeof S.sa);

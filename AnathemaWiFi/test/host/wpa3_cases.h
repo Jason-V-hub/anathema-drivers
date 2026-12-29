@@ -418,8 +418,81 @@ static void lostAnswers(bool wpa3, unsigned lose)
 	leave();
 }
 
+/* The access point has not used the key yet: which key messages in clear are answered, and that nothing but message 4 to its message 3 leaves in
+ * clear. Then it uses the key, and none is */
+static void clearKeys(bool wpa3)
+{
+	begin(wpa3 ? "WPA3, key messages in clear" : "WPA2, key messages in clear", false, wpa3 ? kRequired : kPlain, 0, wpa3 ? 8 : 2);
+	AP.strict = true; AP.loseM4 = 99; keysIn[0] = keysIn[1] = 0;
+	T(go() == kWiFiOK && joined(), "%s", kitLastLog);
+	run(100);
+	if (!joined() || AP.fours != 1) { T(false, "%u answers to the first message 3", AP.fours); return; }
+	AP.awaits = Ap::kNothing;                       /* it asks nothing by itself any more */
+	auto caught = [](std::function<void()> say) { auto to = AP.to; Bytes f; AP.to = [&f](const Bytes &x, bool) { f = x; }; say(); AP.to = to; return f; };
+	auto one = [&] { return caught([] { AP.eapol(0x008a, true, {}); }); };
+	auto three = [&] { return caught([] { AP.three(); }); };
+	const size_t h = 24 + 8;                        /* where the EAPOL packet begins */
+	unsigned was;
+	auto came = [&](const char *name, const Bytes &f, unsigned open, unsigned shut) {
+		AP.open = AP.shut = 0; was = CL.data;
+		AP.to(f, false); run(100);
+		T(AP.open == open && AP.shut == shut, "%s: %u answers in clear, %u sealed", name, AP.open, AP.shut);
+		T(joined() && !CL.downs, "%s: the link is gone", name);
+	};
+	const Bytes ip = B({ 0xaa, 0xaa, 3, 0, 0, 0, 8, 0 }) + Bytes(60, 0x45);
+	Bytes f = one(); came("a forged message 1", f, 0, 0);
+	f = three(); f[h + 81] ^= 1; came("message 3 with a wrong check value", f, 0, 0);
+	f = three(); f[15] ^= 1; came("message 3 from another access point", f, 0, 0);
+	f = three(); f[21] ^= 1; came("message 3 from another sender", f, 0, 0);
+	came("a group key", caught([] { AP.one(); }), 0, 0);
+	came("a good message 3", three(), 1, 0);
+	came("a good message 3 once more", three(), 1, 0);
+	KEYS(1, 1, "a key was put in again: %u pairwise, %u group", keysIn[1], keysIn[0]);
+	/* macOS agrees on the keys: only it knows the check value, so what it says to a message 3 is looked at */
+	B0->externalSupplicant = true;
+	uint8_t said[14 + 99 + 24] = {};
+	auto says = [&](const char *name, unsigned info, unsigned counter, unsigned extra, bool clear) {
+		memcpy(said, AP.mac, 6); memcpy(said + 6, AP.us, 6); said[12] = 0x88; said[13] = 0x8e;
+		uint8_t *p = said + 14; p[0] = 2; p[1] = 3; p[3] = (uint8_t)(95 + extra); p[4] = 2; p[5] = (uint8_t)(info >> 8); p[6] = (uint8_t)info;
+		p[16] = (uint8_t)counter; p[98] = (uint8_t)extra;
+		AP.open = AP.shut = 0;
+		int r = B0->tx(said, 14 + 99 + extra); run(20);
+		T(r == kWiFiOK && AP.open == clear && AP.shut == !clear, "macOS says %s: %d, %u in clear, %u sealed", name, r, AP.open, AP.shut);
+	};
+	f = one(); came("message 1, macOS", f, 0, 0); T(CL.data == was, "macOS was given a message 1 in clear");
+	f = three(); f[21] ^= 1; came("message 3 from another sender, macOS", f, 0, 0); T(CL.data == was, "macOS was given it");
+	f = three(); came("message 3, macOS", f, 0, 0); T(CL.data == was + 1, "macOS was not given message 3");
+	const unsigned c = AP.replay, v = wpa3 ? 0 : 2;
+	says("message 2", 0x108 | v, c, 24, false);
+	says("message 2, secure", 0x308 | v, c, 24, false);
+	says("something without a check value", 0x208 | v, c, 0, false);
+	says("the answer to a group key", 0x300 | v, c, 0, false);
+	says("message 4 to another message 3", 0x308 | v, c + 1, 0, false);
+	says("message 4", 0x308 | v, c, 0, true);
+	/* the access point uses the key */
+	AP.keyedUp = true; was = CL.data; AP.carry(ip); run(20); T(CL.data == was + 1, "sealed data did not come through"); AP.keyedUp = false;
+	says("message 4 after the first sealed frame", 0x308 | v, c, 0, false);
+	f = three(); came("message 3 after the first sealed frame, macOS", f, 0, 0); T(CL.data == was, "macOS was given it");
+	B0->externalSupplicant = false;
+	came("message 3 after the first sealed frame", three(), 0, 0);
+	came("message 1 after the first sealed frame", one(), 0, 0);
+	/* the next link begins anew */
+	leave();
+	begin("the link after that", false, wpa3 ? kRequired : kPlain, 0, wpa3 ? 8 : 2);
+	AP.strict = true; AP.loseM4 = 1;
+	T(go() == kWiFiOK, "%s", kitLastLog);
+	run(2500); T(joined() && AP.keyedUp && AP.fours == 2 && !AP.unread, "%u answers, %u of them sealed", AP.fours, AP.unread);
+	AP.open = AP.shut = 0; AP.rekeyGroup(); run(100);
+	T(!AP.open && AP.shut == 1, "a group key, sealed: %u answers in clear, %u sealed", AP.open, AP.shut);
+	leave();
+}
+
 static void allWpa3()
 {
+#ifndef LOST_ANSWERS_NOT_CURED
+	clearKeys(false); clearKeys(true);
+#endif
+	if (getenv("CLEAR_KEYS")) return;
 #ifndef LOST_ANSWERS_NOT_CURED
 	for (unsigned i = 0; i < 6; i++) lostAnswers(i / 3, i % 3);
 #endif

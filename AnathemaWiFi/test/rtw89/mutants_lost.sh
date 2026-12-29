@@ -20,30 +20,30 @@ try() {         # FILE, WHAT, the text, what it becomes, [the test: sending, its
 	[ -z "${SAY:-}" ] || echo "$2: $SEEN"
 	cp "$1" "$d/$1"
 }
-S=src/rtw89/rtw89_sta.c; B=src/rtw89/Rtw89Backend.cpp
+S=src/rtw89/rtw89_sta.c; B=src/rtw89/Rtw89Backend.cpp; R=src/wpa/rx_rules.h
 # nothing taken out: it must pass, or whatever fails below proves nothing
 try $S 'nothing' 'static bool leave(int reason)' 'static bool leave(int reason)' > "$r/control"
 grep -q '^NOT caught: nothing$' "$r/control" && n=0 bad=0 || { echo "mutants_lost: the unchanged driver fails too"; exit 1; }
 # message 4 lost: message 3 comes again in clear. Quick, so with each card
 A=message4
 try $S 'message 3 in clear is dropped' 'if (message3_again(s))' 'if (false)' $A
-try $S 'its answer goes under the key' 'bool clear = S.clear_answer;' 'bool clear = false;' $A
+try $S 'its answer goes under the key' 'S.secure && anx_clear4_tx(&S.clear4, eth + 14, len - 14)' 'false' $A
 try $S 'its answer behind a scan goes under the key' 'clear ? RTW_TX_CTRL_IN_CLEAR : 0' '0' $A
 try $B 'the keys are put in again' 'have.set = true;' '' $A
-try $S 'a data frame in clear' 'get_unaligned_be16(p + 6) == ETH_P_PAE &&' '' $A
+try $R 'a data frame in clear' 'eth[12] != 0x88 || eth[13] != 0x8e ||' '' $A
 try $S 'from another sender' 'S.state < IEEE80211_STA_AUTH || !ether_addr_equal(h->addr2, S.sta->addr)' 'S.state < IEEE80211_STA_AUTH' $A
-try $S 'from another network' '!ether_addr_equal(h->addr3, S.sta->addr) || (ieee' '(ieee' $A
-try $S 'one to all' 'ieee80211_has_protected(h->frame_control) || (h->addr1[0] & 1) ||' 'ieee80211_has_protected(h->frame_control) ||' $A
-try $S 'one in an A-MSDU' '|| (ieee80211_is_data_qos(h->frame_control) && (s->data[24] & 0x80)))' ')' $A
-try $S 'any key message in clear' '(get_unaligned_be16(p + 8 + 5) & 0x01c8) == 0x01c8' 'true' $A
-try $S 'any EAPOL frame in clear' 'p[8 + 1] == 3 &&' '' $A
-try $S 'a short one' 's->len >= hl + 8 + 99' 's->len >= hl + 8 + 90' $A
-try $S 'in clear when the access point has the key' '!S.secure || S.ap_keyed ||' '!S.secure ||' $A
-try $S 'an answer in clear when the access point has the key' $'\t\t\tS.clear_answer = false;' ';' $A
+try $S 'from another network' 'memcpy(eth + 6, h->addr3, 6);' 'memcpy(eth + 6, S.sta->addr, 6);' $A
+try $S 'one to all' 'memcpy(eth, h->addr1, 6);' 'memcpy(eth, S.vif->addr, 6);' $A
+try $S 'one in an A-MSDU' '|| (ieee80211_is_data_qos(h->frame_control) && (s->data[24] & 0x80)) ||' '||' $A
+try $R 'any key message in clear' '(p[5] & 0x01) != 0x01 || (p[6] & 0xc8) != 0xc8' 'false' $A
+try $R 'any EAPOL frame in clear' 'p[1] != 3 || (p[5] & 0x01)' '(p[5] & 0x01)' $A
+try $S 'a short one' 's->len < hl + 8 + 99' 's->len < hl + 8 + 90' $A
+try $R 'in clear when the access point has the key' 'c->keyed || len < 14 + 99' 'len < 14 + 99' $A
+try $S 'the use of the key is not noted' 'anx_clear4_keyed(&S.clear4);' ';' $A
 L='LOG("EAPOL-Key from the AP while up (%zu bytes): events 0x%x", inLen, ev);'
 try $B 'one with a wrong MIC is answered' "$L" 'if (ev & ANX_WPA_EV_BAD_MIC) ev |= ANX_WPA_EV_SEND;' $A
 try $B 'one with a wrong MIC ends the link' "$L" 'if (ev & ANX_WPA_EV_BAD_MIC) ev |= ANX_WPA_EV_BAD_IE;' $A
-try $S 'the next link has the last one'"'"'s key' 'S.secure = S.keyless = S.ap_keyed =' 'S.secure = S.keyless =' $A
+try $S 'the next link has the last one'"'"'s key' 'anx_clear4_reset(&S.clear4);' ';' $A
 [ -z "${MESSAGE4:-}" ] || { [ $bad = 0 ] && echo "rtw89 mutants_lost, message 4, RTL${CARD}E: $n of $n caught"; exit $bad; }
 if [ $CARD = 8852A ]; then		# this card's own: it leaves the CCMP header to the driver. (The rest is the same code for both cards)
 	try $S 'no CCMP header' 'if (key && key->flags & IEEE80211_KEY_FLAG_GENERATE_IV)' 'if (false)'

@@ -16,9 +16,8 @@ try() {         # FILE, WHAT, the line, what it becomes
 	else ASAN_OPTIONS=detect_leaks=0 judge "$2" "$t/out" 300 "$t/m" || bad=1; fi
 	cp "$1" "$t/$1"
 }
-K='sendEapol(out, outLen, eapolProtected);'
-try $B 'message 4 once more goes out sealed' "$K" 'sendEapol(out, outLen, keysSet);'
-try $B 'the answer to a group key goes out in clear' "$K" 'sendEapol(out, outLen, false);'
+CLEAR_RX='!anx_clear4_rx(&clear4, eth, 14 + payload, mac, cur.r.bssid) && keysSet'
+. test/mutants_clear4.sh
 try $B 'off without the switch' 'pmfCan = !said || arg;' 'pmfCan = said && arg;'
 try $B 'WPA2 changes by itself' '!pmfWide && !anx_pmf_required(rsn, rsnLen)' 'false'
 try $B 'the switch at 1 does nothing' '	pmfWide = said && arg;' '	pmfWide = false;'
