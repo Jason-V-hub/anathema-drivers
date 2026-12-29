@@ -266,7 +266,10 @@ void rtw_xnu_detach(void)
 		anaStormOver(&card.storm, card.pci, nullptr);   /* (as macOS left it, for the next driver) */
 	if (card.irq) { card.irq->disable(); card.wl->removeEventSource(card.irq); OSSafeReleaseNULL(card.irq); }
 	if (card.poller) { card.wl->removeEventSource(card.poller); OSSafeReleaseNULL(card.poller); }
-	if (card.soft) { card.soft->disable(); card.wl->removeEventSource(card.soft); }
+	if (card.soft) {                        /* (the work that is under way ends first) */
+		card.soft->disable();
+		card.wl->runAction([](OSObject *, void *, void *, void *, void *) -> IOReturn { return kIOReturnSuccess; }, card.target);
+	}
 	if (card.threads) {
 		IOLockLock(card.lock);
 		rtw_lnx_stop();
@@ -278,8 +281,11 @@ void rtw_xnu_detach(void)
 	}
 #ifdef RTW88_USB
 	if (card.usb)
-		rtw88_usb_close();              /* (its last transfers may still kick) */
+		rtw88_usb_close();
 #endif
+	/* The threads, the last transfers and rtw88_usb_gone() may kick until here, and a source without a work loop doesn't survive that */
+	if (card.soft)
+		card.wl->removeEventSource(card.soft);
 	OSSafeReleaseNULL(card.soft);
 	/* A card that doesn't confirm it may still write received frames into our buffers: those stay with it, 17 MB less until the restart */
 	card.loose = card.pci && !anaPCIOff(card.pci) && card.ran;

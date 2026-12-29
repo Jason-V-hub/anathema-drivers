@@ -35,6 +35,8 @@ struct Stick {
 	volatile bool gone;
 } stick;
 volatile UInt32 taken;
+volatile SInt32 leaving;	/* threads inside rtw88_usb_gone() */
+volatile bool closing;
 
 int slots(int p) { return p ? RTW_USB_SLOTS_OUT : RTW_USB_SLOTS_IN; }
 
@@ -74,6 +76,10 @@ bool rtw88_usb_open(IOUSBHostInterface *intf)
 {
 	if (!OSCompareAndSwap(0, 1, &taken))
 		return false;
+	closing = true;                         /* (rtw88_usb_gone() keeps out until all is there) */
+	__sync_synchronize();
+	while (leaving)
+		IOSleep(1);
 	bzero(&stick, sizeof stick);
 	stick.intf = intf;
 	intf->retain();
@@ -116,8 +122,13 @@ bool rtw88_usb_open(IOUSBHostInterface *intf)
 			s->done.parameter = s;
 		}
 	}
-	if (good && stick.info.ins && stick.info.outs)
+	if (good && stick.info.ins && stick.info.outs) {
+		closing = false;
+		__sync_synchronize();
+		if (intf->isInactive())
+			stick.gone = true;
 		return true;
+	}
 	if (good)
 		LOG("%u endpoints in and %u out: not a stick we know", stick.info.ins, stick.info.outs);
 	rtw88_usb_close();
@@ -129,6 +140,10 @@ void rtw88_usb_close(void)
 {
 	if (!stick.intf)
 		return;
+	closing = true;
+	__sync_synchronize();
+	while (leaving)
+		IOSleep(1);
 	if (stick.io) {
 		IOLockLock(stick.io);
 		stick.gone = true;
@@ -158,14 +173,17 @@ void rtw88_usb_close(void)
 /* any thread, any time: INTF is being pulled */
 void rtw88_usb_gone(IOService *intf)
 {
-	if (!taken || stick.intf != intf || !stick.io)
-		return;
-	IOLockLock(stick.io);
-	stick.gone = true;
-	IOLockUnlock(stick.io);
-	for (int p = 0; p < RTW_USB_PIPES; p++)
-		callBack(p);
-	rtw_os_kick();
+	OSIncrementAtomic(&leaving);
+	__sync_synchronize();
+	if (!closing && taken && stick.intf == intf && stick.io) {
+		IOLockLock(stick.io);
+		stick.gone = true;
+		IOLockUnlock(stick.io);
+		for (int p = 0; p < RTW_USB_PIPES; p++)
+			callBack(p);
+		rtw_os_kick();
+	}
+	OSDecrementAtomic(&leaving);
 }
 
 extern "C" {
