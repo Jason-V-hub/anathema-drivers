@@ -57,7 +57,7 @@ try $B 'the goodbye goes in clear' 'const bool sealed = pmfOn();' 'const bool se
 try $B 'the keys stay after leaving' '	pmfStart(false);
 ' ''
 try $B 'for ever again' 'comebacks < 2' 'true'
-try $B 'as long as it says' '				if (later > 2000)
+try $B 'as long as it says (hangs)' '				if (later > 2000)
 					later = 2000;' ''
 try $B 'never again' 'comebacks < 2' 'false'
 try $B 'again without protection as well' 'later && protect > 0 && comebacks' 'later && comebacks'

@@ -203,6 +203,14 @@ static void pulled(bool linked)
 }
 #endif
 
+/* a leave while the keys are agreed on (LEAVE=1): the shared cases, here with every card that runs this backend */
+#define LEAVE_BACKEND BACKEND
+#include "../host/leave_cases.h"
+#include "../host/leave_wpa3.h"
+static void rigCard() {}
+static bool rigOffAir() { return false; }
+static bool rigKeys() { return false; }         /* (the made-up card keeps them to itself) */
+
 int main()
 {
 	kitQuiet = !getenv("LOUD");
@@ -213,6 +221,11 @@ int main()
 #ifdef CARD
 	if (getenv("PULL_LINK") && *getenv("PULL_LINK")) { pulled(true); printf("test_wpa3: %s\n", bad ? "FAILED" : "ok"); return !!bad; }
 #endif
+	if (getenv("LEAVE")) {
+		allLeaves();
+		printf(bad ? "test_wpa3, leaves: %d FAILED\n" : "test_wpa3, leaves: ok, the next join began after %llu ms at most\n", bad ? (unsigned long long)bad : (unsigned long long)slowest);
+		fflush(stdout); _exit(bad != 0);
+	}
 	allWpa3();
 #ifdef CARD
 	unverified("WPA3, an unverified frame", 8, kRequired); unverified("WPA2, an unverified frame", 2, kPlain);
