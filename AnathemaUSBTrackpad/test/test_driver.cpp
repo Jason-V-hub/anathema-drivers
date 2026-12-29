@@ -7,7 +7,7 @@
 #include <functional>
 #include <math.h>
 typedef int32_t SInt32; typedef size_t vm_size_t;
-enum { kIOReturnUnderrun = 100, kIOReturnAborted, kStalled, kTimeout };
+enum { kIOReturnUnderrun = 100, kIOReturnAborted, kIOReturnOverrun, kStalled, kTimeout };
 #define OSSwapLittleToHostInt16(x) ((uint16_t)(x))
 #define bzero(p, n) memset(p, 0, n)
 static int wrong, checks;
@@ -81,6 +81,7 @@ struct IOUSBHostPipe : IOUSBHostIOSource {
         std::lock_guard<std::recursive_mutex> g(gate);
         if (!c || deaf) return false;
         const uint32_t n = (uint32_t)std::min<size_t>(r.size(), room);
+        if (r.size() > room) s = kIOReturnOverrun;           // as on the wire: more came than was asked for, and the endpoint halts
         std::copy(r.begin(), r.begin() + n, into->b.begin());
         if (s && s != kIOReturnUnderrun) halted = true;
         end(s, n); return true;
@@ -189,6 +190,17 @@ int main(int argc, char **argv) {
       std::vector<Finger> all; for (uint8_t i = 1; i <= 16; i++) all.push_back({i, 4, -4000 + 500 * i, 3000, 150});
       r.say(real(all)); CHECK(r.t()->track.down() && !r.d->strange); r.say({2, 0}); r.say({2, 1, 5, 5, 0, 0, 0, 0}); CHECK(r.t()->track.down()); r.say(real({})); CHECK(!r.t()->track.down());
       IOUSBHostInterface *u = r.u; u->retain(); r.finish(false); CHECK(!u->requests); u->release(); }
+    part("reports longer than expected: each read has room for 512 bytes, one too many is an overrun, and the pad goes on");
+    for (uint16_t packet : {8, 16, 32, 64}) { Rig r; r.u->cfg.e[1].wMaxPacketSize = packet; CHECK(make(r)); r.multitouch(true); const uint32_t room = r.u->pipe->room;
+        CHECK(room >= 512 && room % packet == 0);
+        auto one = [&](size_t extra) { std::vector<uint8_t> v = real({{5, 4, 1000, 3000, 150}}); v.resize(v.size() + extra, 0xff); return v; };
+        for (size_t extra : {(size_t)1, (size_t)5, (size_t)28, (size_t)512 - 66, (size_t)room - 66}) {
+            CHECK(r.say(one(0)) && r.fingers() == 1); const int cleared = r.u->pipe->cleared; const uint32_t errors = r.d->errors;
+            CHECK(r.say(one(extra))); CHECK(r.u->pipe->c && r.u->pipe->cleared == cleared && r.d->errors == errors);      // no error, the next read is on its way
+            CHECK(r.say(one(0)) && r.fingers() == 1); }
+        for (int i = 0; i < 40; i++) {      // again and again: always back by itself
+            CHECK(r.say(one(room + 1 - 66 + 600 * (i & 1)))); CHECK(!r.fingers()); r.pass(300); CHECK(r.u->pipe->c && !r.u->pipe->halted); CHECK(r.say(one(0)) && r.fingers() == 1); }
+        r.finish(false); } leaks("longer than expected");
     part("the same identity again after a lost lift: silence, late silence, halt, sleep, unplugged");
     for (int how = 0; how < 5; how++) {
         Rig r; CHECK(make(r)); r.multitouch(true); auto one = [&](int x) { return real({{5, 4, x, 3000, 150}}, true); };
@@ -260,7 +272,7 @@ int main(int argc, char **argv) {
       r.say(frame({}, true)); CHECK(r.button()); r.pass(200); CHECK(!r.button()); r.finish(false); }
     part("odd reports");
     { Rig r; CHECK(r.begin()); r.multitouch(true); r.say(frame({{1, 5000, 3000}}, true));
-      for (int i = 0; i < 10; i++) { r.say({}); r.say({0x5a}); r.say(std::vector<uint8_t>(5000, 0xff)); r.say(frame({{1, 5000, 3000}}, true), i & 1 ? kIOReturnUnderrun : 0); }
+      for (int i = 0; i < 10; i++) { r.say({}); r.say({0x5a}); r.say(std::vector<uint8_t>(r.u->pipe->room, 0xff)); r.say(frame({{1, 5000, 3000}}, true), i & 1 ? kIOReturnUnderrun : 0); }
       CHECK(r.button() && r.u->requests == 2 && r.u->pipe->c);
       srand(7); for (int i = 0; i < 20000; i++) { std::vector<uint8_t> v = frame({{rand(), rand(), rand()}, {rand(), rand(), rand()}}, rand() & 1); if (rand() & 1) { v.resize(rand() % (v.size() + 1)); if (rand() & 1) for (uint8_t &b : v) b = (uint8_t)rand(); } r.u->pipe->say(v); if (!(i % 50)) r.pass(1); }
       r.pass(6000); CHECK(r.u->pipe->c && r.say(frame({})) && !r.t()->track.down()); r.finish(false); } leaks("odd");
