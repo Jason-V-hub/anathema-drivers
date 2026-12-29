@@ -169,7 +169,8 @@ bool fbMapBar(FBHW *h, uint32_t, IOMemoryMap **, volatile uint8_t **va, IOPhysic
 void fbClearSurface(FBHW *h, uint64_t bytes) { CHECK(bytes <= h->surfMax); }
 bool edidValid(const uint8_t *) { return false; }
 uint32_t edidModes(const uint8_t *, uint32_t, FBMode *, uint32_t, FBMode *) { return 0; }
-void addStdModes(FBHW *, const FBMode &, bool, uint32_t, uint32_t, uint64_t) {}
+static int stdModes;
+void addStdModes(FBHW *, const FBMode &, bool, uint32_t, uint32_t, uint64_t) { stdModes++; }
 // the sockets: what is in each, which of them say what it is, and what the driver did to the output
 static bool pipeAtStart = true;
 static uint32_t plugged = 2;
@@ -184,7 +185,7 @@ bool idProbe(IDisp *d)
 	if (!pipeAtStart) return false;
 	d->pipe = d->trans = 0; d->ddi = 1; d->link = kIDDVI; d->pipes = pipesLit; return d->on = true;
 }
-bool idCanSetModes(const IDisp *d) { return !d->bdw && (d->cold || d->pipes == 1); }
+bool idCanSetModes(const IDisp *d) { return !(idChip(d)->bdw && !d->lead) && (d->cold || d->pipes == 1); }
 bool idFwOnly(IDisp *d, IDisp *work) { CHECK(work && d->on && d->sink.edidLen && !d->out[0]); if (others) d->pipes = 1; return others; }
 static int leaves;                               // while everything is off: 1 the monitor is pulled, 2 it says nothing any more
 bool idColdStart(IDisp *d) { if (leaves) monitorIn[1] = 0; if (leaves == 1) plugged = 0; d->on = false; d->sink = IDSink{}; d->pipe = d->trans = 0; d->ddi = 1; d->link = kIDDVI; d->cold = true; idFindMonitor(d, plugged); return true; }
@@ -197,6 +198,7 @@ static uint32_t joins = 1;                  // further outputs the chip lets in
 bool idJoin(IDisp *d, IDisp *lead)
 {
 	CHECK(lead->gen == kIDHaswell ? lead->on || lead->cold : lead->cold && !lead->on);
+	CHECK(!lead->bdw || lead->g9.armed);                 // else the panel's power is nobody's
 	uint32_t n = 1;
 	while (n < kIDOuts && lead->out[n]) n++;
 	if (n == kIDOuts || n > joins) return false;
@@ -1818,11 +1820,14 @@ static void testBroadwellPanel()
 		const bool panel = as != kNoPanel;
 		FBHW h;
 		const uint32_t pages = broadwell(&h, as), first = (uint32_t)(regs.size() * 2), last = pages - 1;
+		if (as == kTiled) reg(0x70184) = 0x3000;                 // a tiled plane doesn't use it
 		CHECK(intelProbe(&h) && !h.surfOffset && !I(&h)->fwHoles);
 		CHECK(h.stride == (as == kTiled ? 6144u : 5760u) && h.surfMax == h.stride * 900u && I(&h)->d.fence.used == (as == kTiled));
 		I(&h)->d.trans = panel ? 3 : 0;
 		h.flags |= kANFBScaled;
+		stdModes = 0;
 		CHECK(intelStart(&h) && !intelSetsModes(&h) && armed == 1);
+		CHECK(stdModes == (as == kTiled ? 0 : 1));               // the fence knows one row length
 		CHECK(intelPanel(&h) == panel && intelSwitches(&h) == panel);
 		if (as == kTiled) {
 			// the plane stays as it was, whatever macOS sets, and nothing linear is ever shown on it
@@ -1859,6 +1864,71 @@ static void testBroadwellPanel()
 		CHECK(!intelProbe(&h) && regs == was);
 		intelFree(&h);
 	}
+	// a monitor beside the panel: its own screen clear of the fence, the panel's plane, picture and fence left alone
+	for (int with : {1, 0}) for (BdwPicture as : {kTiled, kLinear}) {
+		FBHW h, b = {};
+		const uint32_t pages = broadwell(&h, as), first = (uint32_t)(regs.size() * 2);
+		h.flags |= kANFBModes;
+		sockets(with ? 2 : 0, with ? 1 : 0, 0, 0);
+		offered[0] = mode(1920, 1080); offeredN = 1; setsFail = 0;
+		CHECK(intelProbe(&h));
+		I(&h)->d.trans = 3; I(&h)->d.ddi = 0; I(&h)->d.link = kIDDP;
+		CHECK(intelStart(&h) && !intelSetsModes(&h) && intelPanel(&h) && intelHeads(&h) == 2 && !I(&h)->fb);
+		const uint32_t ctl = reg(PLANE_CTL), stride = reg(PLANE_STRIDE), surf = reg(PLANE_SURF);
+		CHECK(intelAttachHead(&b, &h, 1) && b.bdw && intelStart(&b) && intelSetsModes(&b) && intelNoMonitor(&b) == !with && !intelPanel(&b));
+		CHECK(I(&b)->d.on == (bool)with && I(&b)->fbGGTT == (88u << 20) && I(&b)->fbGGTT > (0x021ff000u + 4096));
+		// eight bytes an entry, all of its screen's
+		for (uint32_t i : {0u, 1u, (uint32_t)(I(&b)->fbBytes / 4096 - 1)}) CHECK(reg(first + (I(&b)->fbGGTT / 4096 + i) * 8) & 1 && !reg(first + (I(&b)->fbGGTT / 4096 + i) * 8 + 4));
+		auto same = [&] {
+			for (uint32_t i = 0; i < pages; i++) if (reg(first + i * 8) != 0xC0000001 + i * 4096 || reg(first + i * 8 + 4) != 1) return false;
+			return reg(PLANE_CTL) == ctl && reg(PLANE_STRIDE) == stride && reg(PLANE_SURF) == surf && reg(0x100000) == (as == kTiled ? 1u : 0u);
+		};
+		CHECK(same());
+		// each goes off and on alone, and both through a sleep, in either order
+		CHECK(intelPower(&h, false) && !I(&h)->d.on && I(&b)->d.on == (bool)with && intelPower(&h, true) && I(&h)->d.on);
+		CHECK(intelPower(&b, false) && !I(&b)->d.on && I(&h)->d.on && intelPower(&b, true) && I(&b)->d.on == (bool)with);
+		for (int monitorFirst : {0, 1}) {
+			CHECK(intelPower(&b, false) && intelPower(&h, false));
+			reg(0x100000) = 0; reg(first + 7 * 8) = 0; reg(first + I(&b)->fbGGTT / 4096 * 8) = 0;
+			CHECK(intelWake(monitorFirst ? &b : &h) && intelWake(monitorFirst ? &h : &b));
+			CHECK(same() && I(&h)->d.on && I(&b)->d.on == (bool)with && reg(first + I(&b)->fbGGTT / 4096 * 8) & 1);
+		}
+		// one that comes, or is pulled and comes back
+		sockets(4, 0, 2, 0);
+		const int r = intelReplug(&b, true);
+		CHECK(r == 3 && I(&b)->d.on && I(&b)->d.ddi == 2 && !intelNoMonitor(&b) && same() && I(&h)->d.on);
+		sockets(0, 0, 0, 0);
+		CHECK(!intelLookAgain(&h) && intelLookAgain(&b) && same());
+		intelStop(&b); intelFree(&b);
+		CHECK(I(&h)->d.on && same());
+		intelStop(&h); intelFree(&h);
+	}
+	// alone: without the flag, with a small aperture, where the panel's power isn't ours, or where the chip lets none in
+	for (int why = 0; why < 4; why++) {
+		FBHW h, b = {};
+		broadwell(&h, kTiled);
+		if (why) h.flags |= kANFBModes;
+		CHECK(intelProbe(&h));
+		h.apertureLen = why == 1 ? 128ull << 20 : 256ull << 20;
+		I(&h)->d.trans = why == 2 ? 0 : 3;
+		joins = why == 3 ? 0 : 1;
+		CHECK(intelStart(&h) && intelHeads(&h) == 1 && !intelAttachHead(&b, &h, 1) && I(&h)->d.on);
+		joins = 1;
+		intelStop(&h); intelFree(&h);
+	}
+	{       // a fence lies over the place for the monitor's screen: none there, and the panel goes on
+		FBHW h, b = {};
+		broadwell(&h, kLinear);
+		h.flags |= kANFBModes;
+		reg(0x100008) = (88u << 20) | 1; reg(0x10000C) = (89u << 20) | 0x2f;
+		sockets(2, 1, 0, 0);
+		CHECK(intelProbe(&h));
+		I(&h)->d.trans = 3; I(&h)->d.ddi = 0; I(&h)->d.link = kIDDP;
+		CHECK(intelStart(&h) && intelHeads(&h) == 2 && intelAttachHead(&b, &h, 1) && !intelStart(&b) && !I(&b)->fb && I(&h)->d.on);
+		intelStop(&b); intelFree(&b);
+		intelStop(&h); intelFree(&h);
+	}
+	sockets(0, 0, 0, 0);
 	// the last six pages count too: one without memory is seen; and the picture's end in the aperture is its last row of tiles
 	FBHW h;
 	broadwell(&h, kTiled);

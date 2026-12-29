@@ -512,6 +512,11 @@ void tiled()
 		CHECK(idProbe(&d), "no panel (%s)", e.what);
 		CHECK(idPanelArm(&d) == e.ok && !c.writes, "%s: %s, %d writes", e.what, e.ok ? "refused" : "taken", c.writes);
 		if (!e.ok) CHECK(idSetPower(&d, false) && !c.writes && !d.fence.used, "%s: refused, and %d writes", e.what, c.writes);
+		if (e.reg && e.val == ~0u) {                             // the log must not blame the firmware for a chip that is silent
+			IDFence f = {};
+			const char *why = idi::fenceFor(d.io, 0, 6144, 0, 900, &f);
+			CHECK(why && !strcmp(why, "the chip doesn't answer"), "%s: %s", e.what, why ? why : "taken");
+		}
 		KEPT(c);
 	}
 	// any of the 32 will do

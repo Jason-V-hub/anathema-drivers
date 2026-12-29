@@ -587,6 +587,7 @@ bool intelAttachHead(FBHW *h, FBHW *primary, uint32_t index)
 	h->kind = primary->kind;
 	h->pci = primary->pci;
 	h->deviceID = primary->deviceID;
+	h->bdw = primary->bdw;
 	h->flags = primary->flags;
 	h->mmio = primary->mmio;
 	h->mmioLen = primary->mmioLen;
@@ -782,6 +783,8 @@ static bool startOutput(FBHW *h, bool taken)
 			in->fwPTEs = n;
 			for (uint32_t i = 0; i < n; i++) in->fwPTE[i] = ggttRead(h, (uint32_t)(h->surfOffset / 4096) + i);
 		}
+		// monitors beside the panel, which stays the firmware's: only once its power is ours, idJoin refuses else
+		if (in->lead == in && h->flags & kANFBModes) makeMore(h);
 	}
 
 	if (h->kind == kFBIntelHSW && !(h->flags & kANFBNoCursor)) {

@@ -134,7 +134,8 @@ struct Two : Chip {
 			if (!on && (runs[1] || runs[2])) say("the well goes under a running pipe", a, v);
 			writes++;
 			r[a] = (v & ~(1u << 30)) | (on ? 1u << 30 : 0);
-			if (on != had) for (auto &i : r) if (onWell(i.first)) i.second = i.first >= 0x44410 && i.first < 0x44430 && !(i.first & 4) ? ~0u : 0;       // masks come up closed
+			if (on != had) for (auto &i : r) if (onWell(i.first)) i.second = 0;
+			if (on != had) for (uint32_t m : {0x44414u, 0x44424u}) { r[m] = 0; r[m + 8] = 0x31; }       // the worst: every mask open
 			return;
 		}
 		Chip::wr(a, v);
@@ -415,6 +416,12 @@ void events()
 	p.c.event(0, 1);
 	CHECK(idIrq(&p.panel, 2) & kIDEvVblank, "no vblank from the panel");
 	CHECK(!idIrqCheck(&p.panel), "something wrong");
+	// a sleep: the masks behind the well come back as they like, and the monitor's are ours again as soon as it is lit
+	CHECK(p.power(true, false) && p.power(false, false), "off");
+	p.c.sleepLosesAll();
+	CHECK(idResume(&p.panel) && idResume(&p.more) && p.power(false, true) && p.power(true, true) && p.alive(), "dark after the sleep");
+	CHECK(p.c.get(0x44414) == ~(1u | 1u << 31) && p.c.get(0x4441C) == 1, "pipe B's events: %08x %08x", p.c.get(0x44414), p.c.get(0x4441C));
+	CHECK(p.c.get(0x44424) == ~0u && !p.c.get(0x4442C), "pipe C's events: %08x %08x", p.c.get(0x44424), p.c.get(0x4442C));
 	p.kept("events");
 }
 }

@@ -152,6 +152,12 @@ table 'in->d.fence.used ? idi::tiledBytes(h->stride, m.srcH) :' ''
 table 'holesIn(h, h->surfOffset, in->fwBytes, &at)' 'holesIn(h, h->surfOffset, h->surfMax, &at)'
 table 'h->surfOffset % 4096 + in->fwBytes + 4095) / 4096);' 'h->surfOffset % 4096 + h->surfMax + 4095) / 4096);'
 table 'h->flags & kANFBScaled && !in->d.fence.used' 'h->flags & kANFBScaled'
+# a monitor beside the panel
+table '	h->bdw = primary->bdw;
+' ''
+table 'if (in->lead == in && h->flags & kANFBModes) makeMore(h);' 'if (in->lead == in) makeMore(h);'
+table 'if (in->lead == in && h->flags & kANFBModes) makeMore(h);' ''
+table 'if (h->bdw && idi::fenceOver(' 'if (false && idi::fenceOver('
 table 'if (in->d.fence.used && !in->setsModes) return false;' ''
 table 'if (I(h)->d.fence.used) {' 'if (false) {'
 table '	intelFenceBack(h);
