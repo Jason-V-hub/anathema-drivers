@@ -80,7 +80,7 @@ try $B 'protection never announced' '(w3.pmfCan ? kCapProtectedMgmt : 0)' '0'
 try $B 'macOS is told WPA2' 'i->security = w3.security(openNet);' 'i->security = openNet ? kWiFiSecOpen : kWiFiSecWPA2PSK;'
 # the join
 try $B 'macOS hears of each try' 'if (!w3.hold(state, reason) && (' 'if (('
-try $B 'macOS hears of none' 'void say(int reason) { b->client->wifiLinkChanged(kLinkDown, reason); }' 'void say(int) {}'
+try $B 'macOS hears of none' 'void say(int reason) { if (!b->joinWaits()) b->client->wifiLinkChanged(kLinkDown, reason); }' 'void say(int) {}'
 try $B 'the frames of WPA3 are not waited for' 'if (sub == 0xb0 && w3.heard(f + 24, len - 24)) {' 'if (false) {'
 try $B 'nobody wakes the join for them' '			events |= EV_AUTH;
 			IOLockWakeup(evLock, &events, false);

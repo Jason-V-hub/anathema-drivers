@@ -101,7 +101,7 @@ try $B 'the key for all is not installed at the join' '		if (ev & ANX_WPA_EV_INS
 try $B 'nor at a new group key' '	if (ev & ANX_WPA_EV_INSTALL_IGTK)
 		installIgtk();' ''
 try $B 'macOS hears of each try' 'if (!w3.hold(state, reason) && (' 'if (('
-try $B 'macOS hears of none' 'void say(int reason) { b->client->wifiLinkChanged(kLinkDown, reason); }' 'void say(int) {}'
+try $B 'macOS hears of none' 'void say(int reason) { if (!b->joinWaits()) b->client->wifiLinkChanged(kLinkDown, reason); }' 'void say(int) {}'
 try $B 'its scan entry is dropped between two tries' '					x.valid = true;' ''
 try $B 'the frames of WPA3 are not waited for' 'if (sub == 0xb0 && w3.heard(f + 24, len - 24)) {' 'if (false) {'
 try $B 'the join does not end with the driver' 'return e & (EV_FW_ERROR | EV_QUIT) ? Wpa3Join::kEnd : ' 'return '
