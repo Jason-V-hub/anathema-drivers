@@ -39,6 +39,38 @@ try $B 'the answer to a group key goes in clear' '	bool sealed = eapolProtected;
 try $B 'how a key message came is not noted' '		eapolProtected = flags & kRxiHwDecrypted;       /*' '		/*'
 # (a group key that is in goes in again: in MediaTek's list; here installKey() refuses the same key once more by itself)
 try $B 'any frame in clear is taken once the key is in' '!anx_rx_clear_ok(eth, 14 + payload, mac)' 'false'
+# the pairwise key goes into the card once message 4 has got there (keyWaits in test_wpa3_qwx.cpp)
+try $B 'the key goes in at once' '	return got || ms >= kFourthMs;' '	return true;'
+try $B 'the key waits for an acknowledgement for ever' '	return got || ms >= kFourthMs;' '	return got;'
+try $B 'the key always waits as long as it may' '	bool got = keyMsgSent && qwx_card_tx_watched(card) > 0;' '	bool got = false;'
+try $B 'a lost message 4 counts as heard' 'qwx_card_tx_watched(card) > 0' 'qwx_card_tx_watched(card)'
+try $B 'the report of message 2 counts for message 4' '			qwx_card_tx_watch(card);' '			if (!keyDue) qwx_card_tx_watch(card);'
+try $B 'the wait does not start again with an answer' '		keyMsgAt = nowMs();' '		if (!keyDue || !keyMsgAt) keyMsgAt = nowMs();'
+try $B 'anything in clear is taken while the key waits' '!(keyDue ? clearMessage3(' '!(keyDue ? true || clearMessage3('
+try $B 'message 3 for somebody else is taken while the key waits' '!memcmp(eth, own, 6) && !memcmp(eth + 6, ap, 6) &&' '!memcmp(eth + 6, ap, 6) &&'
+try $B 'message 3 from another access point is taken while the key waits' '!memcmp(eth, own, 6) && !memcmp(eth + 6, ap, 6) &&' '!memcmp(eth, own, 6) &&'
+try $B 'message 1 is taken while the key waits' '(p[5] & 0x01) == 0x01 && (p[6] & 0xc8) == 0xc8' 'true'
+try $B 'a forged message 3 ends the join' '		if (keyDue && (ev & (ANX_WPA_EV_BAD_MIC | ANX_WPA_EV_BAD_IE)))' '		if (false)'
+try $B 'data is sent before there is a key' '(linkState != kLinkUp && !(eapol && linkState == kLinkKeying))' '(linkState != kLinkUp && linkState != kLinkKeying)'
+try $B 'a silent access point is not asked again' '		again = !again && ones == 1;' '		again = false;'
+try $B 'a silent access point is waited for to the end' 'nowMs() - heardAt >= kSilentMs' 'false'
+try $B 'the end of the first try is told' ' && !(again && state != kLinkUp)' ''
+try $B 'thrown out without message 4, and no second try' '			again = !again && wpa.done; ' '			again = false; '
+try $B 'a waiting key outlives the join' '	keysSet = txQuiet = false;
+	dropDue();' '	keysSet = txQuiet = false;'
+try $B "a supplicant's key goes in at once" '	const bool waits = linkState == kLinkKeying && !keysSet && (k.pairwise || keyDue);' '	const bool waits = false;'
+try $B "a supplicant's group key overtakes the pairwise one" '&& (k.pairwise || keyDue);' '&& k.pairwise;'
+try $B "a supplicant's group key is forgotten" '			if (k[i].keyLen)' '			if (false)'
+try $B "a supplicant's keys stay in memory" '		anxWipe(due, sizeof due);
+		IOLockUnlock(evLock);
+		for' '		IOLockUnlock(evLock);
+		for'
+try $Q 'another frame is taken for the one asked about' 'tx_data->nth != sc->sc_tx_watched || ' ''
+try $Q 'the queue manager reports every frame as acknowledged' 'qwx_dp_tx_told(sc, tx_data, ts->status == HAL_WBM_TQM_REL_REASON_FRAME_ACKED);' 'qwx_dp_tx_told(sc, tx_data, 1);'
+try $Q 'the firmware reports every frame as acknowledged' 'ts->msdu_id], ts->acked);' 'ts->msdu_id], 1);'
+try $Q 'a frame number of the card is not looked at' '	if (ts->msdu_id < sc->hw_params.tx_ring_size)
+		qwx_dp_tx_told' '	if (1)
+		qwx_dp_tx_told'
 try $Q 'what the card could not decrypt is handed on' 'WMI_RX_STATUS_ERR_DECRYPT |' '0 |'
 try $Q 'what it had no key for is handed on' 'WMI_RX_STATUS_ERR_KEY_CACHE_MISS |' '0 |'
 try $Q 'a wrong MIC is handed on' 'if (rx_ev.status & WMI_RX_STATUS_ERR_MIC) {' 'if (0) {'

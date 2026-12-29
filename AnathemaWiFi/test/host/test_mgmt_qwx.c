@@ -1,7 +1,8 @@
 /*
  * qwx.c's part in protected management frames: of the frames the firmware hands up, those it could not decrypt, whose MIC was wrong,
  * for which it had no key or which came damaged go no further (QwxBackend.cpp takes the protected bit as "the card has opened it");
- * and the firmware is told of the protection when the network has it, and only then.
+ * and the firmware is told of the protection when the network has it, and only then. And what is said of message 4, on both ways a
+ * report of a sent frame comes.
  *
  * Copyright (c) 2026 the Anathema project. SPDX-License-Identifier: BSD-3-Clause
  */
@@ -24,6 +25,8 @@ static uint32_t length;
 static uint8_t first;
 void qwx_m_freem(struct mbuf *m) { if (m) { free(m->m_buf); free(m); } }
 void qwx_glue_mgmt_rx(void *os, struct mbuf *m, int rssi, uint32_t channel) { handed++; length = m->m_len; first = *mtod(m, uint8_t *); qwx_m_freem(m); }
+static int told;
+void qwx_glue_tx_watched(void *os) { told++; }
 void qwx_os_printf(const char *f, ...) { }
 #define T(c, ...) do { if (!(c)) { bad++; printf("FAIL: " __VA_ARGS__); puts(""); } } while (0)
 
@@ -56,6 +59,42 @@ static uint32_t flags(int mfp)
 	return c.peer_flags;
 }
 
+/* frame NTH is reported: WAY 0 by the queue manager with REASON, 1 by the firmware with REASON */
+static void report(uint32_t nth, int way, uint32_t reason, uint32_t id)
+{
+	static struct qwx_tx_data data[4];
+	struct dp_tx_ring *r = &sc->dp.tx_ring[0];
+	sc->hw_params.tx_ring_size = 4;
+	r->data = data; r->queued = 2;
+	if (id < 4) { data[id].m = calloc(1, sizeof(struct mbuf)); data[id].nth = nth; data[id].map = calloc(1, sizeof *data[id].map); }
+	if (way) {
+		uint32_t d[16] = { 0 };
+		struct htt_tx_wbm_completion *c = (void *)((uint8_t *)d + HTT_TX_WBM_COMP_STATUS_OFFSET);
+		c->info0 = FIELD_PREP(HTT_TX_WBM_COMP_INFO0_STATUS, reason);
+		qwx_dp_tx_process_htt_tx_complete(sc, d, 0, id, r);
+	} else {
+		struct hal_tx_status ts = { .buf_rel_source = HAL_WBM_REL_SRC_MODULE_TQM, .status = reason };
+		qwx_dp_tx_complete_msdu(sc, r, id, &ts);
+	}
+	if (id < 4) T(!data[id].m, "the frame is still there");
+}
+static void reports(void)
+{
+	static const struct { int way; uint32_t reason; int want; } all[] = { { 0, HAL_WBM_TQM_REL_REASON_FRAME_ACKED, 1 }, { 0, 1, -1 }, { 0, 2, -1 }, { 0, 3, -1 },
+	    { 1, HAL_WBM_REL_HTT_TX_COMP_STATUS_OK, 1 }, { 1, HAL_WBM_REL_HTT_TX_COMP_STATUS_DROP, -1 }, { 1, HAL_WBM_REL_HTT_TX_COMP_STATUS_TTL, -1 } };
+	for (unsigned i = 0; i < sizeof all / sizeof *all; i++) {
+		const int way = all[i].way, was = told;
+		sc->sc_tx_watched = 10 + i; sc->sc_tx_watch = 0;       /* qwx_card_tx_watch() */
+		report(9 + i, way, way ? HAL_WBM_REL_HTT_TX_COMP_STATUS_OK : HAL_WBM_TQM_REL_REASON_FRAME_ACKED, 1);
+		T(!sc->sc_tx_watch && told == was, "report %u: another frame's is taken for it", i);
+		report(10 + i, way, all[i].reason, 2);
+		T(sc->sc_tx_watch == all[i].want && told == was + 1, "report %u: %d, not %d", i, sc->sc_tx_watch, all[i].want);
+	}
+	sc->sc_tx_watched = 0; sc->sc_tx_watch = 0;
+	report(0, 1, HAL_WBM_REL_HTT_TX_COMP_STATUS_OK, 0xfffff);       /* a place there isn't */
+	T(!sc->sc_tx_watch, "a frame there isn't was reported");
+}
+
 int main(void)
 {
 	sc = calloc(1, sizeof *sc);
@@ -67,6 +106,7 @@ int main(void)
 	T(event(0) == 1, "a good one afterwards");
 	T(flags(1) & 0x08000000, "the firmware is not told of the protection");
 	T(!(flags(0) & 0x08000000), "it is told of a protection there is not");
+	reports();
 	printf("test_mgmt_qwx: %d failed\n", bad);
 	return bad != 0;
 }

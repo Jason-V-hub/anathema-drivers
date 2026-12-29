@@ -69,6 +69,9 @@ int	qwx_card_tx_take_back(struct qwx_softc *, uint32_t mark, uint64_t at);
 int	qwx_card_tx_doubt(struct qwx_softc *, int keep);
 int	qwx_card_tx_flush(struct qwx_softc *);
 int	qwx_card_tx_null(struct qwx_softc *);
+/* what becomes of the last data frame given: 0 no report yet, 1 the access point acknowledged it, -1 it did not */
+void	qwx_card_tx_watch(struct qwx_softc *);
+int	qwx_card_tx_watched(struct qwx_softc *);
 int	qwx_card_tx_data(struct qwx_softc *, const uint8_t *hdr, size_t hdrlen, const uint8_t *body, size_t bodylen);
 const uint8_t *qwx_card_mac(struct qwx_softc *);
 const char *qwx_card_name(struct qwx_softc *);
@@ -108,6 +111,7 @@ void	qwx_glue_mgmt_rx(void *os, struct mbuf *m, int rssi, uint32_t channel);
 void	qwx_glue_data_rx(void *os, struct mbuf *m, int rssi, uint32_t rxi_flags);
 void	qwx_glue_scan_done(void *os, int failed);
 void	qwx_glue_tx_done(void *os);				/* the TX ring has room */
+void	qwx_glue_tx_watched(void *os);				/* the watched frame was reported */
 void	qwx_glue_beacon_miss(void *os);
 void	qwx_glue_reg_changed(void *os);				/* qwx_card_reg_update() has something to do */
 void	qwx_glue_fw_crash(void *os);

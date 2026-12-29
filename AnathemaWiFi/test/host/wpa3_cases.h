@@ -13,8 +13,10 @@ struct Client3 : WiFiBackendClient {
 	unsigned fatal = 0, downs = 0, data = 0; int reason = -1;
 	void wifiScanResult(const WiFiScanResult &) override {}
 	void wifiScanDone(int) override {}
-	void wifiLinkChanged(uint32_t s, int r) override { if (s == kLinkDown) { downs++; reason = r; } }
-	void wifiRxPacket(const uint8_t *, size_t) override { data++; }
+	void wifiLinkChanged(uint32_t s, int r) override { if (s == kLinkDown) { downs++; reason = r; } if (onLink) onLink(s); }
+	std::function<void(const uint8_t *, size_t)> supplicant;         /* one of the front end's own: gets the key messages */
+	std::function<void(uint32_t)> onLink;
+	void wifiRxPacket(const uint8_t *p, size_t n) override { if (supplicant && n > 14 && p[12] == 0x88 && p[13] == 0x8e) supplicant(p + 14, n - 14); else data++; }
 	void wifiFatalError(int) override { fatal++; }
 };
 static Client3 CL;

@@ -15554,11 +15554,22 @@ qwx_dp_tx_free_txbuf(struct qwx_softc *sc, int msdu_id,
 	tx_data->ni = NULL;
 }
 
+/* the report of a data frame: the one the station code asked about? (ath11k hands both kinds on as IEEE80211_TX_STAT_ACK) */
+static void
+qwx_dp_tx_told(struct qwx_softc *sc, const struct qwx_tx_data *tx_data, int acked)
+{
+	if (tx_data->m == NULL || tx_data->nth != sc->sc_tx_watched || sc->sc_tx_watch != 0)
+		return;
+	sc->sc_tx_watch = acked ? 1 : -1;
+	qwx_glue_tx_watched(sc->sc_os);
+}
+
 void
 qwx_dp_tx_htt_tx_complete_buf(struct qwx_softc *sc, struct dp_tx_ring *tx_ring,
     struct qwx_dp_htt_wbm_tx_status *ts)
 {
-	/* Not using Tx status info for now. Just free the buffer. */
+	if (ts->msdu_id < sc->hw_params.tx_ring_size)
+		qwx_dp_tx_told(sc, &tx_ring->data[ts->msdu_id], ts->acked);
 	qwx_dp_tx_free_txbuf(sc, ts->msdu_id, tx_ring);
 }
 
@@ -15696,6 +15707,7 @@ qwx_dp_tx_complete_msdu(struct qwx_softc *sc, struct dp_tx_ring *tx_ring,
 		return;
 	}
 
+	qwx_dp_tx_told(sc, tx_data, ts->status == HAL_WBM_TQM_REL_REASON_FRAME_ACKED);
 	if (tx_data->m) {
 		bus_dmamap_unload(sc->sc_dmat, tx_data->map);
 		m_freem(tx_data->m);

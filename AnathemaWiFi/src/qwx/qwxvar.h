@@ -1901,6 +1901,8 @@ struct qwx_softc {
 	uint32_t		sc_tx_done, sc_tx_done_seen;
 	struct anx_tx_meter	sc_tx_meter;			/* how many data frames the card may have now */
 	uint32_t		sc_tx_nth, sc_tx_done_nth;	/* data frames given to the card; the latest one reported */
+	uint32_t		sc_tx_watched;			/* the number of our last key message, */
+	int			sc_tx_watch;			/* and what became of it (qwx_card_tx_watched()) */
 	int			sc_tx_doubt, sc_tx_asked;	/* the watchdog took frames back; it sent an empty one */
 	uint64_t		sc_tx_done_at, sc_tx_look_at, sc_looked_at;
 	struct qwx_counts	sc_counts;			/* since the link came up, for one line in the log */
