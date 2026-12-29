@@ -57,6 +57,9 @@ a join gives up at a look not yet begun|S|s/i < 20 && r == kWiFiErrBusy/i < 0 \&
 a loss leaves the look running|S|s/\t\tif \(looking\)\n\t\t\tbe->abortScan\(\);[^\n]*\n//
 a new address leaves the old link up|S|s/\t\t\tbe->disconnect\(3\);\n\t\t\}\n\t\treturn kIOReturnSuccess;/\t\t}\n\t\treturn kIOReturnSuccess;/
 a join does not wait for the address|S|s/if \(int e = giveStationMac\(\)\)/if (int e = 0)/;s/if \(phase == kIdle\)\n\t\tstationMac.give\(be\);//
+a leave of macOS is not told|S|s/\tsay\(trace.ends\(abort[^\n]*\n//
+a lost link is not told|S|s/\t\tsay\(trace.ends\("the card"[^\n]*\n//
+the strength is that of the join|S|s/\ttrace.rssi = rssi;\n//
 the scans of macOS never count|S|s/if \(back.ended\(false, uptimeMs\(\)\)\)/if (false)/
 M
 	[ $bad = 0 ] && echo "back: $n of $n mutants caught"; exit $bad

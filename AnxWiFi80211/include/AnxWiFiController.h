@@ -15,6 +15,7 @@
 #include "anx_scan_plan.h"
 #include "anx_station_mac.h"
 #include "anx_back_to_strong.h"
+#include "anx_join_trace.h"
 #include "anx_beacon.h"
 #include "anx_restart.h"
 #include "../../shared/start_again.h"
@@ -204,6 +205,8 @@ private:
 	bool scanWaits = false;              /* with scanActive: it starts when our own look has ended */
 	/* back to the stronger access point (anx_back_to_strong.h): our own scan runs; the link is being given up for it */
 	AnxBackToStrong back;
+	AnxJoinTrace trace;
+	void say(const char *line);
 	bool looking = false, moving = false;
 	uint64_t lookingMs = 0, movingMs = 0;
 	enum JoinPhase { kIdle, kJoining, kAssociated, kConnected } phase = kIdle;
