@@ -29,7 +29,14 @@ static int gm_semaphore(struct gm *g, unsigned s, uint32_t how)
     uint32_t now, size = how >> 24 & 1 ? 8 : 4;
     GM_CHECK(!(at & (size - 1)));
     switch (how & 7) {
-    case 1: return gm_wr(g->who, at, &v, size) ? GM_ON : GM_FAULT;
+    case 1:
+        if (how >> 25 & 1) {            /* with the card's time, 16 bytes in all */
+            static uint64_t t;
+            uint64_t all[2] = { v, ++t };
+            GM_CHECK(!(at & 15));
+            return gm_wr(g->who, at, all, 16) ? GM_ON : GM_FAULT;
+        }
+        return gm_wr(g->who, at, &v, size) ? GM_ON : GM_FAULT;
     case 3:                         /* goes on when the value has come; the channel gives way meanwhile */
         GM_CHECK(how >> 12 & 1);
         if (!gm_rd(g->who, at, &now, 4)) return GM_FAULT;

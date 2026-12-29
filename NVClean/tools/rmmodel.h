@@ -59,9 +59,11 @@ static struct chan {
     int waiting;
     int level;                          /* interleave level, -1: never set */
     int slow;                           /* each of its jobs takes so many ms */
+    int piece;                          /* of its job, see model_pieces */
     NvU64 busyUntil;                    /* the one it is at */
     NvU64 ctx, ctxSize;                 /* buffers for being interrupted inside a job: with them others go on meanwhile */
     NvU64 gpfifo;
+    int inside, gated;                  /* gateEntry */
     NvU64 errorAt;                      /* model_late_error: its error is written then */
 } chans[NCHAN];
 static NvU64 tokensGiven;              /* bit i: channel slot i has had its token */
@@ -84,8 +86,19 @@ int model_dumps;       /* stuck channels reported to the end */
 int model_ops, model_fail_op, model_interrupts, model_hang, model_bad_copy, model_bad_program, model_old_data;
 int model_lenient, model_ignored;       /* gpumodel.h */
 int model_slow_ms;      /* channels made from now on have jobs of that length */
+int model_start_short;  /* but the job a channel starts with takes no time */
+int model_pieces;       /* a job has so many pieces of that length: between two of them others get in */
+int model_no_run;      /* channels whose jobs take so many ms: RM refuses to put them back on the runlist */
+int usleep(unsigned us);
+int model_sched_ms;       // so long takes each switch on the runlist
+/* measured on an RTX 3070 (55 of 55 times): the switch that takes the channel at work off the runlist returns only when its job has ended,
+ * by itself or at the limit, and every other call into RM waits as long */
+int model_off_waits;
+static volatile int offWaits;
+void model_call(void);
 int model_solid;        /* 1: jobs that can't be interrupted, buffers or not: one large draw */
 int model_next_any;     /* 1: the next one on the card may be anybody's channel, the newest; 0: WindowServer's */
+int model_report_ms;    /* a job's completion comes so long after its end */
 int model_endless;      /* 1: the next work that starts is a draw that never ends, and nothing else runs until the time limit ends it */
 int model_interleaved, model_limit_ms = 4295;   /* the policy; RM's own limit */
 int model_late_error;   /* so many ms after the time limit has ended a job the channel's error is written: the others' jobs run meanwhile */
@@ -394,7 +407,14 @@ static NvU32 control(NvHandle c, NvHandle h, NvU32 cmd, void *p)
         CHECK(chanOf(((NV208F_CTRL_FIFO_GET_CHANNEL_STATE_PARAMS *)p)->hClient, ((NV208F_CTRL_FIFO_GET_CHANNEL_STATE_PARAMS *)p)->hChannel));
         model_dumps++;
         break;
-    case NVA06F_CTRL_CMD_GPFIFO_SCHEDULE: CHECK(ch); if (ch) ch->sched = ((NVA06F_CTRL_GPFIFO_SCHEDULE_PARAMS *)p)->bEnable; break;
+    case NVA06F_CTRL_CMD_GPFIFO_SCHEDULE: CHECK(ch); if (model_sched_ms) usleep(model_sched_ms * 1000); if (ch && model_no_run && ch->slow == model_no_run && ((NVA06F_CTRL_GPFIFO_SCHEDULE_PARAMS *)p)->bEnable) return NV_ERR_GENERIC; if (ch) ch->sched = ((NVA06F_CTRL_GPFIFO_SCHEDULE_PARAMS *)p)->bEnable;
+        if (ch && model_off_waits && !ch->sched && ch - chans == stuckChan) {
+            const int me = stuckChan;
+            offWaits = 1;
+            while (stuckChan == me) { model_leave(); usleep(200); model_enter(); }
+            offWaits = 0;
+        }
+        break;
     case NV0080_CTRL_CMD_FIFO_GET_ENGINE_CONTEXT_PROPERTIES: {   /* an RTX 3070's */
         NV0080_CTRL_FIFO_GET_ENGINE_CONTEXT_PROPERTIES_PARAMS *e = p;
         CHECK(kernelClient(c) == 1);
@@ -461,9 +481,12 @@ static NvU32 mapDma(nvidia_kernel_rmapi_ops_t *o)
     return 0;
 }
 
+/* any call into RM, seen from outside */
+void model_call(void) { while (offWaits) usleep(200); }
 static void rm(nvidia_kernel_rmapi_ops_t *o, int kernel)
 {
     NvU32 *st = statusOf(o);
+    model_call();
     model_enter();
     *st = 0;
     if (o->op != NV01_FREE && o->op != NV04_UNMAP_MEMORY && o->op != NV04_UNMAP_MEMORY_DMA && ++model_ops == model_fail_op) {
@@ -528,6 +551,9 @@ void NV_API_CALL rm_kernel_rmapi_op(nvidia_stack_t *sp, void *ops) { rm(ops, 1);
 void NV_API_CALL nvc_rm_user_op(void *ops) { rm(ops, 0); }
 
 /* ---- the GPU ---------------------------------------------------------------------------------------------------------- */
+/* channels whose jobs take was ms: ms from now on */
+int model_off_runlist(void) { int n = 0; for (int i = 0; i < NCHAN; i++) n += chans[i].h && !chans[i].sched; return n; }
+void model_slow_all(int was, int ms) { for (int i = 0; i < NCHAN; i++) if (chans[i].h && chans[i].slow == was) chans[i].slow = ms; }
 /* how many channels have this level */
 int model_channels(int level) { int n = 0; for (int i = 0; i < NCHAN; i++) n += chans[i].h && chans[i].level == level; return n; }
 /* one look at the doorbell and at the channels that wait; nonzero if there was something to do */
@@ -538,6 +564,37 @@ static void limitError(struct chan *s)
     s->errorAt = 0;
     *(NvU32 *)(n + 8) = 109;
     __atomic_store_n((NvU16 *)(n + 14), 0xffff, __ATOMIC_RELEASE);
+}
+/* The kernel's gate before a job (accel.c push): the host does it, not the engine, and it does so already for the one that comes next while
+ * another's job is at work. 0: ch's next entry is none, or it is through; 1: it waits there */
+static int gateEntry(struct chan *ch)
+{
+    const NvU64 slots = ch->gpfifo - CHAN_GPFIFO + CHAN_SLOTS;
+    NvU32 e[2];
+    NvU64 va;
+    int rc;
+    if (!gpuRead(ch->client, ch->gpfifo + ch->get * 8, e, 8)) return 0;
+    va = (e[0] & ~3u) | (NvU64)(e[1] & 0xff) << 32;
+    if (va < slots || va >= slots + SLOTS * SLOT_SIZE || (va - slots) % SLOT_SIZE) return 0;
+    rc = gm_push(&engines[ch - chans], va, e[1] >> 10 & 0x1fffff, &ch->at);
+    if (rc == GM_WAIT) return 1;
+    CHECK(rc == GM_ON);
+    ch->at = 0; ch->gated = ch->inside = 1;
+    ch->get = (ch->get + 1) % ch->entries;
+    if (model_turing) ((volatile NvU32 *)memAt(ch->userd, CHAN_USERD))[USERD_GP_GET / 4] = ch->get;
+    return 0;
+}
+static int hasWork(struct chan *ch)      /* that the engine could do */
+{
+    return ch->h && !ch->dead && ch->get != ((volatile NvU32 *)memAt(ch->userd, CHAN_USERD))[USERD_GP_PUT / 4] && !gateEntry(ch);
+}
+/* the same, only looked at */
+static int wants(struct chan *ch)
+{
+    const NvU64 slots = ch->gpfifo - CHAN_GPFIFO + CHAN_SLOTS;
+    NvU32 e[2];
+    if (ch->get == ((volatile NvU32 *)memAt(ch->userd, CHAN_USERD))[USERD_GP_PUT / 4] || !gpuRead(ch->client, ch->gpfifo + ch->get * 8, e, 8)) return 0;
+    return ((e[0] & ~3u) - (NvU32)slots) % SLOT_SIZE || (e[0] & ~3u) - (NvU32)slots >= SLOTS * SLOT_SIZE || *(volatile NvU32 *)memAt(ch->userd, CHAN_GATE);
 }
 int model_gpu(void)
 {
@@ -553,14 +610,18 @@ int model_gpu(void)
     model_enter();
     /* a draw that never ends has the engine: the limit runs while somebody else wants it, then that channel dies */
     if (stuckChan >= 0) {
-        int others = 0;
+        int others = 0, next = -1;
         struct chan *s = &chans[stuckChan];
         if (!s->h) stuckChan = -1;              /* freed: RM takes it off the engine */
         else if (s->busyUntil && modelMs() >= s->busyUntil) { firstChan = stuckChan + 1; stuckChan = -1; }     /* its job is done */
         else {
             for (int i = 0; i < NCHAN; i++)
-                if (chans[i].h && i != stuckChan && chans[i].sched && !chans[i].dead)
-                    others |= chans[i].get != ((volatile NvU32 *)memAt(chans[i].userd, CHAN_USERD))[USERD_GP_PUT / 4];
+                if (chans[i].h && i != stuckChan && chans[i].sched && !chans[i].dead && chans[i].get != ((volatile NvU32 *)memAt(chans[i].userd, CHAN_USERD))[USERD_GP_PUT / 4]) {
+                    others = 1;
+                    if (next < 0 || (chans[i].level == 2) == !model_next_any) next = i;
+                }
+            for (int i = 0, in = 0; i < NCHAN; i++) in += chans[i].h && i != stuckChan && chans[i].inside, next = in ? -1 : next;
+            if (next >= 0) hasWork(&chans[next]);
             if (!others) stuckSince = modelMs();
             else if (modelMs() - stuckSince >= (NvU64)model_limit_ms) {
                 if (model_late_error) s->errorAt = modelMs() + (NvU64)model_late_error; else limitError(s);
@@ -583,15 +644,19 @@ int model_gpu(void)
         if (!ch->h || (!rung && !ch->waiting) || !ch->sched || ch->dead || model_hang) continue;
         userd = (volatile NvU32 *)memAt(ch->userd, CHAN_USERD);
         ch->waiting = 0;
+        if (ch->get != userd[USERD_GP_PUT / 4] && gateEntry(ch)) { ch->waiting = 1; continue; }
         if (model_endless && ch->get != userd[USERD_GP_PUT / 4]) { model_endless = 0; stuckChan = i; stuckSince = modelMs(); break; }
         while (ch->get != userd[USERD_GP_PUT / 4]) {
             NvU32 e[2];
-            if (ch->slow && !ch->busyUntil) {
+            if (!ch->busyUntil && gateEntry(ch)) { ch->waiting = 1; break; }
+            if (ch->slow && !ch->busyUntil && (ch->get > (NvU32)ch->gated || !model_start_short)) {
                 ch->busyUntil = modelMs() + (NvU64)ch->slow;
                 if (!ch->ctx || model_solid) { stuckChan = i; stuckSince = modelMs(); break; }
             }
             if (ch->slow && modelMs() < ch->busyUntil) { ch->waiting = 1; break; }     /* it lets the others in meanwhile */
-            ch->busyUntil = 0;
+            if (ch->busyUntil && modelMs() < ch->busyUntil + (NvU64)model_report_ms) { ch->waiting = 1; break; }
+            if (ch->busyUntil && ++ch->piece < model_pieces) { ch->busyUntil = 0; ch->waiting = 1; break; }
+            ch->busyUntil = 0; ch->piece = 0;
             CHECK(userd[USERD_GP_PUT / 4] < ch->entries);
             if (!gpuRead(ch->client, ch->gpfifo + ch->get * 8, e, 8) ||
                 (rc = gm_push(&engines[i], (e[0] & ~3u) | (NvU64)(e[1] & 0xff) << 32, e[1] >> 10 & 0x1fffff, &ch->at)) == GM_FAULT || rc == GM_REFUSED) {
@@ -604,6 +669,7 @@ int model_gpu(void)
                 break;
             }
             if (rc == GM_WAIT) { ch->waiting = 1; break; }
+            if (((e[0] & ~3u) - (NvU32)(ch->gpfifo - CHAN_GPFIFO + CHAN_SLOTS)) % SLOT_SIZE == SLOT_END) ch->inside = 0;
             ch->at = 0;
             ch->get = (ch->get + 1) % ch->entries;
             if (model_turing) userd[USERD_GP_GET / 4] = ch->get;
@@ -626,6 +692,7 @@ int nvc_head_memory(int head, uint32_t *hClient, uint32_t *hMem, uint64_t *size)
 NvU32 NV_API_CALL nvc_rm_chan_state(NvHandle hClient, NvHandle hChannel, NvBool ramfc, nvc_chan_state *s)
 {
     struct chan *ch;
+    model_call();
     model_enter();
     __builtin_memset(s, 0, sizeof *s);
     CHECK((ch = chanOf(hClient, hChannel)));
@@ -634,10 +701,10 @@ NvU32 NV_API_CALL nvc_rm_chan_state(NvHandle hClient, NvHandle hChannel, NvBool 
         s->chram_at = 0x1000;
         /* as read on an RTX 3050 Ti while one draw kept the engine: the one that draws, the next one, whose methods the host has already
          * and which claims the engine too, the others that wait, and one without work whose context is still there */
-        const int work = ch->get != ((volatile NvU32 *)memAt(ch->userd, CHAN_USERD))[USERD_GP_PUT / 4];
+        const int work = wants(ch);
         int next = -1;
         if (stuckChan >= 0) for (int i = 0; i < NCHAN && (next < 0 || model_next_any); i++)
-            if (chans[i].h && i != stuckChan && chans[i].sched && (chans[i].level == 2) == !model_next_any && chans[i].get != ((volatile NvU32 *)memAt(chans[i].userd, CHAN_USERD))[USERD_GP_PUT / 4]) next = i;
+            if (chans[i].h && i != stuckChan && chans[i].sched && (chans[i].level == 2) == !model_next_any && wants(&chans[i])) next = i;
         s->chram = ch - chans == stuckChan || (ch->busyUntil > modelMs() && ch->sched && stuckChan < 0) ? 0x98e : ch - chans == next ? 0xcce : work && ch->sched ? 0x10a : ch->sched ? 1u << 1 : 0;
     }
     if (ramfc && ch) { s->ramfc = 0x1000; s->fc[38] = ch->get; }

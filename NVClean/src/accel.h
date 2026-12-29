@@ -76,12 +76,13 @@ int nvc_accel_unmap(nvc_accel_conn *c, uint64_t va, uint64_t size);
 int nvc_accel_sparse(nvc_accel_conn *c, uint64_t va, uint64_t size, int on);
 
 /* Who gets the card, and for how long (accel.c, "whose turn"). nvc_rules=MASK: the rules in force, all of them by default. */
-enum { NVC_RULE_FIRST = 1, NVC_RULE_PREEMPT = 2, NVC_RULE_LIMIT = 4, NVC_RULE_ACCOUNT = 8, NVC_RULE_RESERVE = 16, NVC_RULE_CLOSE = 32, NVC_RULE_SHARE = 64 };
+enum { NVC_RULE_FIRST = 1, NVC_RULE_PREEMPT = 2, NVC_RULE_LIMIT = 4, NVC_RULE_ACCOUNT = 8, NVC_RULE_RESERVE = 16, NVC_RULE_CLOSE = 32, NVC_RULE_SHARE = 64, NVC_RULE_NEW = 128 };
 int nvc_accel_rule(uint32_t rule);
 #define NVC_LIMIT_MS 1000               /* a job that keeps others off the card longer is ended with its channel (nvc_joblimit=ms) */
 #define NVC_LIMIT_SHORT_MS 200          /* the same while a user's account of lost time is over (losttime.h) */
 uint32_t nvc_accel_limit_ms(void);      /* the usual one */
 /* SHARE (gpuclient.cpp): a job that can't be interrupted and keeps WindowServer waiting. Looked at from _LOOK, counted from _MS, dear from _LONG */
+/* NEW: while such jobs come, programs nothing is known of take turns with them (nvc_rules=0x7f: off) */
 #define NVC_SHARE_LOOK_MS 15
 #define NVC_SHARE_MS 30
 #define NVC_SHARE_LONG_MS 100
@@ -102,6 +103,12 @@ uint64_t nvc_accel_chan_ctx_size(nvc_accel_chan *ch);
 int nvc_accel_chan_on_card(nvc_accel_chan *ch);
 int nvc_accel_shows_jobs(void);                                 /* 0: a card that never shows whose job it works on (Turing) */
 int nvc_accel_chan_run(nvc_accel_chan *ch, int on);
+/* the gate before each of its jobs, from now on (needs one more entry in the ring): shut, no job starts, but what is on the card goes on and
+ * reports its end. No call into RM, any context that may write memory. inside: a job of its got past it and has not ended */
+void nvc_accel_chan_gated(nvc_accel_chan *ch);
+void nvc_accel_chan_let(nvc_accel_chan *ch, int on);
+int nvc_accel_chan_inside(nvc_accel_chan *ch);
+uint64_t nvc_accel_chan_since(nvc_accel_chan *ch);     /* the card's time when it got past: of two, the one at work was first */
 int nvc_accel_chan_bind(nvc_accel_conn *c, nvc_accel_chan *ch, nvc_accel_bo *mem);
 uint32_t nvc_accel_chan_room(nvc_accel_chan *ch);              /* free GPFIFO entries */
 int nvc_accel_chan_push(nvc_accel_chan *ch, const struct agpu_exec_push *p, uint32_t n, uint64_t *seq);

@@ -98,11 +98,14 @@ static NvU32 chanState(NvHandle hClient, NvHandle hChan, NvBool regs, nvc_chan_s
 #define CHAN_BLOCK      0x10000ULL      /* one channel's system memory */
 #define CHAN_USERD      0x0000          /* 512 bytes (NV_RAMUSERD) */
 #define CHAN_SEM        0x0400          /* 64-bit completion value */
+#define CHAN_GATE       0x0440          /* 1: its jobs may start; 0: none does (nvc_accel_chan_let) */
+#define CHAN_STARTED    0x0480          /* low half of the completion value of the last job that got past it, at + 8 the card's time then */
 #define CHAN_GPFIFO     0x1000          /* GPFIFO_ENTRIES * 8 */
 #define GPFIFO_ENTRIES  1024u
 #define CHAN_PROLOGUE   0x3000          /* SET_OBJECT for the subchannels, once */
-#define CHAN_SLOTS      0x4000          /* kernel pushes: one completion release per EXEC */
-#define SLOT_SIZE       64u
+#define CHAN_SLOTS      0x4000          /* kernel pushes: per EXEC the gate before the work and the completion release behind it */
+#define SLOT_SIZE       128u
+#define SLOT_END        64u             /* the second one, in the slot */
 #define SLOTS           ((CHAN_BLOCK - CHAN_SLOTS) / SLOT_SIZE)
 #define USERD_GP_GET    0x88            /* Nvc46fControl */
 #define USERD_GP_PUT    0x8c
@@ -161,6 +164,7 @@ struct nvc_accel_chan {
     volatile NvU8 *err;                 /* kernel mapping of the error notifier */
     int graphics, compute;              /* the classes it has */
     int off;                            /* nvc_accel_chan_run took it off the card: what it has left is not waited for before a sleep */
+    int gated, shut;                    /* its jobs have the gate before them; it is shut */
     NvU64 ctxVa, ctxSize;               /* its buffers for being interrupted, in the kernel's range; 0: none */
 };
 
@@ -1290,6 +1294,37 @@ int nvc_accel_chan_run(nvc_accel_chan *ch, int on)
     return AGPU_OK;
 }
 
+/* The gate: a wait of the card's host before each job, on a word that only the kernel writes. Taking a channel off the runlist also keeps its
+ * next job from starting, but RM does that only when the job at work ends, with its locks held until then, and the word that the job is done
+ * comes behind it in the ring, so only once the channel is on the runlist again. A shut gate costs one write, asks nobody, and what is
+ * behind a job in the ring still comes: its completion. Its own work can write the word as well, as it can the completion value: then the time limit
+ * is left, as for one endless job */
+void nvc_accel_chan_gated(nvc_accel_chan *ch)
+{
+    __atomic_store_n((NvU32 *)(ch->cpu + CHAN_GATE), 1, __ATOMIC_SEQ_CST);
+    ch->gated = 1;
+}
+void nvc_accel_chan_let(nvc_accel_chan *ch, int on)
+{
+    if (!ch->gated) return;
+    ch->shut = !on;
+    __atomic_store_n((NvU32 *)(ch->cpu + CHAN_GATE), on ? 1u : 0u, __ATOMIC_SEQ_CST);
+    if (on && nvc_card_enter()) {
+        if (nvc_card_here()) *doorbell = ch->token;     /* the host looks at the word again when it comes round; so it comes at once */
+        nvc_card_leave();
+    }
+}
+/* a job of its is past the gate and has not ended: it is on the card or the card will do it next */
+int nvc_accel_chan_inside(nvc_accel_chan *ch)
+{
+    const NvU32 started = __atomic_load_n((NvU32 *)(ch->cpu + CHAN_STARTED), __ATOMIC_ACQUIRE);
+    if (!ch->gated) return nvc_accel_chan_completed(ch) != ch->seq;
+    return (NvS32)(started - (NvU32)nvc_accel_chan_completed(ch)) > 0;
+}
+
+/* when that was, in the card's time */
+uint64_t nvc_accel_chan_since(nvc_accel_chan *ch) { return __atomic_load_n((NvU64 *)(ch->cpu + CHAN_STARTED + 8), __ATOMIC_ACQUIRE); }
+
 /* AGPU_OK: mem belongs to the channel now, until nvc_accel_chan_free, also if RM refused the call: who knows what the card has of it. */
 int nvc_accel_chan_bind(nvc_accel_conn *c, nvc_accel_chan *ch, nvc_accel_bo *mem)
 {
@@ -1413,8 +1448,25 @@ static void gpEntry(nvc_accel_chan *ch, NvU64 va, NvU32 bytes, int noPrefetch)
 static int push(nvc_accel_chan *ch, const struct agpu_exec_push *p, uint32_t n, uint64_t *seq)
 {
     NvU64 s = ch->seq + 1, sem = ch->gpu + CHAN_SEM;
-    NvU32 slot = (NvU32)(s % SLOTS), *k = (NvU32 *)(ch->cpu + CHAN_SLOTS + slot * SLOT_SIZE), i, w = 0;
+    NvU32 slot = (NvU32)(s % SLOTS), *g = (NvU32 *)(ch->cpu + CHAN_SLOTS + slot * SLOT_SIZE), *k = g + SLOT_END / 4, i, w = 0;
     if (ch->dead || !nvc_card_here()) return AGPU_ENODEV;           /* nothing is written yet: a job the card can't get is refused, not lost */
+    if (ch->gated) {
+        const NvU64 gate = ch->gpu + CHAN_GATE, started = ch->gpu + CHAN_STARTED;
+        g[w++] = mthd(0, NVC46F_SEM_ADDR_LO, 5);
+        g[w++] = (NvU32)gate & ~3u;
+        g[w++] = (NvU32)(gate >> 32) & 0xff;
+        g[w++] = 1;
+        g[w++] = 0;
+        g[w++] = NVC46F_SEM_EXECUTE_OPERATION_ACQ_CIRC_GEQ | (NVC46F_SEM_EXECUTE_ACQUIRE_SWITCH_TSG_EN << 12);
+        g[w++] = mthd(0, NVC46F_SEM_ADDR_LO, 5);
+        g[w++] = (NvU32)started & ~3u;
+        g[w++] = (NvU32)(started >> 32) & 0xff;
+        g[w++] = (NvU32)s;
+        g[w++] = 0;
+        g[w++] = NVC46F_SEM_EXECUTE_OPERATION_RELEASE | (NVC46F_SEM_EXECUTE_RELEASE_TIMESTAMP_EN << 25);        /* 32 bits, the time at + 8, without waiting for the work before it */
+        gpEntry(ch, ch->gpu + CHAN_SLOTS + slot * SLOT_SIZE, w * 4, 0);
+        w = 0;
+    }
     if (!ch->prologueDone && ch->prologueDwords) gpEntry(ch, ch->gpu + CHAN_PROLOGUE, ch->prologueDwords * 4, 0);
     ch->prologueDone = 1;
     for (i = 0; i < n; i++) gpEntry(ch, p[i].va, p[i].va_len, p[i].flags & AGPU_EXEC_PUSH_NO_PREFETCH);
@@ -1430,7 +1482,7 @@ static int push(nvc_accel_chan *ch, const struct agpu_exec_push *p, uint32_t n, 
              ((nvc_r->sem64 ? NVC46F_SEM_EXECUTE_PAYLOAD_SIZE_64BIT : NVC46F_SEM_EXECUTE_PAYLOAD_SIZE_32BIT) << 24);
     k[w++] = mthd(0, NVC46F_NON_STALL_INTERRUPT, 1);
     k[w++] = 0;
-    gpEntry(ch, ch->gpu + CHAN_SLOTS + slot * SLOT_SIZE, w * 4, 0);
+    gpEntry(ch, ch->gpu + CHAN_SLOTS + slot * SLOT_SIZE + SLOT_END, w * 4, 0);
     ch->endPut[slot] = (NvU16)ch->put;
     __atomic_store_n(&ch->seq, s, __ATOMIC_RELEASE);        /* before the card can finish it: nvc_accel_chan_completed */
     __asm__ volatile("mfence" ::: "memory");
@@ -1459,14 +1511,14 @@ int nvc_accel_drain(NvU32 ms)
     for (;;) {
         for (busy = 0, i = 0; i < CHANS_KNOWN; i++) {
             nvc_accel_chan *ch = chan_list[i];
-            if (ch && !ch->off && !ch->dead && nvc_accel_chan_completed(ch) != ch->seq) busy++;
+            if (ch && !ch->off && !ch->dead && nvc_accel_chan_completed(ch) != ch->seq && !(ch->shut && !nvc_accel_chan_inside(ch))) busy++;
         }
         if (!busy || mk_now_ns() >= end) break;
         mk_sleep_ms(1);
     }
     for (i = 0; busy && i < CHANS_KNOWN; i++) {
         nvc_accel_chan *ch = chan_list[i];
-        if (ch && !ch->off && !ch->dead && nvc_accel_chan_completed(ch) != ch->seq)
+        if (ch && !ch->off && !ch->dead && nvc_accel_chan_completed(ch) != ch->seq && !(ch->shut && !nvc_accel_chan_inside(ch)))
             mk_log("sleep: channel 0x%x still works after %u ms, completed %llu of %llu: it is taken off the card as it is", ch->hChan, ms,
                    (unsigned long long)nvc_accel_chan_completed(ch), (unsigned long long)ch->seq);
     }
@@ -1506,7 +1558,7 @@ void nvc_accel_chan_dump(nvc_accel_chan *ch, const char *why)
     dumpWords("completion", (const volatile NvU32 *)(ch->cpu + CHAN_SEM), 8);
     dumpWords("GPFIFO", (const volatile NvU32 *)(ch->cpu + CHAN_GPFIFO), 16);
     dumpWords("prologue", (const volatile NvU32 *)(ch->cpu + CHAN_PROLOGUE), 8);
-    dumpWords("last kernel push", (const volatile NvU32 *)(ch->cpu + CHAN_SLOTS + (ch->seq % SLOTS) * SLOT_SIZE), 16);
+    dumpWords("last kernel push", (const volatile NvU32 *)(ch->cpu + CHAN_SLOTS + (ch->seq % SLOTS) * SLOT_SIZE), SLOT_SIZE / 4);
     dumpWords("error notifier", (const volatile NvU32 *)ch->err, 8);
     if (!u) return;
 
