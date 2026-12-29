@@ -211,6 +211,10 @@ static void rigCard() {}
 static bool rigOffAir() { return false; }
 static bool rigKeys() { return false; }         /* (the made-up card keeps them to itself) */
 
+#ifndef CARD
+#include "move_cases.h"
+#endif
+
 int main()
 {
 	kitQuiet = !getenv("LOUD");
@@ -232,6 +236,14 @@ int main()
 		printf(bad ? "test_wpa3, leaves: %d FAILED\n" : "test_wpa3, leaves: ok, the next join began after %llu ms at most\n", bad ? (unsigned long long)bad : (unsigned long long)slowest);
 		fflush(stdout); _exit(bad != 0);
 	}
+#ifndef CARD
+	if (getenv("MOVES")) {
+		link("(the rig)"); air_();
+		allMoves();
+		printf(bad ? "test_wpa3, moves: %d FAILED\n" : "test_wpa3, moves: ok\n", bad);
+		fflush(stdout); _exit(bad != 0);
+	}
+#endif
 	allWpa3();
 #ifdef CARD
 	unverified("WPA3, an unverified frame", 8, kRequired); unverified("WPA2, an unverified frame", 2, kPlain);

@@ -217,6 +217,8 @@ static void leavesInHandshake()
 	cl.onDown = nullptr; b->quitting = false; b->ctlBusy = false; kitOnSleep = was; b->events = 0;
 	memset(&card_seen, 0, sizeof card_seen);
 	printf("left after message 1: over after %llu ms, the next join began after %llu ms\n", (unsigned long long)t / 1000000, (unsigned long long)next / 1000000);
+}
+
 /* Our message 4 got lost: the access point has not put the key in and repeats message 3 in clear. That is answered, in clear as the first time,
  * with the keys and their packet numbers as they were. Nothing else in clear gets through, and this neither once the access point has used the key */
 static unsigned dataSeen;

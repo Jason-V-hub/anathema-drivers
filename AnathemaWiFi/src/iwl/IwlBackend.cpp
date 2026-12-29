@@ -110,7 +110,10 @@ enum {
 	kSwitchLookMs = 3000,     /* the radio switch is off: look at it this often, besides its interrupt */
 	kCoolDownMs = 60000,      /* after the firmware reported a critical temperature: try again then */
 	kMaxIes = 2304,           /* a beacon's elements: as long as a management frame can be */
-	kMissedBeaconsLost = 20,  /* consecutive missed beacons the firmware reports that mean the same */
+	kMissedBeaconsAsk = 20,   /* so many missed beacons in a row (2 s), says the firmware: ask the access point whether it is there */
+	kAskEveryMs = 300,        /* ... this often */
+	kAskMostMs = 4000,        /* ... and nothing heard from it for this long: link lost */
+	kAskLeastMs = 1000,       /* ... but it always has this long to answer (we may have been away for a scan) */
 };
 
 struct DmaBlock {
@@ -150,6 +153,7 @@ enum : uint32_t {
 	EV_NUMBERS = 1u << 17,    /* the packet numbers are lost (replay_row.h) */
 	EV_SA_REPLY = 1u << 18,   /* the access point asks whether we are there, in a protected frame */
 	EV_SA_ASK = 1u << 19,     /* a deauthentication that anybody can have written: ask the access point */
+	EV_SILENT = 1u << 20,     /* the firmware misses the access point's beacons */
 	EV_QUIT = 1u << 31,
 };
 
@@ -428,6 +432,12 @@ public:
 	uint16_t deauthReason = 0;
 	volatile uint64_t lastBeaconMs = 0;   /* the last beacon from the AP we are with */
 	uint64_t keyingSince = 0;             /* when the link entered kLinkKeying */
+	/* the access point is silent and gets asked. Control thread */
+	bool asking = false;
+	uint64_t askedSince = 0, askFrom = 0, askAt = 0;       /* its last beacon when we began, the first question, the next one */
+	uint64_t askLogAt = 0;
+	int sendProbe();
+	void askAp(bool missed, uint64_t silent);
 	/* CCMP replay detection: the counters (per TID) of the pairwise key and of each group key index. The RX path
 	 * checks them and a key install resets them, on different threads, so both take pnLock (a spin lock: held for
 	 * a few instructions, with nothing called under it) */
@@ -1767,12 +1777,10 @@ void IwlBackend::handlePacket(const uint8_t *pkt, uint32_t len)
 	case WIDE_ID(LEGACY_GROUP, STATISTICS_NOTIFICATION):
 		break;
 	case WIDE_ID(LEGACY_GROUP, MISSED_BEACONS_NOTIFICATION):
-		/* the firmware counts the beacons it missed; iwlmvm treats a long run as a lost connection */
-		if (plen >= 12 && linkState == kLinkUp && le32(p + 8) >= kMissedBeaconsLost) {
-			LOG("firmware reports %u missed beacons in a row: connection lost", le32(p + 8));
-			deauthReason = 4;
-			post(EV_DEAUTH);
-		}
+		/* the firmware counts the beacons it missed. A long run is not yet a lost connection: an access point that is
+		 * busy for 2 s (another channel, a restart of its radio) still knows us */
+		if (plen >= 12 && linkState == kLinkUp && le32(p + 8) >= kMissedBeaconsAsk)
+			post(EV_SILENT);
 		break;
 	case WIDE_ID(LEGACY_GROUP, MCC_CHUB_UPDATE_CMD):
 		/* the firmware found out the country (iwl_mvm_rx_chub_update_mcc): it applies it once we say so too */
@@ -3408,6 +3416,66 @@ int IwlBackend::saeAuth()
 	return confirms ? kWiFiErrTimeout : 16;
 }
 
+/* to our access point alone: are you there? */
+int IwlBackend::sendProbe()
+{
+	uint8_t hdr[24] = { 0x40 }, body[2 + kWiFiMaxSSID + 16];
+	memcpy(hdr + 4, cur.r.bssid, 6);
+	memcpy(hdr + 10, mac, 6);
+	memcpy(hdr + 16, cur.r.bssid, 6);
+	uint32_t o = 0;
+	body[o++] = 0; body[o++] = cur.r.ssidLen;
+	memcpy(body + o, cur.r.ssid, cur.r.ssidLen); o += cur.r.ssidLen;
+	if (cur.r.channel <= 14) {
+		static const uint8_t rates[] = { 1, 8, 0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24, 50, 4, 0x30, 0x48, 0x60, 0x6c };
+		memcpy(body + o, rates, sizeof rates); o += sizeof rates;
+	} else {
+		static const uint8_t rates[] = { 1, 8, 0x8c, 0x12, 0x98, 0x24, 0xb0, 0x48, 0x60, 0x6c };
+		memcpy(body + o, rates, sizeof rates); o += sizeof rates;
+	}
+	return sendFrame(hdr, sizeof hdr, body, o, false, true);
+}
+
+/* The firmware misses the beacons of our access point: ask it, and leave only when nothing is heard from it for kAskMostMs. Any
+ * beacon or answer ends it. SILENT: ms since the last one, without the time the machine stood still */
+void IwlBackend::askAp(bool missed, uint64_t silent)
+{
+	if (linkState != kLinkUp) {
+		asking = false;
+		return;
+	}
+	if (missed && !asking) {
+		asking = true;
+		askedSince = lastBeaconMs;
+		askFrom = 0;                            /* (askAt stays: it may answer for hours without a beacon that we hear) */
+	}
+	if (!asking)
+		return;
+	if (lastBeaconMs != askedSince) {
+		if (askFrom && askLogAt == askFrom)
+			LOG("the access point is there again");
+		asking = false;
+		return;
+	}
+	if (silent >= kAskMostMs && askFrom && nowMs() - askFrom >= kAskLeastMs) {
+		LOG("the access point does not answer, nothing heard from it for %llu ms: link lost", silent);
+		asking = false;
+		doDisconnect(4 /* inactivity */, false);
+		return;
+	}
+	if (nowMs() < askAt || txQuiet || scanning)     /* (it wants silence, or we are on another channel) */
+		return;
+	if (!askFrom) {
+		askFrom = nowMs();
+		if (!askLogAt || askFrom - askLogAt >= 60000) {
+			LOG("no beacons from the access point for %llu ms: asking it", silent);
+			askLogAt = askFrom;
+		}
+	}
+	askAt = nowMs() + kAskEveryMs;
+	sendProbe();                                    /* no room: the next one */
+}
+
 int IwlBackend::sendAssoc(const WiFiJoinParams &p)
 {
 	uint8_t hdr[24] = {}, body[256];
@@ -4317,10 +4385,10 @@ void IwlBackend::ctlLoop()
 		uint64_t sw = csaAt, now = nowMs();
 		if (sw)
 			wait = sw <= now ? 1 : sw - now < wait ? (uint32_t)(sw - now) : wait;
-		if (pmf.query && wait > 50)
+		if ((pmf.query || asking) && wait > 50)
 			wait = 50;
 		uint32_t got = waitEvents(EV_REQUEST | EV_DEAUTH | EV_NUMBERS | EV_FW_ERROR | EV_QUIT | EV_EAPOL | EV_BSS_CHANGED | EV_RF_KILL |
-		    EV_CT_KILL | EV_COUNTRY | EV_WOKE | EV_SA_REPLY | EV_SA_ASK, wait);
+		    EV_CT_KILL | EV_COUNTRY | EV_WOKE | EV_SA_REPLY | EV_SA_ASK | EV_SILENT, wait);
 		const uint64_t took = nowMs() - now;
 		if (quitting || (got & EV_QUIT))
 			break;
@@ -4422,6 +4490,7 @@ void IwlBackend::ctlLoop()
 			LOG("no beacon from the access point for %llu ms: link lost", silent);
 			doDisconnect(4 /* inactivity */, false);
 		}
+		askAp(got & EV_SILENT, silent > still ? silent - still : 0);
 		if (!(got & EV_REQUEST)) {
 			ctlBusy = false;
 			continue;
