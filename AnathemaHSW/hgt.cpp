@@ -1470,6 +1470,13 @@ HgtSpace *hgtOpen(Hgt *h, int *err, const HgtOwner &owner)
 {
 	*err = h->lost || !h->up ? HGT_ELOST : HGT_EFULL;
 	if (*err == HGT_ELOST) return nullptr;
+#if HGT_GEN == 8
+	if (!h->roGood) {                                       // the checked copies of its commands would be a client's to change
+		if (h->st.refused++ < 50) LOG(h, "program %u refused: read-only pages aren't shown to hold on this chip", owner.pid);
+		*err = HGT_EREFUSED;
+		return nullptr;
+	}
+#endif
 #if HGT_GEN == 8 && !HGT_CLEAR_PROVEN
 	// Nobody has seen yet that the clearing job reaches everything on a real chip: whoever comes second might read what the first left in registers and local memory. So the engine belongs to the first
 	// program until the driver starts anew, also when that one has gone. "The same" is number, user and code: a later run of
@@ -1783,6 +1790,7 @@ int hgtRunRing(Hgt *h, const uint32_t *dw, uint32_t n)
 uint32_t hgtReadOnly(Hgt *h)
 {
 	uint32_t got = 0;
+	h->roGood = false;
 	HgtMem m = {};
 	HgtSpace *k = &h->space[0];
 	if (!hgtIdle(h) || (h->cur != k && !enter(h, k)) || !alloc(h, 3, &m)) return 0;
@@ -1819,6 +1827,7 @@ uint32_t hgtReadOnly(Hgt *h)
 	drop(h, &m);
 	LOG(h, "read-only pages: a command's store %s, a shader's %s (%x)", ~got & HGT_RO_COMMAND_RW ? "arrives nowhere, nothing shown" : got & HGT_RO_COMMAND ? "is stopped" : "GOES THROUGH",
 	    ~got & HGT_RO_UNITS_RW ? "arrives nowhere, nothing shown" : got & HGT_RO_UNITS ? "is stopped" : "GOES THROUGH", got);
+	h->roGood = got == HGT_RO_GOOD && !h->lost;
 	return got;
 }
 #endif

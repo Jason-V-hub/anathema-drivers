@@ -17,7 +17,7 @@
 
 #define TYPE_HD6000_3D "hd6000-3d"
 OBJECT_DECLARE_SIMPLE_TYPE(Hd6000State, HD6000_3D)
-struct Hd6000State { PCIDevice pci; MemoryRegion bar, gtt, aperture; void *sim; };
+struct Hd6000State { PCIDevice pci; MemoryRegion bar, gtt, aperture; void *sim; char *first; };
 
 static uint32_t *ram(void *of, uint64_t bus)
 {
@@ -50,11 +50,12 @@ static void realize(PCIDevice *d, Error **errp)
     pci_register_bar(d, 2, PCI_BASE_ADDRESS_MEM_TYPE_64 | PCI_BASE_ADDRESS_MEM_PREFETCH, &s->aperture);
     d->config[PCI_INTERRUPT_PIN] = 1;
     s->sim = bdwNew(memory_region_get_ram_ptr(&s->gtt), ram, s);
+    if (s->first) bdwFault(s->sim, s->first);                      /* -device hd6000-3d,plant=readonly */
 }
 static void gone(PCIDevice *d) { Hd6000State *s = HD6000_3D(d); bdwEnd(s->sim); s->sim = NULL; }
 static void again(DeviceState *d) { Hd6000State *s = HD6000_3D(d); if (s->sim) { bdwPower(s->sim); memset(memory_region_get_ram_ptr(&s->gtt), 0, 8 * MiB); } }
 static char *said(Object *o, Error **e) { Hd6000State *s = HD6000_3D(o); char b[400] = "not there"; if (s->sim) bdwSaid(s->sim, b, sizeof b); return g_strdup(b); }
-static void plant(Object *o, const char *v, Error **e) { Hd6000State *s = HD6000_3D(o); if (s->sim) bdwFault(s->sim, v); }
+static void plant(Object *o, const char *v, Error **e) { Hd6000State *s = HD6000_3D(o); if (s->sim) bdwFault(s->sim, v); else { g_free(s->first); s->first = g_strdup(v); } }
 static const VMStateDescription kept = { .name = TYPE_HD6000_3D, .unmigratable = 1 };
 static void init(ObjectClass *c, const void *data)
 {

@@ -43,6 +43,8 @@ plants = [
  ("the probe's marks are writable", "if (h->marksRO) for", "if (false) for"),
  ("the probe doesn't look at the page", "if (d[1024 + i]) got &= ~HGT_RO_COMMAND;", ""),
  ("the probe doesn't look at the marks", "if (!all && !h->lost && !hgtClearSeen((const volatile uint32_t *)h->eu.cpu, h->mark)) got", "if (!h->lost) got"),
+ ("a chip that fails the probe is opened", "if (!h->roGood) {", "if (false) {"),
+ ("the probe's answer is always good", "h->roGood = got == HGT_RO_GOOD && !h->lost;", "h->roGood = true;"),
  # as shipped, for one program
  ("a second program gets in", "if (h->taken && (", "if (false && (", "one"),
  ("the first program is forgotten", "\t\th->taken = true;\n", "", "one"),

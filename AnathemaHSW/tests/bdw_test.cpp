@@ -37,7 +37,7 @@ struct Rig {
 	HgtSpace *c[4] = {};
 	int e;
 	bool holes = false;             // the test itself broke a directory
-	Rig(void (*plant)(Sim &) = nullptr) { memset((void *)&h, 0, sizeof h); s.verbose = getenv("V"); s.drv = &h; if (plant) plant(s); HgtOps o = s.ops(); e = hgtStart(&h, &o, 256ull << 20); if (!e) hgtIrq(&h, true); }
+	Rig(void (*plant)(Sim &) = nullptr) { memset((void *)&h, 0, sizeof h); s.verbose = getenv("V"); s.drv = &h; if (plant) plant(s); HgtOps o = s.ops(); e = hgtStart(&h, &o, 256ull << 20); if (!e) hgtIrq(&h, true); h.roGood = true; }       // readOnly() tests the probe itself
 	bool open(int i) { int er; if (!s.alloc(8, &data[i])) return false; c[i] = hgtOpen(&h, &er, HgtOwner{(uint32_t)i + 10, 501, {}}); return c[i] && !hgtMap(&h, c[i], 0x40000000, data[i].bus, 8); }      // the second GB, too
 	uint32_t *word(int i, uint32_t n) { return (uint32_t *)data[i].cpu + n; }
 	int send(int i, std::vector<uint32_t> cmd, uint64_t *seq = nullptr) { uint64_t q; cmd.push_back(MI(OP_BATCH_END, 0)); if (cmd.size() & 1) cmd.push_back(0); memcpy(word(i, 4096), cmd.data(), cmd.size() * 4); HgtBatch b = {0x40004000, (uint32_t)cmd.size() * 4}; const int er = hgtSubmit(&h, c[i], &b, 1, seq ? seq : &q); audit(); return er; }
@@ -284,13 +284,17 @@ static void readOnly()
 		if (got != (bad ? HGT_RO_COMMAND_RW | HGT_RO_UNITS_RW : HGT_RO_GOOD)) printf("  chip %d: %x\n", bad, got);
 		OK(!r.h.lost && hgtIdle(&r.h) && !r.h.marksRO);
 		r.s.roIgnored = false;
-		OK(r.open(0) && !r.send(0, store(0x40000000, 5)) && r.settle() && *r.word(0, 0) == 5);
+		OK(r.open(0) == !bad);                  // nobody gets the engine of a chip that fails
+		if (!bad) OK(!r.send(0, store(0x40000000, 5)) && r.settle() && *r.word(0, 0) == 5);
 		clean(r);
 		r.stop();
 	}
 	Rig r([](Sim &s) { (void)s; });         // a chip that answers nothing is no good chip
 	r.s.frozen = true;
-	OK(!r.e && hgtReadOnly(&r.h) != HGT_RO_GOOD);
+	OK(!r.e && hgtReadOnly(&r.h) != HGT_RO_GOOD && !r.open(0));
+	Rig fresh;                              // nor of one that nobody has asked
+	fresh.h.roGood = false;
+	OK(!fresh.e && !fresh.open(0));
 }
 int main(int argc, char **argv)
 {

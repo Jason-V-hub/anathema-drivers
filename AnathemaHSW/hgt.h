@@ -200,6 +200,7 @@ struct Hgt {
 #if HGT_GEN == 8
 	HgtSpace *chunkOf[HGT_COPY_PAGES / 256];            // whose copies lie there: never two clients', so an entry that the chip still remembers shows nobody another's
 	uint64_t patWas;                    // the caching table before us
+	bool roGood;                        // hgtReadOnly has seen all four on this chip in this start: else hgtOpen lets nobody in
 	bool marksRO;                       // hgtReadOnly: the clearing job's marks can't be written
 	bool taken;                         // since the start somebody has opened a client: this program
 	HgtOwner only;
