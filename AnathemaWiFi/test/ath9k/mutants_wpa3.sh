@@ -33,7 +33,7 @@ K=src/ath9k/Ath9kBackend.cpp D=src/ath9k/ath9k_drv.c S=src/rtw89/rtw89_sta.c
 try src/ath9k/ath9k_hal_glue.c 'the card tries its cipher on management frames' 'cfg.ath_hal_mfp_support = HAL_MFP_PASSTHRU;' ''
 try src/ath9k/hal/ar9300/ar9300_recv_ds.c 'a frame the card does not call good keeps its key' 'if ((rxs->rs_status & ~HAL_RXERR_KEYMISS) == 0) {' 'if (0) {'
 try $D 'sealed management frames are not sent' ' && !ieee80211_is_mgmt(fc)) ||' ') ||'
-try $D 'management frames count as decrypted' 'if (ieee80211_is_data(h->frame_control) && ieee80211_has_protected(h->frame_control) && r->key != 0xff && !r->key_miss)' 'if (ieee80211_has_protected(h->frame_control))'
+try $D 'management frames count as decrypted' 'if (ieee80211_is_data(h->frame_control) && ieee80211_has_protected(h->frame_control) && r->key != 0xff)' 'if (ieee80211_has_protected(h->frame_control))'
 try $D 'nothing counts as decrypted' 'st->flag |= RX_FLAG_DECRYPTED;' ';'
 try $K 'the table is not asked' 'protects = k.protects;' ''
 try $K 'a card without it' '{ 0x0032, "Atheros AR9485 Wi-Fi 4", 0x18000, true }' '{ 0x0032, "Atheros AR9485 Wi-Fi 4", 0x18000, false }'
