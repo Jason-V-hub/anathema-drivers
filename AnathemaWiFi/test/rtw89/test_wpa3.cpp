@@ -232,6 +232,10 @@ int main()
 		printf(bad ? "test_wpa3, lost answers: %d FAILED\n" : "test_wpa3, lost answers: ok\n", bad); fflush(stdout); _exit(bad != 0);
 	}
 #endif
+	if (getenv("BTM")) {
+		allMoveAsks();
+		printf(bad ? "test_wpa3, 802.11v: %d FAILED\n" : "test_wpa3, 802.11v: ok\n", bad); fflush(stdout); _exit(bad != 0);
+	}
 	if (getenv("LEAVE")) {
 		allLeaves();
 		printf(bad ? "test_wpa3, leaves: %d FAILED\n" : "test_wpa3, leaves: ok, the next join began after %llu ms at most\n", bad ? (unsigned long long)bad : (unsigned long long)slowest);

@@ -636,6 +636,64 @@ static void station(const FakeCard &c)
 #endif
 
 #ifndef PMF_RIG_ONLY
+/* 802.11v: the ability is announced where both sides have it, a request to move goes up only if it is one to follow, and the answer goes out
+ * before the farewell asked for after it, sealed where the link is (the other makers': btm_cases.h) */
+static void moveAsks(const FakeCard &c, bool pmf)
+{
+	static const Bytes ask = B({ 10, 7, 5, 5, 100, 0, 200, 52, 13, 2, 3, 3, 3, 3, 3, 0, 0, 0, 0, 115, 36, 9 }), can = B({ 127, 3, 0, 0, 8 });
+	const uint8_t other[6] = { 2, 9, 9, 9, 9, 9 };
+	for (int i = 0; i < 4; i++) {
+		Ap a(c, pmf ? kRequired : kPlain, -1);
+		if (i & 1) a.xe = can;
+		int r = a.join(i & 2 ? kJoinMoves : 0);
+		size_t n = 0, at = 0; const Sent *s = a.last(0x00);
+		if (s) while ((at = s->body.find(can, at)) != Bytes::npos) n++, at++;
+		T(r == kWiFiOK && n == (i == 3), "802.11v, case %d: join %d, announced %zu times", i, r, n);
+	}
+	Ap a(c, pmf ? kRequired : kPlain, -1);
+	a.xe = can;
+	a.first = [&](uint8_t sub, const uint8_t *, uint32_t) { if (sub == 0x00) a.clear(0xd0, ask); return false; };
+	T(a.join(kJoinMoves) == kWiFiOK && a.joined(), "802.11v: %s", kitLastLog);
+	a.first = nullptr;
+	a.run(50);
+	T(!a.cl.asks, "a request before there was a link came up");
+	auto genuine = [&](const Bytes &b) { if (pmf) a.ours(0xd0, b); else a.clear(0xd0, b); };
+	genuine(ask); a.run(50);
+	T(a.cl.asks == 1 && a.cl.askLen == ask.size() && !memcmp(a.cl.ask, ask.data(), ask.size()) && a.cl.askSealed == pmf, "%u requests came up, %zu bytes", a.cl.asks, a.cl.askLen);
+	genuine(ask.substr(0, 3)); a.run(50);
+	T(a.cl.asks == 2 && a.cl.askLen == 3, "a short one is the front end's to refuse: %u", a.cl.asks);
+	a.clear(0xd0, ask, kAll); a.clear(0xd0, ask, other);
+	if (pmf) { a.clear(0xd0, ask); a.rx(a.signedGroup(0xd0, ask, 4 + a.kid, ++a.ipn[a.kid])); }
+	else {
+		Bytes f = a.frame(0xd0, ask); f.replace(10, 6, Bytes((const char *)other, 6)); a.rx(f);
+		f = a.frame(0xd0, ask); f.replace(16, 6, Bytes((const char *)other, 6)); a.rx(f);
+		f = a.frame(0xd0, ask); f[1] |= 4; a.rx(f);
+		f = a.frame(0xd0, ask); f[22] |= 1; a.rx(f);
+	}
+	genuine(B({ 10, 8, 5, 0, 0 })); genuine(B({ 5, 7, 5, 0, 0 })); genuine(B({ 10 }));
+	a.run(50);
+	T(a.cl.asks == 2 && a.joined(), "%u that are not to be followed came up", a.cl.asks - 2);
+
+	const Bytes yes = B({ 10, 8, 5, 0, 0, 2, 3, 3, 3, 3, 3 }), no = B({ 10, 8, 6, 7, 0 });
+	auto send = [&](const Bytes &b) { return a.b->sendAction((const uint8_t *)b.data(), b.size()); };
+	auto right = [&](const Sent *s, const Bytes &b) { return s && s->body == b && s->marked == pmf && s->sealed == pmf; };
+	const unsigned n = a.count(0xd0);
+	T(send(Bytes(33, 10)) == kWiFiErrInval && send(B({ 10 })) == kWiFiErrInval && a.b->sendAction(nullptr, 5) == kWiFiErrInval, "an answer of an odd length");
+	a.run(50); T(a.count(0xd0) == n, "something was sent for it");
+	T(send(no) == kWiFiOK, "an answer is not taken"); a.run(50);
+	T(a.count(0xd0) == n + 1 && right(a.last(0xd0), no) && a.joined(), "the refusal: %u frames", a.count(0xd0) - n);
+	a.run(50); T(a.count(0xd0) == n + 1, "sent twice");
+	T(send(yes) == kWiFiOK && a.b->disconnect(3) == kWiFiOK, "an answer is not taken"); a.run(100);
+	const Sent *s = a.last(0xd0), *f = a.last(0xc0);
+	T(right(s, yes) && f && s < f && !a.joined(), "the answer %s", !right(s, yes) ? "is not right or missing" : "came after the farewell");
+	T(send(no) == kWiFiErrNotUp, "an answer without a link was taken");
+	T(a.join(kJoinMoves) == kWiFiOK, "again: %s", kitLastLog); a.run(20);
+	const unsigned m = a.count(0xd0);
+	T(send(no) == kWiFiOK, "an answer is not taken"); a.b->doDisconnect(3, true);
+	T(a.join(kJoinMoves) == kWiFiOK, "a third time: %s", kitLastLog); a.run(100);
+	T(a.count(0xd0) == m, "the old link's answer went out on the new one");
+}
+
 int main(int argc, char **argv)
 {
 	kitQuiet = !getenv("LOUD");
@@ -651,6 +709,7 @@ int main(int argc, char **argv)
 		T(plain(c, kOptional, -1) == plain(c, kOptional, 0), "a network with optional protection sees that we could");
 		clearKeys(c); if (getenv("CLEAR_KEYS")) continue;
 		lostAnswers(c); if (getenv("LOST")) continue;
+		moveAsks(c, false); moveAsks(c, true); if (getenv("BTM")) continue;
 		joins(c); silence(c); forged(c); group(c); leaving(c); forgotten(c); scanning(c); again(c); refused(c); station(c);
 #endif
 	}

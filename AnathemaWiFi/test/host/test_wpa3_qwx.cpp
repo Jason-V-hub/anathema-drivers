@@ -409,8 +409,9 @@ int main()
 {
 	{ const struct itimerval t = { { 0, 0 }, { 300, 0 } }; signal(SIGVTALRM, circles); setitimer(ITIMER_VIRTUAL, &t, nullptr); }
 	kitQuiet = !getenv("LOUD");
+	if (getenv("BTM")) { allMoveAsks(); printf(bad ? "test_wpa3_qwx, 802.11v: %d FAILED\n" : "test_wpa3_qwx, 802.11v: ok\n", bad); fflush(stdout); _exit(bad != 0); }
 	keyWaits(false); keyWaits(true);
-	if (!getenv("KEYS_ONLY")) allWpa3(), own(), allLife(), ownLife();
+	if (!getenv("KEYS_ONLY")) allWpa3(), own(), allLife(), ownLife(), allMoveAsks();
 	printf(bad ? "test_wpa3_qwx: %d FAILED\n" : "test_wpa3_qwx: ok\n", bad);
 	fflush(stdout); _exit(bad != 0);
 }

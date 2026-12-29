@@ -47,6 +47,7 @@ typedef uint64_t IOPMDriverAssertionID;
 #include "qwx_fw.h"
 #include "../wpa/rx_rules.h"
 #include "../wpa/wpa.h"
+#include "../wpa/btm_link.h"
 #include "../wpa/ccmp_replay.h"
 #include "../wpa/replay_row.h"
 #include "../iwl/bss_params.h"
@@ -97,6 +98,7 @@ enum : uint32_t {
 	EV_NUMBERS = 1u << 16,    /* the packet numbers are lost (replay_row.h) */
 	EV_SA = 1u << 17,         /* protected management frames: something to ask the AP, or to answer (saWork()) */
 	EV_FOURTH = 1u << 18,     /* our key message was reported, or its key is there (keyDue) */
+	EV_ACTION = 1u << 19,     /* actionOut has something to send */
 	EV_QUIT = 1u << 31,
 };
 
@@ -192,6 +194,7 @@ public:
 	int join(const WiFiJoinParams &p) override;
 	int setMacAddress(const uint8_t m[6]) override;
 	int disconnect(uint16_t reason) override;
+	int sendAction(const uint8_t *body, size_t len) override;
 	int setKey(const WiFiKey &k) override;
 	int setCountry(const char cc[2]) override;
 	int tx(const void *frame, size_t len) override;
@@ -287,6 +290,8 @@ public:
 	struct anx_pmf pmf{};
 	uint64_t mgmtTxPn = 0, mgmtRxPn = 0;                    /* the last one used, and the last one taken */
 	struct { bool reply, ask; uint8_t replyBody[4], askBody[4]; } sa{};
+	AnxActionOut actionOut = {};            /* evLock: for actionWork() */
+	void actionWork();
 	uint16_t deauthReason = 0;
 	uint64_t keyingSince = 0;
 	volatile uint64_t apLife = 0;   /* when a frame last came that only our AP can have sent (../mlme/ap_life.h) */
@@ -1450,6 +1455,8 @@ void QwxBackend::handleMgmt(uint8_t *f, uint32_t len, int rssi, uint32_t channel
 		} else if (f[24] == 4 && f[25] == 4 && len >= 30) {
 			uint8_t e[6] = { 60, 4, f[26], f[27], f[28], f[29] };
 			apSays(e, sizeof e, cur.r.capability);
+		} else if (linkState == kLinkUp && anxBtmFrame(f, len, mac, cur.r.bssid)) {
+			client->wifiMoveAsked(f + 24, len - 24, pmf.on);
 		}
 	}
 }
@@ -1665,6 +1672,17 @@ int QwxBackend::sendMgmt(uint16_t fc, const uint8_t *body, uint32_t len)
 	return wifiErr(r);
 }
 
+/* the control thread's: what sendAction() left. Before a disconnect() asked for after it */
+void QwxBackend::actionWork()
+{
+	uint8_t body[sizeof actionOut.body];
+	IOLockLock(evLock);
+	const uint32_t n = actionOut.take(body);
+	IOLockUnlock(evLock);
+	if (n && linkState == kLinkUp && sendMgmt(0x00d0, body, n) != kWiFiOK)
+		LOG("no room for the answer to the access point's request to move");      /* it asks again, or puts us out */
+}
+
 int QwxBackend::sendAssoc(const WiFiJoinParams &p)
 {
 	uint8_t body[400];
@@ -1685,6 +1703,8 @@ int QwxBackend::sendAssoc(const WiFiJoinParams &p)
 	if (!openNet && !externalSupplicant) {
 		memcpy(body + o, wpa.ie, (size_t)wpa.ie_len); o += (uint32_t)wpa.ie_len;
 	}
+	if (p.flags & kJoinMoves)
+		o += (uint32_t)anx_btm_cap(body + o, sizeof body - o, 1, cur.ies, cur.r.iesLen);
 	if (p.extraIEs && p.extraIEsLen && o + p.extraIEsLen <= sizeof body) {
 		memcpy(body + o, p.extraIEs, p.extraIEsLen); o += p.extraIEsLen;
 	}
@@ -2257,7 +2277,8 @@ int QwxBackend::joinOnce(const WiFiJoinParams &p)
 	joinEpoch++;
 	bzero(inUse, sizeof inUse);
 	IOLockLock(evLock);
-	events &= ~(EV_AUTH | EV_ASSOC | EV_EAPOL | EV_DEAUTH | EV_BEACON_MISS | EV_NUMBERS | EV_SA);
+	events &= ~(EV_AUTH | EV_ASSOC | EV_EAPOL | EV_DEAUTH | EV_BEACON_MISS | EV_NUMBERS | EV_SA | EV_ACTION);
+	actionOut.drop();
 	earlyEapolLen = 0;
 	w3.listen(w3.wpa3);
 	anx_pmf_start(&pmf, mac, cur.r.bssid, w3.protect);
@@ -2793,7 +2814,7 @@ void QwxBackend::ctlLoop()
 		if (apAskAt && up)
 			most = apWait(apAskAt, t, most);
 		uint32_t got = waitEvents(EV_REQUEST | EV_DEAUTH | EV_NUMBERS | EV_FW_ERROR | EV_QUIT | EV_EAPOL | EV_BEACON_MISS | EV_REG |
-		    EV_BSS | EV_WOKE | EV_SA | EV_FOURTH, !sw || sw > t + most ? most : sw > t ? (uint32_t)(sw - t) : 1);
+		    EV_BSS | EV_WOKE | EV_SA | EV_FOURTH | EV_ACTION, !sw || sw > t + most ? most : sw > t ? (uint32_t)(sw - t) : 1);
 		showNotes(pci);
 		if (quitting || (got & EV_QUIT))
 			break;
@@ -2829,6 +2850,8 @@ void QwxBackend::ctlLoop()
 		if ((got & EV_DEAUTH) && linkState != kLinkDown)
 			doDisconnect(deauthReason, false);
 		saWork(false);
+		if (got & EV_ACTION)
+			actionWork();
 		sayCounts();
 		if ((got & EV_NUMBERS) && linkState == kLinkUp) {
 			LOG("every frame from the access point counts as sent before: the link is made anew");
@@ -2998,6 +3021,19 @@ int QwxBackend::join(const WiFiJoinParams &p)
 	IOLockWakeup(evLock, &events, false);
 	IOLockUnlock(evLock);
 	return kWiFiOK;
+}
+
+int QwxBackend::sendAction(const uint8_t *body, size_t len)
+{
+	if (!up || linkState != kLinkUp) return kWiFiErrNotUp;
+	IOLockLock(evLock);
+	const bool ok = actionOut.put(body, len);
+	if (ok) {
+		events |= EV_ACTION;
+		IOLockWakeup(evLock, &events, false);
+	}
+	IOLockUnlock(evLock);
+	return ok ? kWiFiOK : kWiFiErrInval;
 }
 
 int QwxBackend::disconnect(uint16_t reason)

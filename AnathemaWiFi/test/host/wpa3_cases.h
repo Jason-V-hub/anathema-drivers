@@ -16,6 +16,8 @@ struct Client3 : WiFiBackendClient {
 	void wifiLinkChanged(uint32_t s, int r) override { if (s == kLinkDown) { downs++; reason = r; } if (onLink) onLink(s); }
 	std::function<void(const uint8_t *, size_t)> supplicant;         /* one of the front end's own: gets the key messages */
 	std::function<void(uint32_t)> onLink;
+	std::vector<std::pair<Bytes, bool>> asks;                        /* requests to move, 802.11v (btm_cases.h) */
+	void wifiMoveAsked(const uint8_t *p, size_t n, bool sealed) override { asks.push_back({ Bytes((const char *)p, n), sealed }); }
 	void wifiRxPacket(const uint8_t *p, size_t n) override { if (supplicant && n > 14 && p[12] == 0x88 && p[13] == 0x8e) supplicant(p + 14, n - 14); else data++; }
 	void wifiFatalError(int) override { fatal++; }
 };
@@ -515,3 +517,4 @@ static void allWpa3()
 	refused();
 	what = "";
 }
+#include "btm_cases.h"

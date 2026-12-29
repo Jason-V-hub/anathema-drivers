@@ -128,6 +128,8 @@ OBJS=$O INC=$t/rekey bash test/mutants_rekey.sh
 clang++ -std=gnu++17 $CF -O1 -w -fno-access-control -I"$t/rekey" -Isrc/crypto -Isrc/iwl test/host/test_pmf_drv.cpp $O -o "$t/test_pmf_drv"
 ASAN_OPTIONS=detect_leaks=0 "$t/test_pmf_drv"
 OBJS=$O INC=$t/rekey bash test/mutants_pmf_drv.sh
+# 802.11v: requests to move (the cases themselves ran above)
+OBJS=$O bash test/mutants_btm.sh iwl
 # the firmware misses beacons: a short silence is no lost link, a dead access point is one after 4 s
 clang++ -std=gnu++17 $CF -O1 -w -fno-access-control -I"$t/rekey" -Isrc/crypto -Isrc/iwl test/host/test_ask_iwl.cpp $O -o "$t/test_ask_iwl"
 ASAN_OPTIONS=detect_leaks=0 "$t/test_ask_iwl"
@@ -148,6 +150,7 @@ OBJS=$O INC=$t/rekey bash test/mutants_lost.sh
 clang++ -std=gnu++17 $CF -O1 -w -fno-access-control -I"$t/rekey" -Isrc/crypto -Isrc/mt76 test/host/test_wpa3_mt76.cpp $O -o "$t/test_wpa3_mt76"
 ASAN_OPTIONS=detect_leaks=0 "$t/test_wpa3_mt76"
 OBJS=$O bash test/mutants_wpa3_mt76.sh
+OBJS=$O bash test/mutants_btm.sh mt76
 # the machine stands still for seconds while the link is up: it stays, and an access point that is gone is still noticed
 clang++ -std=gnu++17 $CF -O1 -w -fno-access-control -I"$t/rekey" -Isrc/crypto -Isrc/mt76 test/host/test_stall.cpp $O -o "$t/test_stall"
 ASAN_OPTIONS=detect_leaks=0 "$t/test_stall"
@@ -184,6 +187,7 @@ clang -std=gnu11 $CF -fno-sanitize=alignment -O1 -w -ffunction-sections -fdata-s
 	-no-pie -Wl,--gc-sections -Wl,--unresolved-symbols=ignore-all -o "$t/test_mgmt_qwx"
 ASAN_OPTIONS=detect_leaks=0 "$t/test_mgmt_qwx"
 OBJS=$O NOINC=$t/noinc bash test/mutants_wpa3_qwx.sh
+OBJS=$O bash test/mutants_btm.sh qwx
 # an access point that loses its answers: asked again before it is given up, in all four makers' drivers
 bash test/join_tries.sh
 # there the machine stands still for seconds in the middle of a wait, and while the watchdog of qwx_xnu.c counts
