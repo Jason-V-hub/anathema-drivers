@@ -221,7 +221,7 @@ int main()
 	kitQuiet = !getenv("LOUD");
 	if (!card_begin()) { puts("test_wpa3: not run (RTW89_FW not set)"); return 0; }
 #ifdef CARD_ATH10K
-	if (getenv("NO_WPA3")) { unable(); printf(bad ? "test_wpa3: %d FAILED\n" : "test_wpa3: ok, WPA2 only\n", bad); fflush(stdout); _exit(bad != 0); }
+	if (getenv("NO_WPA3")) { unable(); moveAsks(false); printf(bad ? "test_wpa3: %d FAILED\n" : "test_wpa3: ok, WPA2 only\n", bad); fflush(stdout); _exit(bad != 0); }
 #endif
 #ifdef CARD
 	if (getenv("PULL_LINK") && *getenv("PULL_LINK")) { pulled(true); printf("test_wpa3: %s\n", bad ? "FAILED" : "ok"); return !!bad; }
@@ -256,6 +256,7 @@ int main()
 #endif
 	allWpa3();
 #ifdef CARD
+	allMoveAsks();
 	unverified("WPA3, an unverified frame", 8, kRequired); unverified("WPA2, an unverified frame", 2, kPlain);
 	what = "the card"; T(!card_faults(), "%u complaints", card_faults());
 	pulled(false);		/* (a card that was out needs a new start: the last one; PULL_LINK=1 does the other) */
