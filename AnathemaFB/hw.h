@@ -11,7 +11,14 @@
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/pci/IOPCIDevice.h>
 
+#ifdef KERNEL
+// Up to "started" the lines are kept too, for the property "AnathemaFB start" (ioreg): a verbose first start of macOS fills the
+// kernel's log (512 KB) within a minute, and what the panel answered is the first thing it drops
+void fbLog(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+#define FB_LOG(fmt, ...) fbLog("AnathemaFB: " fmt "\n", ##__VA_ARGS__)
+#else
 #define FB_LOG(fmt, ...) IOLog("AnathemaFB: " fmt "\n", ##__VA_ARGS__)
+#endif
 
 enum FBKind { kFBNone = 0, kFBBochs, kFBIntelHSW, kFBIntelGen9, kFBVirtio, kFBSvga, kFBAmd };
 

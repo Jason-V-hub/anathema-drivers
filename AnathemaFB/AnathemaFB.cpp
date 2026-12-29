@@ -49,6 +49,24 @@ typedef uint32_t IOPMDriverAssertionLevel;
 #include "../shared/radeon_desk.h"
 #include <sys/proc.h>
 
+// callers may be in an interrupt: no lock, each line takes its place with one atomic step. The last byte stays 0
+static char startLines[4096];
+static volatile SInt32 startUsed;
+void fbLog(const char *fmt, ...)
+{
+	char b[200];
+	va_list a, c;
+	va_start(a, fmt); va_copy(c, a);
+	IOLogv(fmt, a);
+	if (startUsed < (SInt32)sizeof startLines - 1) {
+		int n = vsnprintf(b, sizeof b, fmt, c);
+		if (n >= (int)sizeof b) n = sizeof b - 1;
+		const SInt32 at = n > 0 ? OSAddAtomic(n, &startUsed) : (SInt32)sizeof startLines;
+		for (SInt32 i = 0; i < n && at + i < (SInt32)sizeof startLines - 1; i++) startLines[at + i] = b[i];
+	}
+	va_end(c); va_end(a);
+}
+
 // the display pipe hands its frame over as an AnaScanoutFrame; virtio-gpu reads it as a VPipeFrame
 static_assert(offsetof(VPipeFrame, seq) == offsetof(AnaScanoutFrame, seq) && sizeof(VPipeFrame) <= sizeof(AnaScanoutFrame),
               "AnaScanoutFrame must start with VPipeFrame");
@@ -449,6 +467,7 @@ bool AnathemaFB::start(IOService *provider)
 	// read by the start-up job that greys Sleep out where the display refuses it (anathema-sleep-switch)
 	setProperty("AnathemaSystemSleep", restoresPicture() ? kOSBooleanTrue : kOSBooleanFalse);
 	FB_LOG("started: %u modes, current %ux%u", hw.modeCount, hw.modes[hw.curMode].srcW, hw.modes[hw.curMode].srcH);
+	setProperty("AnathemaFB start", startLines);
 	publishModeSize();
 	return true;
 }
