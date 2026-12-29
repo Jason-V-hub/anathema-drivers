@@ -44,7 +44,7 @@ struct Chip {
 	{
 		const uint32_t w0 = get(0x64014), cmd = w0 >> 28, addr = w0 >> 8 & 0xfffff, len = (w0 & 0xff) + 1;
 		rule(power && now >= powerAt + up(), "AUX to a panel without power");
-		rule((ctl & 0x7ff) == 270, "AUX at the wrong speed");
+		rule((ctl & 0x7ff) == 338, "AUX at the wrong speed");                          // 2 MHz out of 675
 		r[0x64010] = ctl & ~(1u << 31 | 0x1fu << 20 | 1u << 30 | 1u << 28 | 1u << 25);     // done and errors go by writing them
 		if (deaf || !power || (cmd != 8 && cmd != 9) || len > 16) { r[0x64010] |= 1u << 28; return; }
 		uint8_t out[20] = {};
@@ -161,36 +161,49 @@ void quiet(void *, const char *f, ...)
 	puts("");
 }
 
-// 1440x900 at 60 Hz (88.75 MHz) on pipe A, port A, 2 lanes of 2.7 GHz, 6 bit colour: numbers made up in the shape the public registers have
+// 1440x900 at 60 Hz on pipe A, port A, 1 lane of 2.7 GHz, 6 bit colour: what bdw_look read on a MacBookAir7,2 as its firmware left it.
+// One bit is not as there: that firmware's picture is tiled (REAL_PLANE). This driver doesn't take such a one yet: tiled()
+const uint32_t REAL_PLANE = 0x98000400, TILED = 1u << 10;
 void panel(Chip *c)
 {
 	auto &r = c->r;
-	r[0x130040] = 1u << 30 | 1u << 26;                                         // 540 MHz
-	r[0x145D10] = 0x05a2404f; r[0x145D14] = 0x140000a0;
-	r[0x45404] = 0;
+	r[0x130040] = 0x4C000000; r[0x42014] = 0x20100042;                         // 675 MHz
+	r[0x145D10] = 0x0825a32f; r[0x145D14] = 0x140000a0;
+	r[0x45400] = 0xC0000000; r[0x45404] = 0x40000000;                          // the well is on because the firmware asks for it, not the driver
+	r[0x46040] = r[0x46060] = 0x00202418;
 	r[0x46100] = 1u << 29;                                                     // port A: LCPLL 1350
 	for (int p = 1; p < 5; p++) r[0x46100 + 4 * p] = 7u << 29;
-	r[0x6F000] = 1599u << 16 | 1439; r[0x6F004] = 1599u << 16 | 1439; r[0x6F008] = 1519u << 16 | 1487;
-	r[0x6F00C] = 925u << 16 | 899; r[0x6F010] = 925u << 16 | 899; r[0x6F014] = 908u << 16 | 902;
-	r[0x6F400] = 0x82120002; r[0x7F008] = 0xC0000000;
-	r[0x6001C] = 1439u << 16 | 899;
-	r[0x70180] = 0x98000000; r[0x70188] = 5760;
-	r[0x64000] = 0x80000002; r[0x64040] = 0x80000300;
+	r[0x6F000] = 0x063f059f; r[0x6F004] = 0x063f059f; r[0x6F008] = 0x05ef05cf;
+	r[0x6F00C] = 0x039d0383; r[0x6F010] = 0x039d0383; r[0x6F014] = 0x038c0386;
+	r[0x6F400] = 0x82200000; r[0x7F008] = 0xC0000000;
+	for (uint32_t t : {0x60400u, 0x61400u, 0x62400u}) r[t] = 0x00030000;
+	r[0x6001C] = 0x059f0383; r[0x70030] = 0x58;
+	r[0x70180] = REAL_PLANE & ~TILED; r[0x70188] = 0x1800;
+	r[0x68074] = 0x05a00384; r[0x45100] = 0x00787838;
+	r[0x64000] = 0x80000011; r[0x64040] = 0x80040340;
+	r[0x6F800] = 0x00100001; r[0x6F840] = 0x04000000;
+	r[0xC2020] = 0x1000; r[0xC2014] = 6; r[0xC4030] = 0x10000000;
+	r[0x44444] = 9;
 	for (int p = 0; p < 3; p++) r[0x44404 + 0x10 * p] = ~0u;
 }
 
-// the same with its power sequencer: times made up, all different
+// the same with its power sequencer, light and link, from the same reading. The picture's place and the cursor are not: both were 0 there
+const uint32_t PP_ON = 0x007d0834, PP_OFF = 0x02e409c4, PP_DIV = 0x0004af06, LIGHT = 0x0ad900ff;   // 12.5, 210, 74, 250 ms, pause 500 ms
 void laptop(Chip *c)
 {
 	panel(c);
 	auto &r = c->r;
-	r[0xC7204] = 7; r[0xC7208] = 2000u << 16 | 2500; r[0xC720C] = 500u << 16 | 900; r[0xC7210] = 0x4AF00 | 5;      // 200, 250, 50, 90 ms, pause 400 ms
-	r[0xC8250] = 3u << 30; r[0xC8254] = 1000u << 16 | 600;
-	r[0x6F030] = 0x7E000000 | 100000; r[0x6F034] = 200000; r[0x6F040] = 34466; r[0x6F044] = 104857; r[0x6F410] = 1;
-	r[0x64040] |= 1u << 6; r[0x64000] |= 5u << 24 | 1u << 4;
-	for (int i = 0; i < 20; i++) r[0x64E00 + 4 * i] = 0x10000 + i;
+	r[0xC7204] = 7; r[0xC7208] = PP_ON; r[0xC720C] = PP_OFF; r[0xC7210] = PP_DIV;
+	r[0xC8250] = 3u << 30; r[0xC8254] = LIGHT;
+	r[0x6F030] = 0x7e5ed0e5; r[0x6F034] = 0x00800000; r[0x6F040] = 0x0002a23f; r[0x6F044] = 0x00080000; r[0x6F410] = 1;
+	static const uint32_t buf[20] = {
+		0x00d75fff, 0x000e000a, 0x00beffff, 0x00140006, 0x80b2cfff, 0x001b0002, 0x80b2cfff, 0x001b0002, 0x00d75fff, 0x00180004,
+		0x80c71fff, 0x001a0002, 0x80b2cfff, 0x001b0002, 0x80d75fff, 0x001b0002, 0x80c71fff, 0x001a0002, 0x00ffffff, 0x0006000e,
+	};
+	for (int i = 0; i < 20; i++) r[0x64E00 + 4 * i] = buf[i];
 	r[0x7019C] = 0x100000; r[0x70080] = 0x27; r[0x70084] = 0x700000; r[0x70088] = 0x100010;
-	c->dpcd = {{0, 0x11}, {1, 0x0A}, {2, 0x82}, {0x100, 0x0A}, {0x101, 0x82}, {0x10A, 1}, {0x202, 0x77}, {0x204, 1}};
+	// what the panel says of itself wasn't read there: made up to fit the link
+	c->dpcd = {{0, 0x11}, {1, 0x0A}, {2, 0x81}, {0x100, 0x0A}, {0x101, 0x81}, {0x10A, 1}, {0x202, 0x77}, {0x204, 1}};
 	c->now = 10000000; c->power = true; c->strict = true;
 }
 
@@ -221,11 +234,12 @@ void clocks()
 	}
 }
 
-void handsOff()
+void handsOff(bool well)
 {
 	Chip c;
 	IDisp d;
 	panel(&c);
+	if (!well) { c.r[0x45400] = c.r[0x45404] = 0; for (uint32_t t : {0x60400u, 0x61400u, 0x62400u}) c.r[t] = 0; }      // not this firmware's way, but after a sleep
 	open(&d, &c);
 	CHECK(idProbe(&d), "the panel isn't found");
 	CHECK(d.trans == 3 && d.pipe == 0 && d.ddi == 0 && d.fwMode.hActive == 1440 && d.fwMode.vActive == 900, "trans %d pipe %d %ux%u", d.trans, d.pipe, d.fwMode.hActive, d.fwMode.vActive);
@@ -341,7 +355,7 @@ void sleeps()
 		if (!lit) CHECK(idSetPower(&d, false), "not off");                                      // lit: nobody switched it off before
 		c.sleepLoses();
 		CHECK(idSetPower(&d, true) && c.good(), "dark after a sleep (%d)", lit);
-		CHECK(!(c.get(0x70180) & 1u << 30) && c.get(0xC8254) == (1000u << 16 | 600) && c.get(0xC7210) == (0x4AF00 | 5), "after a sleep: %08x", c.get(0x70180));
+		CHECK(!(c.get(0x70180) & 1u << 30) && c.get(0xC8254) == LIGHT && c.get(0xC7210) == PP_DIV, "after a sleep: %08x", c.get(0x70180));
 		KEPT(c);
 	}
 	// the firmware has given the panel power with times of its own, and no picture: down first, then our times
@@ -354,7 +368,7 @@ void sleeps()
 		c.now += 1000000;
 		c.r[0xC7208] = 100u << 16 | 100; c.r[0xC720C] = 100u << 16 | 100; c.r[0xC7210] = 0x4AF00 | 3; c.r[0xC7204] = 1;
 		c.power = true; c.powerAt = c.now; c.now += 500000;
-		CHECK(idSetPower(&d, true) && c.good() && c.get(0xC7208) == (2000u << 16 | 2500), "with the firmware's times");
+		CHECK(idSetPower(&d, true) && c.good() && c.get(0xC7208) == PP_ON, "with the firmware's times");
 		KEPT(c);
 	}
 	// the firmware has lit the panel itself: down in order, and up again
@@ -432,9 +446,9 @@ void refuses()
 	ready(&c, &d);
 	c.deaf = true;
 	CHECK(!idSetPower(&d, false) && c.good(), "off though the panel says nothing");
-	c.deaf = false; c.dpcd[0x101] = 0x81;
+	c.deaf = false; c.dpcd[0x101] = 0x82;
 	CHECK(!idSetPower(&d, false) && c.good(), "off though its link is another");
-	c.dpcd[0x101] = 0x82;
+	c.dpcd[0x101] = 0x81;
 	const int asked = c.writes;
 	CHECK(!idSetPower(&d, false) && c.good() && c.writes == asked, "asked again after two refusals");
 	Chip c2;
@@ -446,6 +460,19 @@ void refuses()
 	c3.r[0x45404] = 3u << 30; c3.r[0x71008] = 0xC0000000; c3.r[0x61400] = 0x82120002; c3.r[0x61000] = 1599u << 16 | 1439;
 	open(&d, &c3);
 	CHECK(idProbe(&d) && !idPanelArm(&d) && !c3.writes, "armed beside another pipe");
+}
+
+// As the real one starts: tiled. NOT how it should end: the driver leaves the panel alone, and hw_intel.cpp the whole card
+void tiled()
+{
+	Chip c;
+	IDisp d;
+	laptop(&c);
+	c.r[0x70180] = REAL_PLANE;
+	open(&d, &c);
+	CHECK(idProbe(&d) && c.good(), "no panel");
+	CHECK(!idPanelArm(&d) && idSetPower(&d, false) && c.good() && !c.writes, "took a tiled picture, or %d writes", c.writes);
+	KEPT(c);
 }
 
 void trouble()
@@ -494,7 +521,7 @@ void trouble()
 		CHECK(!c.power && !(c.get(0xC7204) & 0xf) && !(c.get(0x7F008) >> 31), "half on (%d): %x", how, c.get(0xC7204));
 		CHECK(c.now - t < 8000000, "%llu us", (unsigned long long)(c.now - t));
 		KEPT(c);
-		c.deaf = c.stuck = false; c.r[0x130040] = 1u << 30 | 1u << 26;
+		c.deaf = c.stuck = false; c.r[0x130040] = 0x4C000000;
 		CHECK(idSetPower(&d, true) && c.good(), "not back (%d)", how);
 		KEPT(c);
 	}
@@ -526,7 +553,8 @@ void trouble()
 int main()
 {
 	clocks();
-	handsOff();
+	handsOff(true);
+	handsOff(false);
 	interrupts();
 	gone();
 	offOn(false);
@@ -535,6 +563,7 @@ int main()
 	noClock();
 	lateClock();
 	refuses();
+	tiled();
 	trouble();
 	puts("idisp broadwell: ok");
 }
