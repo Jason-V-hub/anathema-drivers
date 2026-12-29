@@ -56,6 +56,9 @@ class AnathemaUSBTrackpad : public IOService {
     PadFollow follow;
     IOLock *guard;
     thread_call_t worker;
+    thread_call_t ender;                // the end, where it may wait: never while macOS holds the work loop of USB
+    IOLock *life;                       // the start and the end: a pad can be pulled while we still set it up
+    volatile bool ended;                // under life
     IONotifier *power;
     uint32_t size;                      // of buffer: whole packets, more would be an error of the bus
     volatile bool over, asleep;
@@ -228,24 +231,42 @@ class AnathemaUSBTrackpad : public IOService {
         over = true;
         if (first && guard && device) letUp();
     }
-    /* From any state, as often as you like. back: the pad is still there, make it the mouse it was for Apple's driver */
+    /* Once, whoever comes first. back: the pad is still there, make it the mouse it was for Apple's driver.
+     * It waits for the worker, and that one waits for the work loop of USB in each request: never call it with that loop held.
+     * macOS holds it in willTerminate, didTerminate and stop (12-29: a pad pulled while it was switched hung for good, and with it
+     * the whole USB port and the next sleep) */
     void quit(bool back) {
         hush();
+        IOLockLock(life);
+        if (ended) { IOLockUnlock(life); return; }
+        ended = true;
         if (power) { power->remove(); power = nullptr; }
         if (worker) thread_call_cancel_wait(worker);
         if (pipe) pipe->abort(IOUSBHostIOSource::kAbortSynchronous, kIOReturnAborted);
         if (worker) thread_call_cancel_wait(worker);        // a completion that was under way may have called it once more
+        IOUSBHostInterface *u = usb;
         if (usb) {
             if (back && fingers && !asleep) ask(false, kEndMs, true);
             fingers = false;
             OSSafeReleaseNULL(pipe);
-            usb->close(this);
             usb = nullptr;
         }
+        IOLockUnlock(life);
+        if (u) u->close(this);          // the last thing: macOS waits for it and may stop us at once
+    }
+    static void ends(thread_call_param_t owner, thread_call_param_t) {
+        AnathemaUSBTrackpad *me = (AnathemaUSBTrackpad *)owner;
+        me->quit(false);
+        me->release();
     }
     void letGo(bool back) {
         quit(back);
         if (worker) { thread_call_free(worker); worker = nullptr; }
+        if (ender) {
+            if (thread_call_cancel(ender)) release();       // it had not begun, and we have ended without it
+            thread_call_free(ender);
+            ender = nullptr;
+        }
         OSSafeReleaseNULL(device);
         OSSafeReleaseNULL(buffer);
         if (guard) { IOLockFree(guard); guard = nullptr; }
@@ -277,7 +298,8 @@ class AnathemaUSBTrackpad : public IOService {
     bool begin(IOUSBHostInterface *from) {
         guard = IOLockAlloc();
         worker = thread_call_allocate(work, this);
-        if (!guard || !worker) return false;
+        ender = thread_call_allocate(ends, this);
+        if (!guard || !worker || !ender) return false;
         if (!from->open(this)) return false;
         usb = from;
         if (!findPipe()) { IOLog("AnathemaUSBTrackpad: no endpoint for reports\n"); return false; }
@@ -288,22 +310,24 @@ class AnathemaUSBTrackpad : public IOService {
         done.parameter = nullptr;
         afresh();       // whoever read here before us (a driver unloaded by hand) may have left the ring where no read of ours is ever found
         fingers = ask(true, kRequestMs);        // refused: it is tried again, and the reports that come count all the same
-        device = OSTypeAlloc(AnathemaUSBTrackpadDevice);
-        if (!device) return false;
-        Touchpad &p = device->mt.pad;
+        if (over) return false;                 // pulled already: nothing for macOS to see
+        AnathemaUSBTrackpadDevice *d = OSTypeAlloc(AnathemaUSBTrackpadDevice);
+        if (!d) return false;
+        Touchpad &p = d->mt.pad;
         p.minX = about.minX; p.maxX = about.maxX; p.minY = about.minY; p.maxY = about.maxY;
         p.width = about.width; p.height = about.height;
-        device->track.pad = p;
-        device->transport = "USB";
-        device->product = about.product;        // anathema-core's kc gives this one a personality without Force Click, which the pad doesn't have
-        device->alone = true;
-        device->fingers = [](IOHIDDevice *) {};     // it gives fingers all the time
-        device->location = 0x55540000u | about.product;
+        d->track.pad = p;
+        d->transport = "USB";
+        d->product = about.product;        // anathema-core's kc gives this one a personality without Force Click, which the pad doesn't have
+        d->alone = true;
+        d->fingers = [](IOHIDDevice *) {};     // it gives fingers all the time
+        d->location = 0x55540000u | about.product;
         // the interface takes this one too, and 27's IOHIDEventDriver matches it: the plain mouse, where Apple's trackpad driver is missing
-        if (!device->init()) return false;
-        device->setProperty("HIDDefaultBehavior", "");
-        if (!device->attach(this)) return false;
-        if (!device->start(this)) { device->detach(this); return false; }
+        if (!d->init()) { d->release(); return false; }
+        d->setProperty("HIDDefaultBehavior", "");
+        if (!d->attach(this)) { d->release(); return false; }
+        if (!d->start(this)) { d->detach(this); d->release(); return false; }
+        device = d;                             // from here on the other threads may use it
         power = registerPrioritySleepWakeInterest(sleeps, this);
         if (!power) IOLog("AnathemaUSBTrackpad: no word about sleep, a trackpad that slept may stay a mouse\n");
         IOLog("AnathemaUSBTrackpad: %04x:%04x: a trackpad of %u x %u mm\n", about.vendor, about.product, about.width / 100, about.height / 100);
@@ -315,29 +339,37 @@ class AnathemaUSBTrackpad : public IOService {
     }
 
 public:
+    bool init(OSDictionary *properties = nullptr) override {
+        return IOService::init(properties) && (life || (life = IOLockAlloc()));
+    }
     IOService *probe(IOService *provider, SInt32 *score) override {
         PadAbout a;
         return !anxOff("usbtrackpad") && IOService::probe(provider, score) && ours(provider, &a) ? this : nullptr;
     }
     bool start(IOService *provider) override {
         if (!ours(provider, &about) || !IOService::start(provider)) return false;
-        if (begin(static_cast<IOUSBHostInterface *>(provider))) return true;
+        IOLockLock(life);
+        const bool ok = !ended && begin(static_cast<IOUSBHostInterface *>(provider));
+        IOLockUnlock(life);
+        if (ok) return true;
         letGo(true);
         IOService::stop(provider);
         return false;                   // IOKit goes on to Apple's driver
     }
     // unloaded by hand, and pulled out
     bool terminate(IOOptionBits options = 0) override {
-        hush();
+        IOService *p = getProvider();
+        quit(p && !p->isInactive());
         return IOService::terminate(options);
     }
     bool willTerminate(IOService *provider, IOOptionBits options) override {
         hush();
         return IOService::willTerminate(provider, options);
     }
-    // the pad goes: as long as we have it open its interface can't
+    // the pad goes: as long as we have it open its interface can't, and macOS stops us when we close it
     bool didTerminate(IOService *provider, IOOptionBits options, bool *defer) override {
-        quit(false);
+        retain();
+        if (!ender || ended || thread_call_enter(ender)) release();     // true: it was on its way already
         return IOService::didTerminate(provider, options, defer);
     }
     void stop(IOService *provider) override {
@@ -345,7 +377,7 @@ public:
         IOService::stop(provider);
     }
     void free() override {
-        letGo(false);
+        if (life) { letGo(false); IOLockFree(life); }
         IOService::free();
     }
 };
