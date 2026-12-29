@@ -7,7 +7,11 @@ static nvc_dev the_dev = { .bar1_ok = 1 };
 nvc_dev *nvc_the_dev = &the_dev;
 static struct mk_mutex *sleeping;
 
+#ifdef HEADSIM
+uint64_t mk_now_ns(void) { return sim_ns; }
+#else
 uint64_t mk_now_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return ((uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec) * SPEED; }
+#endif
 void *mk_alloc(size_t n) { return calloc(1, n); }
 void mk_free(void *p, size_t n) { (void)n; free(p); }
 void *mk_memcpy(void *d, const void *s, size_t n) { return memcpy(d, s, n); }
@@ -20,6 +24,10 @@ void mk_mutex_free(mk_mutex *m) { free(m); }
 void mk_mutex_lock(mk_mutex *m) { pthread_mutex_lock(&m->m); }
 int mk_mutex_trylock(mk_mutex *m) { return !pthread_mutex_trylock(&m->m); }
 void mk_mutex_unlock(mk_mutex *m) { pthread_mutex_unlock(&m->m); }
+#ifdef HEADSIM
+/* nobody else is there to wake it: the whole time passes, the reports due in it included */
+int mk_mutex_sleep(mk_mutex *m, void *ev, uint64_t us) { (void)m; (void)ev; pass(us ? us * 1000 : 1000000000ULL); return 0; }
+#else
 /* as in the kernel a wake-up that comes before the wait is lost, and the lock isn't needed to send one */
 int mk_mutex_sleep(mk_mutex *m, void *ev, uint64_t us)
 {
@@ -34,10 +42,16 @@ int mk_mutex_sleep(mk_mutex *m, void *ev, uint64_t us)
     r = us ? pthread_cond_timedwait(&m->c, &m->m, &t) : pthread_cond_wait(&m->c, &m->m);
     return r == 0;
 }
+#endif
 void mk_wakeup(void *ev, int all) { (void)ev; (void)all; if (sleeping) pthread_cond_broadcast(&sleeping->c); }
 void mk_sleep_ms(uint32_t ms) { nap((int)ms); }
+#ifdef HEADSIM
+void mk_delay_us(uint64_t us) { pass(us * 1000); }
+void mk_yield(void) { pass(1000); }
+#else
 void mk_delay_us(uint64_t us) { (void)us; }
 void mk_yield(void) { sched_yield(); }
+#endif
 static volatile uint64_t arg_heads;                     /* headsim.c: nvc_heads */
 static int arg_swap;                                    /* nvc_mock_swap */
 static int arg_lower, boot_died;                        /* nvc_lower; the start before this one did not finish */
@@ -141,6 +155,9 @@ struct run { mk_thread_fn *fn; void *arg; };
 static void *run_it(void *x) { struct run r = *(struct run *)x; free(x); r.fn(r.arg); return NULL; }
 int mk_thread_start(mk_thread_fn *fn, void *arg)
 {
+#ifdef HEADSIM                      /* its clock is for one thread only */
+    printf("headsim: the driver starts a thread\n"); bad++;
+#endif
     struct run *r = malloc(sizeof(*r));
     pthread_t t;
     r->fn = fn; r->arg = arg;
