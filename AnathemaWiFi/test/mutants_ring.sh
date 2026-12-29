@@ -13,7 +13,8 @@ try() {         # ring|mhi, FILE, WHAT, the text, what it becomes, which one of 
 	n=$((n + 1))
 	clang -std=gnu11 -O1 -w -g -fsanitize=address,undefined -fno-sanitize=alignment -ffunction-sections -fdata-sections $H -I"$NOINC" -I"$t/src/qwx" \
 		"$t/test/host/test_$1_qwx.c" -no-pie -Wl,--gc-sections -Wl,--unresolved-symbols=ignore-all $HO -o "$t/m" || exit 1
-	ASAN_OPTIONS=detect_leaks=0 timeout 100 "$t/m" > "$t/out" 2>&1; local rc=$?
+	# both tests take 2.5e6 steps unchanged: a much shorter limit than judge.sh's, which their alarm(60) would reach first
+	STEPS=100000000 ASAN_OPTIONS=detect_leaks=0 timeout 100 "$t/m" > "$t/out" 2>&1; local rc=$?
 	# it has to say FAIL (an endless walk: the count of steps says it); a run that was killed, crashed or ran into the alarm shows nothing
 	case $rc in 124|137|139|142|143|152) echo "NO RESULT ($rc): $3"; bad=1 ;; *) grep -q '^FAIL\|AddressSanitizer' "$t/out" || { echo "NOT caught: $3 (rc $rc)"; bad=1; } ;; esac
 	cp "$2" "$t/$2"
