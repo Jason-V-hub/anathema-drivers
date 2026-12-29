@@ -7,6 +7,7 @@ export ASAN_OPTIONS=detect_leaks=0
 set -e; cd "$(dirname "$0")"; t=$1; shift; src=${SRC:-../src/AnxWiFiController.cpp} isrc=${ISRC:-../src/AnxStaInterface.cpp} osrc=${OSRC:-../include/anx_sleep_open.h}
 body() { awk -v f="$2" 'index($0, f) == 1 {on=1} on {print} on && /^}/ {n++; exit} END {exit !n}' "$1"; }
 if [ "$1" = mutants ]; then
+	. ../../AnathemaWiFi/test/judge.sh; NOTICED="$NOTICED|^unload: line "
 	i=0; missed=0; mkdir -p "$t/m0"
 	bash ./test_unload.sh "$t/m0" -fsanitize=address,undefined || { echo "the test fails without a mutant: nothing below would mean anything"; exit 1; }
 	while IFS='|' read -r what edit; do
@@ -15,7 +16,7 @@ if [ "$1" = mutants ]; then
 		cmp -s "$f" "$t/m$i/m.cpp" && { echo "mutant $i changes nothing: $what"; missed=$((missed + 1)); continue; }
 		if ! env $v="$t/m$i/m.cpp" bash ./test_unload.sh "$t/m$i" -fsanitize=address,undefined -Wno-unused -DBUILD_ONLY > "$t/m$i/out" 2>&1; then
 			echo "mutant $i does not compile: $what"; missed=$((missed + 1)); continue; fi
-		if "$t/m$i/test_unload" > "$t/m$i/out" 2>&1; then echo "MISSED $i: $what"; missed=$((missed + 1)); else echo "caught $i: $what: $(grep -am1 'unload: line\|ERROR' "$t/m$i/out" | cut -c1-110)"; fi
+		if judge "$i: $what" "$t/m$i/out" 60 "$t/m$i/test_unload"; then echo "caught $i: $what: $SEEN"; else missed=$((missed + 1)); fi
 	done <<'M'
 log pipe owned by the controller|s/(logPipe = anx_CCPipe_withOwnerNameCapacity\()bus/${1}this/
 data pipe owned by the controller|s/(dataPipe = anx_CCPipe_withOwnerNameCapacity\()bus/${1}this/

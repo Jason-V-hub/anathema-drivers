@@ -13,6 +13,7 @@ build() {
 	${CXX:-clang++} -std=gnu++17 -Wall -Wno-unused -Werror "$@" -I"$t" -I../include -I../../AnathemaWiFi/include test_back.cpp -o "$t/test_back"
 }
 if [ "$1" = mutants ]; then
+	. ../../AnathemaWiFi/test/judge.sh; NOTICED="$NOTICED|^back: .*: line "
 	n=0 bad=0 s0=$S h0=$H; F="-g -fsanitize=address,undefined"; mkdir -p "$t/m"; t=$t/m
 	build $F; "$t/test_back" || { echo "fails without a mutant"; exit 1; }
 	while IFS='|' read -r what file edit; do
@@ -20,7 +21,7 @@ if [ "$1" = mutants ]; then
 		perl -0pe "$edit" "$f" > "$t/mut"; cmp -s "$f" "$t/mut" && { echo "changes nothing: $what"; bad=1; continue; }
 		[ $file = H ] && H=$t/mut || S=$t/mut
 		build $F > "$t/out" 2>&1 || { echo "does not build: $what"; bad=1; continue; }
-		if timeout 120 "$t/test_back" > "$t/out" 2>&1; then echo "NOT caught: $what"; bad=1; else echo "caught: $what: $(grep -am1 'back: \|ERROR' "$t/out" | cut -c1-100 | grep . || echo "for no known reason, look at it")"; fi
+		if judge "$what" "$t/out" 120 "$t/test_back"; then echo "caught: $what: $SEEN"; else bad=1; fi
 	done <<'M'
 the threshold is 5 dB higher|H|s/kWeak = -75/kWeak = -70/
 the threshold is 5 dB lower|H|s/kWeak = -75/kWeak = -82/

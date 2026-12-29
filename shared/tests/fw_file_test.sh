@@ -3,12 +3,15 @@
 set -e; cd "$(dirname "$0")"; t=$1; mkdir -p "$t"; src=${SRC:-../fw_file.cpp}
 grep -v '^#include' "$src" > "$t/fw_file.inc"
 ${CXX:-clang++} -std=gnu++17 -g -O1 -w -fsanitize=address,undefined -I"$t" fw_file_test.cpp -lpthread -o "$t/fw_file_test"
+[ -z "${BUILD_ONLY:-}" ] || exit 0
 timeout 60 "$t/fw_file_test"
 [ "$2" = mutants ] || exit 0
+. ../../AnathemaWiFi/test/judge.sh
 i=0 missed=0
 while IFS='|' read -r what edit; do i=$((i + 1)); mkdir -p "$t/m$i"; perl -0pe "$edit" "$src" > "$t/m$i/m.cpp"
 	cmp -s "$src" "$t/m$i/m.cpp" && { echo "VOID $i: $what changes nothing"; missed=$((missed + 1)); continue; }
-	if SRC=$t/m$i/m.cpp bash fw_file_test.sh "$t/m$i" > "$t/m$i/log" 2>&1; then echo "MISSED $i: $what"; missed=$((missed + 1)); else r=$?; echo "caught $i: $what: $([ $r = 124 ] && echo hangs || grep -m1 "FAIL\|ERROR" "$t/m$i/log" | cut -c1-110)"; fi
+	if ! SRC=$t/m$i/m.cpp BUILD_ONLY=1 bash fw_file_test.sh "$t/m$i" > "$t/m$i/log" 2>&1; then echo "does not build $i: $what"; missed=$((missed + 1)); continue; fi
+	if judge "$i: $what" "$t/m$i/log" 60 "$t/m$i/fw_file_test"; then echo "caught $i: $what: $SEEN"; else missed=$((missed + 1)); fi
 done <<'M'
 does not wait for the thread|s/while \(gWaiters\)/while (0)/
 does not wake the thread|s/\t\tIOLockWakeup\(gLock, &gStop, false\);\n//
