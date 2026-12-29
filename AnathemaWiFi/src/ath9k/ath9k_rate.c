@@ -25,6 +25,14 @@ static void put(struct a9k_rates *t, struct a9k_rate r)
 	t->n++;
 }
 
+static void start_at(struct a9k_rates *t)
+{
+	/* a third of the way up until there is something to go by; trying the neighbours leads away from there in tenths of a second */
+	t->best = (uint8_t)(t->n / 3);
+	t->second = t->best ? (uint8_t)(t->best - 1) : 0;
+	t->safe = 0;
+}
+
 void a9k_rates_init(struct a9k_rates *t, uint16_t legacy, uint16_t basic, const uint8_t mcs[3], bool ht40, bool sgi)
 {
 	*t = (struct a9k_rates){ 0 };
@@ -52,10 +60,15 @@ void a9k_rates_init(struct a9k_rates *t, uint16_t legacy, uint16_t basic, const 
 				put(t, legacy_rates[i]);
 	for (int i = 0; i < A9K_RATES; i++)
 		t->part[i] = UNKNOWN;
-	/* a third of the way up until there is something to go by; trying the neighbours leads away from there in tenths of a second */
-	t->best = (uint8_t)(t->n / 3);
-	t->second = t->best ? (uint8_t)(t->best - 1) : 0;
-	t->safe = 0;
+	start_at(t);
+}
+
+void a9k_rates_old(struct a9k_rates *t, uint16_t legacy)
+{
+	for (int i = 0; i < 4 && t->n && t->r[t->n - 1].ht; i++)
+		if (legacy >> i & 1)
+			put(t, legacy_rates[i]);
+	start_at(t);
 }
 
 const struct a9k_rate *a9k_rate_at(const struct a9k_rates *t, uint8_t place) { return place < t->n ? &t->r[place] : &t->basic; }
@@ -85,7 +98,10 @@ bool a9k_rates_update(struct a9k_rates *t, uint64_t now_ms)
 		if (worth(t, i) && (best < 0 || worth(t, i) >= worth(t, best)))
 			best = i;
 	if (best < 0) {						/* nothing gets through at all: down, step by step */
-		t->best = t->best ? (uint8_t)(t->best - 1) : 0;
+		int from = t->best;
+		if (!from)					/* not at the bottom either, where a long frame is on the air for 12 ms: again from the fastest old one */
+			for (from = t->n; from > 1 && t->r[from - 1].ht; from--) ;
+		t->best = (uint8_t)(from ? from - 1 : 0);
 		t->second = t->best ? (uint8_t)(t->best - 1) : 0;
 		t->safe = 0;
 		return true;
@@ -100,6 +116,14 @@ bool a9k_rates_update(struct a9k_rates *t, uint64_t now_ms)
 	t->second = (uint8_t)(second >= 0 ? second : best ? best - 1 : 0);
 	t->safe = (uint8_t)(safe >= 0 && safe < best ? safe : best > 2 ? best / 2 : 0);
 	return true;
+}
+
+bool a9k_rates_aggr(const struct a9k_rates *t) { return t->n && t->r[t->best].ht; }
+
+void a9k_rates_alone(struct a9k_choice *c)
+{
+	c->tries[2] = c->tries[3] = 3;
+	c->rate[3] = A9K_BASIC;
 }
 
 void a9k_rates_pick(struct a9k_rates *t, bool aggr, struct a9k_choice *c)
@@ -118,7 +142,13 @@ void a9k_rates_pick(struct a9k_rates *t, bool aggr, struct a9k_choice *c)
 	*c = (struct a9k_choice){ { first, next, t->safe, A9K_BASIC }, { 3, 3, 3, 3 } };
 	if (first != t->best)
 		c->tries[0] = 1;
-	if (aggr && t->r[0].ht) {				/* an aggregate has HT rates only */
+	if (aggr && a9k_rates_aggr(t)) {			/* an aggregate has HT rates only */
+		int low = 0;
+		while (!t->r[low].ht)
+			low++;
+		for (int i = 0; i < 3; i++)
+			if (!t->r[c->rate[i]].ht)
+				c->rate[i] = (uint8_t)low;
 		c->tries[2] = 4;
 		c->tries[3] = 0;
 	}
@@ -149,6 +179,28 @@ uint32_t a9k_rate_us(const struct a9k_rate *r, uint32_t bytes)
 	if (r->cck)
 		return 192 + (bits * 10 + r->kbps100 - 1) / r->kbps100;		/* the long preamble */
 	return 20 + 4 * ((bits + 22 + r->kbps100 * 4u / 10 - 1) / (r->kbps100 * 4u / 10));
+}
+
+/* 1400 bytes take 12 ms at 1 Mbit/s. Seen with an AR9485: long frames never arrived at that rate, 11 and 5.5 did, and with three tries at the end of
+ * every series, sent again ten times, ten pings a second kept the card sending up to nine tenths of the time (its Linux driver: a quarter) */
+void a9k_rates_long(const struct a9k_rates *t, struct a9k_choice *c, uint32_t bytes)
+{
+	for (int k = 0; k < 4; k++) {
+		const struct a9k_rate *r = a9k_rate_at(t, c->rate[k]);
+		int at = 0, fits = 0;
+		if (!c->tries[k] || a9k_rate_us(r, bytes) <= A9K_AIR_US)
+			continue;
+		c->tries[k] = 1;
+		while (at < t->n && t->r[at].code != r->code)
+			at++;
+		while (fits < t->n && a9k_rate_us(&t->r[fits], bytes) > A9K_AIR_US)
+			fits++;
+		/* (the first may be slow: how else would it be found out that it works?) */
+		if (k && fits < t->n && (at == t->n || !worth(t, at))) {
+			c->rate[k] = (uint8_t)fits;
+			c->tries[k] = 3;
+		}
+	}
 }
 
 uint32_t a9k_aggr_most(const struct a9k_rates *t, const struct a9k_choice *c, uint8_t peer_factor)

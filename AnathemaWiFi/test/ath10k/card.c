@@ -260,6 +260,8 @@ static void on_air(bool mgmt, u8 mode, u8 tid, u8 flags0, const u8 *p, u32 len)
 	struct card_sent *s = &card_sent[card_nsent % SENT];
 	if (len > sizeof s->d) { FAULT("a frame of %u bytes", len); return; }
 	s->mgmt = mgmt; s->len = len; s->mode = mode; s->tid = tid; s->flags0 = flags0; memcpy(s->d, p, len);
+	/* the firmware looks for the key itself: a data frame to a peer whose key it has goes out sealed, whatever its header says, unless told not to */
+	s->sealed = !mgmt && !(flags0 & HTT_DATA_TX_DESC_FLAGS0_NO_ENCRYPT) && card_key_len[0] && !memcmp(card_key_peer[0], p + 4, 6);
 	if (mgmt && p[1] & 0x40 && !seal(s->d, len)) return;
 	card_nsent++;
 }

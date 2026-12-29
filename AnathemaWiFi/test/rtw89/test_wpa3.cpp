@@ -203,6 +203,19 @@ static void pulled(bool linked)
 }
 #endif
 
+/* a leave while the keys are agreed on (LEAVE=1): the shared cases, here with every card that runs this backend */
+#define LEAVE_BACKEND BACKEND
+#include "../host/leave_cases.h"
+#include "../host/leave_wpa3.h"
+static void rigCard() {}
+static bool rigOffAir() { return false; }
+static bool rigKeys() { return false; }         /* (the made-up card keeps them to itself) */
+
+#include "life_cases.h"
+#ifndef CARD
+#include "move_cases.h"
+#endif
+
 int main()
 {
 	kitQuiet = !getenv("LOUD");
@@ -212,6 +225,30 @@ int main()
 #endif
 #ifdef CARD
 	if (getenv("PULL_LINK") && *getenv("PULL_LINK")) { pulled(true); printf("test_wpa3: %s\n", bad ? "FAILED" : "ok"); return !!bad; }
+#endif
+#ifndef LOST_ANSWERS_NOT_CURED
+	if (getenv("LOST")) {           /* only our answers to key messages that get lost */
+		for (unsigned i = 0; i < 6; i++) lostAnswers(i / 3, i % 3);
+		printf(bad ? "test_wpa3, lost answers: %d FAILED\n" : "test_wpa3, lost answers: ok\n", bad); fflush(stdout); _exit(bad != 0);
+	}
+#endif
+	if (getenv("LEAVE")) {
+		allLeaves();
+		printf(bad ? "test_wpa3, leaves: %d FAILED\n" : "test_wpa3, leaves: ok, the next join began after %llu ms at most\n", bad ? (unsigned long long)bad : (unsigned long long)slowest);
+		fflush(stdout); _exit(bad != 0);
+	}
+	if (getenv("LIFE")) {
+		rtwLife();
+		printf(bad ? "test_wpa3, life: %d FAILED\n" : "test_wpa3, life: ok\n", bad);
+		fflush(stdout); _exit(bad != 0);
+	}
+#ifndef CARD
+	if (getenv("MOVES")) {
+		link("(the rig)"); air_();
+		allMoves();
+		printf(bad ? "test_wpa3, moves: %d FAILED\n" : "test_wpa3, moves: ok\n", bad);
+		fflush(stdout); _exit(bad != 0);
+	}
 #endif
 	allWpa3();
 #ifdef CARD

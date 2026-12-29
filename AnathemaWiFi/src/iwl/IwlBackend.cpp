@@ -68,6 +68,7 @@ typedef uint64_t IOPMDriverAssertionID;
 #include "../wpa/sae_fails.h"
 #include "../wpa/ccmp_replay.h"
 #include "../wpa/replay_row.h"
+#include "../wpa/rx_rules.h"
 extern "C" {
 #include "../crypto/obsd_compat.h"      /* first: it gives the names that the kernel has too another one */
 #include "../crypto/aes.h"
@@ -109,7 +110,10 @@ enum {
 	kSwitchLookMs = 3000,     /* the radio switch is off: look at it this often, besides its interrupt */
 	kCoolDownMs = 60000,      /* after the firmware reported a critical temperature: try again then */
 	kMaxIes = 2304,           /* a beacon's elements: as long as a management frame can be */
-	kMissedBeaconsLost = 20,  /* consecutive missed beacons the firmware reports that mean the same */
+	kMissedBeaconsAsk = 20,   /* so many missed beacons in a row (2 s), says the firmware: ask the access point whether it is there */
+	kAskEveryMs = 300,        /* ... this often */
+	kAskMostMs = 4000,        /* ... and nothing heard from it for this long: link lost */
+	kAskLeastMs = 1000,       /* ... but it always has this long to answer (we may have been away for a scan) */
 };
 
 struct DmaBlock {
@@ -149,6 +153,7 @@ enum : uint32_t {
 	EV_NUMBERS = 1u << 17,    /* the packet numbers are lost (replay_row.h) */
 	EV_SA_REPLY = 1u << 18,   /* the access point asks whether we are there, in a protected frame */
 	EV_SA_ASK = 1u << 19,     /* a deauthentication that anybody can have written: ask the access point */
+	EV_SILENT = 1u << 20,     /* the firmware misses the access point's beacons */
 	EV_QUIT = 1u << 31,
 };
 
@@ -271,6 +276,7 @@ public:
 	IONotifier *sleepWake = nullptr;
 	static IOReturn onSleepWake(void *self, void *, UInt32 what, IOService *, void *arg, vm_size_t);
 	Req req = REQ_NONE;
+	bool leaveFirst = false;        /* the join that waits took the place of a leave */
 	WiFiScanRequest scanReq{};
 	WiFiJoinParams joinReq{};
 	/* the password or key of a join is taken over by the worker, or never needed: evLock held */
@@ -380,7 +386,7 @@ public:
 	uint16_t lastSeq[ANX_RX_SEQ_COUNTS];
 	bool openNet = false;                 /* joined without encryption */
 	bool saeLink = false;                 /* ... or with WPA3 */
-	volatile bool eapolProtected = false; /* the last EAPOL frame came protected: the answer goes the same way */
+	struct anx_clear4 clear4 = {};         /* which key message in clear is answered in clear (../wpa/rx_rules.h) */
 	/* the keys in the firmware: the same one again is not installed a second time (pairwise, then group 0-3) */
 	struct { uint8_t key[32]; bool valid; } keyIn[5] = {};
 	bool keysSet = false, externalSupplicant = false;
@@ -424,8 +430,14 @@ public:
 	uint32_t earlyEapolLen = 0;
 	uint8_t answerWanted = 0;   /* the management frame a join waits for (its subtype): no other is taken, anybody can write one. evLock */
 	uint16_t deauthReason = 0;
-	volatile uint64_t lastBeaconMs = 0;   /* the last beacon from the AP we are with */
+	volatile uint64_t lastBeaconMs = 0;   /* the last beacon from the AP we are with, or what shows as well that it lives (../mlme/ap_life.h) */
 	uint64_t keyingSince = 0;             /* when the link entered kLinkKeying */
+	/* the access point is silent and gets asked. Control thread */
+	bool asking = false;
+	uint64_t askedSince = 0, askFrom = 0, askAt = 0;       /* its last beacon when we began, the first question, the next one */
+	uint64_t askLogAt = 0;
+	int sendProbe();
+	void askAp(bool missed, uint64_t silent);
 	/* CCMP replay detection: the counters (per TID) of the pairwise key and of each group key index. The RX path
 	 * checks them and a key install resets them, on different threads, so both take pnLock (a spin lock: held for
 	 * a few instructions, with nothing called under it) */
@@ -433,6 +445,7 @@ public:
 	struct anx_ccmp_replay rxPtk = {};
 	struct anx_replay_row row = {};       /* pnLock */
 	struct anx_ccmp_replay rxGtk[4] = {};
+	uint8_t gtkShut = 0;                            /* the numbers whose key is being changed, one bit each: groupShut() */
 	/* Group frames read by ourselves (iwm(4) never gives a group key to the card): only the 8000 family with
 	 * anxwifi_swgroup=1. The keys are under pnLock, rxSoft belongs to the RX path like rxEth */
 	bool swGroup = false;
@@ -440,6 +453,7 @@ public:
 	uint8_t rxSoft[2400];
 	/* who decrypted the group frames since the join: the card, nobody (left encrypted), ourselves, and what we couldn't read */
 	struct { uint32_t card, left, soft, unread; } groupRx = {};
+	uint32_t oddCipher = 0;                 /* cipher and kind of the frames "opened" with one we have no key for, told since the join */
 	uint64_t groupToldAt = 0;       /* when the sum of them was logged for this link, 30 s after it came up */
 	uint64_t linkUpMs = 0;
 
@@ -480,6 +494,7 @@ public:
 	virtual bool readRfId();
 	/* where the 8000 family differs from everything newer (gen1/IwlGen8000.inc); these are the newer ones' answers */
 	virtual bool pre9000() const { return false; }  /* an 8 KiB BAR and no MSI-X */
+	virtual bool groupAsGcm() const { return false; }       /* the 9000 family: may call its CCMP group frames GCM (handleRxMpdu) */
 	/* true: the causes were in CSR_INT, and are handled. COUNT: the messages that came, 0: a look without one */
 	virtual bool legacyInterrupt(int count) { return false; }
 	/* a card that interrupts without end and has no mask over its messages (the MSI-X cards: irqHeld) */
@@ -560,11 +575,14 @@ public:
 	virtual int protectSession();
 	void stayOnChannel();
 	virtual void removePairwiseKey();
+	void groupShut(uint8_t idx);
+	void groupOpen(uint8_t idx, const uint8_t *rsc, bool taken);
 	int finishScan(uint64_t scanStart);
 
 	virtual int fwInit();
 	virtual int doScan(const WiFiScanRequest &r);
 	bool joinCancelled();
+	bool joinWaits();
 	int doJoin(const WiFiJoinParams &p);
 	void doDisconnect(uint16_t reason, bool sendDeauth);
 	virtual int addContexts(const Bss &b);
@@ -1764,12 +1782,10 @@ void IwlBackend::handlePacket(const uint8_t *pkt, uint32_t len)
 	case WIDE_ID(LEGACY_GROUP, STATISTICS_NOTIFICATION):
 		break;
 	case WIDE_ID(LEGACY_GROUP, MISSED_BEACONS_NOTIFICATION):
-		/* the firmware counts the beacons it missed; iwlmvm treats a long run as a lost connection */
-		if (plen >= 12 && linkState == kLinkUp && le32(p + 8) >= kMissedBeaconsLost) {
-			LOG("firmware reports %u missed beacons in a row: connection lost", le32(p + 8));
-			deauthReason = 4;
-			post(EV_DEAUTH);
-		}
+		/* the firmware counts the beacons it missed. A long run is not yet a lost connection: an access point that is
+		 * busy for 2 s (another channel, a restart of its radio) still knows us */
+		if (plen >= 12 && linkState == kLinkUp && le32(p + 8) >= kMissedBeaconsAsk)
+			post(EV_SILENT);
 		break;
 	case WIDE_ID(LEGACY_GROUP, MCC_CHUB_UPDATE_CMD):
 		/* the firmware found out the country (iwl_mvm_rx_chub_update_mcc): it applies it once we say so too */
@@ -1854,6 +1870,23 @@ void IwlBackend::handleRxMpdu(const uint8_t *p, uint32_t len)
 		f = rxPad;
 		mpduLen -= 2;
 	}
+	/* the card has CCMP keys only (installKey): "done" with any other cipher, none or 7 (could not be opened) is not a frame it opened
+	 * (iwx_rx_hwdecrypt). The padding above goes by the bit alone */
+	const uint32_t cipher = (status & IWL_RX_MPDU_STATUS_SEC_MASK) >> 8, opened = IWL_RX_MPDU_STATUS_DECRYPTED | IWL_RX_MPDU_STATUS_MIC_OK;
+	if (cipher != IWL_RX_MPDU_STATUS_SEC_CCM >> 8) {
+		const bool data = (f[0] & 0x0c) == 0x08, group = f[4] & 1;
+		/* but group data on the 9000 family: no public source says that those cards always name CCM there, and Intel's own driver takes
+		 * GCM alike (iwl_mvm_rx_crypto). With our keys in the card and both bits set, that is a frame it opened */
+		const bool take = cipher == IWL_RX_MPDU_STATUS_SEC_GCM >> 8 && groupAsGcm() && data && group && keysSet;
+		const uint32_t kind = 1u << (cipher * 4 + data * 2 + group);
+		if ((f[1] & 0x40) && (status & opened) == opened && !(oddCipher & kind)) {      /* no card is known to do this: a user's report shall show it */
+			oddCipher |= kind;
+			LOG("cipher report: %s card, %s frame to %s opened under cipher %u, our keys are 2: %s", gen3 ? "AX210 or newer" : groupAsGcm() ? "9000" : "AX200",
+			    data ? "data" : "management", group ? "all" : "us", cipher, take ? "taken" : "not taken");
+		}
+		if (!take)
+			status &= ~opened;
+	}
 	deliverMpdu(f, mpduLen, status, rssi, chan);
 }
 
@@ -1928,6 +1961,7 @@ bool IwlBackend::mgmtBelieved(const uint8_t *&f, uint32_t &len, uint32_t status)
 			stats.dropReplayed++;
 			return false;
 		}
+		lastBeaconMs = nowMs();
 		if (f != rxPad)
 			memcpy(rxPad, f, 24);
 		memmove(rxPad + 24, f + 32, len - 32);
@@ -2225,6 +2259,11 @@ void IwlBackend::handleData(const uint8_t *f, uint32_t len, uint32_t status)
 		 * TIDs are not ordered among themselves, so one counter for all of them drops genuine frames */
 		struct anx_ccmp_replay *rc = (f[4] & 1) ? &rxGtk[ch[3] >> 6] : &rxPtk;
 		IOSimpleLockLock(pnLock);
+		if ((f[4] & 1) && (gtkShut >> (ch[3] >> 6) & 1)) {
+			IOSimpleLockUnlock(pnLock);
+			stats.rxDropped++;
+			return;
+		}
 		int ctr = anx_ccmp_replay_counter(f, len);
 		uint64_t pn = anx_ccmp_hdr_pn(ch), now = nowMs();
 		int fresh = anx_ccmp_replay_check(rc, ctr, pn), lost = 0;
@@ -2240,14 +2279,13 @@ void IwlBackend::handleData(const uint8_t *f, uint32_t len, uint32_t status)
 			stats.dropReplayed++;
 			return;
 		}
-		hl += 8;
-	} else if (keysSet) {
-		/* the port is protected: only EAPOL may come in clear */
-		if (len < hl + 8 || f[hl + 6] != 0x88 || f[hl + 7] != 0x8e) {
-			stats.rxDropped++;
-			stats.dropClear++;
-			return;
+		if (!(f[4] & 1)) {
+			anx_clear4_keyed(&clear4);
+			lastBeaconMs = now;
 		}
+		hl += 8;
+	} else if (openNet && !(f[4] & 1)) {
+		lastBeaconMs = nowMs();         /* no keys at all: who forges this can forge beacons too. (Not keysSet: that is off while keys are agreed on, too) */
 	}
 	if (len < hl + 8 || f[hl] != 0xaa || f[hl + 1] != 0xaa || f[hl + 2] != 0x03)
 		return;
@@ -2258,8 +2296,12 @@ void IwlBackend::handleData(const uint8_t *f, uint32_t len, uint32_t status)
 	memcpy(eth + 6, f + 16, 6);                             /* SA = addr3 */
 	memcpy(eth + 12, f + hl + 6, 2);
 	memcpy(eth + 14, f + hl + 8, payload);
-	if (eth[12] == 0x88 && eth[13] == 0x8e)
-		eapolProtected = (fc & 0x4000) != 0;
+	/* (looked at without keys too: they may be in before the answer leaves) */
+	if (!(fc & 0x4000) && !anx_clear4_rx(&clear4, eth, 14 + payload, mac, cur.r.bssid) && keysSet) {
+		stats.rxDropped++;                              /* the port is protected */
+		stats.dropClear++;
+		return;
+	}
 	if (eth[12] == 0x88 && eth[13] == 0x8e && externalSupplicant && early) {
 		/* the front end's supplicant starts on kLinkKeying: hand this over right after that (join()) */
 		IOLockLock(evLock);
@@ -2398,9 +2440,8 @@ int IwlBackend::tx(const void *frame, size_t len)
 	memcpy(body + 6, eth + 12, 2);
 	memcpy(body + 8, eth + 14, len - 14);
 	/* keysSet goes true only once the pairwise key is installed, after message 4 left: from then on EAPOL too is
-	 * encrypted (the group key handshake), unless the AP asked in clear: it repeats message 3 that way when message 4
-	 * was lost, and has no key yet to read a protected answer with */
-	int r = sendFrame(hdr, 24, body, (uint32_t)(len - 14 + 8), keysSet && (!eapol || eapolProtected), false, !eapol);
+	 * encrypted (the group key handshake), except message 4 to an AP that has no key yet (rx_rules.h) */
+	int r = sendFrame(hdr, 24, body, (uint32_t)(len - 14 + 8), keysSet && !(eapol && anx_clear4_tx(&clear4, eth + 14, len - 14)), false, !eapol);
 	if (r == kWiFiErrBusy) {
 		IOSimpleLockLock(txLock);
 		/* a TX response may have come in since sendFrame looked: then there is room already */
@@ -2440,8 +2481,8 @@ int IwlBackend::sendEapol(const uint8_t *eapol, size_t len, bool protect)
 	memcpy(body, snap, 8);
 	memcpy(body + 8, eapol, len);
 	/* EAPOL of the 4-way handshake goes out unencrypted (the PTK is installed after message 4); later ones (the
-	 * group key handshake) are protected with the PTK, as 802.11 wants once a pairwise key is in place. A message the
-	 * AP sent in clear although we have the key is a repeat by an AP that has not: it is answered in clear */
+	 * group key handshake) are protected with the PTK, as 802.11 wants once a pairwise key is in place. Message 4 once
+	 * more to an AP that has no key yet goes in clear (rx_rules.h) */
 	return sendFrame(hdr, 24, body, (uint32_t)(8 + len), protect, true);
 }
 
@@ -3189,6 +3230,26 @@ void IwlBackend::keyTaken(bool pairwise, uint8_t idx, const uint8_t *key, uint32
 	}
 }
 
+/* Group keys take turns with their numbers: until the firmware has answered it opens frames of the key that had this number
+ * before, so none of this number count meanwhile, and the packet numbers start over only then. Frames and answers come in one
+ * ring, in order: behind the answer there is no frame of the old key. */
+void IwlBackend::groupShut(uint8_t idx)
+{
+	IOSimpleLockLock(pnLock);
+	gtkShut |= 1u << (idx & 3);
+	IOSimpleLockUnlock(pnLock);
+}
+
+/* TAKEN: else the old key is still there, and its numbers go on. Open again in any case: no refused key makes us deaf */
+void IwlBackend::groupOpen(uint8_t idx, const uint8_t *rsc, bool taken)
+{
+	IOSimpleLockLock(pnLock);
+	if (taken)
+		anx_ccmp_replay_reset(&rxGtk[idx & 3], rsc ? anx_ccmp_pn_le(rsc) : 0);
+	gtkShut &= ~(1u << (idx & 3));
+	IOSimpleLockUnlock(pnLock);
+}
+
 int IwlBackend::installKey(bool pairwise, uint8_t idx, const uint8_t *key, uint32_t len, const uint8_t *rsc)
 {
 	if (keyThere(pairwise, idx, key, len))
@@ -3202,15 +3263,18 @@ int IwlBackend::installKey(bool pairwise, uint8_t idx, const uint8_t *key, uint3
 	memcpy(k.u.add.key, key, len > 32 ? 32 : len);
 	if (rsc)
 		memcpy(&k.u.add.rx_seq, rsc, 6);
-	/* a new key starts its packet numbers again, on every TID: a pairwise key (first, or a rekey) from 0, a
-	 * group key from the RSC the AP gave with it */
-	IOSimpleLockLock(pnLock);
-	if (pairwise)
+	/* a new key starts its packet numbers again, on every TID: a pairwise key (first, or a rekey) from 0, at once, for the
+	 * old one has left the card (changePairwise); a group key from the RSC the AP gave with it */
+	if (pairwise) {
+		IOSimpleLockLock(pnLock);
 		anx_ccmp_replay_reset(&rxPtk, 0);
-	else
-		anx_ccmp_replay_reset(&rxGtk[idx & 3], rsc ? anx_ccmp_pn_le(rsc) : 0);
-	IOSimpleLockUnlock(pnLock);
+		IOSimpleLockUnlock(pnLock);
+	} else {
+		groupShut(idx);
+	}
 	int r = sendCmd(WIDE_ID(DATA_PATH_GROUP, SEC_KEY_CMD), 1, &k, sizeof k);
+	if (!pairwise)
+		groupOpen(idx, rsc, !r);
 	LOG("%s key %u installed in the firmware (%s)", pairwise ? "pairwise" : "group", idx, r ? "failed" : "ok");
 	keyTaken(pairwise, idx, key, len, !r);
 	return r;
@@ -3407,6 +3471,66 @@ int IwlBackend::saeAuth()
 	return confirms ? kWiFiErrTimeout : 16;
 }
 
+/* to our access point alone: are you there? */
+int IwlBackend::sendProbe()
+{
+	uint8_t hdr[24] = { 0x40 }, body[2 + kWiFiMaxSSID + 16];
+	memcpy(hdr + 4, cur.r.bssid, 6);
+	memcpy(hdr + 10, mac, 6);
+	memcpy(hdr + 16, cur.r.bssid, 6);
+	uint32_t o = 0;
+	body[o++] = 0; body[o++] = cur.r.ssidLen;
+	memcpy(body + o, cur.r.ssid, cur.r.ssidLen); o += cur.r.ssidLen;
+	if (cur.r.channel <= 14) {
+		static const uint8_t rates[] = { 1, 8, 0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24, 50, 4, 0x30, 0x48, 0x60, 0x6c };
+		memcpy(body + o, rates, sizeof rates); o += sizeof rates;
+	} else {
+		static const uint8_t rates[] = { 1, 8, 0x8c, 0x12, 0x98, 0x24, 0xb0, 0x48, 0x60, 0x6c };
+		memcpy(body + o, rates, sizeof rates); o += sizeof rates;
+	}
+	return sendFrame(hdr, sizeof hdr, body, o, false, true);
+}
+
+/* The firmware misses the beacons of our access point: ask it, and leave only when nothing is heard from it for kAskMostMs. Any
+ * beacon or answer ends it. SILENT: ms since the last one, without the time the machine stood still */
+void IwlBackend::askAp(bool missed, uint64_t silent)
+{
+	if (linkState != kLinkUp) {
+		asking = false;
+		return;
+	}
+	if (missed && !asking) {
+		asking = true;
+		askedSince = lastBeaconMs;
+		askFrom = 0;                            /* (askAt stays: it may answer for hours without a beacon that we hear) */
+	}
+	if (!asking)
+		return;
+	if (lastBeaconMs != askedSince) {
+		if (askFrom && askLogAt == askFrom)
+			LOG("the access point is there again");
+		asking = false;
+		return;
+	}
+	if (silent >= kAskMostMs && askFrom && nowMs() - askFrom >= kAskLeastMs) {
+		LOG("the access point does not answer, nothing heard from it for %llu ms: link lost", silent);
+		asking = false;
+		doDisconnect(4 /* inactivity */, false);
+		return;
+	}
+	if (nowMs() < askAt || txQuiet || scanning)     /* (it wants silence, or we are on another channel) */
+		return;
+	if (!askFrom) {
+		askFrom = nowMs();
+		if (!askLogAt || askFrom - askLogAt >= 60000) {
+			LOG("no beacons from the access point for %llu ms: asking it", silent);
+			askLogAt = askFrom;
+		}
+	}
+	askAt = nowMs() + kAskEveryMs;
+	sendProbe();                                    /* no room: the next one */
+}
+
 int IwlBackend::sendAssoc(const WiFiJoinParams &p)
 {
 	uint8_t hdr[24] = {}, body[256];
@@ -3525,7 +3649,8 @@ void IwlBackend::setLink(uint32_t state, int reason)
 		saeTold = true;
 		saeHeld = false;
 	}
-	client->wifiLinkChanged(state, reason);
+	if (state != kLinkDown || !joinWaits())
+		client->wifiLinkChanged(state, reason);
 }
 
 /* before each try: a new stay when the running one ends within it. An answer that comes in between is kept (EV_AUTH, EV_ASSOC) */
@@ -3562,6 +3687,15 @@ bool IwlBackend::joinCancelled()
 	bool r = req == REQ_JOIN || req == REQ_DISCONNECT;
 	IOLockUnlock(evLock);
 	return r || !up;
+}
+
+/* the next join is accepted already: the end of the link before it is no news, the front end would take it for the new join's */
+bool IwlBackend::joinWaits()
+{
+	IOLockLock(evLock);
+	bool r = req == REQ_JOIN;
+	IOLockUnlock(evLock);
+	return r;
 }
 
 /*
@@ -3613,7 +3747,8 @@ int IwlBackend::doJoin(const WiFiJoinParams &p)
 	}
 	if (saeHeld) {
 		saeHeld = false;
-		client->wifiLinkChanged(kLinkDown, saeReason);
+		if (!joinWaits())
+			client->wifiLinkChanged(kLinkDown, saeReason);
 	}
 	return first;
 }
@@ -3682,7 +3817,7 @@ int IwlBackend::joinOnce(const WiFiJoinParams &p, bool psk)
 	saeLink = wpa3;
 	keysSet = false;
 	bzero(keyIn, sizeof keyIn);
-	eapolProtected = false;
+	anx_clear4_reset(&clear4);
 	for (auto &q : lastSeq)
 		q = 0xffff;
 	pmfStart(protect > 0);
@@ -3701,6 +3836,7 @@ int IwlBackend::joinOnce(const WiFiJoinParams &p, bool psk)
 	bzero(softGtk, sizeof softGtk);
 	IOSimpleLockUnlock(pnLock);
 	bzero(&groupRx, sizeof groupRx);
+	oddCipher = 0;
 	groupToldAt = 0;
 	if (p.security != kWiFiSecOpen && !externalSupplicant) {
 		memcpy(wpa.spa, mac, 6);
@@ -3901,12 +4037,8 @@ int IwlBackend::joinOnce(const WiFiJoinParams &p, bool psk)
 
 	/* the 4-way handshake */
 	uint64_t deadline = nowMs() + 5000;
-	while (nowMs() < deadline && !wpa.done) {
-		uint32_t got = waitEvents(EV_EAPOL | EV_DEAUTH | EV_QUIT, 500);
-		if (!up) {                              /* powerOff() waits, and not for ever */
-			doDisconnect(3 /* leaving */, true);
-			return kWiFiErrNotUp;
-		}
+	while (nowMs() < deadline && !wpa.done && !joinCancelled()) {       /* (a leave, or powerOff(), which waits, and not for ever) */
+		uint32_t got = waitEvents(EV_EAPOL | EV_DEAUTH | EV_QUIT, 100);       /* so soon is a leave noticed */
 		if (got & (EV_DEAUTH | EV_QUIT)) {
 			doDisconnect(deauthReason, false);
 			return kWiFiErrAuth;
@@ -3949,6 +4081,11 @@ int IwlBackend::joinOnce(const WiFiJoinParams &p, bool psk)
 			installIgtk();
 		if (ev & ANX_WPA_EV_INSTALL_GTK)
 			installKey(false, (uint8_t)wpa.gtk_idx, wpa.gtk, (uint32_t)wpa.gtk_len, wpa.gtk_rsc);
+	}
+	if (joinCancelled()) {  /* also one that came with message 3: nobody hears of a link he has left */
+		LOG("join: called off");
+		doDisconnect(3 /* leaving */, true);
+		return up ? kWiFiErrTimeout : kWiFiErrNotUp;
 	}
 	if (!wpa.done) {
 		LOG("4-way handshake timed out");
@@ -4223,6 +4360,12 @@ void IwlBackend::groupRekey()
 	}
 	if ((ev & ANX_WPA_EV_DONE) && !(ev & ANX_WPA_EV_INSTALL_PTK))
 		LOG("message 3 again: answered, the pairwise key stays as it is");
+	/* the group key first, then the answer (IEEE 802.11 12.7.7): the access point waits for it before it uses the key, so no
+	 * broadcast comes under a number that is still shut (installKey) */
+	if (ev & ANX_WPA_EV_INSTALL_GTK) {
+		int r = installKey(false, (uint8_t)wpa.gtk_idx, wpa.gtk, (uint32_t)wpa.gtk_len, wpa.gtk_rsc);
+		LOG("group key %d from the AP (%s)", wpa.gtk_idx, r ? "not installed" : "installed");
+	}
 	/* message 4 goes out under the old key, behind the frames already queued; held first, so that it finds room */
 	if ((ev & ANX_WPA_EV_INSTALL_PTK) && !holdTx()) {
 		LOG("pairwise rekey: the card does not let go of its frames, leaving");
@@ -4230,16 +4373,12 @@ void IwlBackend::groupRekey()
 		return;
 	}
 	if (ev & ANX_WPA_EV_SEND)
-		sendEapol(out, outLen, eapolProtected);
+		sendEapol(out, outLen, !anx_clear4_tx(&clear4, out, outLen));
 	if (ev & ANX_WPA_EV_INSTALL_PTK) {
 		if (changePairwise(anx_wpa_tk(&wpa), 16)) {
 			doDisconnect(1, true);
 			return;
 		}
-	}
-	if (ev & ANX_WPA_EV_INSTALL_GTK) {
-		int r = installKey(false, (uint8_t)wpa.gtk_idx, wpa.gtk, (uint32_t)wpa.gtk_len, wpa.gtk_rsc);
-		LOG("group key %d from the AP (%s)", wpa.gtk_idx, r ? "not installed" : "installed");
 	}
 	if (ev & ANX_WPA_EV_INSTALL_IGTK)
 		installIgtk();
@@ -4304,10 +4443,10 @@ void IwlBackend::ctlLoop()
 		uint64_t sw = csaAt, now = nowMs();
 		if (sw)
 			wait = sw <= now ? 1 : sw - now < wait ? (uint32_t)(sw - now) : wait;
-		if (pmf.query && wait > 50)
+		if ((pmf.query || asking) && wait > 50)
 			wait = 50;
 		uint32_t got = waitEvents(EV_REQUEST | EV_DEAUTH | EV_NUMBERS | EV_FW_ERROR | EV_QUIT | EV_EAPOL | EV_BSS_CHANGED | EV_RF_KILL |
-		    EV_CT_KILL | EV_COUNTRY | EV_WOKE | EV_SA_REPLY | EV_SA_ASK, wait);
+		    EV_CT_KILL | EV_COUNTRY | EV_WOKE | EV_SA_REPLY | EV_SA_ASK | EV_SILENT, wait);
 		const uint64_t took = nowMs() - now;
 		if (quitting || (got & EV_QUIT))
 			break;
@@ -4406,14 +4545,23 @@ void IwlBackend::ctlLoop()
 			still += took - wait;
 		const uint64_t silent = nowMs() - heard;        /* (read after heard: a beacon may come at any time) */
 		if (linkState == kLinkUp && heard && silent > kBeaconLossMs + still) {
-			LOG("no beacon from the access point for %llu ms: link lost", silent);
+			LOG("nothing heard from the access point for %llu ms: link lost", silent);
 			doDisconnect(4 /* inactivity */, false);
 		}
+		askAp(got & EV_SILENT, silent > still ? silent - still : 0);
 		if (!(got & EV_REQUEST)) {
 			ctlBusy = false;
 			continue;
 		}
 		IOLockLock(evLock);
+		if (req == REQ_JOIN && leaveFirst) {
+			uint16_t why = discReason;
+			leaveFirst = false;
+			IOLockUnlock(evLock);
+			if (linkState != kLinkDown)
+				doDisconnect(why, true);
+			IOLockLock(evLock);
+		}
 		Req r = req;
 		req = REQ_NONE;
 		WiFiScanRequest sq = scanReq;
@@ -4434,7 +4582,7 @@ void IwlBackend::ctlLoop()
 			int e = doJoin(jp);
 			if (e && linkState != kLinkDown)
 				setLink(kLinkDown, e);
-			else if (e)
+			else if (e && !joinWaits())
 				client->wifiLinkChanged(kLinkDown, e);
 			if (e)
 				anxWipe(&wpa, sizeof wpa);
@@ -4558,7 +4706,9 @@ int IwlBackend::join(const WiFiJoinParams &p)
 	if (!up) return kWiFiErrNotUp;
 	if (p.ssidLen == 0 || p.ssidLen > kWiFiMaxSSID) return kWiFiErrInval;
 	IOLockLock(evLock);
-	if (req != REQ_NONE) { IOLockUnlock(evLock); return kWiFiErrBusy; }
+	/* (macOS asks for the next network right behind its leave) */
+	if (req != REQ_NONE && req != REQ_DISCONNECT) { IOLockUnlock(evLock); return kWiFiErrBusy; }
+	leaveFirst = req == REQ_DISCONNECT;
 	joinReq = p;
 	if (p.extraIEs && p.extraIEsLen) {
 		uint16_t n = p.extraIEsLen < sizeof joinIEs ? p.extraIEsLen : (uint16_t)sizeof joinIEs;

@@ -10,8 +10,10 @@ B=src/mt76/Mt76Backend.cpp J=src/wpa/wpa3_join.h
 sh "$t/test/host/forward.sh" "$d/inc"
 bad=0; n=0; part=${PART:-1/1}
 T=test_wpa3_mt76
+# a changed wpa.c is in $OBJS as it was: its own object takes that one's place
+wpa() { WPA="$d/wpa.o $(echo $OBJS | tr ' ' '\n' | grep -v '[/-]wpa\(\.c\)*\.o$')"; (cd "$t" && nice -n 39 clang -std=gnu11 -g -O1 -w -fsanitize=address,undefined -fno-sanitize=alignment -I"$d/inc" -Isrc/crypto -Isrc/wpa -c src/wpa/wpa.c -o "$d/wpa.o"); }
 build() { (cd "$t" && nice -n 39 clang++ -std=gnu++17 -g -O1 -w -fsanitize=address,undefined -fno-access-control -I"$d/inc" -Iinclude -Isrc/crypto -Isrc/mt76 \
-	test/host/$T.cpp $OBJS -o "$d/m"); }
+	test/host/$T.cpp ${WPA:-$OBJS} -o "$d/m"); }
 run() { STOP=1 ASAN_OPTIONS=detect_leaks=0 timeout "${LIMIT:-1500}" "$d/m" > "$d/out" 2>&1; }
 build || exit 1
 run || { echo "mutants_wpa3_mt76: the unchanged driver fails"; tail -3 "$d/out"; exit 1; }
@@ -23,12 +25,17 @@ try() {         # FILE, WHAT, then pairs: the text, what it becomes
 		grep -qzF -- "$1" "$t/$f" || { echo "mutants_wpa3_mt76: '$1' is not in $f"; bad=1; cp "$f" "$t/$f"; return; }
 		F=$1 T=$2 perl -0777 -i -pe 'BEGIN { $f = $ENV{F}; $t = $ENV{T} } $i = index($_, $f); substr($_, $i, length $f) = $t if $i >= 0' "$t/$f"; shift 2
 	done
+	WPA=; case $f in */wpa.c) wpa 2> "$d/err" ;; esac
 	if ! build 2> "$d/err"; then echo "does not compile: $w"; grep -m3 error: "$d/err"; bad=1
 	elif STOP=1 ASAN_OPTIONS=detect_leaks=0 judge "$w" "$d/out" "${LIMIT:-400}" "$d/m"; then echo "caught: $w: $SEEN"
 	else bad=1; fi
 	cp "$f" "$t/$f"
 }
 # is it really the access point's?
+# message 4 or the answer to a group key is lost, and the access point asks again (lostAnswers in wpa3_cases.h); clear key messages (clearKeys)
+CLEAR_RX='!anx_clear4_rx(&clear4, eth, len, mac, cur.r.bssid) && keysSet'
+. test/mutants_clear4.sh
+try src/wpa/wpa.c 'a group key that is in already goes in again' '!memcmp(w->gtk_in[id].key, d + 8, klen))' '0)'
 try $B 'every farewell is believed' "	if ((bye || sub == 0xd0) && !believed(f, &len, decrypted, keyId, pn, havePn))
 		return;" ''
 try $B 'action frames are not looked at' '(bye || sub == 0xd0) && !believed' 'bye && !believed'
@@ -69,6 +76,14 @@ try $B 'the key for all is not installed at the join' '		if (w3.protect && (ev &
 			installIgtk();' ''
 try $B 'nor at a new group key' '	if (w3.protect && (ev & (ANX_WPA_EV_INSTALL_IGTK | ANX_WPA_EV_INSTALL_GTK)))
 		installIgtk();' ''
+# a key the card has is not given to it again
+try $B 'the management key again at every handshake' 'const bool has = !r && igtkIn == wpa.igtk_id;' 'const bool has = false;'
+try $B 'the management key: its number does not count' 'const bool has = !r && igtkIn == wpa.igtk_id;' 'const bool has = !r;'
+try $B 'the management key went with the group key, unnoticed' '	igtkIn = 0;                     /* all keys' '	                        /* all keys'
+try $B 'the management key: a refusal counts as taken' '		if (!card)
+			igtkIn = (uint8_t)wpa.igtk_id;' '		igtkIn = (uint8_t)wpa.igtk_id;'
+try $B 'the management key: the old one still counts after a refusal' '	if (r >= 0 && !has)
+		igtkIn = 0;' ''
 # what is offered and said
 # (a whole start shows these)
 T=test_start_mt76
@@ -80,27 +95,26 @@ try $B 'protection announced always' '(w3.pmfCan ? kCapProtectedMgmt : 0)' 'kCap
 try $B 'protection never announced' '(w3.pmfCan ? kCapProtectedMgmt : 0)' '0'
 try $B 'macOS is told WPA2' 'i->security = w3.security(openNet);' 'i->security = openNet ? kWiFiSecOpen : kWiFiSecWPA2PSK;'
 # the join
-try $B 'macOS hears of each try' '	if (!w3.hold(state, reason))
-' ''
-try $B 'macOS hears of none' 'void say(int reason) { b->client->wifiLinkChanged(kLinkDown, reason); }' 'void say(int) {}'
+try $B 'macOS hears of each try' 'if (!w3.hold(state, reason) && (' 'if (('
+try $B 'macOS hears of none' 'void say(int reason) { if (!b->joinWaits()) b->client->wifiLinkChanged(kLinkDown, reason); }' 'void say(int) {}'
 try $B 'the frames of WPA3 are not waited for' 'if (sub == 0xb0 && w3.heard(f + 24, len - 24)) {' 'if (false) {'
 try $B 'nobody wakes the join for them' '			events |= EV_AUTH;
 			IOLockWakeup(evLock, &events, false);
 			IOLockUnlock(evLock);
 			return;' '			IOLockUnlock(evLock);
 			return;'
-try $B 'the join does not end with the driver' 'return e & (EV_FW_ERROR | EV_QUIT) ? Wpa3Join::kEnd : ' 'return '
+try $B 'the join does not end with the driver (hangs)' 'return e & (EV_FW_ERROR | EV_QUIT) ? Wpa3Join::kEnd : ' 'return '
 try $B 'the driver thread does not hear of its end' '					b->post(e & (EV_FW_ERROR | EV_QUIT)); ' ''
 # (either of the two is enough for it)
 try $B 'an unload does not call a join off' '			if (got & (EV_FW_ERROR | EV_QUIT))
 				post(got & (EV_FW_ERROR | EV_QUIT));' '' '|| (events & EV_QUIT);' ';'
 try $B 'sleep does not end the exchange' 'bool cancelled() { return b->joinCancelled(); }' 'bool cancelled() { return false; }'
-try $B 'sleep does not end the handshake' '		if (!up) {      /* sleep: it waits' '		if (false) {      /* sleep: it waits'
+try $B 'sleep does not end the handshake' '!wpa.done && !joinCancelled()) {' '!wpa.done) {'
 try $B 'a farewell does not end the exchange' ' e & EV_DEAUTH ? Wpa3Join::kBye :' ''
 try $B 'the channel is not kept for the exchange' '				if (joinStayShort(nowMs(), b->rocSince, kJoinRocMs)) {' '				if (false) {'
 try $B 'its comeback time is not kept' 'st == 30 && w3.protect && comebacks < 2' 'false'
 try $B 'it may say so for ever' ' && comebacks < 2' ''
-try $B 'it may say any time' '				if (later > 2000)
+try $B 'it may say any time (hangs)' '				if (later > 2000)
 					later = 2000;' ''
 try $B 'an unload waits for the comeback' 'if (waitEvents(EV_QUIT, later) & EV_QUIT)
 					post(EV_QUIT);' 'IOSleep(later);'
@@ -115,5 +129,28 @@ try $J 'WPA3 without protected management frames' 'anx_pmf_negotiate(rsn, len, p
 try $J 'WPA2 changes by itself' '!pmfWide && !anx_pmf_required(rsn, len)' 'false'
 try $J 'its own supplicant joins a protected network' 'pmfCan && !(p.flags & kJoinExternalSupplicant)' 'pmfCan'
 try $J 'WPA3 where it is not offered' '			if (!anx_sae_offered(rsn, len, &must)) {' '			if (false) {'
+# what shows that the access point lives (../src/mlme/ap_life.h): ONLY=life:
+try $B 'life: its data shows nothing' '			anx_clear4_keyed(&clear4);
+			lastBeaconMs = nowMs();' '			anx_clear4_keyed(&clear4);'
+try $B 'life: data to everybody counts' '		if (!multicast) {
+			anx_clear4_keyed(&clear4);
+			lastBeaconMs = nowMs();
+		}' '		if (!multicast)
+			anx_clear4_keyed(&clear4);
+		lastBeaconMs = nowMs();'
+try $B 'life: a replay counts' '		if (!fresh) {
+			stats.rxDropped++;
+			return;
+		}
+		if (!multicast) {' '		if (!fresh) {
+			stats.rxDropped++;
+			if (!multicast) lastBeaconMs = nowMs();
+			return;
+		}
+		if (!multicast) {'
+try $B 'life: data in clear counts while the keys are agreed on' 'else if (openNet && !multicast)' 'else if (!keysSet && !multicast)'
+try $B 'life: what passes as a message 3 in clear counts' 'else if (openNet && !multicast)' 'else if (!multicast)'
+try $B 'life: on an open network data shows nothing' 'else if (openNet && !multicast)' 'else if (false)'
+try $B 'life: on an open network data to everybody counts' 'else if (openNet && !multicast)' 'else if (openNet)'
 echo "mutants_wpa3_mt76 (${PART:-all}): $n in all, $([ $bad = 0 ] && echo ok || echo FAILED)"
 exit $bad

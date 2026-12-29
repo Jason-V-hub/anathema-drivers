@@ -60,7 +60,8 @@ struct qwx_softc {
 extern "C" {
 bool anx_fw_get(const char *, const uint8_t **, size_t *) { return false; }
 bool anx_fw_need(const char *const *, unsigned) { return true; }
-int qwx_card_key(qwx_softc *c, int, uint8_t, const uint8_t *, uint8_t) { c->command(); return 0; }
+int (*cardKey)(bool pairwise, unsigned number), (*cardIntr)();	/* test_keyreset.cpp */
+int qwx_card_key(qwx_softc *c, int pairwise, uint8_t n, const uint8_t *, uint8_t) { c->command(); return cardKey ? cardKey(pairwise, n) : 0; }
 void qwx_card_leave(qwx_softc *c) { c->command(); }
 void (*cardTxMgmt)(const uint8_t *);	/* test_join_tries.cpp */
 int qwx_card_tx_mgmt(qwx_softc *, const uint8_t *f, size_t) { if (cardTxMgmt) cardTxMgmt(f); return 0; }
@@ -71,6 +72,9 @@ int qwx_card_tx_data(qwx_softc *c, const uint8_t *h, size_t, const uint8_t *, si
 	return 0;
 }
 int qwx_card_tx_null(qwx_softc *c) { uint8_t h[24] = { 0x48 }; c->nulls++; return qwx_card_tx_data(c, h, 24, nullptr, 0); }
+static uint32_t watched;
+void qwx_card_tx_watch(qwx_softc *c) { watched = c->nth; }
+int qwx_card_tx_watched(qwx_softc *c) { return !c->open.count(watched); }
 int qwx_card_tx_waiting(qwx_softc *c) { return (int)c->open.size(); }
 int qwx_card_mgmt_waiting(qwx_softc *) { return 0; }
 uint32_t qwx_card_tx_mark(qwx_softc *c) { return c->nth + 1; }
@@ -93,6 +97,7 @@ int qwx_card_has_5ghz(struct qwx_softc *) { return {}; }
 int qwx_card_intr(struct qwx_softc *c)
 {
 	static mbuf some[64];
+	if (cardIntr) return cardIntr();
 	if (!stormFrames) return 0;
 	for (int i = 0; i < stormFrames; i++) { some[i].next = c->b->rxHead; c->b->rxHead = &some[i]; }
 	stormFrames = 0;

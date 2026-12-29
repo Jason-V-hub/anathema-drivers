@@ -11,8 +11,9 @@
 void rtw_firmware_spoke(struct rtw89_dev *dev, const struct sk_buff *c2h);	/* rtw89_watch.c */
 #define ROOM 512
 static struct { struct sk_buff *s; bool enc; } has[2 * ROOM]; static unsigned from, to;
-struct card_counts { unsigned long data, clear, keyless, eapol, bye, early, lost, back, thrown, orphans; } card_seen;	/* EARLY: new keys before the old one was told gone */
+struct card_counts { unsigned long data, clear, keyless, eapol, bye, early, lost, back, thrown, orphans, open; } card_seen;	/* EARLY: new keys before the old one was told gone */
 int card_lose, card_dumb;	/* LOSE: one report in so many gets lost, -1: the last before the card has nothing left. DUMB: it always says it has some */
+unsigned card_lazy, card_tuned(void);		/* the frames stay in the card for as long as it is on this channel */
 int card_stuck, card_has_key, card_slow;		/* SLOW: so many rounds of card_time() until a change of keys is done and told */
 static struct { int left; bool key, gone; u8 number; } change;
 
@@ -83,6 +84,7 @@ static void out(unsigned n, bool sent)
 		if (sent && ieee80211_is_data(h->frame_control)) {
 			if (s->len > at + 8 && s->data[at + 6] == 0x88 && s->data[at + 7] == 0x8e) {
 				card_seen.eapol++;
+				card_seen.open += !enc && !(h->frame_control & IEEE80211_FCTL_PROTECTED);	/* readable without the key */
 			} else {
 				card_seen.data++;
 				card_seen.clear += !enc || !(h->frame_control & IEEE80211_FCTL_PROTECTED);
@@ -115,7 +117,7 @@ static u32 back(void)
 void card_time(unsigned n)
 {
 	rtw_os_lock();
-	if (!card_stuck)
+	if (!card_stuck && (!card_lazy || card_tuned() != card_lazy))
 		out(n, true);
 	if (change.left && !--change.left)
 		changed();
@@ -135,12 +137,13 @@ void card_time(unsigned n)
 void card_commands(unsigned n) { rtw_os_lock(); dev->fw.h2c_seq += n; rtw_os_unlock(); }
 unsigned card_unreported(void) { unsigned n; rtw_os_lock(); n = ngone; rtw_os_unlock(); return n; }
 unsigned card_keeps(void) { unsigned n; rtw_os_lock(); n = to - from; rtw_os_unlock(); return n; }
+unsigned card_waiting(void) { unsigned n; rtw_os_lock(); n = S.queued + to - from; rtw_os_unlock(); return n; }	/* in the driver and in the card */
 void card_on_sleep(void (*f)(void)) { host_on_sleep = f; }
 void card_second(void) { rtw_sta_poll(); }
 bool card_given_up(void) { return S.dead; }
 unsigned card_limit(unsigned set) { return set ? S.meter.limit = set : S.meter.limit; }
 /* power off and on */
-void card_anew(void) { rtw_os_lock(); out(~0u, false); back(); card_stuck = card_lose = card_dumb = 0; regs[TXEN / 4] = ~0u; S.dead = false; rtw_os_unlock(); }
+void card_anew(void) { rtw_os_lock(); out(~0u, false); back(); card_stuck = card_lose = card_dumb = 0; card_lazy = 0; regs[TXEN / 4] = ~0u; S.dead = false; rtw_os_unlock(); }
 
 int card_begin(void)
 {
@@ -170,9 +173,49 @@ void card_hears(const u8 *f, unsigned len, bool dec)
 	struct sk_buff *s;
 	if (len < 24)
 		return;
-	s = air((u16)(f[0] | f[1] << 8), f + 4, f + 10, f + 16, (u16)((f[22] | f[23] << 8) >> 4), f + 24, len - 24, dec ? RX_FLAG_DECRYPTED : 0, 5180);
+	s = air((u16)(f[0] | f[1] << 8), f + 4, f + 10, f + 16, (u16)((f[22] | f[23] << 8) >> 4), f + 24, len - 24, dec ? RX_FLAG_DECRYPTED : 0, S.ctx && S.ctx->def.chan ? S.ctx->def.chan->center_freq : 5180);
 	s->data[22] = f[22];
 	rx(s);
 }
 unsigned card_ies(const u8 **p) { *p = ies80; return sizeof ies80; }
 void card_events(const struct rtw_sta_events *e, void *ctx) { rtw_os_lock(); S.ev = *e; S.evctx = ctx; rtw_os_unlock(); }
+/* A data frame from the air, body as it is (with SEALED behind the CCMP header the card leaves on it, packet number PN); what it brings
+ * goes to card_data */
+void (*card_data)(const u8 *eth, unsigned len);
+static void ev_told(void *c, const u8 eth[14], const u8 *p, size_t n)
+{
+	u8 b[2048];
+	memcpy(b, eth, 14); memcpy(b + 14, p, n);
+	card_data(b, (unsigned)(14 + n));
+}
+void card_airs(const u8 *to, const u8 *from_, const u8 *net, unsigned qos, bool sealed, unsigned pn, const u8 *body, unsigned n)
+{
+	static u16 sn = 100;
+	u8 b[600] = { (u8)qos, (u8)(qos >> 8) };
+	unsigned at = 2;
+	if (sealed) {
+		b[at] = (u8)pn; b[at + 1] = (u8)(pn >> 8); b[at + 3] = 0x20;
+		at += 8;
+	}
+	memcpy(b + at, body, n);
+	at += n + (sealed ? 8 : 0);					/* (and its MIC) */
+	S.ev.data = ev_told;
+	rx(air(sealed ? 0x4288 : 0x0288, to, from_, net, sn++, b, at, sealed ? RX_FLAG_DECRYPTED : 0, 5180));
+}
+/* the pairwise key: which one it is, and how far its packet numbers are, ours and the access point's */
+void card_numbers(const void **key, unsigned long long *ours, unsigned long long *its, bool set)
+{
+	rtw_os_lock();
+	if (set) { atomic64_set(&S.ptk->tx_pn, 1000); S.rx_ptk.last[0] = *its; }
+	*key = S.ptk; *ours = (unsigned long long)READ_ONCE(S.ptk->tx_pn.v); *its = S.rx_ptk.last[0];
+	rtw_os_unlock();
+}
+void card_hold(bool on) { rtw_os_lock(); S.hold = on; if (!on) send_held(); rtw_os_unlock(); }
+/* where the card listens and sends, 0: nowhere in particular; and how wide */
+/* the card's scheduler starts no frame */
+bool card_mute(void) { return !(rtw89_read32((struct rtw89_dev *)S.hw->priv, TXEN) & TXEN_ALL); }
+unsigned card_tuned(void) { return S.ctx && S.ctx->def.chan ? S.ctx->def.chan->hw_value : 0; }
+unsigned card_wide(void)
+{
+	return !S.ctx ? 0 : S.ctx->def.width == NL80211_CHAN_WIDTH_160 ? 160 : S.ctx->def.width == NL80211_CHAN_WIDTH_80 ? 80 : S.ctx->def.width == NL80211_CHAN_WIDTH_40 ? 40 : 20;
+}

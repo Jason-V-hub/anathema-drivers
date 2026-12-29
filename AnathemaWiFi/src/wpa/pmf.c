@@ -277,6 +277,14 @@ enum anx_pmf_verdict anx_pmf_rx(struct anx_pmf *p, const uint8_t *f, size_t *len
 	return ANX_PMF_PASS;
 }
 
+void anx_pmf_ask(struct anx_pmf *p, uint64_t now, uint16_t trid, uint8_t out[4])
+{
+	p->query = p->asked = 1;                /* (the pause between questions that forged frames bring about is not touched) */
+	p->trid = trid;
+	p->query_sent = now;
+	query_body(p, out);
+}
+
 enum anx_pmf_tick anx_pmf_poll(struct anx_pmf *p, uint64_t now, uint8_t out[4])
 {
 	if (!p->query)

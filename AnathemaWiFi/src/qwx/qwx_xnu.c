@@ -893,6 +893,15 @@ qwx_card_tx_take_back(struct qwx_softc *sc, uint32_t mark, uint64_t at)
 	return n;
 }
 
+void
+qwx_card_tx_watch(struct qwx_softc *sc)
+{
+	sc->sc_tx_watched = sc->sc_tx_nth;
+	sc->sc_tx_watch = 0;
+}
+
+int qwx_card_tx_watched(struct qwx_softc *sc) { return sc->sc_tx_watch; }
+
 /* has the watchdog taken frames back since the last call with 0? */
 int
 qwx_card_tx_doubt(struct qwx_softc *sc, int keep)

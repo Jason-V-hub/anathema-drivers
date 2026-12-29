@@ -44,7 +44,7 @@ struct a9k_tx_report {
 };
 struct a9k_rx_report {
 	uint16_t len; uint8_t code, key; int8_t rssi, rssi_chain[3];
-	bool bad_crc, bad_mic, bad_other, more, aggr, last_of_aggr, sgi, ht40, stbc, key_miss;
+	bool bad_crc, bad_mic, bad_other, more, aggr, last_of_aggr, sgi, ht40, stbc;
 	uint32_t tsf;
 };
 

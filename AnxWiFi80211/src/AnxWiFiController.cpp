@@ -31,6 +31,7 @@ static uint64_t uptimeMs()
 }
 
 OSDefineMetaClassAndStructors(AnxWiFiBus, IOService)
+OSDefineMetaClassAndStructors(AnxPipeHome, IOService)
 
 bool AnxWiFiBus::start(IOService *provider)
 {
@@ -56,31 +57,6 @@ void AnxWiFiBus::stop(IOService *provider)
 	anxFwGone(this);                        /* a thread waiting for our firmware holds us: the kext could not be unloaded */
 	anxOfferAgain(provider);
 	IOService::stop(provider);
-}
-
-/* IOKit calls these three with the arbitration lock held. Unlike the base class there may be two users, one per pipe. */
-bool AnxWiFiBus::handleOpen(IOService *forClient, IOOptionBits, void *)
-{
-	for (auto &u : user)
-		if (forClient && !u) {
-			u = forClient;
-			return true;
-		}
-	return false;
-}
-
-void AnxWiFiBus::handleClose(IOService *forClient, IOOptionBits)
-{
-	for (auto &u : user)
-		if (u == forClient) {
-			u = nullptr;
-			return;
-		}
-}
-
-bool AnxWiFiBus::handleIsOpen(const IOService *forClient) const
-{
-	return forClient ? user[0] == forClient || user[1] == forClient : user[0] || user[1];
 }
 
 /* unloaded by hand: the next load must find the card (shared/pci_again.h) */
@@ -129,11 +105,13 @@ void AnxWiFiController::free()
 	CCFaultReporter *reporter = faultReporter;
 	CCStream *ds = dataStream, *ls = logStream;
 	CCPipe *dp = dataPipe, *lp = logPipe;
+	AnxPipeHome *home = pipeHome;
 	IO80211WorkQueue *q = wq;
 	faultWrapper = nullptr;
 	faultReporter = nullptr;
 	dataStream = logStream = nullptr;
 	dataPipe = logPipe = nullptr;
+	pipeHome = nullptr;
 	wq = nullptr;
 	super::free();
 	OSSafeReleaseNULL(wrapper);
@@ -142,10 +120,13 @@ void AnxWiFiController::free()
 	if (reporter)
 		anx_CCFaultReporter_freeResources(reporter);
 	OSSafeReleaseNULL(reporter);
+	if (home)
+		home->end();
 	OSSafeReleaseNULL(ds);
 	OSSafeReleaseNULL(dp);
 	OSSafeReleaseNULL(ls);
 	OSSafeReleaseNULL(lp);
+	OSSafeReleaseNULL(home);
 	OSSafeReleaseNULL(q);
 }
 
@@ -161,34 +142,96 @@ bool AnxWiFiController::createWorkQueue()
 
 /*
  * CoreCapture objects (06 §3.1): logger and fault reporter, both required by the base start.
- * The pipes belong to the bus, not to the controller. A pipe holds its owner until it is freed, and the family holds our
- * log stream, and with it the pipe, until the controller is freed: owned by the controller, neither would ever go.
+ * The pipes belong to a small service between them and the bus, not to the controller. A pipe holds its owner until it is
+ * freed, and the family holds our log stream, and with it the pipe, until the controller is freed: owned by the
+ * controller, neither would ever go.
  *
- * As the bus's clients they are stopped by IOKit as soon as the card is gone, before our stop() runs, and a stopped pipe
- * has no notify timer any more. The family still logs then, and it reports the lost network as a fault: the report's
- * timer wrote into the stopped data pipe (page fault in CCDataPipe::enqueueBlob). So each pipe opens the bus. IOKit leaves
- * a client that has its provider open alone until it closes it, and stopCoreCapture() does that when all is quiet.
+ * They must outlive the controller. The family logs until it is freed, and reports the lost network as a fault: the
+ * report's timer wrote into the stopped data pipe (page fault in CCDataPipe::enqueueBlob). IOKit would stop them as soon as
+ * the card is gone, before our stop() runs, but it leaves a client that has its provider open alone until it closes it. So
+ * each pipe opens its owner, and end() closes it, from the controller's free().
+ *
+ * And their timers must end before they do. A report that comes when macOS's capture daemon has already let go of the pipe
+ * stays in it, and the pipe tries again every second (06 §3.4), so no wait outlasts that. Only the pipe's own stop() ends the
+ * timer: see end(). The timer goes to the work loop of the pipe's owner, so that is one of our own.
  */
 enum { kPipeNotifyMs = 1000 };          /* 06 §3.2, +0x20 */
 
-static void holdPipe(IOService *bus, CCPipe *pipe)
+AnxPipeHome *AnxPipeHome::on(IOService *bus)
 {
-	IOService *s = OSDynamicCast(IOService, pipe);
-	if (!s || !bus->open(s))
-		ALOG("a CoreCapture pipe could not be kept open");
+	AnxPipeHome *h = OSTypeAlloc(AnxPipeHome);
+	if (h && h->init() && (h->loop = IOWorkLoop::workLoop()) && h->attach(bus)) {
+		if (h->IOService::start(bus))
+			return h;
+		h->detach(bus);
+	}
+	OSSafeReleaseNULL(h);
+	return nullptr;
 }
 
-static void letPipeGo(IOService *bus, CCPipe *pipe)
+void AnxPipeHome::free()
 {
-	if (IOService *s = OSDynamicCast(IOService, pipe)) {
-		bus->close(s);
-		s->terminate();
-	}
+	OSSafeReleaseNULL(loop);
+	IOService::free();
+}
+
+/* IOKit calls these three with the arbitration lock held. Unlike the base class there may be two users, one per pipe. */
+bool AnxPipeHome::handleOpen(IOService *forClient, IOOptionBits, void *)
+{
+	for (auto &u : user)
+		if (forClient && !u) {
+			u = forClient;
+			return true;
+		}
+	return false;
+}
+
+void AnxPipeHome::handleClose(IOService *forClient, IOOptionBits)
+{
+	for (auto &u : user)
+		if (u == forClient) {
+			u = nullptr;
+			return;
+		}
+}
+
+bool AnxPipeHome::handleIsOpen(const IOService *forClient) const
+{
+	return forClient ? user[0] == forClient || user[1] == forClient : user[0] || user[1];
+}
+
+bool AnxPipeHome::startPipe(CCPipe *p)
+{
+	IOService *s = OSDynamicCast(IOService, p);
+	if (!s || !anx_CCPipe_startPipe(p))
+		return false;
+	if (!open(s))
+		ALOG("a CoreCapture pipe could not be kept open");
+	return true;
+}
+
+/* The controller calls this last, when nobody logs or reports any more. With its first report a pipe makes a CCCapture,
+ * and the two hold each other. macOS's reader ends that when it lets go of the pipe; with nobody reading, the pipe and we
+ * stayed for good and the kext was "in use or retained". releaseCapture() is CoreCapture's call for the pipe's owner: it
+ * does nothing without a CCCapture or while a report is being written. IOKit then calls each pipe's own stop(), which takes
+ * its notify timer off our work loop, and the pipe goes with the reports that still wait. No stopPipe() here: it detaches
+ * the pipe at once, IOKit does not call stop() for a client that is no longer attached, and the timer of a waiting report
+ * fired into a freed pipe (panic). */
+void AnxPipeHome::end()
+{
+	for (auto &u : user)
+		if (IOService *s = u) {
+			anx_CCPipe_releaseCapture((CCPipe *)s);
+			close(s);
+		}
+	terminate();                             /* the pipes with us; after a failed start the bus stays, and would keep us */
 }
 
 bool AnxWiFiController::createCoreCapture()
 {
 	static const char *owner = "net.summyt.anathema.io80211";
+	pipeHome = AnxPipeHome::on(bus);
+	if (!pipeHome) { ALOG("no owner for the CoreCapture pipes"); return false; }
 	CCPipeOptions po;
 	bzero(&po, sizeof po);
 	*(uint32_t *)(po.b + 0x00) = 0;          /* log pipe */
@@ -202,7 +245,7 @@ bool AnxWiFiController::createCoreCapture()
 	*(uint32_t *)(po.b + 0x224) = 0x100000;
 	*(uint32_t *)(po.b + 0x228) = 2;
 	strlcpy((char *)po.b + 0x244, "WiFi", 0x100);
-	logPipe = anx_CCPipe_withOwnerNameCapacity(bus, owner, "DriverLogs", &po);
+	logPipe = anx_CCPipe_withOwnerNameCapacity(pipeHome, owner, "DriverLogs", &po);
 	if (!logPipe) { ALOG("CoreCapture log pipe failed"); return false; }
 
 	CCStreamOptions so;
@@ -212,12 +255,10 @@ bool AnxWiFiController::createCoreCapture()
 	*(uint32_t *)(so.b + 0x0c) = 1;
 	strlcpy((char *)so.b + 0x58, "wlan0", 0xf0);
 	logStream = anx_CCStream_withPipeAndName(logPipe, "loggerstream", &so);
-	/* started at once (06 §3.1 step 7; the bus already has the work loop for its timer): stopCoreCapture() can only take
-	 * back a pipe that was started */
-	logStarted = anx_CCPipe_startPipe(logPipe);
-	if (logStarted)
-		holdPipe(bus, logPipe);
-	if (!logStream || !logStarted) { ALOG("CoreCapture log stream failed"); return false; }
+	/* started at once (06 §3.1 step 7; its owner already has the work loop for its timer): end() can only take back a
+	 * pipe that was started */
+	bool started = pipeHome->startPipe(logPipe);
+	if (!logStream || !started) { ALOG("CoreCapture log stream failed"); return false; }
 
 	bzero(&po, sizeof po);
 	*(uint32_t *)(po.b + 0x00) = 1;          /* data pipe */
@@ -226,24 +267,22 @@ bool AnxWiFiController::createCoreCapture()
 	*(uint64_t *)(po.b + 0x10) = 0x80;
 	strlcpy((char *)po.b + 0x124, "wlan0", 0x100);
 	strlcpy((char *)po.b + 0x244, "WiFi", 0x100);
-	dataPipe = anx_CCPipe_withOwnerNameCapacity(bus, owner, "StateSnapshots", &po);
+	dataPipe = anx_CCPipe_withOwnerNameCapacity(pipeHome, owner, "StateSnapshots", &po);
 	if (!dataPipe) { ALOG("CoreCapture data pipe failed"); return false; }
 	bzero(&so, sizeof so);
 	*(uint32_t *)(so.b + 0x00) = 1;
 	*(uint64_t *)(so.b + 0x08) = ~0ull;
 	dataStream = anx_CCStream_withPipeAndName(dataPipe, "FaultReporter", &so);
 	/* an unstarted data pipe page-faulted at corecapture + 0x8aaf on the first fault report (runs clean-r2/r3) */
-	dataStarted = anx_CCPipe_startPipe(dataPipe);
-	if (dataStarted)
-		holdPipe(bus, dataPipe);
-	if (!dataStream || !dataStarted) { ALOG("CoreCapture data stream failed"); return false; }
+	started = pipeHome->startPipe(dataPipe);
+	if (!dataStream || !started) { ALOG("CoreCapture data stream failed"); return false; }
 	return true;
 }
 
 /*
  * Pipes and streams are registered services. IOKit forgets one only when it is detached after its termination, and
  * stopPipe() detaches only: without terminate() every failed start would leave a set behind. After an unload or an
- * unplugged card they are terminated already (as clients of the bus), and terminate() does nothing.
+ * unplugged card they are terminated already (as clients of the controller), and terminate() does nothing.
  */
 static void terminatePipes(IOService *owner)
 {
@@ -256,22 +295,6 @@ static void terminatePipes(IOService *owner)
 			s->terminate();
 	}
 	it->release();
-}
-
-void AnxWiFiController::stopCoreCapture()
-{
-	if (logStarted)                          /* its notify timer must not find it taken apart, see teardown() */
-		anxSleepOpen(wq, kPipeNotifyMs + 200);
-	if (dataStarted) {
-		letPipeGo(bus, dataPipe);
-		anx_CCPipe_stopPipe(dataPipe);
-		dataStarted = false;
-	}
-	if (logStarted) {
-		letPipeGo(bus, logPipe);
-		anx_CCPipe_stopPipe(logPipe);
-		logStarted = false;
-	}
 }
 
 IO80211FaultReporter *AnxWiFiController::getFaultReporterFromDriver()
@@ -295,9 +318,8 @@ template <class T> static bool addSource(IO80211WorkQueue *wq, T *&src)
 
 /*
  * IOKit does not call stop() when start() returns false, so every failure below undoes what start() did so far.
- * Up to and including a failed base start that is the CoreCapture pipes (stopCoreCapture()); the rest are references
- * (the PCI device, the work queue, the CoreCapture objects), and free() drops those. After the base start it is teardown(), which stop()
- * runs too and which goes by what is actually set up.
+ * Up to and including a failed base start that is nothing but what free() ends and drops (the CoreCapture pipes, the PCI
+ * device, the work queue). After the base start it is teardown(), which stop() runs too and which goes by what is actually set up.
  */
 bool AnxWiFiController::start(IOService *provider)
 {
@@ -319,12 +341,10 @@ bool AnxWiFiController::start(IOService *provider)
 	/* the work queue first, so the fault reporter can be made before the base start asks for it (06 §3.1) */
 	if (!createWorkQueue() || !createCoreCapture() || !getFaultReporterFromDriver()) {
 		ALOG("work queue / CoreCapture setup failed");
-		stopCoreCapture();
 		return false;
 	}
 	if (!super::start(provider)) {                                 /* 05 §1 step 5 */
 		ALOG("IO80211Controller::start failed");
-		stopCoreCapture();
 		return false;
 	}
 	baseStarted = true;
@@ -471,7 +491,7 @@ IOReturn AnxWiFiController::quietGated()
  * Undo start(), whole (from stop()) or partial (from a failure inside start()): each step looks at what exists.
  * The order is stop()'s as it has always run: the backend goes quiet first so that no callback reaches an
  * interface that is going away, then the interface, the backend itself, the event sources its callbacks signal,
- * the base class, the pipes.
+ * the base class. The CoreCapture pipes go last of all, in free().
  */
 void AnxWiFiController::teardown(IOService *provider)
 {
@@ -556,7 +576,6 @@ void AnxWiFiController::teardown(IOService *provider)
 		}
 		baseStarted = false;
 	}
-	stopCoreCapture();                       /* 06 §3.1: stop before release (free) */
 }
 
 /* ---- backend callbacks: any thread -> ring -> work loop ----------------------------------------------------- */
@@ -711,8 +730,12 @@ IOReturn AnxWiFiController::drainGated()
 		case kEvqScanResult: onScanResult(s->sr, s->data, s->len); break;
 		case kEvqScanDone: onScanDone(s->a); break;
 		case kEvqLink: onLink(s->b, s->a); break;
-		case kEvqRx: if (iface) iface->deliverRx(s->data, s->len); break;
-		case kEvqBeacon: if (phase != kIdle) beacon.heard(s->data, s->len, joinBssid); break;
+		case kEvqRx:
+			if (trace.isTraffic(s->data, s->len))
+				say(trace.firstTraffic(uptimeMs()));
+			if (iface) iface->deliverRx(s->data, s->len);
+			break;
+		case kEvqBeacon: if (phase != kIdle) beacon.heard(s->data, s->len, joinBssid); channelNow(); break;
 		case kEvqFatal: looking = false; back.left(); ALOG("backend fatal error %d", s->a); onLink(kLinkDown, s->a); restartLater(s->a != kWiFiErrSlept); break;
 		case kEvqBlocked:
 			/* the radio switch, or the heat: the backend is stopped, and says when it may start again */
@@ -749,6 +772,59 @@ AnxWiFiController::Bss *AnxWiFiController::findBss(const uint8_t *bssid)
 	return nullptr;
 }
 
+/* for a network that is not in the list: a free place, else that of the one longest unseen, never of the one being joined or connected to */
+AnxWiFiController::Bss *AnxWiFiController::placeForBss()
+{
+	Bss *b = nullptr;
+	for (int i = 0; i < kMaxBss; i++)
+		if (!bss[i].valid)
+			return &bss[i];
+	for (int i = 0; i < kMaxBss; i++)
+		if (memcmp(bss[i].r.bssid, joinBssid, 6) && (!b || bss[i].seen < b->seen))
+			b = &bss[i];
+	bssLost++;
+	return b;
+}
+
+/* macOS is told of every network and keeps a list of its own: it can join one that has fallen out of ours. It asks for that network right after the
+ * link is up (433) and leaves at once without an answer, so make the entry of what the join says until a beacon tells more */
+void AnxWiFiController::keepJoined(const WiFiJoinParams &p, const uint8_t *rsn, size_t rsnLen)
+{
+	int held = 0;
+	for (int i = 0; i < kMaxBss; i++)
+		held += bss[i].valid;
+	Bss *b = findBss(p.bssid);
+	ALOG("join %u: our list holds %d of %d networks, %u thrown out since the start; this one %s", trace.number(), held, kMaxBss, bssLost,
+	    b ? "is in it" : "had fallen out of it");
+	static const uint8_t zero6[6] = {};
+	if (!b && memcmp(p.bssid, zero6, 6)) {
+		b = placeForBss();
+		bzero(b, sizeof *b);
+		b->valid = b->thin = true;
+		memcpy(b->r.bssid, p.bssid, 6);
+		memcpy(b->r.ssid, p.ssid, p.ssidLen);
+		b->r.ssidLen = p.ssidLen;
+		b->r.channel = p.channel;
+		b->r.rssi = -70;	/* until the card has measured one */
+		b->r.capability = p.security == kWiFiSecOpen ? 1 : 0x11;
+		b->ies[1] = p.ssidLen;	/* element 0: the name */
+		memcpy(b->ies + 2, p.ssid, p.ssidLen);
+		b->iesLen = 2 + p.ssidLen;
+		if (rsnLen > 2 && rsnLen <= 257 && rsn[0] == 48 && rsn[1] + 2u == rsnLen) {
+			memcpy(b->ies + b->iesLen, rsn, rsnLen);
+			b->iesLen += rsnLen;
+		}
+	}
+	if (b)
+		b->seen = ++bssSeen;
+}
+
+void AnxWiFiController::say(const char *line)
+{
+	if (line)
+		ALOG("%s", line);
+}
+
 static void fillBeaconMeta(BeaconMetaData *m, const WiFiScanResult &r, size_t iesLen)
 {
 	bzero(m, sizeof *m);
@@ -771,17 +847,11 @@ void AnxWiFiController::onScanResult(const WiFiScanResult &r, const uint8_t *ies
 	if (iesLen > 0x800)
 		iesLen = 0x800;
 	Bss *b = findBss(r.bssid);
-	if (!b) {
-		for (int i = 0; i < kMaxBss && !b; i++)
-			if (!bss[i].valid) b = &bss[i];
-		if (!b) {	/* full: the one longest unseen goes, never the one being joined or connected to */
-			for (int i = 0; i < kMaxBss; i++)
-				if (memcmp(bss[i].r.bssid, joinBssid, 6) && (!b || bss[i].seen < b->seen))
-					b = &bss[i];
-		}
-	}
+	if (!b)
+		b = placeForBss();
 	b->seen = ++bssSeen;
 	b->valid = true;
+	b->thin = false;
 	b->r = r;
 	b->r.ies = nullptr;
 	b->iesLen = (uint16_t)iesLen;
@@ -902,10 +972,25 @@ void AnxWiFiController::joinBegins()
 	joinTimer->setTimeoutMS(15000);   /* WCL gives us 17 s (03 §3.10) */
 }
 
+/* the access point may have gone to another channel, and the card with it: macOS is told that one when it asks (menu, wdutil) */
+void AnxWiFiController::channelNow()
+{
+	if (phase != kConnected)
+		return;
+	WiFiLinkInfo li;
+	be->getLinkInfo(&li);
+	if (li.state != kLinkUp || !li.channel || li.channel == curChannel)
+		return;
+	ALOG("the access point is on channel %u now (it was on %u)", li.channel, curChannel);
+	curChannel = lastChannel = li.channel;
+}
+
 void AnxWiFiController::onLink(uint32_t state, int reason)
 {
 	ALOG("backend link state %u reason %d (phase %d)", state, reason, phase);
 	const bool old = oldLink;
+	if (state == kLinkKeying || state == kLinkUp)
+		say(trace.up(state == kLinkUp, uptimeMs()));
 	backendLink = state;
 	oldLink = false;
 	if (!iface)
@@ -915,6 +1000,7 @@ void AnxWiFiController::onLink(uint32_t state, int reason)
 		return;
 	}
 	if (state == kLinkDown) {
+		say(trace.ends("the card", reason, uptimeMs()));
 		if (moving && phase == kConnected)
 			reason = 4;     /* 802.11: inactivity, what the card reports for lost beacons */
 		moving = false;
@@ -1020,6 +1106,7 @@ IOReturn AnxWiFiController::joinTimeoutGated()
 {
 	if (phase == kJoining || phase == kAssociated) {
 		ALOG("join timed out");
+		say(trace.ends("the front end's time limit", -1, uptimeMs()));
 		leaving = true;
 		be->disconnect(15);
 		postJoinFailure(1, 4);
@@ -1091,6 +1178,7 @@ void AnxWiFiController::lqmTick(IOTimerEventSource *)
 	e[kLQM_CountersNew] = 1;
 	iface->post(kEvLinkQuality, e, kLQM_Size);
 	lqmCount++;
+	trace.rssi = rssi;
 	if (back.tick(rssi, uptimeMs()) && !looking && !scanActive && !moving && be->isPoweredOn())
 		backLook();
 	ALOG("LQM 39 #%u: rssi %d bcn %u rx %u tx %u txfail %u rxdrop %u", lqmCount, rssi, bcn, rx, tx, txFail, rxDrop);
@@ -1564,6 +1652,8 @@ IOReturn AnxWiFiController::reqAssociate(const uint8_t *d)
 		anxWipe(p.pmk, sizeof p.pmk);
 		return e == kWiFiErrBusy ? kAnxBusy : kAnxError;
 	}
+	say(trace.begins(bss, kMaxBss, p, ncand, uptimeMs()));
+	keepJoined(p, d + kAC_RSNIE, *(const uint16_t *)(d + kAC_RSNIELen));
 	int r = be->join(p);
 	for (int i = 0; i < 20 && r == kWiFiErrBusy && looking; i++) {  /* the card has not even begun our look yet */
 		IOSleep(5);
@@ -1573,6 +1663,7 @@ IOReturn AnxWiFiController::reqAssociate(const uint8_t *d)
 	anxWipe(p.pmk, sizeof p.pmk);
 	if (r) {
 		ALOG("backend join refused (%d)", r);
+		say(trace.ends("the driver", r, uptimeMs()));
 		return r == kWiFiErrBusy ? kAnxBusy : kAnxError;
 	}
 	memcpy(joinBssid, p.bssid, 6);
@@ -1586,12 +1677,14 @@ IOReturn AnxWiFiController::reqAssociate(const uint8_t *d)
 
 IOReturn AnxWiFiController::reqLeave(const uint8_t *d, bool abort)
 {
-	ALOG("%s (phase %d)", abort ? "WCL_JOIN_ABORT" : "WCL_LEAVE_NETWORK", phase);
+	ALOG("%s (phase %d), macOS's reason %d", abort ? "WCL_JOIN_ABORT" : "WCL_LEAVE_NETWORK", phase,
+	    d && !abort ? *(const uint16_t *)(d + kLN_IEEEReason) : -1);
 	if (testJoined && !abort) {
 		/* WCL leaves a link it didn't make (run clean-t1); keep the test hook's link so the data path can be tested */
 		ALOG("test hook: keeping the link despite WCL_LEAVE_NETWORK");
 		return kIOReturnSuccess;
 	}
+	say(trace.ends(abort ? "macOS, which calls the join off" : "macOS", d && !abort ? *(const uint16_t *)(d + kLN_IEEEReason) : -1, uptimeMs()));
 	if (phase == kConnected)
 		back.left();
 	if (phase != kIdle) {
@@ -1612,6 +1705,13 @@ IOReturn AnxWiFiController::reqBssInfo(uint8_t *d)
 	Bss *b = phase != kIdle ? findBss(joinBssid) : nullptr;
 	if (!b)
 		return kAnxNotReady;
+	if (b->thin && beacon.len > AnxBeacon::kIes && !memcmp(beacon.frame + 16, joinBssid, 6)) {
+		b->thin = false;
+		b->r.beaconInterval = (uint16_t)(beacon.frame[0x20] | beacon.frame[0x21] << 8);
+		b->r.capability = (uint16_t)(beacon.frame[0x22] | beacon.frame[0x23] << 8);
+		b->iesLen = beacon.len - AnxBeacon::kIes;
+		memcpy(b->ies, beacon.frame + AnxBeacon::kIes, b->iesLen);
+	}
 	WiFiLinkInfo li;
 	be->getLinkInfo(&li);
 	WiFiScanResult r = b->r;

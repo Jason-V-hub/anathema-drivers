@@ -290,6 +290,7 @@ public:
 	volatile bool quitting = false, ctlRunning = false;
 	bool givesUp() const { return anaThreadGivesUp(ctlThread, quitting); }
 	Req req = REQ_NONE;
+	bool leaveFirst = false;        /* the join that waits took the place of a leave */
 	WiFiScanRequest scanReq{};
 	WiFiJoinParams joinReq{};
 	/* the password or key of a join is taken over by the worker, or never needed: evLock held */
@@ -334,11 +335,12 @@ public:
 	uint32_t mgmtLen = 0;
 	uint8_t eapolFrame[512];
 	uint32_t eapolLen = 0;
+	struct anx_clear4 clear4 = {};         /* which key message in clear is answered in clear (../wpa/rx_rules.h) */
 	bool assocDone = false;
 	uint8_t earlyEapol[14 + 512];
 	uint32_t earlyEapolLen = 0;
 	uint16_t deauthReason = 0;
-	volatile uint64_t lastBeaconMs = 0;
+	volatile uint64_t lastBeaconMs = 0;                     /* or what shows as well that the AP lives (../mlme/ap_life.h) */
 	uint64_t keyingSince = 0;
 	uint16_t txSeq = 0;
 	uint32_t lastRxKbps = 0;
@@ -356,6 +358,7 @@ public:
 	uint64_t gtkFrom = 0;                   /* where that key's numbers start */
 	uint8_t gtk[16] = {};
 	bool gtkIn = false;                     /* the chip took it */
+	uint8_t igtkIn = 0;                     /* the number of the key for management frames to all that the chip holds, 0 for none; its bytes: pmf, which a join empties */
 	bool gtkSeen = false, gtkOdd = false;   /* what the chip calls this key was logged */
 
 	WiFiStats stats{};
@@ -474,11 +477,12 @@ public:
 
 	enum TxKind { TX_MGMT, TX_ACTION, TX_EAPOL, TX_DATA };
 	int sendFrame(const uint8_t *frame, uint32_t len, uint32_t hdrLen, TxKind kind, bool protect, uint16_t wcid);
-	int sendEapol(const uint8_t *eapol, size_t len);
+	int sendEapol(const uint8_t *eapol, size_t len, bool protect);
 	int sendMgmt(uint8_t fc0, const uint8_t *body, uint32_t len);
 
 	int doScan(const WiFiScanRequest &q);
 	bool joinCancelled();
+	bool joinWaits();
 	int doJoin(const WiFiJoinParams &p);
 	int joinOnce(const WiFiJoinParams &p);
 	void doDisconnect(uint16_t reason, bool sendDeauth);
@@ -2090,7 +2094,7 @@ void Mt76Backend::handleFrame(const uint8_t *p, uint32_t len)
 	const uint8_t *pn = nullptr;
 	uint16_t fc4 = 0;
 
-	if ((d1 & (MT_RXD1_NORMAL_FCS_ERR | MT_RXD1_NORMAL_ICV_ERR | MT_RXD1_NORMAL_BAND_IDX)) ||
+	if ((d1 & (MT_RXD1_NORMAL_FCS_ERR | MT_RXD1_NORMAL_TKIP_MIC_ERR | MT_RXD1_NORMAL_ICV_ERR | MT_RXD1_NORMAL_BAND_IDX)) ||
 	    (d2 & (MT_RXD2_NORMAL_AMSDU_ERR | MT_RXD2_NORMAL_MAX_LEN_ERROR | MT_RXD2_NORMAL_HDR_TRANS_ERROR))) {
 		stats.rxErrors++;
 		return;
@@ -2140,7 +2144,8 @@ void Mt76Backend::handleFrame(const uint8_t *p, uint32_t len)
 	if (chan > 180)
 		return;                                 /* 6 GHz: not joined yet */
 	uint32_t sec = MT_GET(MT_RXD1_NORMAL_SEC_MODE, d1);
-	bool decrypted = sec != 0 && !(d1 & (MT_RXD1_NORMAL_CLM | MT_RXD1_NORMAL_CM));
+	/* the chip gets CCMP keys only (installKey); mt7921_mac_fill_rx knows a CCMP frame by the same value */
+	bool decrypted = sec == MT_CIPHER_AES_CCMP && !(d1 & (MT_RXD1_NORMAL_CLM | MT_RXD1_NORMAL_CM));
 	uint64_t pnv = pn ? anx_ccmp_pn_le(pn) : 0;
 	int keyId = (int)MT_GET(MT_RXD1_NORMAL_KEY_ID, d1);
 
@@ -2150,6 +2155,11 @@ void Mt76Backend::handleFrame(const uint8_t *p, uint32_t len)
 			return;
 		if (rssi)
 			cur.r.rssi = stats.rssi = rssi;
+		/* the Ethernet header does not show that the frame came protected: one the chip had no key for is none in clear */
+		if (!decrypted && ((fc4 & 0x4000) || (d1 & MT_RXD1_NORMAL_CM))) {
+			stats.rxErrors++;
+			return;
+		}
 		bool qos = (fc4 & 0x00f0) == 0x0080 && (fc4 & 0x000c) == 0x0008;
 		deliver(f, n, f[0] & 1, 0, qos, decrypted, keyId, pnv, pn != nullptr);
 		return;
@@ -2221,6 +2231,8 @@ bool Mt76Backend::believed(const uint8_t *f, uint32_t *len, bool decrypted, int 
 		IOSimpleLockLock(pnLock);
 		replayed = !anx_ccmp_replay_check(&rxPtk, ANX_CCMP_CTR_MGMT, pn);
 		IOSimpleLockUnlock(pnLock);
+		if (!replayed)
+			lastBeaconMs = nowMs();
 	}
 	if (ok && !replayed)
 		v = anx_pmf_rx(&pmf, f, &n, sealed, nowMs(), trid, out);
@@ -2534,9 +2546,15 @@ void Mt76Backend::deliver(const uint8_t *eth, uint32_t len, bool multicast, uint
 			stats.rxDropped++;
 			return;
 		}
-	} else if (keysSet && !anx_rx_clear_ok(eth, len, mac)) {
+		if (!multicast) {
+			anx_clear4_keyed(&clear4);
+			lastBeaconMs = nowMs();
+		}
+	} else if (!anx_clear4_rx(&clear4, eth, len, mac, cur.r.bssid) && keysSet) {      /* (looked at without keys too: they may be in before the answer leaves) */
 		stats.rxDropped++;                          /* the port is protected */
 		return;
+	} else if (openNet && !multicast) {
+		lastBeaconMs = nowMs();                         /* no keys at all: who forges this can forge beacons too. (Not keysSet: that is off while keys are agreed on, too) */
 	}
 	/* our own broadcast, which the access point sends to everyone: macOS would take our address for someone else's */
 	if (multicast && !memcmp(eth + 6, mac, 6))
@@ -2674,9 +2692,10 @@ int Mt76Backend::tx(const void *frame, size_t len)
 	uint32_t o = dataHeader(buf, cur.r.bssid, mac, eth);
 	memcpy(buf + o, eth + 12, len - 12);
 	o += (uint32_t)(len - 12);
-	if (keysSet)
+	bool protect = keysSet && !(eapol && anx_clear4_tx(&clear4, eth + 14, len - 14));
+	if (protect)
 		buf[1] |= 0x40;                         /* protected: the chip adds the CCMP header and encrypts */
-	int r = sendFrame(buf, o, 24, eapol ? TX_EAPOL : TX_DATA, keysSet, kApWcid);
+	int r = sendFrame(buf, o, 24, eapol ? TX_EAPOL : TX_DATA, protect, kApWcid);
 	if (r == kWiFiErrBusy) {
 		IOSimpleLockLock(txLock);
 		bool full = noRoom(!eapol);
@@ -2694,7 +2713,7 @@ int Mt76Backend::tx(const void *frame, size_t len)
 	return r;
 }
 
-int Mt76Backend::sendEapol(const uint8_t *eapol, size_t len)
+int Mt76Backend::sendEapol(const uint8_t *eapol, size_t len, bool protect)
 {
 	uint8_t buf[30 + 2 + 512];
 	if (len > 512)
@@ -2703,10 +2722,11 @@ int Mt76Backend::sendEapol(const uint8_t *eapol, size_t len)
 	buf[o++] = 0x88;
 	buf[o++] = 0x8e;
 	memcpy(buf + o, eapol, len);
-	if (keysSet)
+	protect = protect && keysSet;
+	if (protect)
 		buf[1] |= 0x40;
-	/* at the lowest rate, as the 4-way handshake decides the join; protected once a pairwise key is installed */
-	return sendFrame(buf, o + (uint32_t)len, 24, TX_EAPOL, keysSet, kApWcid);
+	/* at the lowest rate, as the 4-way handshake decides the join */
+	return sendFrame(buf, o + (uint32_t)len, 24, TX_EAPOL, protect, kApWcid);
 }
 
 /* a data frame without data, to the access point (never encrypted): behind the others on the data ring */
@@ -3094,6 +3114,7 @@ void Mt76Backend::openGroupKey(uint8_t idx, const uint8_t *key, const uint8_t *r
 
 int Mt76Backend::removeGroupKey()
 {
+	igtkIn = 0;                     /* all keys of that record go, also when the chip gives no answer */
 	StaCmd c(kBmcWcid, 0xe);
 	struct mt76_sta_rec_sec *s = (struct mt76_sta_rec_sec *)c.tlv(STA_REC_KEY_V2, 8);
 	s->add = 1;
@@ -3101,15 +3122,18 @@ int Mt76Backend::removeGroupKey()
 }
 
 /* The key for the access point's management frames to everyone; it came with a group key. This driver checks those frames itself, and without
- * a right key believes none. The card gets it too, behind the group key it has already: a command names both. After every new group key,
- * for the old one may have been taken out with all that is in its record */
+ * a right key believes none. The card gets it too, behind the group key it has already: a command names both. Once: every handshake brings
+ * the key again, and the card gets it again only if it is another one or if the group key was taken out with all that is in its record */
 void Mt76Backend::installIgtk()
 {
 	IOLockLock(evLock);
 	int r = anx_pmf_set_igtk(&pmf, (unsigned)wpa.igtk_id, wpa.igtk_ipn, wpa.igtk, sizeof wpa.igtk);
 	IOLockUnlock(evLock);
-	int card = -1;
-	if (r >= 0 && gtkIdx >= 0 && gtkIn) {
+	const bool has = !r && igtkIn == wpa.igtk_id;
+	int card = has ? 0 : -1;
+	if (r >= 0 && !has)
+		igtkIn = 0;
+	if (r >= 0 && !has && gtkIdx >= 0 && gtkIn) {
 		StaCmd c(kBmcWcid, 0xe);
 		struct mt76_sta_rec_sec *s = (struct mt76_sta_rec_sec *)c.tlv(STA_REC_KEY_V2, sizeof *s);
 		s->n_cipher = 2;
@@ -3122,8 +3146,11 @@ void Mt76Backend::installIgtk()
 		memcpy(s->key[1].key, wpa.igtk, 16);
 		card = mcu(MCU_UNI_CMD(MCU_UNI_CMD_STA_REC_UPDATE), c.d, c.n, true);
 		anxWipe(c.d, sizeof c.d);
+		if (!card)
+			igtkIn = (uint8_t)wpa.igtk_id;
 	}
-	LOG("key %d for the access point's management frames: %s%s", wpa.igtk_id, r < 0 ? "not usable" : r ? "installed" : "in use already",
+	LOG("key %d for the access point's management frames: %s%s", wpa.igtk_id, r < 0 ? "not usable" : r ? "installed" :
+	    has ? "in use already" : "in use already, given to the card again",
 	    r < 0 || !card ? "" : ", the card did not take it");
 }
 
@@ -3277,7 +3304,7 @@ void Mt76Backend::setLink(uint32_t state, int reason)
 	if (state == kLinkKeying)
 		keyingSince = nowMs();
 	txGateFor(state, openNet, keysSet);
-	if (!w3.hold(state, reason))
+	if (!w3.hold(state, reason) && (state != kLinkDown || !joinWaits()))
 		client->wifiLinkChanged(state, reason);
 }
 
@@ -3314,6 +3341,15 @@ bool Mt76Backend::joinCancelled()
 	return r || !up || quitting;
 }
 
+/* the next join is accepted already: the end of the link before it is no news, the front end would take it for the new join's */
+bool Mt76Backend::joinWaits()
+{
+	IOLockLock(evLock);
+	bool r = req == REQ_JOIN;
+	IOLockUnlock(evLock);
+	return r;
+}
+
 int Mt76Backend::doJoin(const WiFiJoinParams &p)
 {
 	struct {
@@ -3321,7 +3357,7 @@ int Mt76Backend::doJoin(const WiFiJoinParams &p)
 		const WiFiJoinParams &p;
 		int once() { return b->joinOnce(p); }
 		bool over() { return b->joinCancelled(); }
-		void say(int reason) { b->client->wifiLinkChanged(kLinkDown, reason); }
+		void say(int reason) { if (!b->joinWaits()) b->client->wifiLinkChanged(kLinkDown, reason); }
 		void keep()             /* its beacon was heard a moment ago: no new search */
 		{
 			for (auto &n : b->bss)
@@ -3368,6 +3404,7 @@ int Mt76Backend::joinOnce(const WiFiJoinParams &p)
 	openNet = p.security == kWiFiSecOpen;
 	const bool own = !openNet && !externalSupplicant;
 	keysSet = false;
+	anx_clear4_reset(&clear4);
 	aid = 0;
 	IOSimpleLockLock(pnLock);
 	anx_ccmp_replay_reset(&rxPtk, 0);
@@ -3591,17 +3628,13 @@ int Mt76Backend::joinOnce(const WiFiJoinParams &p)
 	}
 
 	uint64_t deadline = nowMs() + 5000;
-	while (nowMs() < deadline && !wpa.done) {
-		uint32_t got = waitEvents(EV_EAPOL | EV_DEAUTH | EV_FW_ERROR | EV_QUIT, 500);
+	while (nowMs() < deadline && !wpa.done && !joinCancelled()) {       /* (sleep too: it waits for this join) */
+		uint32_t got = waitEvents(EV_EAPOL | EV_DEAUTH | EV_FW_ERROR | EV_QUIT, 100);       /* so soon is a leave noticed */
 		if (got & (EV_DEAUTH | EV_QUIT | EV_FW_ERROR)) {
 			if (got & (EV_FW_ERROR | EV_QUIT))
 				post(got & (EV_FW_ERROR | EV_QUIT));
 			doDisconnect(deauthReason, false);
 			return kWiFiErrAuth;
-		}
-		if (!up) {      /* sleep: it waits for this join, and not the seconds an access point may be silent */
-			doDisconnect(1, false);
-			return kWiFiErrNotUp;
 		}
 		if (!(got & EV_EAPOL))
 			continue;
@@ -3624,7 +3657,7 @@ int Mt76Backend::joinOnce(const WiFiJoinParams &p)
 			return kWiFiErrAuth;
 		}
 		if (ev & ANX_WPA_EV_SEND)
-			sendEapol(out, outLen);
+			sendEapol(out, outLen, false);
 		if (ev & ANX_WPA_EV_INSTALL_PTK) {
 			IOSleep(5);                             /* let message 4 leave unprotected first */
 			if (installKey(true, 0, anx_wpa_tk(&wpa), 16, nullptr) && w3.protect) {
@@ -3639,6 +3672,11 @@ int Mt76Backend::joinOnce(const WiFiJoinParams &p)
 			installKey(false, (uint8_t)wpa.gtk_idx, wpa.gtk, (uint32_t)wpa.gtk_len, wpa.gtk_rsc);
 		if (w3.protect && (ev & (ANX_WPA_EV_INSTALL_IGTK | ANX_WPA_EV_INSTALL_GTK)))
 			installIgtk();
+	}
+	if (joinCancelled()) {  /* also one that came with message 3: nobody hears of a link he has left */
+		LOG("join: called off");
+		doDisconnect(up ? 3 /* leaving */ : 1, up);
+		return up ? kWiFiErrTimeout : kWiFiErrNotUp;
 	}
 	if (!wpa.done) {
 		LOG("4-way handshake timed out");
@@ -3811,7 +3849,7 @@ void Mt76Backend::groupRekey()
 		return;
 	}
 	if (ev & ANX_WPA_EV_SEND)
-		sendEapol(out, outLen);
+		sendEapol(out, outLen, !anx_clear4_tx(&clear4, out, outLen));
 	if ((ev & ANX_WPA_EV_INSTALL_PTK) && changePairwise(anx_wpa_tk(&wpa), 16)) {
 		doDisconnect(1, true);
 		return;
@@ -3901,7 +3939,7 @@ void Mt76Backend::ctlLoop()
 		if ((got & EV_BEACON_LOSS) && linkState == kLinkUp && firmwareBeaconLossIsReal())
 			doDisconnect(4 /* inactivity */, false);
 		if (linkState == kLinkUp && lastBeaconMs && silence() > kBeaconLossMs) {
-			LOG("no beacon from the access point for %llu ms: link lost", silence());
+			LOG("nothing heard from the access point for %llu ms: link lost", silence());
 			doDisconnect(4 /* inactivity */, false);
 		}
 		if (!(got & EV_REQUEST)) {
@@ -3909,6 +3947,14 @@ void Mt76Backend::ctlLoop()
 			continue;
 		}
 		IOLockLock(evLock);
+		if (req == REQ_JOIN && leaveFirst) {
+			uint16_t why = discReason;
+			leaveFirst = false;
+			IOLockUnlock(evLock);
+			if (linkState != kLinkDown)
+				doDisconnect(why, true);
+			IOLockLock(evLock);
+		}
 		Req r = req;
 		req = REQ_NONE;
 		WiFiScanRequest sq = scanReq;
@@ -3929,7 +3975,7 @@ void Mt76Backend::ctlLoop()
 			int e = doJoin(jp);
 			if (e && linkState != kLinkDown)
 				setLink(kLinkDown, e);
-			else if (e)
+			else if (e && !joinWaits())
 				client->wifiLinkChanged(kLinkDown, e);
 			if (e)
 				anxWipe(&wpa, sizeof wpa);
@@ -4024,7 +4070,9 @@ int Mt76Backend::join(const WiFiJoinParams &p)
 	if (!up) return parked ? kWiFiErrRadioOff : kWiFiErrNotUp;
 	if (p.ssidLen == 0 || p.ssidLen > kWiFiMaxSSID) return kWiFiErrInval;
 	IOLockLock(evLock);
-	if (req != REQ_NONE) { IOLockUnlock(evLock); return kWiFiErrBusy; }
+	/* (macOS asks for the next network right behind its leave) */
+	if (req != REQ_NONE && req != REQ_DISCONNECT) { IOLockUnlock(evLock); return kWiFiErrBusy; }
+	leaveFirst = req == REQ_DISCONNECT;
 	joinReq = p;
 	if (p.extraIEs && p.extraIEsLen) {
 		uint16_t n = p.extraIEsLen < sizeof joinIEs ? p.extraIEsLen : (uint16_t)sizeof joinIEs;

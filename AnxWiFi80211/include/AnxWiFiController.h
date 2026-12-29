@@ -15,6 +15,7 @@
 #include "anx_scan_plan.h"
 #include "anx_station_mac.h"
 #include "anx_back_to_strong.h"
+#include "anx_join_trace.h"
 #include "anx_beacon.h"
 #include "anx_restart.h"
 #include "../../shared/start_again.h"
@@ -36,12 +37,24 @@ public:
 	void detach(IOService *provider) override;
 	void free() override;
 	IOWorkLoop *getWorkLoop() const override { return (IOWorkLoop *)wq; }
-	/* The controller's CoreCapture pipes keep us open for as long as it needs them: see createCoreCapture() */
+	IOPCIDevice *pci = nullptr;
+	IO80211WorkQueue *wq = nullptr;
+};
+
+/* The owner of one controller's CoreCapture pipes, between them and the bus: see createCoreCapture() */
+class AnxPipeHome : public IOService {
+	OSDeclareDefaultStructors(AnxPipeHome)
+public:
+	static AnxPipeHome *on(IOService *bus);
+	bool startPipe(CCPipe *p);
+	void end();
+	void free() override;
+	IOWorkLoop *getWorkLoop() const override { return loop; }
+	/* the pipes keep us open for as long as the controller needs them */
 	bool handleOpen(IOService *forClient, IOOptionBits options, void *arg) override;
 	void handleClose(IOService *forClient, IOOptionBits options) override;
 	bool handleIsOpen(const IOService *forClient) const override;
-	IOPCIDevice *pci = nullptr;
-	IO80211WorkQueue *wq = nullptr;
+	IOWorkLoop *loop = nullptr;
 private:
 	IOService *user[2] = {};
 };
@@ -127,6 +140,7 @@ private:
 	void onScanResult(const anxwifi::WiFiScanResult &r, const uint8_t *ies, size_t iesLen);
 	void onScanDone(int status);
 	void onLink(uint32_t state, int reason);
+	void channelNow();
 	void joinBegins();
 	void backLook();
 	void backMove();
@@ -145,7 +159,6 @@ private:
 	void postJoinFailure(uint16_t status, int linkDownReason);
 	void postDriverAvailable(bool up);
 	bool createCoreCapture();
-	void stopCoreCapture();
 	void channelList(uint8_t *out, int *n) const;
 
 	AnxWiFiBus *bus = nullptr;
@@ -157,6 +170,7 @@ private:
 	AnxStationMac stationMac;
 	IOPCIDevice *pci = nullptr;
 	IO80211WorkQueue *wq = nullptr;
+	AnxPipeHome *pipeHome = nullptr;
 	CCPipe *logPipe = nullptr, *dataPipe = nullptr;
 	CCStream *logStream = nullptr, *dataStream = nullptr;
 	CCFaultReporter *faultReporter = nullptr;
@@ -178,7 +192,6 @@ private:
 	void radioIsUp();
 	anxwifi::WiFiStats lqmPrev{};
 	uint32_t lqmCount = 0;
-	bool logStarted = false, dataStarted = false;   /* the CoreCapture pipes */
 	/* how far start() got, for teardown() */
 	bool baseStarted = false, ifaceAttached = false, ifaceInFamily = false, ifaceStarted = false;
 	void teardown(IOService *provider);
@@ -204,6 +217,8 @@ private:
 	bool scanWaits = false;              /* with scanActive: it starts when our own look has ended */
 	/* back to the stronger access point (anx_back_to_strong.h): our own scan runs; the link is being given up for it */
 	AnxBackToStrong back;
+	AnxJoinTrace trace;
+	void say(const char *line);
 	bool looking = false, moving = false;
 	uint64_t lookingMs = 0, movingMs = 0;
 	enum JoinPhase { kIdle, kJoining, kAssociated, kConnected } phase = kIdle;
@@ -221,10 +236,14 @@ private:
 		anxwifi::WiFiScanResult r;
 		uint16_t iesLen;
 		uint32_t seen;
+		bool thin;	/* made of the join alone, not heard since */
 		uint8_t ies[0x800];
 	};
 	static constexpr int kMaxBss = 128;	/* a block of flats shows dozens: the one being joined must stay */
 	uint32_t bssSeen = 0;	/* counts scan results, for the age of an entry */
+	uint32_t bssLost = 0;	/* networks thrown out of a full list */
 	Bss *bss = nullptr;
 	Bss *findBss(const uint8_t *bssid);
+	Bss *placeForBss();
+	void keepJoined(const anxwifi::WiFiJoinParams &p, const uint8_t *rsn, size_t rsnLen);
 };

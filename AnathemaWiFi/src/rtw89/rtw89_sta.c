@@ -17,6 +17,7 @@
 #include "rtw89_sta.h"
 #include "../wpa/ccmp_replay.h"
 #include "../wpa/replay_row.h"
+#include "../wpa/rx_rules.h"
 #include "../mlme/reorder.h"
 #include "../mlme/tx_meter.h"
 #include "../wpa/pmf.h"
@@ -56,7 +57,10 @@ static struct sta_ctx {
 	struct anx_ccmp_replay rx_ptk, rx_gtk[4];
 	/* protected management frames (../wpa/pmf.h): judged here, before anybody acts on them. What there is to say goes out in sa_worker() */
 	struct anx_pmf pmf; struct wiphy_delayed_work sa_work;
-	struct { bool reply, ask; u8 reply_body[4], ask_body[4]; } sa;
+	struct { bool reply, ask, unknown; u8 reply_body[4], ask_body[4]; } sa;	/* UNKNOWN: it didn't answer rtw_sta_moved()'s question */
+	bool quiet; u32 were; u32 shun; u64 shun_until;	/* rtw_sta_hush(): the card sends nothing; WERE: rtw_silence(). SHUN: the channel (MHz) where we may not ask */
+	bool moving, met;				/* rtw_sta_move(): HOLD is on until move_end(); the access point was heard on the new channel */
+	struct anx_clear4 clear4; u8 repeats;		/* message3_again(); wpa/rx_rules.h */
 	/* reception */
 	struct rx_ba rx_ba[NTIDS]; struct wiphy_delayed_work reorder_work; u16 last_sc[NTIDS + 1];
 	struct mlme mlme;
@@ -69,7 +73,7 @@ static struct sta_ctx {
 	bool changing;						/* a new pairwise key: what waits here goes out under that one */
 	struct { u32 done, still, idle; } look;			/* look_after() */
 	struct { u32 n, still, idle; } wait;		/* settle() */
-	struct { bool heard; u32 quiet; } ap;		/* listen_for_ap() */
+	struct { bool heard; u32 quiet; u64 life; } ap;	/* listen_for_ap(); LIFE: ap_lives(), ms, 0: never */
 	u64 silent_at; struct anx_replay_row row; bool numbers_lost;	/* replay_row.h */
 	bool want_start;
 	/* what the last beacons said about narrow resource units (cfg80211_bss_iter) */
@@ -641,7 +645,7 @@ static int tx_now(struct sk_buff *s, struct ieee80211_key_conf *key)
 		kfree_skb(s);
 		return -ENOTCONN;
 	}
-	if (S.hold) {						/* send_held() does it */
+	if (S.hold && !(S.met && ieee80211_is_mgmt(((struct ieee80211_hdr *)(void *)s->data)->frame_control))) {	/* send_held() does it */
 		if (S.held.qlen >= 32) {
 			kfree_skb(s);
 			return -EBUSY;
@@ -738,7 +742,7 @@ static void send_held(void)
 	if (S.hold)
 		return;
 	while ((s = skb_dequeue(&S.held)))
-		tx_now(s, IEEE80211_SKB_CB(s)->control.flags & IEEE80211_TX_CTRL_PORT_CTRL_PROTO ? S.ptk : NULL);
+		tx_now(s, (IEEE80211_SKB_CB(s)->control.flags & (IEEE80211_TX_CTRL_PORT_CTRL_PROTO | RTW_TX_CTRL_IN_CLEAR)) == IEEE80211_TX_CTRL_PORT_CTRL_PROTO ? S.ptk : NULL);
 	if (!S.stopped)
 		ieee80211_wake_queues(S.hw);
 }
@@ -834,8 +838,9 @@ static int tx_eth(const u8 *eth, size_t len)
 	s->protocol = get_unaligned_le16(eth + 12);
 	s->priority = tid;
 	if (eapol) {
-		IEEE80211_SKB_CB(s)->control.flags = IEEE80211_TX_CTRL_PORT_CTRL_PROTO;
-		return tx_now(s, S.ptk);
+		bool clear = S.secure && anx_clear4_tx(&S.clear4, eth + 14, len - 14);	/* message 4 once more, as the first time */
+		IEEE80211_SKB_CB(s)->control.flags = IEEE80211_TX_CTRL_PORT_CTRL_PROTO | (clear ? RTW_TX_CTRL_IN_CLEAR : 0);
+		return tx_now(s, clear ? NULL : S.ptk);
 	}
 	skb_queue_tail(&S.sta->txq[tid]->q, s);
 	S.queued++;
@@ -966,6 +971,13 @@ static void ba_worker(struct wiphy *w, struct wiphy_work *x)
 /* ---- reception ---- */
 static void drop(struct sk_buff *s) { S.st.rx_dropped++; kfree_skb(s); }
 
+/* a frame to us alone that nobody but our access point can have sent (../mlme/ap_life.h): decrypted, and its number is new */
+static void ap_lives(void)
+{
+	S.ap.heard = true;
+	S.ap.life = now_ms();
+}
+
 static void to_host(const u8 *da, const u8 *sa, const u8 *p, u32 n)
 {
 	u8 eth[14];
@@ -1018,12 +1030,16 @@ static void deliver(struct sk_buff *s)
 			return;
 		}
 		anx_replay_row_note(&S.row, r, group, anx_ccmp_replay_counter(s->data, s->len), anx_ccmp_hdr_pn(iv), 1);
+		if (!group)
+			ap_lives();
 		hl += 8;
 		skb_trim(s, s->len - 8);
 	} else if (S.secure) {
 		S.st.rx_clear++;
 		drop(s);				/* in clear text, on a network with keys */
 		return;
+	} else if (!group) {
+		ap_lives();				/* (no keys, no proof: a forged beacon does the same there) */
 	}
 	p = s->data + hl;
 	end = s->data + s->len;
@@ -1083,6 +1099,26 @@ static bool genuine(const struct sk_buff *s, u64 *pn)	/* (it counts what it refu
 	}
 	anx_replay_row_note(&S.row, r, h->addr1[0] & 1, c, *pn, 0);
 	return false;
+}
+
+/* With a pairwise key in, nothing is taken in clear text but this: message 3 of the 4-way handshake, to us alone, from our access point,
+ * which has not sent anything under that key yet. Our message 4 did not reach it then, so it has not put the key in and repeats message 3
+ * in clear [802.11, 12.7.6.4]; unanswered it ends the link after some seconds. Message 4 goes back the same way, in clear, for it could
+ * not read it under the key. Whether the message is genuine its MIC and its replay counter say (anx_wpa_input(), or macOS); neither key
+ * is put in again, and no packet number changes */
+static bool message3_again(const struct sk_buff *s)
+{
+	const struct ieee80211_hdr *h = (const void *)s->data;
+	u32 hl = ieee80211_hdrlen(h->frame_control);
+	const u8 *p = s->data + hl;
+	u8 eth[14 + 99];
+	if (!S.secure || ieee80211_has_protected(h->frame_control) || (ieee80211_is_data_qos(h->frame_control) && (s->data[24] & 0x80)) ||
+	    s->len < hl + 8 + 99 || memcmp(p, rfc1042_header, 6))
+		return false;
+	memcpy(eth, h->addr1, 6);
+	memcpy(eth + 6, h->addr3, 6);
+	memcpy(eth + 12, p + 6, 2 + 99);
+	return anx_clear4_rx(&S.clear4, eth, sizeof eth, S.vif->addr, S.sta->addr);
 }
 
 /* everything that is next goes on */
@@ -1252,6 +1288,7 @@ static bool believed(struct sk_buff *s)
 			S.st.rx_replayed++;
 			return false;
 		}
+		ap_lives();
 		memmove(f + 8, f, 24);
 		skb_pull(s, 8);
 		skb_trim(s, s->len - 8);
@@ -1288,7 +1325,7 @@ static void sa_worker(struct wiphy *w, struct wiphy_work *x)
 	(void)x;
 	if (!S.joined || S.dead || !S.pmf.on || !S.pmf.keyed)
 		return;
-	if (S.hold) {						/* the card is on other channels: no time to count an answer as missing */
+	if (S.hold && !S.met) {					/* the card is on other channels: no time to count an answer as missing */
 		S.pmf.query_sent = now_ms();
 		wiphy_delayed_work_queue(w, &S.sa_work, 20);
 		return;
@@ -1307,7 +1344,8 @@ static void sa_worker(struct wiphy *w, struct wiphy_work *x)
 	if (t == ANX_PMF_SEND && tx_mgmt(IEEE80211_STYPE_ACTION, ask, 4))
 		S.pmf.asked--;					/* what was never sent has no answer */
 	if (t == ANX_PMF_LOST) {
-		if (S.ev.forgotten)
+		S.sa.unknown = true;
+		if (S.ev.forgotten && !S.moving)	/* (then rtw_sta_proof() says it) */
 			S.ev.forgotten(S.evctx);
 	} else if (S.pmf.query) {
 		wiphy_delayed_work_queue(w, &S.sa_work, 50);
@@ -1358,9 +1396,11 @@ void ieee80211_rx_napi(struct ieee80211_hw *hw, struct ieee80211_sta *sta, struc
 	}
 	if (ieee80211_hw_check(hw, RX_INCLUDES_FCS))
 		skb_trim(s, s->len - FCS_LEN);
-	if (S.joined && s->len >= 16 && ether_addr_equal(h->addr2, S.sta->addr))
-		S.ap.heard = true;
 	fc = h->frame_control;
+	/* (with keys everything else has to prove first who sent it: ap_lives()) */
+	if (S.joined && s->len >= 16 && ether_addr_equal(h->addr2, S.sta->addr) &&
+	    (!S.secure || ieee80211_is_beacon(fc) || ieee80211_is_probe_resp(fc)))
+		S.ap.heard = true;
 	if ((fc & IEEE80211_FCTL_FTYPE) == IEEE80211_FTYPE_CTL) {
 		if ((fc & IEEE80211_FCTL_STYPE) == 0x0080 && s->len >= 20 && S.joined && ether_addr_equal(h->addr2, S.sta->addr)) {
 			/* block ack request: frames before its number won't come any more */
@@ -1402,11 +1442,21 @@ void ieee80211_rx_napi(struct ieee80211_hw *hw, struct ieee80211_sta *sta, struc
 		drop(s);
 		return;
 	}
+	if (message3_again(s)) {			/* (past the window and the numbers: nothing proves yet who sent it) */
+		u32 hl = ieee80211_hdrlen(fc);
+		if (S.repeats < 8 && ++S.repeats)
+			rtw_os_log(RTW_LOG_NAME ": message 3 again, in clear: message 4 was lost, it is answered in clear\n");
+		to_host(h->addr1, h->addr3, s->data + hl, s->len - hl);
+		kfree_skb(s);
+		return;
+	}
 	if (!genuine(s, &pn)) {
 		kfree_skb(s);
 		return;
 	}
 	if (!(h->addr1[0] & 1)) {
+		if (pn)
+			anx_clear4_keyed(&S.clear4);
 		/* (before the port is open only key messages get through, from whomever: they stay out of the window) */
 		if (tid < NTIDS && S.rx_ba[tid].r.on && S.authorized) {
 			reorder(tid, s, pn);
@@ -1683,7 +1733,7 @@ static int scan_start(const struct rtw_sta_scan *q)
 	int ret;
 	if (!S.started || S.dead)
 		return -ENETDOWN;
-	if (S.scanning)
+	if (S.scanning || S.moving)
 		return -EBUSY;
 	if (q->ssid_len > IEEE80211_MAX_SSID_LEN)
 		return -EINVAL;
@@ -1696,7 +1746,7 @@ static int scan_start(const struct rtw_sta_scan *q)
 			wanted |= q->channels[j] == ch;
 		if (!wanted || !c)
 			continue;
-		if (q->passive || (c->flags & (IEEE80211_CHAN_NO_IR | IEEE80211_CHAN_RADAR)))
+		if (q->passive || (c->center_freq == S.shun && now_ms() < S.shun_until) || (c->flags & (IEEE80211_CHAN_NO_IR | IEEE80211_CHAN_RADAR)))
 			listen[nl++] = c;
 		else
 			S.todo[S.ntodo].ch = c, S.todo[S.ntodo++].probe = true;
@@ -2035,6 +2085,18 @@ static void old_key_out(struct ieee80211_key_conf **k, bool pairwise)
 	key_free(old);
 }
 
+#ifdef RTW_STA_MOVES
+void rtw_silence(struct ieee80211_hw *hw, bool on, u32 *were);	/* rtw89_watch.c */
+#endif
+static void speak(void)
+{
+#ifdef RTW_STA_MOVES
+	if (S.quiet && !S.dead)
+		rtw_silence(S.hw, false, &S.were);
+#endif
+	S.quiet = false;
+}
+
 /* REASON: said to the access point, 0: nothing. True: the card has to start anew. It kept frames, and their key goes: it was told to
  * send nothing more */
 static bool leave(int reason)
@@ -2043,6 +2105,12 @@ static bool leave(int reason)
 	bool anew, given;
 	if (!S.sta && !S.ctx)
 		return false;
+	speak();
+	if (S.moving) {
+		if (!S.met)
+			reason = 0;				/* nobody was heard here: we may not be allowed to send */
+		S.moving = S.met = S.hold = false;
+	}
 	S.authorized = S.changing = false;
 	S.keyless = S.ptk != NULL;
 	purge_queues();
@@ -2080,6 +2148,8 @@ static bool leave(int reason)
 	for (int i = 0; i < 4; i++)
 		key_off(&S.gtk[i], false);
 	S.secure = S.keyless = false;
+	anx_clear4_reset(&S.clear4);
+	S.repeats = 0;
 	anx_pmf_start(&S.pmf, S.zero_mac, S.zero_mac, 0);	/* and the key for the management frames */
 	memset(&S.sa, 0, sizeof S.sa);
 	if (!S.dead) {
@@ -2191,6 +2261,7 @@ static int join(const struct rtw_sta_bss *a)
 	memset(S.last_sc, 0xff, sizeof S.last_sc);
 	anx_replay_row_anew(&S.row);
 	S.numbers_lost = false;
+	S.ap.life = 0;
 	S.stopped = false;
 	S.joined = true;
 	return 0;
@@ -2231,6 +2302,98 @@ static int associated(u16 aid, const u8 *ies, int len)
 	S.hw->ops->link_info_changed(S.hw, S.vif, bc, BSS_CHANGED_ERP_SLOT | BSS_CHANGED_HE_BSS_COLOR | BSS_CHANGED_CQM);
 	return S.dead ? -EIO : 0;
 }
+
+#ifdef RTW_STA_MOVES
+/* ---- the access point changes its channel ---- */
+void rtw_tune(struct ieee80211_hw *hw, struct ieee80211_vif *vif);	/* rtw89_watch.c */
+
+static void channel_set(const struct cfg80211_chan_def *d)
+{
+	struct ieee80211_bss_conf *bc = &S.vif->bss_conf;
+	S.ctx->def = S.ctx->min_def = S.ctx->ap = *d;
+	bc->chanreq.oper = bc->chanreq.ap = *d;
+	if (!S.hw->ops->add_chanctx) {				/* see channel_take() */
+		S.hw->conf.chandef = *d;
+		S.hw->ops->config(S.hw, -1, IEEE80211_CONF_CHANGE_CHANNEL);
+	} else {
+		S.hw->ops->change_chanctx(S.hw, S.ctx, IEEE80211_CHANCTX_CHANGE_WIDTH);
+	}
+}
+
+static int hush(void)
+{
+	if (!S.assoc || S.dead)
+		return -ENOTCONN;
+	if (S.scanning || S.moving || S.changing)
+		return -EBUSY;
+	S.moving = S.hold = S.quiet = true;
+	S.met = false;
+	S.shun = S.ctx->def.chan->center_freq;
+	S.shun_until = now_ms() + 10000;
+	card_drop();						/* what it still has doesn't go out any more either */
+	rtw_silence(S.hw, true, &S.were);
+	return S.dead ? -EIO : 0;
+}
+
+static int move(int channel)
+{
+	struct ieee80211_channel *c = channel_at((u32)ieee80211_channel_to_frequency(channel, channel > 14 ? NL80211_BAND_5GHZ : NL80211_BAND_2GHZ));
+	struct cfg80211_chan_def d = { 0 };
+	if (!S.assoc || S.dead)
+		return -ENOTCONN;
+	if (S.scanning || (S.moving && !S.quiet) || S.met || S.changing)
+		return -EBUSY;
+	if (!c || c->band != S.ctx->def.chan->band)
+		return -EINVAL;
+	S.moving = true;
+	S.met = false;
+	if (!S.quiet && !hold_begin())
+		card_drop();					/* the access point doesn't take them any more */
+	if (S.dead || !S.joined)
+		return -EIO;
+	d.chan = c;
+	d.center_freq1 = c->center_freq;
+	d.width = S.sta->deflink.ht_cap.ht_supported ? NL80211_CHAN_WIDTH_20 : NL80211_CHAN_WIDTH_20_NOHT;	/* the beacon there says how wide */
+	channel_set(&d);
+	return S.dead ? -EIO : 0;
+}
+
+static int moved(const u8 *ies, int len)
+{
+	struct ieee80211_bss_conf *bc = &S.vif->bss_conf;
+	struct ieee80211_supported_band *b;
+	struct cfg80211_chan_def d = { 0 };
+	struct net n;
+	if (!S.joined || !S.moving || S.met || S.dead)
+		return -ENOTCONN;
+	b = S.hw->wiphy->bands[S.ctx->def.chan->band];
+	network(&n, S.ctx->def.chan, ies, len);
+	d.chan = S.ctx->def.chan;
+	d.center_freq1 = n.center;
+	d.width = n.mhz == 160 ? NL80211_CHAN_WIDTH_160 : n.mhz == 80 ? NL80211_CHAN_WIDTH_80 : n.mhz == 40 ? NL80211_CHAN_WIDTH_40 : S.ctx->def.width;
+	if (n.mhz > 20)
+		channel_set(&d);
+	speak();						/* it is here, so we may */
+	rtw_tune(S.hw, S.vif);
+	sta_caps(&S.sta->deflink, &n, b, ies, len);
+	S.hw->ops->link_sta_rc_update(S.hw, S.vif, &S.sta->deflink, IEEE80211_RC_BW_CHANGED);
+	bc->he_bss_color.color = n.color;
+	bc->he_bss_color.enabled = n.color_on;
+	bc->he_oper.params = n.he_params;
+	S.hw->ops->link_info_changed(S.hw, S.vif, bc, BSS_CHANGED_HE_BSS_COLOR);
+	if (S.dead)
+		return -EIO;
+	S.ap.heard = true;
+	S.met = true;
+	if (!S.pmf.on || !S.pmf.keyed)
+		return 0;
+	S.sa.unknown = false;
+	anx_pmf_ask(&S.pmf, now_ms(), (u16)rtw_os_random(), S.sa.ask_body);
+	S.sa.ask = true;
+	wiphy_delayed_work_queue(S.hw->wiphy, &S.sa_work, 0);
+	return 1;
+}
+#endif
 
 /* ---- what the backend calls ---- */
 #define ENTER() do { rtw_os_lock(); wiphy_lock(rtw_wiphy); } while (0)
@@ -2335,7 +2498,7 @@ int rtw_sta_start(const uint8_t mac[6])
 	}
 	S.started = true;
 	S.silent_at = 0;
-	S.hold = S.keyless = S.changing = S.capped = false;
+	S.hold = S.moving = S.met = S.quiet = S.keyless = S.changing = S.capped = false;
 	S.in_flight = 0;
 	anx_tx_meter_init(&S.meter, CARD_MAX);
 	S.nseen = 0;						/* a new start has heard nothing yet */
@@ -2416,6 +2579,11 @@ int rtw_sta_start_anew(void)
 	LEAVE();
 	return want;
 }
+uint64_t rtw_sta_ap_quiet_ms(void)
+{
+	const u64 life = READ_ONCE(S.ap.life), now = now_ms();
+	return !life ? ~0ull : now > life ? now - life : 0;
+}
 int rtw_sta_numbers_lost(void)
 {
 	bool lost;
@@ -2437,7 +2605,7 @@ int rtw_sta_leave(int reason)
 {
 	bool anew;
 	rtw_os_lock();
-	for (int i = 0; S.hold && i < 200; i++)			/* a scan holds frames back; it has been told to end */
+	for (int i = 0; S.hold && !S.moving && i < 200; i++)	/* a scan holds frames back; it has been told to end */
 		rtw_os_sleep_us(10000);
 	rtw_os_unlock();
 	ENTER();
@@ -2445,6 +2613,29 @@ int rtw_sta_leave(int reason)
 	LEAVE();
 	return anew;
 }
+
+#ifdef RTW_STA_MOVES
+int rtw_sta_hush(void) { int r; ENTER(); r = hush(); LEAVE(); return r; }
+int rtw_sta_move(int channel) { int r; ENTER(); r = move(channel); LEAVE(); return r; }
+int rtw_sta_moved(const uint8_t *ies, size_t len) { int r; ENTER(); r = moved(ies, (int)len); LEAVE(); return r; }
+int rtw_sta_proof(void)
+{
+	int r;
+	rtw_os_lock();
+	r = !S.joined || !S.met || S.sa.unknown ? -1 : !S.pmf.query && !S.sa.ask;
+	rtw_os_unlock();
+	return r;
+}
+void rtw_sta_move_end(void)
+{
+	ENTER();
+	if (S.moving) {
+		S.moving = S.met = false;
+		hold_end();
+	}
+	LEAVE();
+}
+#endif
 
 int rtw_sta_waiting(void)
 {
@@ -2529,6 +2720,8 @@ int rtw_sta_set_key(int pairwise, unsigned idx, const uint8_t key[16], const uin
 	k->icv_len = 8;
 	k->flags = pairwise ? IEEE80211_KEY_FLAG_PAIRWISE : 0;
 	memcpy(k->key, key, 16);
+	if (pairwise && !S.secure)
+		S.ap.life = 0;				/* what came in clear while the keys were agreed on proves nothing */
 	S.secure |= pairwise;
 	S.keyless |= pairwise && S.ptk;
 	old_key_out(slot, pairwise);

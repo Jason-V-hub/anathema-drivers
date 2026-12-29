@@ -7,12 +7,15 @@ body() { awk -v f="$1" 'index($0, f) == 1 {on=1} on {print} on && /^}/ {n++; exi
 { grep -v '^#include\|^#pragma' "$h"; body 'bool AnxWiFiBus::start('; body 'void AnxWiFiBus::stop('; body 'void AnxWiFiBus::free('; } > "$t/offer_again.inc"
 grep -v '^#include' ../../shared/fw_file.cpp > "$t/fw_file.inc"
 ${CXX:-clang++} -std=gnu++17 -g -O1 -w -fsanitize=address,undefined -I"$t" test_offer_again.cpp -lpthread -o "$t/test_offer_again"
+[ -z "${BUILD_ONLY:-}" ] || exit 0
 timeout 60 "$t/test_offer_again"
 [ "$2" = mutants ] || exit 0
+. ../../AnathemaWiFi/test/judge.sh
 i=0 missed=0
 while IFS='|' read -r what edit; do i=$((i + 1)); mkdir -p "$t/m$i"; v=HSRC f=$h; case $edit in S:*) v=SRC f=$src ;; esac; perl -0pe "${edit#S:}" "$f" > "$t/m$i/m.cpp"
 	cmp -s "$f" "$t/m$i/m.cpp" && { echo "VOID $i: $what changes nothing"; missed=$((missed + 1)); continue; }
-	if env $v="$t/m$i/m.cpp" bash ./test_offer_again.sh "$t/m$i" > "$t/m$i/log" 2>&1; then echo "MISSED $i: $what"; missed=$((missed + 1)); else echo "caught $i: $what: $(grep -m1 'FAIL\|rror' "$t/m$i/log" | cut -c1-110)"; fi
+	if ! env $v="$t/m$i/m.cpp" BUILD_ONLY=1 bash ./test_offer_again.sh "$t/m$i" > "$t/m$i/log" 2>&1; then echo "does not build $i: $what"; missed=$((missed + 1)); continue; fi
+	if judge "$i: $what" "$t/m$i/log" 60 "$t/m$i/test_offer_again"; then echo "caught $i: $what: $SEEN"; else missed=$((missed + 1)); fi
 done <<'M'
 card not offered again|S:s/\tanxOfferAgain\(provider\);\n//
 personalities not kept|S:s/\tanxKeepPersonalities\([^\n]*\n//

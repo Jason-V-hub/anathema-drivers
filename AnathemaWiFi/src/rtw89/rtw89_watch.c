@@ -61,6 +61,27 @@ bool rtw_mute(struct ieee80211_hw *hw)
 	return !rtw89_chip_stop_sch_tx(dev, RTW89_MAC_0, &was, RTW89_SCH_TX_SEL_ALL);
 }
 
+/* ON: the card's own scheduler starts no frame at all, whoever asked for it: we, or the firmware by itself (null frames for Bluetooth's
+ * turns, reports). What the hardware answers to a frame it receives, an acknowledgement, isn't started by it and still goes out */
+void rtw_silence(struct ieee80211_hw *hw, bool on, u32 *were)
+{
+	if (on)
+		rtw89_chip_stop_sch_tx(hw->priv, RTW89_MAC_0, were, RTW89_SCH_TX_SEL_ALL);
+	else
+		rtw89_chip_resume_sch_tx(hw->priv, RTW89_MAC_0, *were);
+}
+
+/* The card is on another channel than when it met this access point: its radio is adjusted to that one, as for a new station */
+void rtw_tune(struct ieee80211_hw *hw, struct ieee80211_vif *vif)
+{
+	struct rtw89_dev *dev = hw->priv;
+	struct rtw89_vif_link *link;
+	unsigned int id;
+	rtw89_leave_ps_mode(dev);
+	rtw89_vif_for_each_link(vif_to_rtwvif(vif), link, id)
+		rtw89_chip_rfk_channel(dev, link);
+}
+
 /* Has the card nothing left to send? Its own word, not a count of its reports */
 bool rtw_tx_idle(struct ieee80211_hw *hw)
 {

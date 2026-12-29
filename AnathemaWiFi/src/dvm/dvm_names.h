@@ -9,6 +9,11 @@
 #define DVM_NAMES_H
 #define RTW_LOG_NAME "dvm"
 #define ANX_RTW_PROTECTS false			/* protected management frames and WPA3: not tried with these cards yet */
+#define rtw_sta_hush dv_rtw_sta_hush
+#define rtw_sta_move dv_rtw_sta_move
+#define rtw_sta_move_end dv_rtw_sta_move_end
+#define rtw_sta_moved dv_rtw_sta_moved
+#define rtw_sta_proof dv_rtw_sta_proof
 #define rtw_sta_protect dv_rtw_sta_protect
 #define rtw_sta_set_mgmt_key dv_rtw_sta_set_mgmt_key
 #define rtw89_fw_images dv_rtw89_fw_images
@@ -58,6 +63,7 @@
 #define rtw_sta_associated dv_rtw_sta_associated
 #define rtw_sta_authenticated dv_rtw_sta_authenticated
 #define rtw_sta_authorize dv_rtw_sta_authorize
+#define rtw_sta_ap_quiet_ms dv_rtw_sta_ap_quiet_ms
 #define rtw_sta_channel_rule dv_rtw_sta_channel_rule
 #define rtw_sta_drop dv_rtw_sta_drop
 #define rtw_sta_get dv_rtw_sta_get
@@ -189,7 +195,11 @@
 #define a9k_rate_at dv_a9k_rate_at
 #define a9k_rates_update dv_a9k_rates_update
 #define a9k_rates_pick dv_a9k_rates_pick
+#define a9k_rates_old dv_a9k_rates_old
+#define a9k_rates_aggr dv_a9k_rates_aggr
+#define a9k_rates_alone dv_a9k_rates_alone
 #define a9k_rates_report dv_a9k_rates_report
+#define a9k_rates_long dv_a9k_rates_long
 #define a9k_rate_us dv_a9k_rate_us
 #define a9k_aggr_most dv_a9k_aggr_most
 #define a9k_delims dv_a9k_delims

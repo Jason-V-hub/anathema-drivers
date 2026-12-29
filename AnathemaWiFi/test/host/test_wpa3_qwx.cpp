@@ -5,7 +5,8 @@
  *
  * The card does what the firmware does: it encrypts a protected management frame when it sends it, with the key it has then and under the
  * number in the header it is given; it decrypts one to us and leaves the header and the MIC; what it can't decrypt never gets to the
- * driver; frames to everybody come as they are.
+ * driver; frames to everybody come as they are. A data frame gets the pairwise key the card has when it goes out, whatever its header says:
+ * the driver can't have one left in clear. Then the card reports whether it was acknowledged.
  *
  * Copyright (c) 2026 the Anathema project. SPDX-License-Identifier: BSD-3-Clause
  */
@@ -18,15 +19,24 @@
 #define BACKEND QwxBackend
 #define CARD_ANSWERS_BLOCK_ACK  /* the driver agrees to none; asked for in clear: own() */
 #define startAnew up = true, B0->events &= ~EV_FW_ERROR, B0->macDirty
+#define CARD_COUNTS_KEYS
+/* message 4 acknowledged and lost inside the access point, else the key waits and there is no link. What the driver decides about an answer
+ * is its mark, so key messages go out as marked there; what the chip makes of it: keyWaits() */
+static void upUnheard();
+#define CARD_UP_UNHEARD upUnheard()
 #include "wpa3_cases.h"
 
 struct mbuf { mbuf *next; uint8_t *p; int len; uint64_t note; };
 struct qwx_softc {
-	struct Tx { Bytes f; uint64_t at; bool data; };
+	struct Tx { Bytes f; uint64_t at; bool data; unsigned nth; };
 	std::deque<Tx> has;
 	std::deque<std::pair<Bytes, bool>> air;                 /* what has come in since the last interrupt */
 	bool key = false, joined = false, pmf = false; uint8_t k[16];
 	unsigned slowMs = 0, dropped = 0, gone = 0, nth = 0; int refuse = 0;
+	unsigned slowData = 0, watched = 0, sealed = 0, open = 0; int told = 0;         /* data frames that went out with a key, and without (not key messages) */
+	enum { kTrue, kNever, kNo, kYes } reports = kTrue;                              /* of the watched frame: the truth, none, always "not acknowledged", always acknowledged */
+	bool obeys = false;                                                             /* a key message goes out as its header says */
+	bool mark = false;                                                              /* the last key message given to it was marked as protected */
 } card;
 /* the Kth thing asked of the card that needs memory is refused */
 static bool no() { if (card.refuse < 0) return true; return card.refuse > 0 && !--card.refuse; }
@@ -49,7 +59,14 @@ static void onAir()
 			T(!memcmp(&w[24], &x.f[24], 8) && n, "the header of a protected frame");
 			x.f = w;
 		}
-		AP.heard(x.f, false);
+		if (!x.data) { AP.heard(x.f, false); continue; }
+		const bool eapol = x.f.find(B({ 0xaa, 0xaa, 3, 0, 0, 0, 0x88, 0x8e })) != Bytes::npos;
+		if (!eapol) (card.key ? card.sealed : card.open)++;
+		const unsigned was = AP.loseM4 + AP.loseG2;
+		AP.heard(x.f, card.key && !(eapol && card.obeys && !(x.f[1] & 0x40)));
+		if (x.nth != card.watched || card.reports == qwx_softc::kNever) continue;
+		card.told = card.reports == qwx_softc::kYes || (card.reports == qwx_softc::kTrue && AP.loseM4 + AP.loseG2 == was) ? 1 : -1;
+		qwx_glue_tx_watched(B0);
 	}
 }
 static void rx(const Bytes &f, bool dec)
@@ -76,20 +93,27 @@ int qwx_card_key(qwx_softc *c, int pairwise, uint8_t, const uint8_t *key, uint8_
 {
 	if (no()) return ENOMEM;
 	T(len == 16, "a key of %u bytes", len);
+	/* as qwx_xnu.c: it waits up to 200 ms for the frames given before */
+	for (int i = 0; pairwise && i < 10 && qwx_card_tx_waiting(c); i++) { onAir(); if (qwx_card_tx_waiting(c)) kitNs += 20000000; }
+	T(pairwise || c->key, "the group key goes in before the pairwise one");
+	keysIn[!!pairwise]++;
 	if (pairwise) { memcpy(c->k, key, 16); c->key = true; }
 	return 0;
 }
 int qwx_card_auth(qwx_softc *c, const qwx_join *j) { if (no()) return ENOMEM; c->pmf = j->pmf; c->joined = true; return 0; }
 int qwx_card_assoc(qwx_softc *) { return no() ? ENOMEM : 0; } int qwx_card_run(qwx_softc *, uint16_t) { return no() ? ENOMEM : 0; }
 void qwx_card_leave(qwx_softc *c) { c->gone += c->has.size(); c->has.clear(); c->key = c->joined = false; }
-int qwx_card_tx_mgmt(qwx_softc *c, const uint8_t *f, size_t n) { if (no()) return ENOBUFS; c->has.push_back({ Bytes((const char *)f, n), kitNs / 1000000 + c->slowMs, false }); return 0; }
+int qwx_card_tx_mgmt(qwx_softc *c, const uint8_t *f, size_t n) { if (no()) return ENOBUFS; c->has.push_back({ Bytes((const char *)f, n), kitNs / 1000000 + c->slowMs, false, 0 }); return 0; }
 int qwx_card_tx_data(qwx_softc *c, const uint8_t *h, size_t hl, const uint8_t *b, size_t n)
 {
 	if (no()) return ENOBUFS;
 	c->nth++;
-	c->has.push_back({ Bytes((const char *)h, hl) + Bytes((const char *)b, n), kitNs / 1000000, true });
+	if (n > 2 && b[0] == 0x88 && b[1] == 0x8e) c->mark = h[1] & 0x40;
+	c->has.push_back({ Bytes((const char *)h, hl) + Bytes((const char *)b, n), kitNs / 1000000 + c->slowData, true, c->nth });
 	return 0;
 }
+static void upUnheard() { card.reports = qwx_softc::kYes; card.obeys = true; }
+void qwx_card_tx_watch(qwx_softc *c) { c->watched = c->nth; c->told = 0; } int qwx_card_tx_watched(qwx_softc *c) { return c->told; }
 static int count(qwx_softc *c, bool data) { int n = 0; for (auto &x : c->has) n += x.data == data; return n; }
 int qwx_card_tx_waiting(qwx_softc *c) { return count(c, true); } int qwx_card_mgmt_waiting(qwx_softc *c) { return count(c, false); }
 uint32_t qwx_card_tx_mark(qwx_softc *c) { return c->nth + 1; } int qwx_card_tx_before(qwx_softc *c, uint32_t) { return count(c, true); }
@@ -156,7 +180,146 @@ static void rigNew()
 	leave();
 	for (int i = 0; i < 5; i++) IOSleep(1);
 	card.air.clear(); card.has.clear(); card.slowMs = 0; card.refuse = 0;
+	card.slowData = card.sealed = card.open = 0; card.reports = qwx_softc::kTrue; card.obeys = false;
 	B0->startAnew = false; B0->events = 0;
+}
+
+/* ---- the pairwise key goes into the card once message 4 has got there ---- */
+static const Bytes kIp = B({ 0xaa, 0xaa, 3, 0, 0, 0, 8, 0 }) + Bytes(60, 0x45);
+static int txData()
+{
+	uint8_t e[74]; memcpy(e, AP.mac, 6); memcpy(e + 6, AP.us, 6); e[12] = 8; e[13] = 0; memset(e + 14, 0x45, 60);
+	return B0->tx(e, sizeof e);
+}
+/* a frame the access point would send, held in the hand: nothing of it changes the access point */
+static Bytes caught(std::function<void()> say)
+{
+	Bytes f; auto to = AP.to; const uint8_t n = AP.replay;
+	AP.to = [&f](const Bytes &x, bool) { f = x; };
+	say(); AP.to = to; AP.replay = n;
+	return f;
+}
+static void sameKey()
+{
+	T(card.key && !memcmp(card.k, AP.ptk + 32, 16), "the card has another key than the access point");
+	T(!card.open, "%u data frames went out in clear", card.open);
+	const unsigned was = card.sealed, got = CL.data;
+	T(txData() == kWiFiOK, "data is refused"); AP.carry(kIp); run(100);
+	T(card.sealed == was + 1 && !card.open, "%u data frames sealed, %u in clear", card.sealed - was, card.open);
+	T(CL.data == got + 1, "sealed data did not come through");
+}
+static void start(const char *name, bool wpa3)
+{
+	begin(name, false, wpa3 ? kRequired : kPlain, 0, wpa3 ? 8 : 2);
+	AP.strict = true; keysIn[0] = keysIn[1] = 0;
+}
+/* the front end's own supplicant: answers, then gives the keys at once */
+static struct anx_wpa w;
+static void frontEnd()
+{
+	memset(&w, 0, sizeof w);
+	anx_wpa_pmk_from_passphrase(w.pmk, "correct horse", (const uint8_t *)"net", 3);
+	memcpy(w.spa, AP.us, 6); memset(w.snonce, 0x5a, 32);
+	anx_wpa_default_ie(&w);
+	const Bytes ies = AP.rsn() + AP.xe + AP.ies;
+	anx_wpa_reset(&w, AP.mac, (const uint8_t *)ies.data(), ies.size());
+	CL.supplicant = [](const uint8_t *p, size_t n) {
+		uint8_t in[512], out[14 + 256]; size_t len = 0;
+		memcpy(in, p, n);
+		const int ev = anx_wpa_input(&w, in, n, out + 14, &len);
+		memcpy(out, AP.mac, 6); memcpy(out + 6, AP.us, 6); out[12] = 0x88; out[13] = 0x8e;
+		if (ev & ANX_WPA_EV_SEND) T(B0->tx(out, 14 + len) == kWiFiOK, "a key message is refused");
+		if (ev & ANX_WPA_EV_DONE) {                             /* (as wpa_supplicant: with every message 3) */
+			WiFiKey k = {}; k.pairwise = 1; k.cipher = kCipherCCMP; k.keyLen = 16; memcpy(k.key, anx_wpa_tk(&w), 16);
+			T(B0->setKey(k) == kWiFiOK, "the pairwise key is refused");
+		}
+		if (ev & ANX_WPA_EV_INSTALL_GTK) {
+			WiFiKey k = {}; k.index = (uint8_t)w.gtk_idx; k.cipher = kCipherCCMP; k.keyLen = 16; memcpy(k.key, w.gtk, 16);
+			T(B0->setKey(k) == kWiFiOK, "the group key is refused");
+		}
+	};
+}
+static void keyWaits(bool wpa3)
+{
+	char name[80];
+#define CASE(...) snprintf(name, sizeof name, __VA_ARGS__), start(name, wpa3)
+	const int v = wpa3 ? 3 : 2;
+	/* message 4 is long on its way: neither sealed nor waited for longer than need be */
+	CASE("WPA%d, a slow card, message 4", v); card.slowData = 80;
+	T(go() == kWiFiOK && took() < 1500 && AP.keyedUp && !AP.unread, "%s, %llu ms, %u sealed", kitLastLog, took(), AP.unread);
+	KEYS(1, 1, "%u pairwise, %u group", keysIn[1], keysIn[0]); card.slowData = 0; run(20); sameKey(); leave();
+	/* the report doesn't come, or says no although message 4 was heard: the key goes in all the same, and nobody waits for ever */
+	for (int no = 0; no < 2; no++) for (unsigned lose = 0; lose < 3; lose++) {
+		CASE("WPA%d, message 4 lost %u times, %s", v, lose, no ? "never acknowledged" : "never reported");
+		card.reports = no ? qwx_softc::kNo : qwx_softc::kNever; AP.loseM4 = lose;
+		T(go() == kWiFiOK && AP.fours == lose + 1 && !AP.unread, "%s, %u answers, %u sealed", kitLastLog, AP.fours, AP.unread);
+		T(took() >= 1500 + 1000 * lose && took() < 2500 + 1000 * lose, "%llu ms", took());
+		KEYS(1, 1, "%u pairwise, %u group", keysIn[1], keysIn[0]); run(20); sameKey(); leave();
+	}
+	/* while it waits: nothing but message 3 of our access point is taken in clear, and no data leaves */
+	CASE("WPA%d, frames in clear while the key waits", v); AP.loseM4 = 1; card.slowData = 10;
+	static unsigned refused, asked, seen, fours; refused = asked = seen = fours = 0;
+	AP.atLost = [] {
+		const Bytes three = caught([] { AP.three(); });
+		Bytes f;
+		AP.to(AP.bareData(kIp), false);
+		f = caught([] { uint8_t k[48]; memcpy(k, AP.ptk, 48); AP.kid ^= 1; AP.eapol(0x008a, true, {}); AP.kid ^= 1; memcpy(AP.ptk, k, 48); }); AP.to(f, false);
+		for (int at : { 24 + 8 + 40, 24 + 8 + 85 }) { f = three; f[(size_t)at] ^= 1; AP.to(f, false); }
+		/* (one at a time: the driver holds one key message, and the last would hide the others) */
+		for (int at : { 4 /* to all */, 9, 15, 21 }) { f = three; f[(size_t)at] ^= 1; AP.in((unsigned)at + 6, [f] { AP.to(f, false); }); }
+		AP.to(caught([] { AP.one(); }), false);
+		AP.in(50, [] { fours = AP.fours; });                    /* (message 3 comes again after a second) */
+		for (unsigned ms = 5; ms < 900; ms += 50) AP.in(ms, [] {
+			if (joined()) return;
+			seen++; asked++; refused += txData() != kWiFiOK; });
+	};
+	T(go() == kWiFiOK, "%s", kitLastLog);
+	T(fours == 1, "%u answers before message 3 came again", fours);
+	T(seen > 10 && refused == asked, "%u of %u data frames taken before there was a key", asked - refused, asked);
+	T(!CL.data, "%u data frames taken in clear", CL.data);
+	T(!AP.uncalled && !AP.unread && AP.fours == 2, "%u answers nobody asked for, %u sealed, %u in all", AP.uncalled, AP.unread, AP.fours);
+	card.slowData = 0; run(20); sameKey(); T(!CL.downs, "thrown out"); leave();
+	/* acknowledged on the air and lost inside the access point: the key is in when it asks again, and the chip seals the answer. Marked as
+	 * in clear all the same; the answer to a sealed message is marked as sealed */
+	CASE("WPA%d, message 4 acknowledged and not heard", v); card.reports = qwx_softc::kYes; AP.loseM4 = 1;
+	T(go() == kWiFiOK && took() < 1000, "%s, %llu ms", kitLastLog, took()); run(1200);
+	T(AP.unread && !card.mark, "%u answers nobody could read, the last one marked %d", AP.unread, card.mark); leave();
+	CASE("WPA%d, the mark of a group key's answer", v);
+	T(go() == kWiFiOK, "%s", kitLastLog); AP.rekeyGroup(); run(300); T(AP.twos == 1 && card.mark, "%u answers, marked %d", AP.twos, card.mark); leave();
+	/* it is called off meanwhile: no key goes in, none stays behind */
+	CASE("WPA%d, a leave while the key waits", v); AP.loseM4 = 9;
+	AP.atLost = [] { AP.atLost = nullptr; AP.in(300, [] { B0->disconnect(3); }); };
+	T(go() == kWiFiErrTimeout && !joined() && took() < 1500, "%s, %llu ms", kitLastLog, took());
+	KEYS(0, 0, "%u pairwise, %u group", keysIn[1], keysIn[0]); T(!B0->keyDue, "a key still waits"); run(100); clean();
+	T(AP.count(0xb0) == (wpa3 ? 2 : 1), "%u authentication frames", AP.count(0xb0));
+	/* it never hears one and throws us out: the join begins anew by itself, once */
+	CASE("WPA%d, message 4 lost for good", v); AP.loseM4 = 4;
+	T(go() == kWiFiOK && AP.threw == 1 && !CL.downs, "%s, thrown out %u times, told of %u", kitLastLog, AP.threw, CL.downs);
+	KEYS(1, 1, "%u pairwise, %u group", keysIn[1], keysIn[0]); run(20); sameKey(); leave();
+	/* it falls silent after message 2 */
+	CASE("WPA%d, no message 3", v); AP.silent3 = 1;
+	T(go() == kWiFiOK && took() < 8000 && !CL.downs, "%s, %llu ms, told of %u ends", kitLastLog, took(), CL.downs);
+	T(AP.count(0x00) == 2, "%u associations", AP.count(0x00)); run(20); sameKey(); leave();
+	T(CL.downs == 1, "the end is told %u times", CL.downs);
+	CASE("WPA%d, never a message 3", v); AP.silent3 = 9;
+	T(go() == kWiFiErrTimeout && !joined() && took() < 14000, "%s, %llu ms", kitLastLog, took());
+	T(AP.count(0x00) == 2, "%u associations", AP.count(0x00)); clean();
+	AP.silent3 = 0; T(go() == kWiFiOK, "the next join: %s", kitLastLog); run(20); sameKey(); leave();
+	if (wpa3) return;
+	/* the front end's own supplicant gives the keys: they wait in the same way */
+	for (unsigned lose = 0; lose < 3; lose++) {
+		CASE("a supplicant of the front end, message 4 lost %u times", lose); frontEnd(); AP.loseM4 = lose; card.slowData = 30;
+		static unsigned open; open = 0;
+		CL.onLink = [](uint32_t s) { if (s == kLinkUp) open += !card.key; };
+		WiFiJoinParams p = {}; memcpy(p.ssid, "net", 3); p.ssidLen = 3; p.flags = kJoinExternalSupplicant; p.security = kWiFiSecWPA2PSK;
+		p.extraIEs = w.ie; p.extraIEsLen = (uint16_t)w.ie_len;
+		rigNetwork(); AP.anew();
+		T(B0->doJoin(p) == kWiFiOK, "%s", kitLastLog);
+		for (unsigned i = 0; i < 100 && !joined(); i++) { if (AP.fours) T(txData() != kWiFiOK, "data is taken before there is a key"); run(50); }
+		T(joined() && AP.fours == lose + 1 && !AP.unread && !open, "%s, %u answers, %u sealed", kitLastLog, AP.fours, AP.unread);
+		KEYS(1, 1, "%u pairwise, %u group", keysIn[1], keysIn[0]); card.slowData = 0; sameKey();
+		T(!B0->keyDue && !memcmp(B0->due, B0->due + 1, sizeof B0->due[0]) && !B0->due[4].keyLen, "a key stays behind"); leave();
+	}
 }
 
 /* what is this card's own */
@@ -216,12 +379,38 @@ static void own()
 
 /* a driver that turns in circles while the clock stands still: counted in the time of the processor, so that a busy PC is no failure */
 static void circles(int) { printf("FAIL %s: turns in circles, 300 s of the processor\n", what); fflush(stdout); _exit(1); }
+static unsigned long long lifeQuiet() { return B0->apLife ? nowMs() - B0->apLife : ~0ull; }
+static void lifeMiss() { qwx_glue_beacon_miss(B0); }
+#define LIFE_ASKS 3
+#define LIFE_DEAD 6900, 7100
+#define LIFE_DIED 5800, 7100
+#define LIFE_CHIP_NUMBERS
+#include "life_cases.h"
+/* frames whose numbers the chip leaves to us, and a network without keys */
+static void ownLife()
+{
+	quietLink("the numbers are ours to check", kPlain, 2, false);
+	const uint8_t to[6] = { 255, 255, 255, 255, 255, 255 };
+	auto in = [](int pn, int key, const uint8_t *dst) {
+		const Bytes f = sealedData(pn, dst, key), w = f.substr(0, 24) + f.substr(32, f.size() - 40);
+		B0->apLife = 0; B0->handleData((const uint8_t *)w.data(), (uint32_t)w.size(), kRxiHwDecrypted, (const uint8_t *)f.data() + 24); return B0->apLife != 0; };
+	T(in(500, 0, nullptr), "a genuine frame does not count"); T(!in(500, 0, nullptr), "a replay counts"); T(!in(501, 1, nullptr), "one under a group key counts");
+	T(!in(1 << 14, 1 + (int)AP.kid, to), "one to everybody counts");
+	const Bytes c = AP.frame(0x08, B({ 0xaa, 0xaa, 3, 0, 0, 0, 8, 0 }) + Bytes(60, 5), nullptr, 2), g = AP.frame(0x08, B({ 0xaa, 0xaa, 3, 0, 0, 0, 8, 0 }) + Bytes(60, 5), to, 2);
+	auto clear = [](const Bytes &f) { B0->apLife = 0; B0->handleData((const uint8_t *)f.data(), (uint32_t)f.size(), 0, nullptr); return B0->apLife != 0; };
+	T(!clear(c), "one in clear counts");
+	T(!clearThird(&B0->clear4, clear), "a message 3 in clear counts");
+	B0->keysSet = false; T(!clear(c), "with the keys not in yet: one in clear counts"); T(!clearThird(&B0->clear4, clear), "with the keys not in yet: a message 3 in clear counts");
+	B0->openNet = true; T(clear(c), "without keys: ours does not count"); T(!clear(g), "without keys: one to everybody counts"); B0->openNet = false; B0->keysSet = true;
+	B0->apAskAt = B0->apLife = 1; leave(); T(!B0->apAskAt && !B0->apLife, "left over from the link before"); run(20);
+}
+
 int main()
 {
 	{ const struct itimerval t = { { 0, 0 }, { 300, 0 } }; signal(SIGVTALRM, circles); setitimer(ITIMER_VIRTUAL, &t, nullptr); }
 	kitQuiet = !getenv("LOUD");
-	allWpa3();
-	own();
+	keyWaits(false); keyWaits(true);
+	if (!getenv("KEYS_ONLY")) allWpa3(), own(), allLife(), ownLife();
 	printf(bad ? "test_wpa3_qwx: %d FAILED\n" : "test_wpa3_qwx: ok\n", bad);
 	fflush(stdout); _exit(bad != 0);
 }

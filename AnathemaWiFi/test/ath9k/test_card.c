@@ -149,6 +149,9 @@ static void tx_report(int q, u32 id, u32 t2, u32 t3, u32 t8, u64 map)
 	ts_at = ts_at + 36 >= R(0x834) ? R(0x830) : ts_at + 36;
 	raise(0x40 | 0x80000 | 0x40000000);
 }
+static u32 weak_first;							/* arrived at the first rate tried */
+static u32 slow_long;							/* rates given to single long frames: the check below had something to look at */
+static bool weak;							/* a weak link: only the four old rates arrive, and the acknowledgement of them */
 static void card_tx(void)							/* one chain of the highest queue that has any */
 {
 	int q = 9;
@@ -157,6 +160,7 @@ static void card_tx(void)							/* one chain of the highest queue that has any *
 	tx_wait = pace ? pace : rnd(slow);
 	if (!host_master) { FAULT("sends without the bus"); txn[q] = 0; return; }
 	away = net.lose && rnd(12) == 0;
+	int series = 0;
 	u32 id = 0, claimed = 0, bytes = 0, parts = 0, taken = 0, tid = 0; u16 first = 0, before = 0; bool aggr = false, last = false;
 	for (u32 at = get(txq[q], &txn[q]), n = 0; at; n++) {
 		const u32 *d = host_dma(at, 96);
@@ -191,7 +195,14 @@ static void card_tx(void)							/* one chain of the highest queue that has any *
 			before = sn;
 		}
 		last = !more; parts++;
-		taken += ap_takes(f, len, word);
+		for (int i = 0; i < 4 && aggr && !n; i++)
+			if ((d[13] >> (16 + 4 * i) & 15) && !(d[14] >> 8 * i & 0x80)) FAULT("an aggregate at the old rate %x", d[14] >> 8 * i & 0xff);
+		if (weak && !n)
+			for (series = 0; series < 4 && !((d[13] >> (16 + 4 * series) & 15) && (d[14] >> 8 * series & 0xf8) == 0x18); ) series++;
+		if (weak && !n && !series) weak_first++;
+		for (int k = 0; !n && k < 4; k++)					/* more than 4 ms each */
+			if (len > 500 && (d[13] >> (16 + 4 * k) & 15) && ++slow_long && (d[14] >> 8 * k & 0xff) == 0x1b && (d[13] >> (16 + 4 * k) & 15) > 1) FAULT("a long frame several times at 1 Mbit/s");
+		if (series < 4) taken += ap_takes(f, len, word);
 		{ u32 next = d[1]; if (next) sentLookOver(d, 96); at = next; }		/* the last one's link is still to be written */
 	}
 	if (aggr) {
@@ -200,7 +211,7 @@ static void card_tx(void)							/* one chain of the highest queue that has any *
 		struct session *t = &net.t[tid & 7];
 		if (!taken && net.lose && rnd(2)) tx_report(q, id, 1u << 30, 1, (u32)t->sb_start << 1 | (tid ^ 1) << 28, ~0ull);	/* a block ack for others */
 		else if (taken) tx_report(q, id, 1u << 30, 1, (u32)t->sb_start << 1 | tid << 28, t->sb_map); else tx_report(q, id, 0, 2 | 3 << 8, 0, 0);
-	} else tx_report(q, id, 0, taken ? 1 : 2 | 3 << 8, 0, 0);
+	} else tx_report(q, id, 0, taken ? 1 : 2 | 3 << 8, (u32)(series & 3) << 21, 0);
 }
 static void card_rx_as(const u8 *f, u32 len, u32 rate, u32 word, u32 state, bool high)	/* f without its checksum; WORD: the key it was encrypted with */
 {
@@ -218,6 +229,12 @@ static void card_rx_as(const u8 *f, u32 len, u32 rate, u32 word, u32 state, bool
 			if ((R(0x8814 + 32 * k) & 7) == 6 && (R(0x881c + 32 * k) & 0xffff) == (0x8000u | get_unaligned_le16(f + 14) >> 1) && R(0x8818 + 32 * k) == (get_unaligned_le32(f + 10) >> 1 | (u32)(f[14] & 1) << 31)) slot = k;
 		if (slot == 128) end |= 0x80000000;
 		else end = R(0x8800 + 32 * slot) == word ? 3 | 0x100 | slot << 9 : 1 | 8 | 0x100 | slot << 9;	/* a wrong code: the key's number comes all the same */
+		/* seen on a real AR9485: frames to many are opened by the number in them, always with "no key for this address"; that the number counts
+		 * (0x100) it says only when told to look for such keys (0x8004, bit 31) and the entry has the sender's address */
+		if (f[4] & 1 && slot != 128) {
+			end |= 0x80000000;
+			if (!(R(0x8004) >> 31) || (R(0x881c + 32 * slot) & 0x7fff) != get_unaligned_le16(f + 14) >> 1 || R(0x8818 + 32 * slot) != (get_unaligned_le32(f + 10) >> 1 | (u32)(f[14] & 1) << 31)) end &= ~0x100u;
+		}
 	}
 	memcpy(b + 12, f, len); memset((u8 *)(b + 12) + len, 0xfc, 4);
 	/* protected management frames: untouched only if the card was told so (0x8344, bit 2). Else it takes them for data: spoilt, and an error */
@@ -496,6 +513,39 @@ static void test_aggregates(u32 frames, u32 lose, u32 reports)
 	printf("  aggregates, one frame in %u lost, one report in %u: %u frames in %u aggregates (%u at most), %u given up, %u twice, %u block ack requests, %u reports lost\n",
 	       lose, reports, in, a, net.most, net.holes, net.dups - dups, net.bars - bars, lost_reports - was);
 }
+/* a link so weak that no OFDM frame arrives, with sessions that stand: single frames at the old rates bring everything across; aggregates again when it gets better */
+static void test_weak_link(void)
+{
+	u32 holes, frames, a = 0, slowly = 0;
+	fresh(); OK(send_many(1600, 5));	/* (they grow: from here on they are long ones) */ card_time(400000); OK(drained(8000));
+	holes = net.holes; frames = net.frames; OK(net.aggrs);
+	rtw_os_lock(); weak = true; slow_long = 0; rtw_os_unlock();
+	for (int i = 0; i < 40; i++) { if (i == 20) { a = net.aggrs; weak_first = 0; } OK(send_many(5, 5)); card_time(60000); slowly += 5; }
+	OK(drained(8000)); OK(net.aggrs - a <= 2); OK(weak_first >= 20);	/* (no aggregate would arrive; and the rate that works is tried first) */
+	printf("  weak link: %u aggregates in its second half, %u of 100 frames came at the first rate\n", net.aggrs - a, weak_first);
+	holes = net.holes - holes; frames = net.frames - frames;
+	OK(holes <= 5); OK(frames >= slowly - 5); OK(slow_long >= 100);
+	rtw_os_lock(); weak = false; rtw_os_unlock();
+	a = net.aggrs;
+	for (int i = 0; i < 10; i++) { OK(send_many(200, 5)); card_time(120000); }
+	OK(drained(8000)); OK(net.aggrs - a > 20);
+	printf("  weak link: %u of %u frames came, %u given up; %u aggregates once it was better\n", frames, slowly, holes, net.aggrs - a);
+}
+/* the same with a queue of frames, on a network whose lowest rate is 11 Mbit/s: there an aggregate would have room for several of them, and card_tx() objects to one at an old rate */
+static void test_weak_queue(void)
+{
+	u32 holes, frames;
+	fresh(); OK(send_many(200, 5)); card_time(400000); OK(drained(8000));
+	holes = net.holes; frames = net.frames; OK(net.aggrs);
+	rtw_os_lock(); weak = true; rtw_os_unlock();
+	for (int i = 0; i < 40; i++) { OK(send_many(5, 5)); card_time(60000); }		/* until the old rate is the best */
+	for (int i = 0; i < 10; i++) { OK(send_many(60, 5)); card_time(60000); }
+	OK(drained(8000));
+	holes = net.holes - holes; frames = net.frames - frames;
+	OK(holes <= 5); OK(frames >= 795);
+	rtw_os_lock(); weak = false; rtw_os_unlock();
+	printf("  weak link with a queue, 11 Mbit/s the lowest: %u of 800 frames came, %u given up\n", frames, holes);
+}
 /* the first frames take longer on the air than the driver waits before it asks for a session: none of them may get lost through it */
 static void test_session_late(void)
 {
@@ -556,6 +606,7 @@ static void test_receive(u32 frames)
 		card_time(100);
 	}
 	for (int k = 0; k < 30000 && rx_got < frames; k++) card_time(100);
+	OK(R(0x60) == 4096 - 48);		/* the room behind the report: with more, a long frame runs into the next buffer */
 	OK(rx_got == frames && !rx_wrong); OK(rx_group == in_group && in_group); OK(no_room > full && bad_ones);
 	printf("  %u frames in, %u for all, %u wrong, %u damaged ones between them, no room %u times\n", rx_got, rx_group, rx_wrong, bad_ones, no_room - full);
 	/* some with a damaged code, under a wrong key, in clear text: not one of these may come through */
@@ -878,6 +929,18 @@ int main(void)			/* CARDS=n: only the first n cards. STARVED=1: its thread gets 
 				for (int i = 0; i < 300; i++) send_one(0);		/* stopped with all of them under way */
 			}
 			end();
+		}
+		if (begin()) {						/* a network that takes the four old rates too */
+			static const u8 all[8] = { 0x82, 0x84, 0x8b, 0x96, 0x0c, 0x18, 0x30, 0x6c };
+			memcpy(beacon_ht + 44, all, 8);
+			test_join(true); if (joined) test_weak_link();
+			end(); memcpy(beacon_ht + 44, beacon + 44, 8);
+		}
+		if (begin()) {						/* and one that has switched off the slower three */
+			static const u8 most[8] = { 0x96, 0x0c, 0x12, 0x18, 0x24, 0x30, 0x48, 0x6c };
+			memcpy(beacon_ht + 44, most, 8);
+			test_join(true); if (joined) test_weak_queue();
+			end(); memcpy(beacon_ht + 44, beacon + 44, 8);
 		}
 		if (begin()) { test_join(true); if (joined) test_session_late(); end(); }
 		if (begin()) { test_join(true); if (joined) test_sessions_refused(); end(); }

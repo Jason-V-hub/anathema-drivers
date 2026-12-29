@@ -38,6 +38,7 @@ void rtw_sta_info(uint8_t mac[6], char fw[32], unsigned *bands);
 int rtw_sta_start(const uint8_t mac[6]);		/* MAC: NULL for the card's own */
 void rtw_sta_stop(void);
 int rtw_sta_numbers_lost(void);			/* after rtw_sta_poll(): true once if the link has to be made anew (../wpa/replay_row.h) */
+uint64_t rtw_sta_ap_quiet_ms(void);			/* since the last frame only our access point can have sent (../mlme/ap_life.h); ~0: none yet */
 int rtw_sta_start_anew(void);			/* true if the driver wants the card started anew, until it is */
 void rtw_sta_poll(void);				/* every second: the radio switch, and whether the firmware lives */
 
@@ -88,6 +89,22 @@ int rtw_sta_set_mgmt_key(unsigned kid, const uint8_t key[16], const uint8_t ipn[
 int rtw_sta_tx_mgmt(uint16_t fc, const uint8_t *body, size_t len);
 /* an Ethernet frame. -EBUSY (-16): the queue is full. Data before rtw_sta_authorize() is refused, EAPOL isn't */
 int rtw_sta_tx(const uint8_t *eth, size_t len);
+
+/* The access point goes to another channel, and we with it (Realtek's Wi-Fi 6 cards; the others leave and join anew). In this order:
+ * move: the card listens on CHANNEL (the same band), nothing is sent, and what the system sends waits;
+ * moved: the access point was heard there, with these elements. Management frames may go out from here on. 1: it is being asked to prove
+ *   that it has our keys (protected management frames are on), 0: that can't be asked, < 0: an error;
+ * proof: 1 proven, 0 no answer yet, -1 it doesn't answer;
+ * move_end: what waited goes out. Instead of it, at any time: rtw_sta_leave(), which says nothing where the access point was not heard */
+#ifndef rtw_sta_probe				/* (the other makers rename it) */
+#define RTW_STA_MOVES 1
+/* not a frame more until the access point is heard on the new channel: before rtw_sta_move(), or before leaving */
+int rtw_sta_hush(void);
+int rtw_sta_move(int channel);
+int rtw_sta_moved(const uint8_t *ies, size_t len);
+int rtw_sta_proof(void);
+void rtw_sta_move_end(void);
+#endif
 
 struct rtw_sta_state { int8_t signal; uint16_t width_mhz; uint32_t tx_rate_100k, rx_rate_100k;
 	uint64_t tx_ok, tx_fail, rx_frames, rx_dropped, rx_replayed, beacons;

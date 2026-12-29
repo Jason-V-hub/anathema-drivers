@@ -7,6 +7,11 @@
 #include "../host/kit.h"
 #define anx_wpa_input testWpaInput                      /* the handshake says what the test wants */
 #define anx_wpa_wants_snonce testWpaWants
+#ifndef REALTEK                                         /* (test_secrets.cpp takes this file in, and needs the real ones) */
+#define anx_wpa_default_ie testWpaIe
+#define anx_wpa_reset testWpaReset
+#define anx_wpa_pmk_from_passphrase testWpaPmk
+#endif
 #include "../../src/rtw89/Rtw89Backend.cpp"
 #ifdef CARD_8852A
 enum { DEVICE = 0x8852 };
@@ -22,12 +27,15 @@ enum { DEVICE = 0xc852 };
 #endif
 
 extern "C" {
-extern struct card_counts { unsigned long data, clear, keyless, eapol, bye, early, lost, back, thrown, orphans; } card_seen;
+extern struct card_counts { unsigned long data, clear, keyless, eapol, bye, early, lost, back, thrown, orphans, open; } card_seen;
 extern unsigned card_asked, card_answers;
 extern void (*card_on_mgmt)(void), card_pull(bool out), (*card_answer)(const uint8_t *f, unsigned len);
 extern int card_lose, card_dumb, card_stuck, card_has_key, card_slow;
-uint64_t rtw_os_now_ns(void); void host_settle(void); extern void (*host_on_worker_sleep)(void); int card_begin(void); int card_associate(uint8_t bssid[6]); void card_time(unsigned); unsigned card_keeps(void); unsigned card_unreported(void); void card_anew(void);
+uint64_t rtw_os_now_ns(void); void host_settle(void); extern void (*host_on_worker_sleep)(void); int card_begin(void); int card_associate(uint8_t bssid[6]); void card_time(unsigned); unsigned card_keeps(void); unsigned card_waiting(void); unsigned card_unreported(void); void card_anew(void);
 void card_second(void); unsigned card_limit(unsigned set); bool card_given_up(void); extern uint64_t (*host_clock)(void); void card_on_sleep(void (*)(void)); void card_commands(unsigned);
+extern void (*card_data)(const uint8_t *eth, unsigned len); void card_hold(bool);
+void card_airs(const uint8_t *to, const uint8_t *from, const uint8_t *net, unsigned qos, bool sealed, unsigned pn, const uint8_t *body, unsigned n);
+void card_numbers(const void **key, unsigned long long *ours, unsigned long long *its, bool set);
 bool anx_fw_get(const char *, const uint8_t **, size_t *) { return false; }
 bool anx_fw_need(const char *const *, unsigned) { return true; }
 }
@@ -36,20 +44,31 @@ bool rtw_xnu_attach(IOPCIDevice *, void (*)(void *), void *) { return true; }
 void rtw_xnu_counts(struct rtw_xnu_counts *c) { memset(c, 0, sizeof *c); }
 
 static int bad, wpaSays;
-int testWpaInput(struct anx_wpa *w, const uint8_t *, size_t, uint8_t *out, size_t *n)
+static bool keyData;                     /* the answer is no message 4: it has key data */
+int testWpaInput(struct anx_wpa *w, const uint8_t *in, size_t len, uint8_t *out, size_t *n)
 {
 	if (wpaSays & ANX_WPA_EV_INSTALL_PTK)
 		for (unsigned i = 0; i < 16; i++) w->ptk[32 + i] = (uint8_t)rand();
 	memset(out, 0x11, 99); *n = 99;
+	static const uint8_t head[7] = { 2, 3, 0, 95, 2, 0x03, 0x0a };    /* message 4: only that may leave in clear once the keys are set */
+	memcpy(out, head, 7); out[97] = 0; out[98] = keyData;
+	if (len >= 17) memcpy(out + 9, in + 9, 8);
 	return wpaSays;
 }
 int testWpaWants(const struct anx_wpa *, const uint8_t *, size_t) { return 0; }
+#ifndef REALTEK
+/* (no join of this test comes as far as these) */
+void testWpaIe(struct anx_wpa *) {}
+void testWpaReset(struct anx_wpa *, const uint8_t *, const uint8_t *, size_t) {}
+int testWpaPmk(uint8_t *, const char *, const uint8_t *, size_t) { return -1; }
+#endif
 
 struct Client : WiFiBackendClient {
 	unsigned fatal = 0, space = 0;
 	void wifiScanResult(const WiFiScanResult &) override {}
 	void wifiScanDone(int) override {}
-	void wifiLinkChanged(uint32_t, int) override {}
+	unsigned downs = 0; int why = 0; void (*onDown)() = nullptr;
+	void wifiLinkChanged(uint32_t s, int r) override { if (s == kLinkDown) { downs++; why = r; if (onDown) onDown(); } }
 	void wifiRxPacket(const uint8_t *, size_t) override {}
 	void wifiTxSpace() override { space++; }
 	void wifiFatalError(int) override { fatal++; }
@@ -103,7 +122,7 @@ static int key(uint8_t n)
 	WiFiKey k = {}; k.pairwise = 1; k.cipher = kCipherCCMP; k.keyLen = 16; k.key[0] = n; k.key[1] = (uint8_t)rand(); k.key[2] = (uint8_t)rand();
 	return b->setKey(k);
 }
-static void joined()
+static void joined(bool keyed = true)
 {
 	load = false;
 	card_anew();
@@ -118,6 +137,7 @@ static void joined()
 	load = true;
 	unsigned long was = offered; fill();
 	T(offered == was, "data taken before the key");
+	if (!keyed) return;
 	r = key(1);
 	T(!r && b->linkState == kLinkUp, "first key: %d", r);
 }
@@ -154,6 +174,129 @@ static unsigned fillCard()
 	load = false;
 	return kept;
 }
+/* macOS leaves after message 1 and asks for the next network at once: that join is taken, the link before it is no news by then, and the next one
+ * begins within a second. (The join meant here is one the backend refuses as soon as it begins, which ends the test) */
+static uint64_t leftAt, begunAt; static int nextJoin;
+static void leaves()
+{
+	tick();
+	if (leftAt && kitNs - leftAt > 300000000000ull) b->quitting = true;      /* (nothing begins any more: a fault) */
+	if (leftAt || (b->events & EV_EAPOL)) return;           /* (message 1 is not read yet) */
+	leftAt = kitNs;
+	b->disconnect(8);
+	WiFiJoinParams p = {}; p.ssidLen = 1; p.ssid[0] = 'n'; p.security = 0x7f;
+	nextJoin = b->join(p);
+	cl.downs = 0;
+	cl.onDown = [] { begunAt = kitNs; b->quitting = true; };
+}
+static void leavesInHandshake()
+{
+	joined(false);
+	load = false; leftAt = begunAt = 0; nextJoin = -1; b->quitting = false;
+	wpaSays = ANX_WPA_EV_SEND; b->eapolLen = 99; b->events = EV_EAPOL;
+	auto was = kitOnSleep; kitOnSleep = leaves;
+	unsigned long bye = card_seen.bye;
+	int r = b->shake();
+	uint64_t t = kitNs - leftAt;
+	T(leftAt && r == kWiFiErrTimeout && t < 1000000000ull, "left after message 1: the handshake went on for %llu ms (%d)", (unsigned long long)t / 1000000, r);
+	T(nextJoin == kWiFiOK, "the join behind a leave was refused: %d", nextJoin);
+	T(b->linkState == kLinkDown && !cl.downs, "the end of the old link was told as the new join's (%u)", cl.downs);
+	if (nextJoin == kWiFiOK) b->ctlLoop();
+	T(begunAt && begunAt - leftAt < 1000000000ull && cl.downs == 1 && cl.why == kWiFiErrUnsupported, "the next join did not begin within 1 s (%u, %d)", cl.downs, cl.why);
+	T(card_seen.bye == bye + 1, "%lu goodbyes to the access point", card_seen.bye - bye);
+	uint64_t next = begunAt - leftAt;
+	/* the same with the link up and the driver's thread not awake yet */
+	cl.onDown = nullptr; b->quitting = false; b->ctlBusy = false;
+	joined(); load = false; b->events = 0; bye = card_seen.bye;
+	kitOnSleep = tick; while (card_keeps()) IOSleep(1);
+	kitOnSleep = leaves; leftAt = 0; b->events = 0;
+	leaves(); b->ctlLoop();
+	T(nextJoin == kWiFiOK && cl.downs == 1 && cl.why == kWiFiErrUnsupported && card_seen.bye == bye + 1, "leave and join with the link up: %d, %u, %d, %lu goodbyes", nextJoin, cl.downs, cl.why, card_seen.bye - bye);
+	/* and while the join before still looks for its network: that it was not found is no news either */
+	cl.onDown = nullptr; b->quitting = false; b->ctlBusy = false; leftAt = 0; b->events = 0;
+	WiFiJoinParams p = {}; p.ssidLen = 1; p.ssid[0] = 'x'; p.channel = 36;
+	T(b->join(p) == kWiFiOK, "join");
+	b->ctlLoop();
+	T(nextJoin == kWiFiOK && cl.downs == 1 && cl.why == kWiFiErrUnsupported, "leave and join while the first one looks for its network: %d, %u, %d", nextJoin, cl.downs, cl.why);
+	cl.onDown = nullptr; b->quitting = false; b->ctlBusy = false; kitOnSleep = was; b->events = 0;
+	memset(&card_seen, 0, sizeof card_seen);
+	printf("left after message 1: over after %llu ms, the next join began after %llu ms\n", (unsigned long long)t / 1000000, (unsigned long long)next / 1000000);
+}
+
+/* Our message 4 got lost: the access point has not put the key in and repeats message 3 in clear. That is answered, in clear as the first time,
+ * with the keys and their packet numbers as they were. Nothing else in clear gets through, and this neither once the access point has used the key */
+static unsigned dataSeen;
+static void message4Lost()
+{
+	static const uint8_t me[6] = { 0, 0xe0, 0x4c, 0x12, 0x34, 0x56 }, other[6] = { 2, 9, 9, 9, 9, 9 }, all[6] = { 255, 255, 255, 255, 255, 255 };
+	uint8_t ap[6], m3[8 + 99 + 40] = { 0xaa, 0xaa, 3, 0, 0, 0, 0x88, 0x8e, 2, 3, 0, 135, 2, 0x13, 0xca, 0, 16 }, x[sizeof m3];
+	const void *k0, *k; unsigned long long ours, its = 77, o, i;
+	unsigned seen = 0;
+	joined(false);
+	WiFiKey first = {}; first.pairwise = 1; first.cipher = kCipherCCMP; first.keyLen = 16; first.key[0] = 0x31;
+	T(b->setKey(first) == kWiFiOK && b->linkState == kLinkUp, "first key");
+	load = false; while (card_keeps()) IOSleep(1);
+	memcpy(ap, b->cur->r.bssid, 6);
+	card_numbers(&k0, &ours, &its, true);
+	card_data = [](const uint8_t *eth, unsigned n) { dataSeen++; b->handleData(eth, n); };
+	wpaSays = ANX_WPA_EV_SEND | ANX_WPA_EV_DONE;
+	auto came = [&] { bool e = dataSeen != seen; seen = dataSeen; if (b->events & EV_EAPOL) { b->events = 0; b->rekey(); } return e; };
+	auto sent = [&](unsigned long n, unsigned long open, const char *what) {
+		for (int j = 0; j < 50 && card_keeps(); j++) IOSleep(1);
+		T(card_seen.eapol == n && card_seen.open == open, "%s: %lu answers, %lu of them in clear", what, card_seen.eapol, card_seen.open);
+		card_seen.eapol = card_seen.open = 0;
+	};
+	memset(&card_seen, 0, sizeof card_seen);
+	for (int j = 0; j < 3; j++) {
+		card_airs(me, ap, ap, 7, false, 0, m3, sizeof m3);
+		T(came(), "message 3, repeated in clear (%d), is dropped", j + 1);
+		sent(1, 1, "message 3 repeated in clear");
+	}
+	wpaSays = ANX_WPA_EV_BAD_MIC;                           /* a stranger's: handed on, for only its MIC tells, and not answered */
+	card_airs(me, ap, ap, 7, false, 0, m3, sizeof m3); came();
+	sent(0, 0, "message 3 with a wrong MIC");
+	T(b->linkState == kLinkUp, "a stranger's message 3 ends the link");
+	if (b->linkState != kLinkUp) return;
+	wpaSays = ANX_WPA_EV_SEND | ANX_WPA_EV_DONE;
+	card_hold(true);                                        /* the answer waits for the end of a scan */
+	card_airs(me, ap, ap, 7, false, 0, m3, sizeof m3); came();
+	card_hold(false); sent(1, 1, "the answer behind a scan");
+	T(b->setKey(first) == kWiFiOK, "the key once more");    /* macOS's own handshake puts it in again */
+	card_numbers(&k, &o, &i, false);
+	T(k == k0 && o == ours && i == 77, "the key was put in again: packet numbers %llu (was %llu), %llu (was 77)", o, ours, i);
+	keyData = true;
+	card_airs(me, ap, ap, 7, false, 0, m3, sizeof m3); came(); sent(1, 0, "an answer that is not message 4");
+	keyData = false;
+	auto refused = [&](const char *what, const uint8_t *to, const uint8_t *from, const uint8_t *net, unsigned qos, const uint8_t *body, unsigned n) {
+		card_airs(to, from, net, qos, false, 0, body, n);
+		T(!came(), "in clear, and let through: %s", what);
+		sent(0, 0, what);
+	};
+	refused("a key message from another sender", me, other, ap, 7, m3, sizeof m3);
+	refused("one from another network", me, ap, other, 7, m3, sizeof m3);
+	refused("one to all", all, ap, ap, 7, m3, sizeof m3);
+	refused("one in an A-MSDU", me, ap, ap, 0x87, m3, sizeof m3);
+	refused("a short one", me, ap, ap, 7, m3, 8 + 98);
+	memcpy(x, m3, sizeof x); x[6] = 8; x[7] = 0;
+	refused("a data frame", me, ap, ap, 0, x, sizeof x);
+	memcpy(x, m3, sizeof x); x[13] = 0; x[14] = 0x8a;
+	refused("message 1", me, ap, ap, 7, x, sizeof x);
+	memcpy(x, m3, sizeof x); x[9] = 0;
+	refused("EAP", me, ap, ap, 7, x, sizeof x);
+	card_airs(me, ap, ap, 7, false, 0, m3, sizeof m3); seen = dataSeen; b->events = 0;     /* (this one is not answered) */
+	card_airs(me, ap, ap, 7, true, 78, m3, sizeof m3);
+	T(came(), "message 3 under the key is dropped"); sent(1, 0, "message 3 under the key");
+	refused("message 3 when the access point has used the key", me, ap, ap, 7, m3, sizeof m3);
+	b->doDisconnect(3, false); IOSleep(1);
+	joined(); load = false; while (card_keeps()) IOSleep(1);
+	memset(&card_seen, 0, sizeof card_seen);
+	card_airs(me, ap, ap, 7, false, 0, m3, sizeof m3);
+	T(came(), "message 3 again, on the next link, is dropped"); sent(1, 1, "the next link");
+	b->doDisconnect(3, false); IOSleep(1); b->events = 0;
+	memset(&card_seen, 0, sizeof card_seen);
+	puts("message 4 lost: looked at");
+}
+
 static void newKey() { wpaSays = ANX_WPA_EV_SEND | ANX_WPA_EV_INSTALL_PTK | ANX_WPA_EV_DONE; b->eapolLen = 99; b->rekey(); }
 
 int main()
@@ -165,6 +308,9 @@ int main()
 	KIT_CHECK(b->attach(), "attach");
 	kitOnSleep = tick; card_on_sleep(tick); host_on_worker_sleep = slowCard; host_clock = [] { return kitNs; };
 	memcpy(b->mac, "\x00\xe0\x4c\x12\x34\x56", 6);
+	leavesInHandshake();
+	message4Lost();
+	if (getenv("MESSAGE4")) { printf("%d FAILED\n", bad); fflush(stdout); _exit(bad != 0); }
 	joined();
 
 	settled = false;
@@ -194,8 +340,11 @@ int main()
 	settled = true;
 	{       /* a new group key: sending goes on */
 		uint8_t g[16] = { 7 }, rsc[6] = {};
-		fill();
-		was = offered; T(b->installKey(false, 1, g, 16, rsc) == kWiFiOK, "group key"); for (int i = 0; i < 40 && offered == was; i++) IOSleep(1);   /* (512 frames wait) */
+		load = false; for (int i = 0; i < 20000 && card_waiting(); i++) IOSleep(1);	/* the raced keys leave as many waiting in the driver as the PC was busy, up to thousands */
+		T(!card_waiting(), "%u frames wait for ever", card_waiting());
+		load = true; fill();
+		T(b->installKey(false, 1, g, 16, rsc) == kWiFiOK, "group key"); for (int i = 0; i < 10; i++) IOSleep(1);	/* what there is still room for does not count */
+		was = offered; for (int i = 0; i < 40 && offered == was; i++) IOSleep(1);   /* (512 frames wait) */
 		T(offered > was, "a new group key holds sending");
 		clean("a new group key");
 	}
@@ -336,6 +485,7 @@ int main()
 		kitNs = host_clock(); kitOnSleep = was; host_clock = clock;
 		T(r == kWiFiErrTimeout, "a scan without an end: %d", r);
 		T(b->linkState == kLinkUp && (b->events & EV_BEACON_MISS), "a scan without an end, and nobody asks the access point");
+		T(b->apLifeFrom, "a scan without an end, and what came before it still counts");
 		card_answer = [](const uint8_t *f, unsigned n) { b->handleMgmt(f, n, -50, 36); };
 		card_asked = 0; card_answers = 3;               /* two answers lost: a good link stays */
 		b->checkAp();

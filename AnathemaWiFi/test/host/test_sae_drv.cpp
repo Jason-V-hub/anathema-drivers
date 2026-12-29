@@ -246,6 +246,7 @@ static void mixed(const FakeCard &c)
 	}
 }
 
+#ifndef SAE_RIG_ONLY
 int main(int argc, char **argv)
 {
 	kitQuiet = !getenv("LOUD");
@@ -280,3 +281,4 @@ int main(int argc, char **argv)
 	printf("test_sae_drv: %s\n", bad ? "FAILED" : "ok");
 	return bad != 0;
 }
+#endif

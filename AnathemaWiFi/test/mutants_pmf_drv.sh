@@ -8,13 +8,17 @@ mkdir -p "$t/test"; cp -r include src "$t/"; cp -r test/host "$t/test/"; cp -r .
 B=src/iwl/IwlBackend.cpp; G=src/iwl/gen1/IwlGen1.inc; M=src/iwl/gen3/IwlMld.inc
 bad=0; n=0
 try() {         # FILE, WHAT, the line, what it becomes
-	grep -qF -- "$3" "$1" || { echo "mutants_pmf_drv: '$3' is not in $1"; bad=1; return; }
+	case $2 in *"${ONLY_M:-}"*) ;; *) return ;; esac
+	F=$3 perl -0777 -ne 'BEGIN { $f = $ENV{F} } exit(index($_, $f) < 0)' "$1" || { echo "mutants_pmf_drv: '$3' is not in $1"; bad=1; return; }
 	F=$3 T=$4 perl -0777 -pe 'BEGIN { $f = $ENV{F}; $t = $ENV{T} } $i = index($_, $f); substr($_, $i, length $f) = $t if $i >= 0' "$1" > "$t/$1"
 	n=$((n + 1))
+	limit=300; case $2 in *'(hangs)') limit=60;; esac   # such a fault waits for days of the test's own clock; the unchanged driver needs about 1 s
 	if ! clang++ -std=gnu++17 -O1 -w -fsanitize=address,undefined -fno-access-control -I"$INC" -I"$t/src/crypto" -I"$t/src/iwl" "$t/test/host/test_pmf_drv.cpp" $OBJS -o "$t/m"; then echo "does not compile: $2"; bad=1
-	else ASAN_OPTIONS=detect_leaks=0 judge "$2" "$t/out" 300 "$t/m" || bad=1; fi
+	else ASAN_OPTIONS=detect_leaks=0 judge "$2" "$t/out" "$limit" "$t/m" || bad=1; fi
 	cp "$1" "$t/$1"
 }
+CLEAR_RX='!anx_clear4_rx(&clear4, eth, 14 + payload, mac, cur.r.bssid) && keysSet'
+. test/mutants_clear4.sh
 try $B 'off without the switch' 'pmfCan = !said || arg;' 'pmfCan = said && arg;'
 try $B 'WPA2 changes by itself' '!pmfWide && !anx_pmf_required(rsn, rsnLen)' 'false'
 try $B 'the switch at 1 does nothing' '	pmfWide = said && arg;' '	pmfWide = false;'
@@ -57,7 +61,7 @@ try $B 'the goodbye goes in clear' 'const bool sealed = pmfOn();' 'const bool se
 try $B 'the keys stay after leaving' '	pmfStart(false);
 ' ''
 try $B 'for ever again' 'comebacks < 2' 'true'
-try $B 'as long as it says' '				if (later > 2000)
+try $B 'as long as it says (hangs)' '				if (later > 2000)
 					later = 2000;' ''
 try $B 'never again' 'comebacks < 2' 'false'
 try $B 'again without protection as well' 'later && protect > 0 && comebacks' 'later && comebacks'

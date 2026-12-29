@@ -45,6 +45,8 @@ clang++ -std=gnu++17 $CF -Iinclude ../AnxWiFi80211/test/test_join_key.cpp -o "$t
 "$t/test_join_key"
 clang++ -std=gnu++17 $CF ../AnxWiFi80211/test/test_scan_plan.cpp -o "$t/test_scan_plan"
 clang++ -std=gnu++17 $CF ../AnxWiFi80211/test/test_beacon.cpp -o "$t/test_beacon"
+clang++ -std=gnu++17 $CF -Iinclude ../AnxWiFi80211/test/test_join_trace.cpp -o "$t/test_join_trace"
+"$t/test_join_trace"
 bash ../AnxWiFi80211/test/test_iface_stop.sh "$t" -fsanitize=address,undefined
 bash ../AnxWiFi80211/test/test_unload.sh "$t" -fsanitize=address,undefined
 bash ../AnxWiFi80211/test/test_restart.sh "$t" -fsanitize=address,undefined
@@ -54,6 +56,7 @@ bash ../AnxWiFi80211/test/test_back.sh "$t" -fsanitize=address,undefined
 MUTANTS=1 bash test/test_eth_restart.sh "$t" -fsanitize=address,undefined
 bash ../AnxWiFi80211/test/test_start_again.sh "$t" -fsanitize=address,undefined
 bash ../AnxWiFi80211/test/test_offer_again.sh "$t"
+bash ../AnxWiFi80211/test/test_crowd.sh "$t"
 "$t/test_beacon"
 # every maker's driver hands its beacons up: without them macOS' question whether a network is hidden has no answer
 # (ath9k, rtw88 and dvm are Rtw89Backend.cpp under another name)
@@ -125,6 +128,10 @@ OBJS=$O INC=$t/rekey bash test/mutants_rekey.sh
 clang++ -std=gnu++17 $CF -O1 -w -fno-access-control -I"$t/rekey" -Isrc/crypto -Isrc/iwl test/host/test_pmf_drv.cpp $O -o "$t/test_pmf_drv"
 ASAN_OPTIONS=detect_leaks=0 "$t/test_pmf_drv"
 OBJS=$O INC=$t/rekey bash test/mutants_pmf_drv.sh
+# the firmware misses beacons: a short silence is no lost link, a dead access point is one after 4 s
+clang++ -std=gnu++17 $CF -O1 -w -fno-access-control -I"$t/rekey" -Isrc/crypto -Isrc/iwl test/host/test_ask_iwl.cpp $O -o "$t/test_ask_iwl"
+ASAN_OPTIONS=detect_leaks=0 "$t/test_ask_iwl"
+OBJS=$O INC=$t/rekey bash test/mutants_ask_iwl.sh
 clang $CF -O1 src/crypto/{sha2,sha1,hmac,ec_p256_m31}.c src/wpa/sae.c test/host/test_sae.c -o "$t/test_sae"
 "$t/test_sae"
 clang++ -std=gnu++17 $CF -O1 -w -fno-access-control -I"$t/rekey" -Isrc/crypto -Isrc/iwl test/host/test_sae_drv.cpp $O -o "$t/test_sae_drv"
@@ -199,6 +206,13 @@ bash test/card_back.sh
 # all four makers' own sources there: when the card may use the bus
 sh test/host/forward.sh "$t/rekey"
 OI=$(ls "$t"/rekey/{sha1,hmac,aes,key_wrap,pkcs5_pbkdf2,cmac,sha2,ec_p256_m31,wpa,pmf,sae,fw,iwl_devices,bss_params,amrr,pnvm}.c.o | tr '\n' ' ') OM=$(echo "$t"/rekey/mt-*.o) OQ=$O
+# macOS leaves while the keys are agreed on or renewed, and joins again at once
+for m in "iwl $OI" "mt76 $OM" "qwx $OQ"; do
+	set -- $m; dir=$1; shift
+	clang++ -std=gnu++17 $CF -O1 -w -fno-access-control -I"$t/rekey" -Isrc/crypto -Isrc/$dir test/host/test_leave_$dir.cpp "$@" -o "$t/test_leave_$dir"
+	ASAN_OPTIONS=detect_leaks=0 "$t/test_leave_$dir"
+done
+OI=$OI OM=$OM OQ=$OQ bash test/mutants_leave.sh
 for m in "INTEL iwl $OI" "MEDIATEK mt76 $OM" "QUALCOMM qwx $OQ" "REALTEK rtw89"; do
 	set -- $m; def=$1 dir=$2; shift 2
 	clang++ -std=gnu++17 $CF -O1 -w -fno-access-control -D$def -I"$t/rekey" -Isrc/crypto -Isrc/$dir test/host/test_master.cpp "$@" -o "$t/test_master"
@@ -214,6 +228,18 @@ for m in "INTEL iwl $OI" "MEDIATEK mt76 $OM" "QUALCOMM qwx $OQ" "REALTEK rtw89";
 	bash test/mutants_secrets.sh $def $dir "$@"
 	clang++ -std=gnu++17 $CF -O1 -w -fno-access-control -D$def -I"$t/rekey" -Isrc/crypto -Isrc/iwl -Isrc/$dir test/host/test_keynum.cpp "$@" -o "$t/test_keynum"
 	ASAN_OPTIONS=detect_leaks=0 "$t/test_keynum"
+	# and what the card says of a frame: opened, with an error, both
+	case $def in INTEL|MEDIATEK)
+		clang++ -std=gnu++17 $CF -O1 -w -fno-access-control -D$def -I"$t/rekey" -Isrc/crypto -Isrc/iwl -Isrc/$dir test/host/test_report.cpp "$@" -o "$t/test_report"
+		ASAN_OPTIONS=detect_leaks=0 "$t/test_report"
+		bash test/mutants_report.sh $def $dir "$@" ;;
+	esac
+	# a key number used again: the old key's frames while the new one is on its way; MediaTek has that in test_groupkey
+	case $def in INTEL|QUALCOMM)
+		clang++ -std=gnu++17 $CF -O1 -w -fno-access-control -D$def -I"$t/rekey" -Isrc/crypto -Isrc/iwl -Isrc/$dir test/host/test_keyreset.cpp "$@" -o "$t/test_keyreset"
+		ASAN_OPTIONS=detect_leaks=0 "$t/test_keyreset"
+		INC=$t/rekey bash test/mutants_keyreset.sh $def $dir "$@" ;;
+	esac
 done
 # and through qwx.c itself, from the chip's descriptor on
 mkdir -p "$t/noinc/libkern"; : > "$t/noinc/libkern/libkern.h"

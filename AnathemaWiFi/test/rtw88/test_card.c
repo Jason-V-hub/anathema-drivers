@@ -519,6 +519,13 @@ static void frames_early(void)
 	while (card_rx(0, 0, 0, 0, f, sizeof f)) early_frames++;
 	rtw_lnx_interrupt(1);
 }
+/* the same where the driver itself sleeps during the start: the interrupt thread alone may get no processor in that moment */
+static bool early_in_a_sleep(uint64_t us)
+{
+	(void)us;
+	rtw_os_lock(); frames_early(); rtw_os_unlock();
+	return false;
+}
 /* the news of a frame got lost, whatever the way, and then the ring ran full */
 static void ring_ran_full(void)
 {
@@ -771,6 +778,23 @@ static void numbers_go_wrong(u8 *f, u32 pn)
 	OK(rtw_sta_set_key(1, 0, key, NULL) == 0);
 }
 
+/* the card says a frame wasn't opened, or that opening or receiving it went wrong: it isn't handed on, whatever else the report says */
+static void not_opened(u8 *f, u32 i)
+{
+	const u32 opened = 4u << 20, crc = 1u << 14, icv = 1u << 15, left = 1u << 27;
+	const u32 bad_word[] = { 0, crc, icv, left, opened | crc, opened | icv, opened | left, opened | crc | icv, opened | icv | left, opened | crc | left, 7u << 20 | crc | icv | left, ~0x3fffu };
+	for (u32 k = 0; k <= 2 * ARRAY_SIZE(bad_word); k++) {	/* a bad one, then a good one with the same packet number */
+		u32 word = k & 1 || k == 2 * ARRAY_SIZE(bad_word) ? opened : bad_word[k / 2], len = 4 + i % 1500, had = rx_got; bool good = word == opened;
+		put_unaligned_le16((u16)(i << 4), f + 22); f[26] = (u8)(i + 1); f[27] = (u8)((i + 1) >> 8); f[29] = 0x20; put_unaligned_le32(0, f + 30);
+		put_unaligned_le32(i, f + 42); for (u32 b = 4; b < len; b++) f[42 + b] = (u8)(i * 7 + b);
+		rtw_os_lock(); OK(card_rx(word, 0, 0, 4, f, 42 + len + 8 + 4)); rtw_os_unlock();
+		for (int w = 0; w < (good ? 3000 : 50) && rx_got == had; w++) usleep(100);
+		if (rx_got != had + good) { bad++; printf("FAIL: report %08x: %s\n", word, good ? "a good frame was lost" : "handed on as decrypted"); if (!good) i++; }
+		i += good;
+	}
+	OK(rx_wrong == 0);
+}
+
 static void test_receive(void)
 {
 	u8 f[1640] = { 0x88, 0x42, 0, 0, 0x00, 0xe0, 0x4c, 0x12, 0x34, 0x56, 2, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 9 };
@@ -805,7 +829,8 @@ static void test_receive(void)
 	if (rx_got != 5020) printf("  frames to us under the group key: %u frames instead of 5020\n", rx_got);
 	OK(rx_got == 5020 && rx_wrong == 0);
 	printf("  %u frames in, %u wrong, the ring was full %u times\n", rx_got, rx_wrong, n.rx_full);
-	numbers_go_wrong(f, i);
+	not_opened(f, i);
+	numbers_go_wrong(f, i + 13);
 }
 
 /* one wrong answer about the card's place in the ring: we go ahead of the card, once round the ring through frames we have had. Under a new
@@ -827,7 +852,8 @@ static void old_frames_again(u8 *f)
 		rtw_os_lock(); bool in = card_rx(4u << 20, 0, 0, 4, f, 42 + len + 8 + 4); rtw_os_unlock();
 		if (!in) { if (++full > 20000) break; i--; usleep(100); }
 	}
-	usleep(20000);
+	for (int k = 0; k < 20000 && rx_got < had + 1200; k++) usleep(1000);	/* (how long the driver's threads wait for a processor is not the question) */
+	usleep(20000);	/* one too many would come now */
 	if (rx_got != had + 1200 || rx_wrong) printf("  after it %u of 1200 new frames, %u wrong\n", rx_got - had, rx_wrong);
 	OK(rx_got == had + 1200 && !rx_wrong);
 	OK(rtw_sta_set_key(1, 0, key, NULL) == 0);
@@ -907,8 +933,11 @@ static void test_interrupts_lost(void)
 	u32 out, seconds = 0;
 	lose = true;
 	for (int i = 0; i < 20; i++) rtw_sta_tx(eth, 60);
-	usleep(5000);
-	rtw_os_lock(); out = S.in_flight; rtw_os_unlock();
+	for (int k = 0; k < 20000; k++) {			/* until the driver's thread has given them to the card */
+		rtw_os_lock(); out = S.queued ? 0 : S.in_flight; rtw_os_unlock();
+		if (out) break;
+		usleep(1000);
+	}
 	OK(out > 0);						/* else this shows nothing */
 	for (; S.in_flight && seconds < 20; seconds++) { rtw_os_lock(); rtw_os_delay_us(1000000); rtw_os_unlock(); usleep(3000); rtw_sta_poll(); }
 	printf("  %u frames sent without an interrupt, back after %u looks\n", out, seconds);
@@ -1043,7 +1072,7 @@ int main(void)
 	if (rtw_os_firmware(C->fw, &fwfile, &fwlen)) { printf("no %s\n", C->fw); return 1; }
 	if (C->id == 0xb822 || C->id == 0xc821) beacon[0] = 0x80;
 	setlinebuf(stdout);					/* a test that hangs has said why */
-	make_efuse(); host_on_master = on_master;
+	make_efuse(); host_on_master = on_master; host_sleeps = early_in_a_sleep;
 	rtw_lnx_start(); host_threads();
 	pthread_create(&t, NULL, irq_thread_main, NULL);
 	test_download();

@@ -602,6 +602,23 @@ static void keyed(const u8 *to, u8 tid, u16 sn, u64 pn, u8 key, u8 mark)
 	    0xaa, 0xaa, 3, 0, 0, 0, 8, 0, mark };
 	rx(air(0x4288, to, ap, ap, sn, b, sizeof b, RX_FLAG_DECRYPTED, 5180));
 }
+/* what shows that the access point lives (../../src/mlme/ap_life.h); the network without keys, for the others: life_cases.h */
+static void test_life(void)
+{
+	static const u8 everybody[6] = { 255, 255, 255, 255, 255, 255 };
+	session(3000, 64);
+	anx_ccmp_replay_reset(&S.rx_ptk, 0);
+#define ANEW (S.ap.life = 0, S.ap.heard = false)
+	ANEW; keyed(me, 5, 3000, 200000, 0, 1); OK(S.ap.heard && rtw_sta_ap_quiet_ms() < 1000);
+	ANEW; keyed(me, 5, 3001, 200000, 0, 1); OK(!S.ap.heard && rtw_sta_ap_quiet_ms() == ~0ull);		/* a replay */
+	ANEW; forged(0x0288, 3002, 0, 0); OK(!S.ap.heard && !S.ap.life);					/* in clear */
+	S.secure = false;
+	ANEW; forged(0x0288, 3000, 0, 0); OK(S.ap.heard && rtw_sta_ap_quiet_ms() < 1000);
+	{ u8 b[2 + 8 + 9] = { 0, 0, 0xaa, 0xaa, 3, 0, 0, 0, 8, 0 };
+	  ANEW; rx(air(0x0288, everybody, ap, ap, 3004, b, sizeof b, 0, 5180)); OK(!S.ap.life); }
+	S.secure = true; anx_ccmp_replay_reset(&S.rx_ptk, 0);	/* the next test's numbers are lower */
+#undef ANEW
+}
 static void test_key_number(void)
 {
 	static const u8 everybody[6] = { 255, 255, 255, 255, 255, 255 };
@@ -730,7 +747,7 @@ static void test_join(void)
 	for (int i = 0; i < 20000 && got_data == 3; i++) usleep(100);
 	OK(got_data == 4 && S.rx_ba[0].r.head == 1605);				/* after the wait it goes on without 1603 */
 	rx_data(0, 1605 + 70, 90, 15); OK(got_data == 4 && S.rx_ba[0].r.head == 1605 + 70 - 63);
-	test_strangers(); test_windows(); test_key_number(); test_new_key(); test_wrong_bit();
+	test_strangers(); test_windows(); test_life(); test_key_number(); test_new_key(); test_wrong_bit();
 	rtw_sta_leave(0); OK(!S.sta && !S.ctx && S.vif && !S.assoc);
 	OK(rtw_sta_tx(eth, 60) == -ENOTCONN);
 	n = rtw_sta_join(&b); if (n) printf("  joined again: %d, %s\n", n, S.dead ? "the card is dead" : "it lives"); OK(n == 0); rtw_sta_leave(0);

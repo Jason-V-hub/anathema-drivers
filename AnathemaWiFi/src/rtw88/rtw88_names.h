@@ -9,6 +9,11 @@
 #define RTW88_NAMES_H
 #define RTW_LOG_NAME "rtw88"
 #define ANX_RTW_PROTECTS false			/* WPA3 and protected management frames: the table in Rtw88Backend.cpp says which cards */
+#define rtw_sta_hush r88_rtw_sta_hush
+#define rtw_sta_move r88_rtw_sta_move
+#define rtw_sta_move_end r88_rtw_sta_move_end
+#define rtw_sta_moved r88_rtw_sta_moved
+#define rtw_sta_proof r88_rtw_sta_proof
 #define rtw_sta_protect r88_rtw_sta_protect
 #define rtw_sta_set_mgmt_key r88_rtw_sta_set_mgmt_key
 #define rtw89_fw_images r88_rtw89_fw_images
@@ -58,6 +63,7 @@
 #define rtw_sta_associated r88_rtw_sta_associated
 #define rtw_sta_authenticated r88_rtw_sta_authenticated
 #define rtw_sta_authorize r88_rtw_sta_authorize
+#define rtw_sta_ap_quiet_ms r88_rtw_sta_ap_quiet_ms
 #define rtw_sta_channel_rule r88_rtw_sta_channel_rule
 #define rtw_sta_drop r88_rtw_sta_drop
 #define rtw_sta_get r88_rtw_sta_get
