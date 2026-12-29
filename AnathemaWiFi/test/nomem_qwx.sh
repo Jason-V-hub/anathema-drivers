@@ -8,16 +8,17 @@ F="-std=gnu11 -O1 -w -g -fsanitize=address,undefined -fno-sanitize=alignment -ff
 clang $F -include stdbool.h -include limits.h -include stdlib.h '-Dmemset_s(p,n,v,m)=memset(p,v,m)' -Dsnprintf=__builtin_snprintf -c "$t/src/qwx/qwx_xnu.c" -o "$t/x.o" || exit 1
 run() {         # stop at the first failure? names in its report?
 	clang $F "$t/test/host/test_nomem_qwx.c" "$t/x.o" -no-pie -Wl,--gc-sections -Wl,--unresolved-symbols=ignore-all -o "$t/m" || exit 1
-	env ${1:+ONE=1} ASAN_OPTIONS=detect_leaks=0:symbolize=${2:-1} timeout 900 "$t/m" > "$t/out" 2>&1
+	# 900 s of the processor, not of the clock: a loaded computer is slow, and that says nothing about the driver
+	(ulimit -St "${LIMIT:-900}"; exec env ${1:+ONE=1} ASAN_OPTIONS=detect_leaks=0:symbolize=${2:-1} timeout "${CLOCK:-4500}" "$t/m") > "$t/out" 2>&1
 }
-run; rc=$?; grep '^FAIL\|^test_nomem' "$t/out"; [ $rc != 124 ] || echo "nomem_qwx: not over after 900 s: no result"; [ $rc = 0 ] || { grep -m1 -A6 'ERROR: Addr' "$t/out"; exit 1; }
+run; rc=$?; grep '^FAIL\|^test_nomem' "$t/out"; case $rc in 124|152) echo "nomem_qwx: ran out of time ($rc): no result" ;; esac; [ $rc = 0 ] || { grep -m1 -A6 'ERROR: Addr' "$t/out"; exit 1; }
 [ -z "$QUICK" ] || exit 0
 Q=src/qwx/qwx.c; bad=0; n=0
 try() {         # WHAT, the text, what it becomes
 	F1=$2 T=$3 perl -0pe '$f = quotemeta $ENV{F1}; s/$f/$ENV{T}/' "$Q" > "$t/$Q"
 	cmp -s "$Q" "$t/$Q" && { echo "nomem_qwx: '$2' is not in $Q"; bad=1; return; }
 	n=$((n + 1)); run 1 0; rc=$?; grep -q '^FAIL' "$t/out" && return
-	bad=1; [ $rc = 124 ] && echo "no result, not over after 900 s: $1" || echo "NOT caught: $1"
+	bad=1; case $rc in 124|152) echo "no result, ran out of time ($rc): $1" ;; *) echo "NOT caught: $1" ;; esac
 }
 try 'send places' 'if (tx_ring->data == NULL)
 		return ENOMEM;' ''
