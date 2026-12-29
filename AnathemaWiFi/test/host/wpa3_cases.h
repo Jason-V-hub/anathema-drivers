@@ -64,7 +64,7 @@ static int go(const char *pw = "correct horse", uint32_t sec = 0, uint32_t flags
 	AP.anew();
 	if (soon) AP.in(soonMs, soon);
 	soon = nullptr;
-	t0 = nowMs();
+	kitStillMax = 5000000; t0 = nowMs();
 	int r = B0->doJoin(p);
 	memset(&p, 0, sizeof p);
 	return r;

@@ -5,10 +5,12 @@
 # A mutant whose fault IS a hang has "(hangs)" at the end of its name, and its list builds it with $(hang "$name" FOLDER): the run then ends by a
 # count of its steps (steps.c) and says so. A run that was killed or crashed is never caught, whatever it had said before.
 NOTICED='^ *FAIL|^FAULT|^card:|Sanitizer|runtime error|KIT|kit: |complains|fit behind|^UNSET'
+# Said of the unchanged driver too (rtw89_os.h: a list's head taken for a packet, only its two links are used): it shows nothing about a mutant.
+ALWAYS="rtw89_os\.h:[0-9:]+ runtime error: member access .* 'struct sk_buff'|SUMMARY: UndefinedBehaviorSanitizer: .*rtw89_os\.h:"
 judge() {
 	local what=$1 log=$2 cpu=$3 clock r; shift 3; clock=${CLOCK:-$((cpu > 300 ? cpu * 5 : 1500))}
 	(ulimit -St "$cpu"; exec timeout "$clock" "$@") > "$log" 2>&1; r=$?
-	SEEN=$(grep -aEm1 "$NOTICED" "$log" | cut -c1-110)
+	SEEN=$(grep -avE "$ALWAYS" "$log" | grep -aEm1 "$NOTICED" | cut -c1-110)
 	[ -z "${JUDGE_LOG:-}" ] || echo "$r $what: $SEEN" >> "$JUDGE_LOG"
 	case $r in
 	0) echo "NOT caught: $what"; return 1 ;;

@@ -84,7 +84,21 @@ static inline void IOFree(void *v, size_t n)
 	size_t *p = (size_t *)v - 2; KIT_CHECK(p[0] == n, "IOFree(%zu) of %zu bytes", n, p[0]); kitMallocLive--; free(p);
 }
 static inline void read_random(void *p, unsigned n) { for (unsigned i = 0; i < n; i++) ((uint8_t *)p)[i] = (uint8_t)rand(); }
-static inline uint64_t mach_absolute_time() { return kitNs; }
+/* a driver that goes round without ever sleeping reads the clock again and again while it stands still; without this only a time limit
+ * would end the test, and that says nothing (0: not looked at) */
+inline unsigned long kitStillMax = 0, kitStill = 0;
+inline uint64_t kitStillAt = 0;
+static inline uint64_t mach_absolute_time()
+{
+	if (kitStillMax) {
+		if (kitStillAt != kitNs) { kitStillAt = kitNs; kitStill = 0; }
+		else if (++kitStill > kitStillMax) {
+			printf("FAIL kit: the clock was read %lu times and stands still: the driver goes round for ever\n", kitStill);
+			fflush(stdout); _Exit(1);
+		}
+	}
+	return kitNs;
+}
 static inline void absolutetime_to_nanoseconds(uint64_t t, uint64_t *ns) { *ns = t; }
 static inline void nanoseconds_to_absolutetime(uint64_t ns, uint64_t *t) { *t = ns; }
 enum { kMicrosecondScale = 1000, kMillisecondScale = 1000000 };
