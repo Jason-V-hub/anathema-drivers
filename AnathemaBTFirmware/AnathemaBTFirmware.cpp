@@ -647,6 +647,30 @@ static void numberOf(IOUSBHostDevice *d, uint32_t to)
 	d->setProperty("idProduct", to & 0xffff, 16);
 }
 
+/* the guard's thread only. A service that finds the adapter busy tries again and never comes to an end with it (26C62: opened once
+ * a second, given up after 16), and one that finds a chip nobody brought to its beginning may mark the adapter as failed for good.
+ * With a number nobody drives the launcher doesn't start the service, and waits for the adapter to be offered */
+static uint32_t gShown;                 /* gOut's number while it is hidden, 0: not hidden */
+
+static void hide(IOUSBHostDevice *d)
+{
+	OSNumber *v = OSDynamicCast(OSNumber, d->getProperty("idVendor")), *p = OSDynamicCast(OSNumber, d->getProperty("idProduct"));
+	if (gShown || !v || !p)
+		return;
+	gShown = v->unsigned32BitValue() << 16 | (p->unsigned32BitValue() & 0xffff);
+	numberOf(d, 0xffffffff);
+}
+
+static void show(IOUSBHostDevice *d)
+{
+	if (!gShown)
+		return;
+	numberOf(d, gShown);
+	gShown = 0;
+	if (!d->isInactive())
+		d->registerService();   /* probe() declines, but whoever waits for an adapter looks again */
+}
+
 static void again(IOUSBHostDevice *d)
 {
 	bool open = openedBy(d, false);
@@ -661,15 +685,25 @@ static void again(IOUSBHostDevice *d)
 	enum btagain_next n = gOut == d && !d->isInactive() ? btagain_look(&gAgain, nowMs(), alive && by == gAgain.by, open, gDown || gSleep.asleep) : BTAGAIN_NO;
 	uint32_t times = gAgain.times;
 	uint64_t at = gAgain.at;
+	bool off = gDown || gSleep.asleep;
 	IOLockUnlock(gPastLock);
+	if (n == BTAGAIN_NO)
+		show(d);
+	/* macOS takes up to 20 s to fall asleep, and the launcher would start the service meanwhile. Hidden until the sleep has taken
+	 * the adapter away, or is called off, or is over */
+	if (n == BTAGAIN_LATER && off && !alive)
+		hide(d);
 	if (n != BTAGAIN_NOW)
 		return;
+	hide(d);                        /* before we open it: launchd starts the launcher in the same milliseconds */
 	uint64_t t = nowMs();
 	enum btagain_end e = settleNow(d);
 	IOLockLock(gPastLock);
 	btagain_ended(&gAgain, e, times, t, nowMs());
 	bool through = !gAgain.left;
 	IOLockUnlock(gPastLock);
+	if (through)
+		show(d);
 	if (e != BTAGAIN_TAKEN || through)
 		LOG("%s, %llu ms after its last reader (%d) closed it (took %llu ms)", e == BTAGAIN_DONE ? "the adapter is ready for the next one" :
 		    e == BTAGAIN_TAKEN ? "the adapter could not be had" : "broken off", nowMs() - at, by, nowMs() - t);
@@ -716,12 +750,13 @@ static void guard(void *arg, wait_result_t)
 			if (hear)
 				hear->remove();         /* waits for closeHeard(), which wants the lock */
 			OSSafeReleaseNULL(heard);
+			gShown = 0;             /* another node, with its own number */
 			heard = d;
 			hear = d && !anxOff("btagain") ? d->registerInterest(gIOGeneralInterest, closeHeard, nullptr) : nullptr;
 			IOLockLock(gPastLock);
 			continue;
 		}
-		if (gOut && hear && (gAgain.left || !gUser)) {
+		if (gOut && hear && (gAgain.left || !gUser || gShown)) {
 			d->retain();
 			IOLockUnlock(gPastLock);
 			again(d);
@@ -756,7 +791,7 @@ static void guard(void *arg, wait_result_t)
 		else if (nowMs() - none > kGuardMs)
 			break;
 		uint64_t end;
-		clock_interval_to_deadline(gOut && gAgain.left && !gSleep.asleep && !gDown ? btagain_wait(&gAgain, nowMs()) : gSleep.pending || (gOut && gWatching && btwatch_soon(&gWatch)) ? 200 : gOut && ((gWatching && !gWatch.over) || (hear && !gUser)) ? 1000 : gOut ? 30000 : 5000, kMillisecondScale, &end);
+		clock_interval_to_deadline(gOut && gAgain.left && !gDown && !(gSleep.asleep && gShown) ? btagain_wait(&gAgain, nowMs()) : gSleep.pending || (gOut && gWatching && btwatch_soon(&gWatch)) ? 200 : gOut && ((gWatching && !gWatch.over) || (hear && !gUser)) ? (nowMs() - gAgain.had < BTAGAIN_SEEN_MS ? 200 : 1000) : gOut ? 30000 : 5000, kMillisecondScale, &end);
 		IOLockSleepDeadline(gPastLock, &gSleep, end, THREAD_UNINT);
 	}
 	gGuard = false;                 /* from here sleepHeard() asks for nothing */
@@ -766,6 +801,9 @@ static void guard(void *arg, wait_result_t)
 	IOLockUnlock(gPastLock);
 	if (hear)
 		hear->remove();
+	if (d && d == heard)
+		show(d);
+	gShown = 0;
 	OSSafeReleaseNULL(heard);
 	if (!hears) {
 		LOG("not told of sleep, Bluetooth may be dead after one");
@@ -1185,8 +1223,6 @@ static void breakOff()
  * moment, and the launcher doesn't take it for one that still gets its firmware */
 static enum btagain_end settleNow(IOUSBHostDevice *d)
 {
-	bool hidden = false;
-	uint32_t shown = 0;
 	auto *me = new AnathemaBTFirmware;
 	if (!me || !me->init(nullptr)) {
 		OSSafeReleaseNULL(me);
@@ -1198,15 +1234,6 @@ static enum btagain_end settleNow(IOUSBHostDevice *d)
 		gSettling = me;
 	IOLockUnlock(gPastLock);
 	enum btagain_end how = off ? BTAGAIN_BROKEN : BTAGAIN_TAKEN;
-	/* a service that finds it busy tries again and never comes to an end with it (26C62: opened once a second, given up after
-	 * 16). With a number nobody drives the launcher doesn't start the service, and waits for the adapter to be offered. Before
-	 * we open it: launchd starts the launcher in the same milliseconds */
-	OSNumber *v = OSDynamicCast(OSNumber, d->getProperty("idVendor")), *p = OSDynamicCast(OSNumber, d->getProperty("idProduct"));
-	if (!off && v && p) {
-		shown = v->unsigned32BitValue() << 16 | (p->unsigned32BitValue() & 0xffff);
-		hidden = true;
-		numberOf(d, 0xffffffff);
-	}
 	/* the interfaces of a process that just ended may still be on their way out */
 	bool have = false;
 	for (int n = 0; !off && !(have = me->take(d, n < kTakes - 1)) && n < kTakes - 1 && !openedBy(d, false) && !d->isInactive(); n++) {
@@ -1239,10 +1266,6 @@ static enum btagain_end settleNow(IOUSBHostDevice *d)
 	gSettling = nullptr;
 	IOLockUnlock(gPastLock);
 	me->giveBack();
-	if (hidden) {
-		numberOf(d, shown);
-		d->registerService();   /* probe() declines, but whoever waits for an adapter looks again */
-	}
 	me->release();
 	return how;
 }

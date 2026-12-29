@@ -50,6 +50,26 @@ int main(void)
 	t += BTAGAIN_UNKNOWN_MS;
 	CHECK(look(false, false, false) == BTAGAIN_NOW);
 
+	btagain_ended(&a, BTAGAIN_DONE, a.times, t, t);
+	t += 5 * BTAGAIN_ECHO_MS;
+	btagain_closed(&a, 0, t);       /* a late echo of that: no second time, or it goes on for good */
+	CHECK(!a.left);
+	CHECK(look(false, true, false) == BTAGAIN_NO);          /* now somebody has it */
+	btagain_closed(&a, 0, t);       /* and closes it */
+	CHECK(a.left);
+	t += BTAGAIN_UNKNOWN_MS;
+	btagain_ended(&a, BTAGAIN_DONE, a.times, t, t);
+	btagain_closed(&a, 400, t);     /* one that was seen counts, and after it an unknown one */
+	btagain_ended(&a, BTAGAIN_DONE, a.times, t, t);
+	t += BTAGAIN_ECHO_MS;
+	btagain_closed(&a, 0, t);
+	CHECK(a.left);
+	btagain_ended(&a, BTAGAIN_DONE, a.times, t, t);
+	btagain_new(&a, t);             /* another adapter */
+	t += BTAGAIN_ECHO_MS;
+	btagain_closed(&a, 0, t);
+	CHECK(a.left);
+
 	btagain_closed(&a, 400, t);     /* in a sleep: afterwards */
 	CHECK(look(false, false, true) == BTAGAIN_LATER);
 	t += 3600000;
