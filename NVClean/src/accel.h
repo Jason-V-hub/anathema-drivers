@@ -103,6 +103,12 @@ uint64_t nvc_accel_chan_ctx_size(nvc_accel_chan *ch);
 int nvc_accel_chan_on_card(nvc_accel_chan *ch);
 int nvc_accel_shows_jobs(void);                                 /* 0: a card that never shows whose job it works on (Turing) */
 int nvc_accel_chan_run(nvc_accel_chan *ch, int on);
+/* the gate before each of its jobs, from now on (needs one more entry in the ring): shut, no job starts, but what is on the card goes on and
+ * reports its end. No call into RM, any context that may write memory. inside: a job of its got past it and has not ended */
+void nvc_accel_chan_gated(nvc_accel_chan *ch);
+void nvc_accel_chan_let(nvc_accel_chan *ch, int on);
+int nvc_accel_chan_inside(nvc_accel_chan *ch);
+uint64_t nvc_accel_chan_since(nvc_accel_chan *ch);     /* the card's time when it got past: of two, the one at work was first */
 int nvc_accel_chan_bind(nvc_accel_conn *c, nvc_accel_chan *ch, nvc_accel_bo *mem);
 uint32_t nvc_accel_chan_room(nvc_accel_chan *ch);              /* free GPFIFO entries */
 int nvc_accel_chan_push(nvc_accel_chan *ch, const struct agpu_exec_push *p, uint32_t n, uint64_t *seq);

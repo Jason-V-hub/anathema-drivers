@@ -65,7 +65,7 @@ int model_gpu(void), model_clean(void), model_memories(void), smoke_main(int arg
 #define FAM4(gb20x, turing, ampere, ada) (model_turing == 3 ? ada : model_turing == 2 ? ampere : model_turing ? turing : gb20x)
 #define FAM(gb20x, turing, ampere) FAM4(gb20x, turing, ampere, ampere)
 extern "C" int model_off_runlist(void);
-extern int model_off_waits, model_sched_ms, model_no_run, model_given_up, model_turing, model_ops, model_fail_op, model_interrupts, model_hang, model_dumps, model_refuse, model_endless, model_interleaved;
+extern int model_report_ms, model_off_waits, model_sched_ms, model_no_run, model_given_up, model_turing, model_ops, model_fail_op, model_interrupts, model_hang, model_dumps, model_refuse, model_endless, model_interleaved;
 extern "C" void model_fall_off(void);
 extern "C" void model_call(void);
 extern "C" int model_channels(int level), model_bound(void);
@@ -1862,7 +1862,7 @@ static void solidTrick(int n)
 // The first jobs of n programs, all there at once: WindowServer waits for one of them, not for one after the other
 static void solidNew(int n)
 {
-    ruleArg(); model_solid = 1;
+    ruleArg(); model_solid = 1; model_start_short = 1;         // else the channel's setup is a long piece of its own ("jobs of many long pieces")
     const Beside r = besideLong(n, 600, 12);
     CHECK(r.made > 1); SPEED(r.worst < 1000); SPEED(r.still < 50);
 }
@@ -2050,9 +2050,12 @@ static void *lookThread(void *)
     }
     return nullptr;
 }
-static void offLast(int)
+// late: they have no buffers for being interrupted from the start (one program gets them for five channels on an RTX 3070), so they are to get them
+// once such a job is at work. That took them off the runlist with the job at work: the same again, past the turns
+static void offLast(int late)
 {
     ruleArg(); model_solid = 1; bootArgs[0] = { "nvc_joblimit", 1000 };
+    if (late) { bootArgs[1] = { "nvc_interrupt", 1 }; bootArgs[4] = { "nvc_early", 0 }; }
     if (!shown()) return;
     Party ws = party(88, (task_t)99), bad[8];
     for (int i = 0; i < 8; i++) { test_pid = 2 + i; programAdd = (uint32_t)i + 2; bad[i] = slowParty(60000, 2, false); }
@@ -2061,7 +2064,7 @@ static void offLast(int)
     uint64_t worst = 0; const uint64_t t0 = msNow();
     while (msNow() - t0 < 20000) { const uint64_t w = turn(ws, 20000); CHECK(w != ~0ull); if (w > worst) worst = w; usleep(16000); }
     lookEnds = true; pthread_join(look, nullptr);
-    printf("clientcheck: eight programs with endless jobs: WindowServer's worst wait %llu ms, the longest look at the monitors %llu ms\n", (unsigned long long)worst, (unsigned long long)lookWorst.load());
+    printf("clientcheck: eight programs with endless jobs%s: WindowServer's worst wait %llu ms, the longest look at the monitors %llu ms\n", late ? ", no buffers" : "", (unsigned long long)worst, (unsigned long long)lookWorst.load());
     SPEED(worst < 1500); SPEED(lookWorst < 1500);       // one job at the limit, not two
     for (Party &b : bad) CHECK(!IOServiceClose(b.c));
     CHECK(!IOServiceClose(ws.c));
@@ -2090,29 +2093,78 @@ static void newcomers(int)
 }
 // Three programs whose next long job comes as soon as the last one is told: each in its turn, WindowServer has the pauses. (The other tests
 // queue their jobs in a row; on the real card one program ran 68 like these one after the other, the two others waited 41 s)
-static void oneByOne(int)
+// late: the word that a job is done comes so many ms after its end, as on a PC with much to do. And each program needs 700 ms of its own before its
+// next job, more than a turn waits for one. Whoever hears of its job only in its next turn has missed that one, too: it waits for two rounds
+static void oneByOne(int late)
 {
     ruleArg(); model_solid = 1; model_start_short = 1;
     if (!shown()) return;
     Party ws = party(88, (task_t)99), p[3];
     int done[3] = {};
     for (int i = 0; i < 3; i++) { test_pid = 2 + i; programAdd = (uint32_t)i + 2; p[i] = slowParty(1, 0); }     // its start job is over and stays short
-    model_slow_all(1, 600);
+    model_slow_all(1, 600); model_report_ms = late;
+    uint64_t since[3] = {}, due[3] = {}, longest = 0;
     auto next = [](Party &q) { agpu_sync s = { AGPU_SYNC_TIMELINE, q.sync, ++q.n }; C = q.c; CHECK(!execN((uint32_t)q.ch, nullptr, 0, nullptr, 0, &s, 1)); };
-    for (int i = 0; i < 3; i++) { test_pid = 2 + i; next(p[i]); }
+    for (int i = 0; i < 3; i++) { test_pid = 2 + i; next(p[i]); since[i] = msNow(); }
     test_pid = 1; next(ws);
     const uint64_t t0 = msNow(); uint64_t from = t0, lost = 0;
-    while (msNow() - t0 < 20000) {
-        for (int i = 0; i < 3; i++) if (finished(p[i], 0)) { done[i]++; test_pid = 2 + i; next(p[i]); }
+    while (msNow() - t0 < (late ? 45000 : 30000)) {
+        for (int i = 0; i < 3; i++) {
+            if (since[i] && finished(p[i], 0)) { done[i]++; longest = std::max(longest, msNow() - since[i]); since[i] = 0; due[i] = msNow() + (late ? 700 : 0); }
+            if (!since[i] && msNow() >= due[i]) { test_pid = 2 + i; next(p[i]); since[i] = msNow(); }
+        }
         test_pid = 1;
         if (finished(ws, 0)) { const uint64_t ms = msNow() - from; if (ms > 100) lost += ms; usleep(5000); from = msNow(); next(ws); }
         usleep(1000);
     }
+    for (uint64_t s : since) if (s) longest = std::max(longest, msNow() - s);     // whoever still waits
     const int most = std::max(done[0], std::max(done[1], done[2])), least = std::min(done[0], std::min(done[1], done[2]));
-    printf("clientcheck: three programs with one job of 600 ms after the other: %d, %d and %d done in 20 s, WindowServer waited %llu ms in all\n", done[0], done[1], done[2], (unsigned long long)lost);
-    CHECK(least && most - least <= 2); CHECK(lost < 10000);
+    printf("clientcheck: three programs with one job of 600 ms after the other: %d, %d and %d done, WindowServer waited %llu ms in all; told %d ms late, longest wait for a job %llu ms\n", done[0], done[1], done[2], (unsigned long long)lost, late, (unsigned long long)longest);
+    // a round of the turns is made to take at most 12 s (longturns.h), before it there may be the jobs of the start and the pause after them all. Late words lengthen
+    // each job, but may not cost a round
+    SPEED(longest < 16000 + (uint64_t)late);
+    CHECK(least && most - least <= 2); CHECK(lost < (late ? 22000 : 15000));
     for (Party &b : p) CHECK(!IOServiceClose(b.c));
     CHECK(!IOServiceClose(ws.c));
+}
+// The case on the real card: n honest programs that draw long pictures one at a time, each with some work of its own in between, the desktop, and
+// a harmless program with a small job every 16 ms. The driver knows such programs already. Nobody is passed over: a round is one turn of each
+static void drawers(int n)
+{
+    ruleArg(); model_solid = 1; model_start_short = 1;
+    if (!shown()) return;
+    enum { MOST = 4, MS = 700 };
+    Party ws = party(88, (task_t)99), user, p[MOST];
+    test_pid = 90; programAdd = 90; { Party before = slowParty(MS, 3, false); test_pid = 1; pictures(ws, 6000); CHECK(!IOServiceClose(before.c)); }
+    test_pid = 80; programAdd = 80; user = slowParty(2, 0);
+    auto next = [](Party &q) { agpu_sync s = { AGPU_SYNC_TIMELINE, q.sync, ++q.n }; C = q.c; CHECK(!execN((uint32_t)q.ch, nullptr, 0, nullptr, 0, &s, 1)); };
+    uint64_t since[MOST] = {}, due[MOST] = {}, longest = 0, wsDue = 0, userDue = 0, userFrom = 0, userWorst = 0;
+    bool out = false, userOut = false;
+    int done[MOST] = {};
+    for (int i = 0; i < n; i++) { test_pid = 2 + i; programAdd = 90; p[i] = slowParty(1, 0); }
+    model_slow_all(1, MS);
+    const uint64_t t0 = msNow();
+    while (msNow() - t0 < 60000) {
+        const uint64_t t = msNow();
+        for (int i = 0; i < n; i++) {
+            test_pid = 2 + i;
+            if (since[i] && finished(p[i], 0)) { done[i]++; longest = std::max(longest, t - since[i]); since[i] = 0; due[i] = t + 300 + 200 * (uint64_t)i; }
+            if (!since[i] && t >= due[i]) { next(p[i]); since[i] = t; }
+        }
+        test_pid = 80;
+        if (userOut && finished(user, 0)) { userOut = false; userWorst = std::max(userWorst, t - userFrom); userDue = t + 16; }
+        if (!userOut && t >= userDue) { next(user); userOut = true; userFrom = t; }
+        test_pid = 1;
+        if (out && finished(ws, 0)) { out = false; wsDue = t + 16; }
+        if (!out && t >= wsDue) { next(ws); out = true; }
+        usleep(1000);
+    }
+    for (int i = 0; i < n; i++) if (since[i]) longest = std::max(longest, msNow() - since[i]);
+    printf("clientcheck: %d programs with pictures of %d ms, one at a time, and a harmless one: %d %d %d %d done in 60 s, longest wait for one %llu ms, for the harmless one's %llu ms\n",
+           n, MS, done[0], done[1], done[2], done[3], (unsigned long long)longest, (unsigned long long)userWorst);
+    SPEED(longest < 15000);         // a round of 12 s, the one at work when it came, its own
+    for (int i = 0; i < n; i++) CHECK(!IOServiceClose(p[i].c));
+    CHECK(!IOServiceClose(user.c) && !IOServiceClose(ws.c));
 }
 // One job of eight long pieces with WindowServer's in between: a piece has no more right to the card than a job, the pause comes after one, and once after two
 static void manyPieces(int)
@@ -2154,7 +2206,7 @@ static void solidEarly(int)
         usleep(40000);
         IOLockLock(pollLock);
         int off = 0, busy = 0;
-        for (Chan *c = liveChans; c; c = c->nextLive) { off += c->off; busy += c->sharing || c->yielding; }
+        for (Chan *c = liveChans; c; c = c->nextLive) { off += c->cut; busy += c->sharing || c->yielding; }
         if (!busy && off != model_off_runlist()) wrong++;
         IOLockUnlock(pollLock);
     }
@@ -2776,7 +2828,7 @@ int main(int argc, char **argv)
 #endif
         { "EXEC on a freed channel", execAndFree, 0 }, { "a report on freed channels", dumpAndFree, 0 },
         { "whose turn", levels, 0 }, { "a draw that never ends", endlessDraw, 0 }, { "a program that is out", strikesOut, 0 }, { "one job, one charge", oneCharge, 0 }, { "long jobs are no offence", longNoOffence, 0 }, { "one job, one charge, and it closes", oneCharge, 1 }, { "one job, one charge, after a paid one", oneCharge, 2 }, { "a program that ends with its job on the card", quits, 0 }, { "a program that does so again and again gets the short limit", quitsShort, 0 }, { "what is left for WindowServer", reserve, 0 }, { "a program that ends", closing, 0 }, { "what is known of WindowServer's work", serverWork, 0 }, { "WindowServer behind other programs", serverBehind, 0 }, { "a long job", longJob, 0 }, { "a long job without the boot argument", longJobAsIs, 0 }, { "the chip's name", chipName, 0 }, { "a long job without video memory", longJobPoor, 0 }, { "a long job without memory", longJobPoor, 1 },
-        { "endless jobs queued by a program that is out", outQueued, 0 }, { "endless jobs and a look at the monitors", offLast, 0 }, { "a long job and ever new ones", newcomers, 0 }, { "long jobs one by one", oneByOne, 0 }, { "jobs of many long pieces", manyPieces, 0 },
+        { "endless jobs queued by a program that is out", outQueued, 0 }, { "endless jobs and a look at the monitors", offLast, 0 }, { "endless jobs without buffers", offLast, 1 }, { "a long job and ever new ones", newcomers, 0 }, { "long jobs one by one", oneByOne, 0 }, { "long jobs told 100 ms late", oneByOne, 100 }, { "long jobs told 500 ms late", oneByOne, 500 }, { "three programs that draw long pictures", drawers, 3 }, { "four programs that draw long pictures", drawers, 4 }, { "jobs of many long pieces", manyPieces, 0 },
         { "a long job's channel ends", longJobEnds, 0 }, { "a program's first long job", longJobFirst, 0 }, { "a long job with little video memory", longJobFull, 0 }, { "a long job beside thirty programs", longJobMany, 0 }, { "jobs that can't be interrupted", solidJobs, 1 }, { "four such programs each get their turn", solidFair, 0 }, { "four such programs come at once", solidNew, 4 }, { "sixteen such programs come at once", solidNew, 16 }, { "such programs come back as others", solidBack, 0 }, { "such programs with a short job first", solidTrick, 12 }, { "another program is opened beside such a one", solidGuest, 0 }, { "eight programs are opened beside such a one", solidGuests, 0 }, { "a harmless program and whose long job it is", solidBlame, 0 }, { "a channel that does not come back on the runlist", solidRefused, 0 }, { "the trouble is over", solidOver, 0 }, { "one long job counts once", solidOnce, 0 }, { "one program with many channels and a short job first in each", solidTrick, -6 }, { "buffers from the start while others have the card", solidEarly, 0 }, { "a program is opened beside jobs near the limit", solidGuest, 1800 }, { "such jobs again and again", solidOften, 0 }, { "three programs with such jobs", solidJobs, 3 }, { "such jobs are all done", solidDone, 0 }, { "such a channel ends", solidEnds, 0 }, 
         { "several first programs at once", firstOpens, 0 }, { "one that ends while it frees a channel", endsInFree, 0 }, { "one that waits while the culprit ends", waits, 0 }, { "one that waits and ends", waits, 1 }, { "one that waits beside long jobs", waits, 2 }, { "the account of lost time", account, 0 },
 #if LIMITS
@@ -2788,7 +2840,7 @@ int main(int argc, char **argv)
 #endif
 #endif
     };
-    int part[80], np = 0;
+    int part[sizeof(parts) / sizeof(parts[0])], np = 0;
     if (const char *only = getenv("PART")) {        // one of them alone
         if (!strcmp(only, "limits")) return result(inChild([](int) { limits(true, false); }, 0)) ? 1 : 0;
         if (!strcmp(only, "beside")) return result(inChild(beside, 0)) ? 1 : 0;

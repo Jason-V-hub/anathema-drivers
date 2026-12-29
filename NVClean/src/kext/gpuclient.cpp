@@ -129,7 +129,8 @@ struct Chan {
     Bo *yields;                 // the memory the card saves its state in, freed after the channel
     uint64_t early;             // so much of it from the start (earlyLocked); 0: only once a job keeps the card
     // a job that keeps WindowServer waiting (shareThread); pollLock
-    bool blocks, off, paid;     // it is one of those that take turns; it is off the runlist; its first time is in the account
+    bool blocks, off, paid;     // it is one of those that take turns; none of its jobs may start; its first time is in the account
+    bool cut;                   // and it is off the runlist as well
     uint64_t owes;              // ns: WindowServer waited so long for the job it is at, whose end isn't seen yet
     uint64_t paidJob;           // the last job that is in the account, counted from 1: one job, one charge, whoever sees its end first
     bool sharing;               // the thread is at it: pollRemove waits for it
@@ -137,8 +138,7 @@ struct Chan {
     uint64_t turnAt;            // its place in the queue: when it came, or when the pause after its last turn was over; on its turn: since when
     bool hadTurn;               // and hasn't queued up again yet
     uint32_t asks;              // EXECs that want to queue something behind the job it has out
-    uint64_t mayEnd, mayEndJob, mayEndFrom; // on the runlist until then, so that this job, its only one, can report its end. For one hold: not the next job
-    bool pieces;                // a job of its went on after such a time: it has several long pieces, which would all run without a pause
+    bool pieces;                // seen at work in its own pause: its job has several long pieces, and the gate is only before the first
     uint64_t atWork;            // seen at work then, when it was to go off the runlist
     bool out;                   // its program is out: what it has queued never starts (shareThread)
     uint64_t runAt;             // RM refused to take it off or put it on: not before this again
@@ -220,10 +220,20 @@ static bool holdBlind;          // this card doesn't show who is on it
 static bool holdMany;           // nor can it be told: another one had work on the runlist as well
 static uint64_t offUntil;       // the group is off until then
 static LongTurns longTurns;
+static uint64_t heldTill;                // when the last hold was over
 static SlowPrograms slowPrograms;
 static Chan *onTurn;            // the one of it that is on
 static bool shareRunning;
 static int shareEvent;
+// Whether a channel's jobs may start is a gate in its ring (nvc_accel_chan_let), one write for the kernel. Without the rule it goes off the
+// runlist instead, as before: a call that RM answers only when the job at work ends, and nobody else gets a word in until then
+static bool gates(void) { return nvc_accel_rule(NVC_RULE_NEW); }
+static void gateLocked(Chan *c, bool shut)
+{
+    nvc_accel_chan_let(c->nv, !shut);
+    c->off = shut;
+    IOLockWakeup(pollLock, &c->sharing, false);         // pollAsk
+}
 
 // EXEC takes nothing more from a program that is out. What its channels had queued before stays off the card too: each of those jobs would
 // have its turn and keep WindowServer waiting up to the limit. Only where the card shows that none of them is on it
@@ -335,6 +345,7 @@ static void holdOver(uint64_t end, Chan *ended)
             else if (!c->leaving || !nvc_accel_rule(NVC_RULE_NEW)) offUntil = end + longTurns.pause(ns, end, takeTurns(c));     // troublePause has done it: one job counts once
         }
     }
+    heldTill = mk_now_ns();
     holdFrom = 0; holder = nullptr; holderSeen = 0; holdSure = holdBlind = holdMany = looked = false;
 }
 static uint64_t limitNs(void) { return (limitNow ? limitNow : nvc_accel_limit_ms()) * 1000000ull; }
@@ -504,14 +515,7 @@ static void shareThread(void *)
         // ends. It costs them nothing: they had to wait anyway. Who has it is not known on every card
         const bool aside = nvc_accel_rule(NVC_RULE_NEW) && holdFrom && (holdSure ? holder != nullptr : holdBlind) && now >= (holdSure ? holderFrom : holdFrom) + NVC_SHARE_LONG_MS * kMsec;
         if (aside) troubleLocked(now, !holdSure);
-        // Off the runlist a job runs to its end, but the card's word that it is done comes behind it in the ring, so only with the next turn. Whoever
-        // has nothing behind it loses no turn that way and breaks no rule by staying (pollAsk)
-        if (nvc_accel_rule(NVC_RULE_NEW) && holdFrom && holdSure && holder && !holder->off && !holder->asks && holder->submitted == holder->jobDone + 1) {
-            if (holder->mayEndJob == holder->submitted && holder->mayEndFrom != holdFrom) { holder->pieces = true; holder->mayEnd = 0; }
-            else if (!holder->pieces) { holder->mayEnd = now + 50 * kMsec; holder->mayEndJob = holder->submitted; holder->mayEndFrom = holdFrom; }
-        }
         auto shut = [&](const Chan *x) {
-            if (!x->out && now < x->mayEnd && !x->asks && x->submitted == x->mayEndJob && x->submitted == x->jobDone + 1) return false;
             return x->out || (x->blocks && x != onTurn) || (aside && x->uid != kWindowServer && (x->off || workOut(x)));
         };
         if (now < offUntil && now < wsBusyAt + longTurns.idle()) onTurn = nullptr;
@@ -528,43 +532,59 @@ static void shareThread(void *)
                 if (onTurn) { onTurn->turnAt = now; onTurn->hadTurn = true; onTurn->turnDone = onTurn->jobDone; }
             }
         }
+        if (gates()) for (Chan *x = liveChans; x; x = x->nextLive)
+            if (!x->yielding && !x->lost && !x->leaving && x->off != shut(x)) gateLocked(x, !x->off);
         Chan *c = liveChans;
         while (c && (!c->out || !c->off || c->lost || c->leaving || c->yielding || now < c->runAt)) c = c->nextLive;
-        if (c) {                    // off the runlist for good. Its job may still be on the card: then that one ends as any other
-            const int r = shareAsk(c, -1);
+        if (c) {                    // nothing of its starts any more. Its job may still be on the card: then that one ends as any other
+            const int r = gates() && !nvc_accel_chan_inside(c->nv) ? 0 : shareAsk(c, -1);
             if (r) c->runAt = mk_now_ns() + 5 * kMsec;
             else if (!c->lost) { c->lost = true; gsync_fence_lost(c->fence); IOLockWakeup(pollLock, &pollEvent, false); }
             continue;
         }
-        c = liveChans;
         bool some = false, wait = false;
-        for (Chan *x = c; x; x = x->nextLive) {
+        for (Chan *x = liveChans; x; x = x->nextLive) {
             if (x->blocks && !x->leaving) { some = true; if (workOut(x)) wait = true; }
-            if (now < x->runAt && !x->lost && !x->leaving) some = true;        // comes back to try again
+            if ((now < x->runAt || x->cut) && !x->lost && !x->leaving) some = true;        // comes back to try again
         }
-        // RM takes the one at work off the runlist only when its job ends, and nobody gets a word in meanwhile: with others still on, the next long
-        // job started then, before WindowServer and unseen. So that one goes last (measured on an RTX 3070: up to the whole time limit)
-        Chan *atWork = nullptr;
-        for (; c; c = c->nextLive) {
-            if (c->yielding || c->lost || c->leaving || c->off == shut(c) || now < c->runAt) continue;
-            if (c->off || !nvc_accel_rule(NVC_RULE_NEW) || now >= c->atWork + 20 * kMsec) break;
-            atWork = c;
-        }
-        if (!c && (aside || !holdFrom)) c = atWork;     // the others go only when this one has had the card for long
+        // Off the runlist go only those with a job past the gate that the card hasn't begun: the next one behind a long job. And whoever is still at
+        // work in its own pause: its job has several pieces, and between two of them it can be stopped. RM answers for the one at work only when
+        // that piece ends, so that is asked only when it's known to have more
+        bool atWork = false;
+        auto cut = [&](Chan *x) {
+            if (!gates()) return shut(x);
+            if (!x->off) return false;
+            if (x->cut) return true;
+            if (!nvc_accel_chan_inside(x->nv)) { x->pieces = false; return false; }
+            if (x == holder) return aside && x->pieces;
+            return aside || now < offUntil;
+        };
+        for (c = liveChans; c; c = c->nextLive) if (!c->yielding && !c->lost && !c->leaving && c->cut != cut(c) && now >= c->runAt) break;
         if (c) {
-            const bool off = !c->off;
-            if (off && c != atWork && nvc_accel_rule(NVC_RULE_NEW) && nvc_accel_shows_jobs() && workOut(c)) {
+            const bool off = !c->cut;
+            if (off && gates() && c != holder) {
+                const uint64_t job = c->jobDone;
                 const int on = shareAsk(c, -1);
-                if (on > 0 && (on & 3) == 1) { c->atWork = mk_now_ns(); continue; }
-                if (c->off == shut(c) || c->yielding || c->lost || c->leaving) continue;        // it changed meanwhile
+                atWork = on > 0 && (on & 3) == 1;
+                if (c->yielding || c->lost || c->leaving || c->jobDone != job || !cut(c)) continue;        // it changed meanwhile
+                // Not known on this card: of those past their gates the one at work was first
+                bool first = on < 0 && holdFrom;
+                if (first) for (Chan *x = liveChans; x; x = x->nextLive)
+                    if (x != c && x->uid != kWindowServer && !x->cut && nvc_accel_chan_inside(x->nv) && nvc_accel_chan_since(x->nv) < nvc_accel_chan_since(c->nv)) first = false;
+                // At work, or its job is just ending and says so itself then
+                if ((atWork || first || (on < 0 && !holdFrom)) && (holdFrom || now < heldTill + 20 * kMsec)) { c->runAt = now + 5 * kMsec; continue; }
+                // Neither: it waits behind the one at work, and goes. With nobody at work it has only to tell that it's done
+                if (!on && !holdFrom) { c->runAt = now + 5 * kMsec; continue; }
+                if ((atWork || on < 0) && !holdFrom) c->pieces = true;
             }
-            if (!shareAsk(c, !off)) c->off = off;
+            if (!shareAsk(c, !off)) c->cut = off;
             else c->runAt = mk_now_ns() + 100 * kMsec;      // RM refused: the others first, or none behind it came back
+            if (!gates()) c->off = c->cut;
             continue;
         }
         uint64_t deadline;
-        clock_interval_to_deadline(c || wait || holdFrom ? 5 : 100, kMillisecondScale, &deadline);
-        if (c || some || holdFrom) IOLockSleepDeadline(pollLock, &shareEvent, deadline, THREAD_UNINT);
+        clock_interval_to_deadline(wait || holdFrom ? 5 : 100, kMillisecondScale, &deadline);
+        if (some || holdFrom) IOLockSleepDeadline(pollLock, &shareEvent, deadline, THREAD_UNINT);
         else IOLockSleep(pollLock, &shareEvent, THREAD_UNINT);
     }
 }
@@ -614,6 +634,7 @@ static void pollAdd(Chan *c, uint64_t interruptible, uint64_t videoLeft)
     c->id = ++chanIds;
     if (nvc_accel_rule(NVC_RULE_NEW)) c->turnAt = mk_now_ns();
     // WindowServer's jobs are short, and to interrupt it helps nobody
+    if (c->uid != kWindowServer && gates()) nvc_accel_chan_gated(c->nv);
     if (c->uid == kWindowServer || !nvc_accel_rule(NVC_RULE_PREEMPT)) c->yieldNext = ~0ull;
     else if (interruptible) c->yielding = (c->early = earlyLocked(c->program, interruptible, videoLeft)) != 0;       // chanAlloc is at it: no turns meanwhile
     const uint64_t now = mk_now_ns();
@@ -634,7 +655,7 @@ static void pollLeave(Chan *c)
     IOLockUnlock(pollLock);
 }
 
-// A channel that takes turns is off the runlist before anything is queued on it out of turn: a new one's first job would run at once, in the
+// A channel that takes turns has its gate shut before anything is queued on it out of turn: a new one's first job would run at once, in the
 // pause and before all that wait, and so would the next one of a program that has just had its turn. pollKick ends it
 static void pollAsk(Chan *c)
 {
@@ -1701,10 +1722,16 @@ uint64_t NVCleanGPUClient::chanYield(Chan *c, bool fresh)
     if (boMake(size, 4096, 0, AGPU_BO_DOMAIN_VRAM | (fresh ? 0 : AGPU_BO_DOMAIN_GART), &b)) { giveCost(account, tables); return later; }
     b->cost.system += tables.system;
     b->cost.video += tables.video;
-    // Only between two jobs: off the runlist its next one doesn't start
+    // Only between two jobs: off the runlist its next one doesn't start. With a gate it waits for that first: RM would keep its locks until the
+    // job at work ends, and until then no other could be stopped nor a limit be set
     bool quiet = false;
-    int e = nvc_accel_chan_run(c->nv, 0);
     const uint64_t until = mk_now_ns() + nvc_accel_limit_ms() * kMs;
+    if (gates()) {
+        nvc_accel_chan_let(c->nv, 0);
+        while (nvc_accel_chan_inside(c->nv) && !closing && !c->gone && !nvc_accel_chan_error(c->nv) && mk_now_ns() < until) IOSleep(1);
+    }
+    int e = gates() && nvc_accel_chan_inside(c->nv) ? AGPU_EBUSY : nvc_accel_chan_run(c->nv, 0);
+    const bool wasOff = !e;
     while (!e && !closing && !c->gone && !nvc_accel_chan_error(c->nv)) {
         if ((quiet = !nvc_accel_chan_on_card(c->nv)) || mk_now_ns() >= until) break;
         IOSleep(2);         // each look takes RM's locks
@@ -1713,7 +1740,8 @@ uint64_t NVCleanGPUClient::chanYield(Chan *c, bool fresh)
     if (!e) e = quiet && !closing && !c->gone ? nvc_accel_chan_bind(conn, c->nv, b->nv) : AGPU_EBUSY;
     IOLockUnlock(lock);
     // on again whatever happened: what it has queued must run, also for a program that ends
-    for (int i = 0; i < 100 && nvc_accel_chan_run(c->nv, 1) && !nvc_accel_chan_error(c->nv); i++) IOSleep(10);
+    for (int i = 0; (wasOff || !gates()) && i < 100 && nvc_accel_chan_run(c->nv, 1) && !nvc_accel_chan_error(c->nv); i++) IOSleep(10);
+    if (gates()) nvc_accel_chan_let(c->nv, 1);          // off is false while it yields: the turns go on from here
     if (!e) { c->yields = b; return ~0ull; }
     boFree(conn, b);
     return mk_now_ns() + 1000 * kMs;
@@ -1736,19 +1764,21 @@ void NVCleanGPUClient::chanDestroy(Chan *c)
     c->gone = true;             // chanYield stops at it
     pollLeave(c);
     bool stuck = false;
-    if (c->off && !closing && !c->lost) nvc_accel_chan_run(c->nv, 1);       // what it has queued still runs; a program that ends has no use for it
+    if (c->off && !closing && !c->lost) nvc_accel_chan_let(c->nv, 1);
+    if (c->cut && !closing && !c->lost) nvc_accel_chan_run(c->nv, 1);       // what it has queued still runs; a program that ends has no use for it
     // Off the runlist and not on the card: nothing to wait for. But whoever is taken off while its job is on the card (shareThread) still has it
     // there, and would end without paying, again and again. Where the card doesn't show it, it waits like the others
-    const bool idle = c->off && closing && !nvc_accel_chan_on_card(c->nv);
-    if (c->submitted && !c->lost && !idle) {
+    const bool shut = c->off && closing;
+    auto idle = [&] { return shut && ((gates() && !nvc_accel_chan_inside(c->nv)) || (c->cut && !nvc_accel_chan_on_card(c->nv))); };
+    if (c->submitted && !c->lost && !idle()) {
         gsync_fence_complete(c->fence, nvc_accel_chan_completed(c->nv));
         // a program that ends: a second for all its channels, not five for each. Asked anew each time: teardown waits for a CHANNEL_FREE that
         // began before it
         const uint64_t from = mk_now_ns();
         auto until = [&] { return closing && nvc_accel_rule(NVC_RULE_CLOSE) ? closeBy : from + 5000000000ull; };
-        while (nvc_accel_chan_completed(c->nv) < c->submitted && !nvc_accel_chan_error(c->nv) && mk_now_ns() < until()) IOSleep(1);
+        while (nvc_accel_chan_completed(c->nv) < c->submitted && !nvc_accel_chan_error(c->nv) && mk_now_ns() < until() && !(gates() && shut && !nvc_accel_chan_inside(c->nv))) IOSleep(1);
         const bool failed = nvc_accel_chan_error(c->nv);
-        stuck = !failed && nvc_accel_chan_completed(c->nv) < c->submitted;
+        stuck = !failed && nvc_accel_chan_completed(c->nv) < c->submitted && !(gates() && shut && !nvc_accel_chan_inside(c->nv));
         // stuck: a program that ends before the card's own limit is up pays too, or it could start such a job, end, and come back for
         // ever. Only if it is the one on the card while WindowServer waits (holder, pollRemove); where that can't be seen, if the card has
         // finished nobody's job meanwhile and no other program had one out: else it may be one that only waited
@@ -1845,8 +1875,8 @@ IOReturn NVCleanGPUClient::execOn(Chan *c, const agpu_exec *e)
     if (!rc && c->gone) rc = kIOReturnNoDevice;
     if (!rc) {
         IOLockLock(c->lock);
-        // room in the ring: one entry per push plus the kernel's completion entry; and not too many points to signal behind it
-        while (!rc && (nvc_accel_chan_room(c->nv) < e->push_count + 2 || gsync_fence_pending(c->fence) + sig.n > kPendingMax)) {
+        // room in the ring: one entry per push plus the kernel's three: gate, first setup, completion; and not too many points to signal behind it
+        while (!rc && (nvc_accel_chan_room(c->nv) < e->push_count + 3 || gsync_fence_pending(c->fence) + sig.n > kPendingMax)) {
             if (nvc_accel_chan_error(c->nv) || closing || c->gone) { rc = kIOReturnNoDevice; break; }
             IOLockUnlock(c->lock);
             // A millisecond. A program that is killed gets out here. NVK doesn't ask again after EINTR, so a signal alone ends only a
