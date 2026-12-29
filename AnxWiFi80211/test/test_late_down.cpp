@@ -19,7 +19,7 @@ typedef void *thread_call_t;
 #define thread_call_enter(c) ((void)0)
 static uint64_t uptimeMs() { return 0; }
 
-struct Backend { void abortScan() {} void getLinkInfo(WiFiLinkInfo *l) { bzero(l, sizeof *l); } };
+struct Backend { int channel = 0; bool up = true; void abortScan() {} void getLinkInfo(WiFiLinkInfo *l) { bzero(l, sizeof *l); l->channel = (decltype(l->channel))channel; if (up) l->state = kLinkUp; } };
 struct Interface { std::vector<int> got; void post(int e, const void *, size_t) { got.push_back(e); } };
 struct Timer { bool on = false; void setTimeoutMS(unsigned) { on = true; } void cancelTimeout() { on = false; } };
 struct Back { bool wpa3; void gone() {} template<class... A> void joined(A...) {} };
@@ -30,7 +30,7 @@ struct AnxWiFiController {
 	uint32_t backendLink = 0; thread_call_t testCall = nullptr;
 	static void testLinkUpCall(void *, void *) {}
 	void lqmStart() {} void postJoinFailure(uint16_t, int) { i.post(kFailed, nullptr, 0); }
-	void joinBegins(); void onLink(uint32_t state, int reason);
+	void joinBegins(); void onLink(uint32_t state, int reason); void channelNow();
 	/* what reqLeave() does to these */
 	void leave() { leaving = true; joinTimer->cancelTimeout(); phase = kIdle; }
 	int count(int e) { int n = 0; for (int x : i.got) n += x == e; return n; }
@@ -56,6 +56,15 @@ int main()
 		/* a link lost later is lost, also after a late one */
 		c.joinBegins(); c.up(); c.leave(); c.joinBegins(); c.onLink(kLinkDown, 30); c.up(); c.onLink(kLinkDown, 7);
 		CHECK(c.count(kEvDeauthReceived) == 1); CHECK(c.phase == kIdle);
+	}
+	/* the access point changes its channel: macOS is told the new one, and a link that has ended shows nothing new */
+	{
+		AnxWiFiController c; c.card.channel = 36; c.joinBegins(); c.channelNow(); CHECK(!c.curChannel);
+		c.up(); CHECK(c.curChannel == 36); c.channelNow(); CHECK(c.curChannel == 36);
+		c.card.channel = 44; c.channelNow(); CHECK(c.curChannel == 44); CHECK(c.lastChannel == 44);
+		c.card.channel = 0; c.channelNow(); CHECK(c.curChannel == 44);
+		c.card.channel = 48; c.card.up = false; c.channelNow(); CHECK(c.curChannel == 44); c.card.up = true;
+		c.onLink(kLinkDown, 7); c.channelNow(); CHECK(!c.curChannel); CHECK(c.lastChannel == 44);
 	}
 	printf("late down: %s\n", bad ? "FAILED" : "ok");
 	return bad != 0;

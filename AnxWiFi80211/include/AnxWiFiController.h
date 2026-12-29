@@ -128,6 +128,7 @@ private:
 	void onScanResult(const anxwifi::WiFiScanResult &r, const uint8_t *ies, size_t iesLen);
 	void onScanDone(int status);
 	void onLink(uint32_t state, int reason);
+	void channelNow();
 	void joinBegins();
 	void backLook();
 	void backMove();

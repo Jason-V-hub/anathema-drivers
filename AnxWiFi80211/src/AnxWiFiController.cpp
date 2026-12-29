@@ -716,7 +716,7 @@ IOReturn AnxWiFiController::drainGated()
 				say(trace.firstTraffic(uptimeMs()));
 			if (iface) iface->deliverRx(s->data, s->len);
 			break;
-		case kEvqBeacon: if (phase != kIdle) beacon.heard(s->data, s->len, joinBssid); break;
+		case kEvqBeacon: if (phase != kIdle) beacon.heard(s->data, s->len, joinBssid); channelNow(); break;
 		case kEvqFatal: looking = false; back.left(); ALOG("backend fatal error %d", s->a); onLink(kLinkDown, s->a); restartLater(s->a != kWiFiErrSlept); break;
 		case kEvqBlocked:
 			/* the radio switch, or the heat: the backend is stopped, and says when it may start again */
@@ -951,6 +951,19 @@ void AnxWiFiController::joinBegins()
 	leaving = false;
 	phase = kJoining;
 	joinTimer->setTimeoutMS(15000);   /* WCL gives us 17 s (03 §3.10) */
+}
+
+/* the access point may have gone to another channel, and the card with it: macOS is told that one when it asks (menu, wdutil) */
+void AnxWiFiController::channelNow()
+{
+	if (phase != kConnected)
+		return;
+	WiFiLinkInfo li;
+	be->getLinkInfo(&li);
+	if (li.state != kLinkUp || !li.channel || li.channel == curChannel)
+		return;
+	ALOG("the access point is on channel %u now (it was on %u)", li.channel, curChannel);
+	curChannel = lastChannel = li.channel;
 }
 
 void AnxWiFiController::onLink(uint32_t state, int reason)
