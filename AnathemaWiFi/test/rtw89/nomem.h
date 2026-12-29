@@ -37,6 +37,19 @@ static bool nomem_link(void)		/* frames go out and come in */
 	}
 	return false;
 }
+/* Every free packet taken and no memory for more: the beacon of that moment is not there, and the driver drops the frames that come. Which
+ * request the countdowns below refuse depends on what the driver's threads ask for meanwhile; here it is the receive path's, every time */
+static void nomem_no_packet(int *fail)
+{
+	static struct sk_buff *held[4096]; u32 n = 0;
+	rtw_os_lock();
+	__atomic_store_n(fail, -1, __ATOMIC_RELAXED);
+	while (n < ARRAY_SIZE(held) && (held[n] = dev_alloc_skb(500))) n++;
+	rtw_os_unlock();
+	OK(n < ARRAY_SIZE(held));
+	a_beacon(); nomem_frames(5); all_heard();
+	rtw_os_lock(); __atomic_store_n(fail, 0, __ATOMIC_RELAXED); while (n) kfree_skb(held[--n]); rtw_os_unlock();
+}
 static void test_nomem(struct rtw_sta_bss *b)
 {
 	host_quiet = 1;
@@ -68,6 +81,7 @@ static void test_nomem(struct rtw_sta_bss *b)
 			nomem_frames(30); seconds(1, true, false);
 			__atomic_store_n(fail, 0, __ATOMIC_RELAXED);
 		}
+		nomem_no_packet(fail);
 		OK(!died); OK(nomem_link()); nomem_end(); rtw_sta_remove(); gone(__LINE__);
 	}
 	host_quiet = 0; rx_wrong = 0;
