@@ -1,6 +1,6 @@
 // bdw-marks: does the clearing between two programs work? Only with the test build AnathemaBDW-MARKS-TEST-NEVER-SHIP (AnathemaBDW/build.sh); every other build refuses the second program.
 // As root, booted with anbdw3d=1 anbdw3dclient=1 anbdwmarks=1. Four programs, one after another: one leaves marks in registers and local memory (tests/marksjob.h), the next looks for them,
-// first with the clearing taken out, then with it. Exit 0: found everywhere without it, nowhere with it, and every thread was looked at. SPDX-License-Identifier: MIT
+// first with the clearing taken out, then with it. Exit 0 ("bdw-marks stay" ends 5 s later): found everywhere without it, nowhere with it, and every thread was looked at. SPDX-License-Identifier: MIT
 #define main askMain
 #include "bdw-ask.cpp"
 #undef main
@@ -33,7 +33,7 @@ static bool one(char mode, bool look, MarksSeen *seen)
 	*seen = marksSeen(m);
 	return true;
 }
-int main(void)
+int main(int argc, char **)
 {
 	if (geteuid()) { printf("as root\n"); return 2; }
 	bool good = true;
@@ -52,5 +52,6 @@ int main(void)
 		int st = 1; if (c < 0 || waitpid(c, &st, 0) != c || st) good = false;
 	}
 	printf("%s\n", good ? "yes" : "no");
+	if (argc > 1) { fflush(stdout); usleep(5000000); }          // bdw-marks stay: the test harness looks once a second which file a running program is; all four programs together live shorter than that
 	return !good;
 }
