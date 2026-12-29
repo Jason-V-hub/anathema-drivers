@@ -566,7 +566,7 @@ static void pollAdd(Chan *c, uint64_t interruptible, uint64_t videoLeft)
     c->id = ++chanIds;
     // WindowServer's jobs are short, and to interrupt it helps nobody
     if (c->uid == kWindowServer || !nvc_accel_rule(NVC_RULE_PREEMPT)) c->yieldNext = ~0ull;
-    else if (interruptible) c->early = earlyLocked(c->program, interruptible, videoLeft);
+    else if (interruptible) c->yielding = (c->early = earlyLocked(c->program, interruptible, videoLeft)) != 0;       // chanAlloc is at it: no turns meanwhile
     const uint64_t now = mk_now_ns();
     c->blocks = shareRunning && c->uid != kWindowServer && slowPrograms.has(c->program.id, now);
     if (shareRunning && c->uid != kWindowServer && !c->blocks && nvc_accel_rule(NVC_RULE_NEW) && troubleOn(now)) { c->blocks = true; c->suspect = 1; }
@@ -1605,6 +1605,9 @@ IOReturn NVCleanGPUClient::chanAlloc(agpu_channel_alloc *a)
         IOLockLock(pollLock);
         c->yieldNext = next;
         if (!c->yields) c->early = 0;
+        c->yielding = false;
+        IOLockWakeup(pollLock, &c->yielding, false);
+        IOLockWakeup(pollLock, &shareEvent, false);
         IOLockUnlock(pollLock);
     }
     IOLockLock(lock);
