@@ -8,6 +8,7 @@ mkdir -p "$t/test"; cp -r include src "$t/"; cp -r test/host "$t/test/"; cp -r .
 B=src/iwl/IwlBackend.cpp; G=src/iwl/gen1/IwlGen1.inc; M=src/iwl/gen3/IwlMld.inc
 bad=0; n=0
 try() {         # FILE, WHAT, the line, what it becomes
+	case $2 in *"${ONLY_M:-}"*) ;; *) return ;; esac
 	F=$3 perl -0777 -ne 'BEGIN { $f = $ENV{F} } exit(index($_, $f) < 0)' "$1" || { echo "mutants_pmf_drv: '$3' is not in $1"; bad=1; return; }
 	F=$3 T=$4 perl -0777 -pe 'BEGIN { $f = $ENV{F}; $t = $ENV{T} } $i = index($_, $f); substr($_, $i, length $f) = $t if $i >= 0' "$1" > "$t/$1"
 	n=$((n + 1))
@@ -15,6 +16,9 @@ try() {         # FILE, WHAT, the line, what it becomes
 	else ASAN_OPTIONS=detect_leaks=0 judge "$2" "$t/out" 300 "$t/m" || bad=1; fi
 	cp "$1" "$t/$1"
 }
+K='sendEapol(out, outLen, eapolProtected);'
+try $B 'message 4 once more goes out sealed' "$K" 'sendEapol(out, outLen, keysSet);'
+try $B 'the answer to a group key goes out in clear' "$K" 'sendEapol(out, outLen, false);'
 try $B 'off without the switch' 'pmfCan = !said || arg;' 'pmfCan = said && arg;'
 try $B 'WPA2 changes by itself' '!pmfWide && !anx_pmf_required(rsn, rsnLen)' 'false'
 try $B 'the switch at 1 does nothing' '	pmfWide = said && arg;' '	pmfWide = false;'

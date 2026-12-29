@@ -17,3 +17,10 @@ judge() {
 	*) echo "NO RESULT, ended with $r without a word: $what"; return 1 ;;
 	esac
 } 2> /dev/null
+# The same limit for a test that isn't a mutant's:	atmost SECONDS COMMAND...		its own result, and a line of its own when the time was too short
+atmost() {
+	local cpu=$1 r=0; shift
+	(ulimit -St "$cpu"; exec timeout -s ABRT "${CLOCK:-$((cpu > 300 ? cpu * 5 : 1500))}" "$@") || r=$?
+	case $r in 152) echo "FAIL: no end in $cpu s of the processor" ;; 124) echo "NO RESULT, ran out of time by the clock" ;; esac
+	return $r
+}

@@ -31,6 +31,8 @@ try $K 'the firmware is never asked' '		firmwareKnown();' ''
 try $C 'the firmware says no' 'test_bit(ATH10K_FW_FEATURE_MFP_SUPPORT, ar->normal_mode_fw.fw_file.fw_features)' 'false'
 try $W 'a wrong code counts as decrypted' '!(rx_status & WMI_RX_STATUS_ERR_MIC) && ' ''
 try $M 'the firmware is not told about the protection' 'arg->peer_flags |= ar->wmi.peer_flags->pmf;' ';'
+try $M 'an answer in clear is left to the firmware' 'if (!ieee80211_has_protected(hdr->frame_control))
+		return false;' ';'
 try $S_ 'the driver is not told about the protection' 'S.sta->mfp = true;' ''
 try $S_ 'sealed twice' 'if (RTW_CARD_SEALS_MGMT) {' 'if (false) {'
 try $S_ 'sent in clear' 'S.pmf.on && S.pmf.keyed && anx_pmf_is_robust(s->data, s->len)' 'false'

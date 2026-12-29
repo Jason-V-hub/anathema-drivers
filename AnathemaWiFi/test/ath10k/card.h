@@ -4,7 +4,7 @@
 #include <stdint.h>
 struct card_type { const char *name; uint16_t id; uint32_t chip_id, version; uint16_t subvendor, subdevice; };
 extern const struct card_type *card_type;
-struct card_sent { bool mgmt; uint32_t len; uint8_t mode, tid, flags0, d[2000]; };
+struct card_sent { bool mgmt; uint32_t len; uint8_t mode, tid, flags0, d[2000]; bool sealed; };
 #define SENT 2048
 extern struct card_sent card_sent[SENT]; extern uint32_t card_nsent;	/* frames on the air */
 struct card_rx {					/* one part (MSDU) of a received frame */

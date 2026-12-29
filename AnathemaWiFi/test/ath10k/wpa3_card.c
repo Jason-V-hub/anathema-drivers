@@ -56,8 +56,8 @@ void card_time(unsigned most)
 	if (card_nsent - passed_on > SENT) { printf("FAIL: frames sent that nobody has seen\n"); exit(1); }
 	for (; passed_on != card_nsent; passed_on++) {
 		const struct card_outbox *s = &card_outbox[passed_on % SENT];
-		/* data frames go down in clear with the protected bit set: the firmware puts the key on them. Management frames are ready */
-		if (card_sent) card_sent(s->d, s->len, !s->mgmt && s->d[1] & 0x40);
+		/* the firmware puts the key on data frames, see on_air() in card.c. Management frames are ready */
+		if (card_sent) card_sent(s->d, s->len, s->sealed);
 	}
 	rtw_os_unlock();
 }

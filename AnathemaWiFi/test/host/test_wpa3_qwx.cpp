@@ -18,6 +18,7 @@
 #define BACKEND QwxBackend
 #define CARD_ANSWERS_BLOCK_ACK  /* the driver agrees to none; asked for in clear: own() */
 #define startAnew up = true, B0->events &= ~EV_FW_ERROR, B0->macDirty
+#define CARD_COUNTS_KEYS
 #include "wpa3_cases.h"
 
 struct mbuf { mbuf *next; uint8_t *p; int len; uint64_t note; };
@@ -76,6 +77,7 @@ int qwx_card_key(qwx_softc *c, int pairwise, uint8_t, const uint8_t *key, uint8_
 {
 	if (no()) return ENOMEM;
 	T(len == 16, "a key of %u bytes", len);
+	keysIn[!!pairwise]++;
 	if (pairwise) { memcpy(c->k, key, 16); c->key = true; }
 	return 0;
 }
