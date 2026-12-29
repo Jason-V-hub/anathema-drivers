@@ -230,6 +230,7 @@ public:
 	/* under evLock */
 	uint32_t events = 0;
 	Req req = REQ_NONE;
+	bool leaveFirst = false;        /* the join that waits took the place of a leave */
 	WiFiScanRequest scanReq{};
 	WiFiJoinParams joinReq{};
 	/* the password or key of a join is taken over by the worker, or never needed: evLock held */
@@ -316,6 +317,7 @@ public:
 	uint32_t scansShown = 0;
 	int slotFor(const WiFiScanResult &r) const;
 	bool joinCancelled();
+	bool joinWaits();
 	int doJoin(const WiFiJoinParams &p);
 	int joinOnce(const WiFiJoinParams &p);
 	void installIgtk();
@@ -1959,7 +1961,7 @@ void QwxBackend::setLink(uint32_t state, int reason)
 		upSince = nowMs();
 	}
 	txGateFor(state, openNet, keysSet);
-	if (!w3.hold(state, reason))
+	if (!w3.hold(state, reason) && (state != kLinkDown || !joinWaits()))
 		client->wifiLinkChanged(state, reason);
 }
 
@@ -2034,6 +2036,15 @@ bool QwxBackend::joinCancelled()
 	return r || !up;
 }
 
+/* the next join is accepted already: the end of the link before it is no news, the front end would take it for the new join's */
+bool QwxBackend::joinWaits()
+{
+	IOLockLock(evLock);
+	bool r = req == REQ_JOIN;
+	IOLockUnlock(evLock);
+	return r;
+}
+
 int QwxBackend::doJoin(const WiFiJoinParams &p)
 {
 	struct {
@@ -2047,7 +2058,7 @@ int QwxBackend::doJoin(const WiFiJoinParams &p)
 			IOLockUnlock(b->evLock);
 			return ends || b->joinCancelled();
 		}
-		void say(int reason) { b->client->wifiLinkChanged(kLinkDown, reason); }
+		void say(int reason) { if (!b->joinWaits()) b->client->wifiLinkChanged(kLinkDown, reason); }
 		void keep()             /* its beacon was heard a moment ago: no new search */
 		{
 			for (auto &x : b->bss)
@@ -2289,8 +2300,8 @@ int QwxBackend::joinOnce(const WiFiJoinParams &p)
 	/* the 4-way handshake */
 	/* (as long as wpa_supplicant gives it: an AP says each of its messages again for three seconds or more) */
 	uint64_t deadline = nowMs() + kKeyingMs;
-	while (nowMs() < deadline && !wpa.done) {
-		uint32_t got = waitEvents(EV_EAPOL | EV_DEAUTH | EV_FW_ERROR | EV_QUIT, 500);
+	while (nowMs() < deadline && !wpa.done && !joinCancelled()) {
+		uint32_t got = waitEvents(EV_EAPOL | EV_DEAUTH | EV_FW_ERROR | EV_QUIT, 100);       /* so soon is a leave noticed */
 		if (got & (EV_FW_ERROR | EV_QUIT)) {
 			post(got & (EV_FW_ERROR | EV_QUIT));
 			doDisconnect(1, false);
@@ -2335,6 +2346,11 @@ int QwxBackend::joinOnce(const WiFiJoinParams &p)
 		}
 		if (ev & ANX_WPA_EV_INSTALL_IGTK)
 			installIgtk();
+	}
+	if (joinCancelled()) {  /* also one that came with message 3: nobody hears of a link he has left */
+		LOG("join: called off");
+		doDisconnect(3 /* leaving */, true);
+		return up ? kWiFiErrTimeout : kWiFiErrNotUp;
 	}
 	if (!wpa.done) {
 		LOG("4-way handshake timed out");
@@ -2676,6 +2692,14 @@ void QwxBackend::ctlLoop()
 			continue;
 		}
 		IOLockLock(evLock);
+		if (req == REQ_JOIN && leaveFirst) {
+			uint16_t why = discReason;
+			leaveFirst = false;
+			IOLockUnlock(evLock);
+			if (linkState != kLinkDown)
+				doDisconnect(why, true);
+			IOLockLock(evLock);
+		}
 		Req r = req;
 		req = REQ_NONE;
 		WiFiScanRequest sq = scanReq;
@@ -2697,7 +2721,7 @@ void QwxBackend::ctlLoop()
 			int e = doJoin(jp);
 			if (e && linkState != kLinkDown)
 				setLink(kLinkDown, e);
-			else if (e)
+			else if (e && !joinWaits())
 				client->wifiLinkChanged(kLinkDown, e);
 			if (e)
 				anxWipe(&wpa, sizeof wpa);
@@ -2779,7 +2803,9 @@ int QwxBackend::join(const WiFiJoinParams &p)
 	if (!up) return kWiFiErrNotUp;
 	if (p.ssidLen == 0 || p.ssidLen > kWiFiMaxSSID) return kWiFiErrInval;
 	IOLockLock(evLock);
-	if (req != REQ_NONE) { IOLockUnlock(evLock); return kWiFiErrBusy; }
+	/* (macOS asks for the next network right behind its leave) */
+	if (req != REQ_NONE && req != REQ_DISCONNECT) { IOLockUnlock(evLock); return kWiFiErrBusy; }
+	leaveFirst = req == REQ_DISCONNECT;
 	joinReq = p;
 	joinReq.extraIEs = nullptr;
 	joinReq.extraIEsLen = 0;

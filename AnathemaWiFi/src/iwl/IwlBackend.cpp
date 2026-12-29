@@ -271,6 +271,7 @@ public:
 	IONotifier *sleepWake = nullptr;
 	static IOReturn onSleepWake(void *self, void *, UInt32 what, IOService *, void *arg, vm_size_t);
 	Req req = REQ_NONE;
+	bool leaveFirst = false;        /* the join that waits took the place of a leave */
 	WiFiScanRequest scanReq{};
 	WiFiJoinParams joinReq{};
 	/* the password or key of a join is taken over by the worker, or never needed: evLock held */
@@ -565,6 +566,7 @@ public:
 	virtual int fwInit();
 	virtual int doScan(const WiFiScanRequest &r);
 	bool joinCancelled();
+	bool joinWaits();
 	int doJoin(const WiFiJoinParams &p);
 	void doDisconnect(uint16_t reason, bool sendDeauth);
 	virtual int addContexts(const Bss &b);
@@ -3525,7 +3527,8 @@ void IwlBackend::setLink(uint32_t state, int reason)
 		saeTold = true;
 		saeHeld = false;
 	}
-	client->wifiLinkChanged(state, reason);
+	if (state != kLinkDown || !joinWaits())
+		client->wifiLinkChanged(state, reason);
 }
 
 /* before each try: a new stay when the running one ends within it. An answer that comes in between is kept (EV_AUTH, EV_ASSOC) */
@@ -3562,6 +3565,15 @@ bool IwlBackend::joinCancelled()
 	bool r = req == REQ_JOIN || req == REQ_DISCONNECT;
 	IOLockUnlock(evLock);
 	return r || !up;
+}
+
+/* the next join is accepted already: the end of the link before it is no news, the front end would take it for the new join's */
+bool IwlBackend::joinWaits()
+{
+	IOLockLock(evLock);
+	bool r = req == REQ_JOIN;
+	IOLockUnlock(evLock);
+	return r;
 }
 
 /*
@@ -3613,7 +3625,8 @@ int IwlBackend::doJoin(const WiFiJoinParams &p)
 	}
 	if (saeHeld) {
 		saeHeld = false;
-		client->wifiLinkChanged(kLinkDown, saeReason);
+		if (!joinWaits())
+			client->wifiLinkChanged(kLinkDown, saeReason);
 	}
 	return first;
 }
@@ -3901,8 +3914,8 @@ int IwlBackend::joinOnce(const WiFiJoinParams &p, bool psk)
 
 	/* the 4-way handshake */
 	uint64_t deadline = nowMs() + 5000;
-	while (nowMs() < deadline && !wpa.done) {
-		uint32_t got = waitEvents(EV_EAPOL | EV_DEAUTH | EV_QUIT, 500);
+	while (nowMs() < deadline && !wpa.done && !joinCancelled()) {
+		uint32_t got = waitEvents(EV_EAPOL | EV_DEAUTH | EV_QUIT, 100);       /* so soon is a leave noticed */
 		if (!up) {                              /* powerOff() waits, and not for ever */
 			doDisconnect(3 /* leaving */, true);
 			return kWiFiErrNotUp;
@@ -3949,6 +3962,11 @@ int IwlBackend::joinOnce(const WiFiJoinParams &p, bool psk)
 			installIgtk();
 		if (ev & ANX_WPA_EV_INSTALL_GTK)
 			installKey(false, (uint8_t)wpa.gtk_idx, wpa.gtk, (uint32_t)wpa.gtk_len, wpa.gtk_rsc);
+	}
+	if (joinCancelled()) {  /* also one that came with message 3: nobody hears of a link he has left */
+		LOG("join: called off");
+		doDisconnect(3 /* leaving */, true);
+		return up ? kWiFiErrTimeout : kWiFiErrNotUp;
 	}
 	if (!wpa.done) {
 		LOG("4-way handshake timed out");
@@ -4414,6 +4432,14 @@ void IwlBackend::ctlLoop()
 			continue;
 		}
 		IOLockLock(evLock);
+		if (req == REQ_JOIN && leaveFirst) {
+			uint16_t why = discReason;
+			leaveFirst = false;
+			IOLockUnlock(evLock);
+			if (linkState != kLinkDown)
+				doDisconnect(why, true);
+			IOLockLock(evLock);
+		}
 		Req r = req;
 		req = REQ_NONE;
 		WiFiScanRequest sq = scanReq;
@@ -4434,7 +4460,7 @@ void IwlBackend::ctlLoop()
 			int e = doJoin(jp);
 			if (e && linkState != kLinkDown)
 				setLink(kLinkDown, e);
-			else if (e)
+			else if (e && !joinWaits())
 				client->wifiLinkChanged(kLinkDown, e);
 			if (e)
 				anxWipe(&wpa, sizeof wpa);
@@ -4558,7 +4584,9 @@ int IwlBackend::join(const WiFiJoinParams &p)
 	if (!up) return kWiFiErrNotUp;
 	if (p.ssidLen == 0 || p.ssidLen > kWiFiMaxSSID) return kWiFiErrInval;
 	IOLockLock(evLock);
-	if (req != REQ_NONE) { IOLockUnlock(evLock); return kWiFiErrBusy; }
+	/* (macOS asks for the next network right behind its leave) */
+	if (req != REQ_NONE && req != REQ_DISCONNECT) { IOLockUnlock(evLock); return kWiFiErrBusy; }
+	leaveFirst = req == REQ_DISCONNECT;
 	joinReq = p;
 	if (p.extraIEs && p.extraIEsLen) {
 		uint16_t n = p.extraIEsLen < sizeof joinIEs ? p.extraIEsLen : (uint16_t)sizeof joinIEs;

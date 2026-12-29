@@ -198,6 +198,13 @@ bash test/card_back.sh
 # all four makers' own sources there: when the card may use the bus
 sh test/host/forward.sh "$t/rekey"
 OI=$(ls "$t"/rekey/{sha1,hmac,aes,key_wrap,pkcs5_pbkdf2,cmac,sha2,ec_p256_m31,wpa,pmf,sae,fw,iwl_devices,bss_params,amrr,pnvm}.c.o | tr '\n' ' ') OM=$(echo "$t"/rekey/mt-*.o) OQ=$O
+# macOS leaves while the keys are agreed on or renewed, and joins again at once
+for m in "iwl $OI" "mt76 $OM" "qwx $OQ"; do
+	set -- $m; dir=$1; shift
+	clang++ -std=gnu++17 $CF -O1 -w -fno-access-control -I"$t/rekey" -Isrc/crypto -Isrc/$dir test/host/test_leave_$dir.cpp "$@" -o "$t/test_leave_$dir"
+	ASAN_OPTIONS=detect_leaks=0 "$t/test_leave_$dir"
+done
+OI=$OI OM=$OM OQ=$OQ bash test/mutants_leave.sh
 for m in "INTEL iwl $OI" "MEDIATEK mt76 $OM" "QUALCOMM qwx $OQ" "REALTEK rtw89"; do
 	set -- $m; def=$1 dir=$2; shift 2
 	clang++ -std=gnu++17 $CF -O1 -w -fno-access-control -D$def -I"$t/rekey" -Isrc/crypto -Isrc/$dir test/host/test_master.cpp "$@" -o "$t/test_master"
