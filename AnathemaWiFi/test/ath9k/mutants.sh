@@ -44,6 +44,7 @@ try 'a frame under a wrong key is handed on' '(r->bad_mic && !sealed) || len < h
 try 'the filler stays in the frame' 'd += hl & 3;' ';'
 try 'frames wait through a change of keys' 'if (pair && A->keys[slot].on)
 		drop_all("key");' ''
+try 'a frame the chip has no key for counts as opened' ' && r->key != 0xff)' ')'
 try 'the group key is found by address' 'A->keys[slot].mac[0] |= 1;' ';'
 try 'a session is asked for with frames still under way' 'if (under_way(p->tid & 15)) {' 'if (false) {'
 try 'a used receive buffer never goes back to the card' 'while (g->in < g->depth) {' 'while (false) {'
@@ -55,6 +56,8 @@ H="-O1 -g -std=gnu11 -w -fno-strict-aliasing -fsanitize=address,undefined -fno-s
 S=src/ath9k/ath9k_hal_glue.c
 try 'a card without calibration is taken' 'if (AH9300(h->ah)->calibration_data_source == calibration_data_none) {' 'if (false) {'
 try 'a domain the list does not know refuses the card' 'CTRY_DEFAULT, WORLD_DOMAIN, AH_TRUE' 'CTRY_DEFAULT, SKU_NONE, AH_TRUE'
+try 'the chip is not told to look for keys of frames to many' 'set_cap(h, HAL_CAP_MCAST_KEYSRCH, 1);' ''
+try 'the chip is not told how much room a frame has' 'set_cap(h, HAL_CAP_RXBUFSIZE, bytes);' ''
 S=src/ath9k/hal/ar9300/ar9300_recv_ds.c
 try 'a frame the chip does not call good keeps its key' 'if ((rxs->rs_status & ~HAL_RXERR_KEYMISS) == 0) {' 'if (0) {'
 try 'a frame that is not good for no reason keeps its key' 'if ((rxs->rs_status & ~HAL_RXERR_KEYMISS) == 0) {' 'if (rxs->rs_status == 0 && (rxsp->status11 & AR_phyerr)) {'

@@ -558,7 +558,8 @@ static void rx_frame(struct rx_buf *rb, const struct a9k_rx_report *r)
 		st->rate_idx = (u8)(st->band == NL80211_BAND_2GHZ ? i : i > 4 ? i - 4 : 0);
 		st->nss = 1;
 	}
-	if (ieee80211_is_data(h->frame_control) && ieee80211_has_protected(h->frame_control) && r->key != 0xff && !r->key_miss)
+	/* ("no key for this address" comes with every frame to many, also with a key's number: the number decides) */
+	if (ieee80211_is_data(h->frame_control) && ieee80211_has_protected(h->frame_control) && r->key != 0xff)
 		st->flag |= RX_FLAG_DECRYPTED;
 	if (len >= 20 && ether_addr_equal(h->addr2, A->bssid)) {
 		A->heard_ns = rtw_os_now_ns();

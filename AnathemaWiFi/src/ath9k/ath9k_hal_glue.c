@@ -45,6 +45,8 @@ static uint32_t cap(struct a9k_hal *h, HAL_CAPABILITY_TYPE t, uint32_t which)
 	uint32_t v = 0;
 	return ath_hal_getcapability(h->ah, t, which, &v) == HAL_OK ? v : 0;
 }
+/* (ath_hal_setcapability refuses all that is the chip's own, without a word) */
+static void set_cap(struct a9k_hal *h, HAL_CAPABILITY_TYPE t, uint32_t v) { h->ah->ah_setCapability(h->ah, t, 0, v, NULL); }
 
 int a9k_hal_attach(struct a9k_hal **out, void *os, uint16_t device, struct a9k_info *in)
 {
@@ -71,6 +73,8 @@ int a9k_hal_attach(struct a9k_hal **out, void *os, uint16_t device, struct a9k_i
 		a9k_hal_detach(h);
 		return -1003;
 	}
+	/* Else the chip opens frames to many but doesn't say so, and they would be refused; taken over by the next reset */
+	set_cap(h, HAL_CAP_MCAST_KEYSRCH, 1);
 	/* the system gives this card one message interrupt and no line */
 	h->ah->ah_config.ath_hal_enable_msi = 1;
 	memset(in, 0, sizeof *in);
@@ -283,7 +287,7 @@ bool a9k_hal_tx_stop(struct a9k_hal *h, uint32_t queues)
 	return ok;
 }
 
-void a9k_hal_rx_size(struct a9k_hal *h, uint16_t bytes) { ath_hal_setcapability(h->ah, HAL_CAP_RXBUFSIZE, 0, bytes, NULL); }
+void a9k_hal_rx_size(struct a9k_hal *h, uint16_t bytes) { set_cap(h, HAL_CAP_RXBUFSIZE, bytes); }
 void a9k_hal_rx_put(struct a9k_hal *h, int low, uint32_t buf) { h->ah->ah_setRxDP(h->ah, buf, low ? HAL_RX_QUEUE_LP : HAL_RX_QUEUE_HP); }
 void a9k_hal_rx_enable(struct a9k_hal *h) { h->ah->ah_enableReceive(h->ah); }
 void a9k_hal_rx_run(struct a9k_hal *h, bool scan) { h->ah->ah_startPcuReceive(h->ah, scan); }
@@ -316,7 +320,6 @@ int a9k_hal_rx_report(struct a9k_hal *h, void *buf, uint32_t bus, struct a9k_rx_
 		r->rssi_chain[i] = rs.rs_rssi_ctl[i];
 	r->bad_crc = (rs.rs_status & HAL_RXERR_CRC) != 0;
 	r->bad_mic = (rs.rs_status & (HAL_RXERR_DECRYPT | HAL_RXERR_MIC)) != 0 || (rs.rs_flags & HAL_RX_DECRYPT_BUSY);
-	r->key_miss = (rs.rs_status & HAL_RXERR_KEYMISS) != 0;
 	r->bad_other = st != HAL_OK || (rs.rs_status & (HAL_RXERR_PHY | HAL_RXERR_FIFO | HAL_RXERR_INCOMP)) || (rs.rs_flags & HAL_RX_HW_UPLOAD_DATA);
 	r->more = rs.rs_more != 0;
 	r->aggr = rs.rs_isaggr != 0;

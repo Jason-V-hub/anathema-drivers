@@ -226,6 +226,12 @@ static void card_rx_as(const u8 *f, u32 len, u32 rate, u32 word, u32 state, bool
 			if ((R(0x8814 + 32 * k) & 7) == 6 && (R(0x881c + 32 * k) & 0xffff) == (0x8000u | get_unaligned_le16(f + 14) >> 1) && R(0x8818 + 32 * k) == (get_unaligned_le32(f + 10) >> 1 | (u32)(f[14] & 1) << 31)) slot = k;
 		if (slot == 128) end |= 0x80000000;
 		else end = R(0x8800 + 32 * slot) == word ? 3 | 0x100 | slot << 9 : 1 | 8 | 0x100 | slot << 9;	/* a wrong code: the key's number comes all the same */
+		/* seen on a real AR9485: frames to many are opened by the number in them, always with "no key for this address"; that the number counts
+		 * (0x100) it says only when told to look for such keys (0x8004, bit 31) and the entry has the sender's address */
+		if (f[4] & 1 && slot != 128) {
+			end |= 0x80000000;
+			if (!(R(0x8004) >> 31) || (R(0x881c + 32 * slot) & 0x7fff) != get_unaligned_le16(f + 14) >> 1 || R(0x8818 + 32 * slot) != (get_unaligned_le32(f + 10) >> 1 | (u32)(f[14] & 1) << 31)) end &= ~0x100u;
+		}
 	}
 	memcpy(b + 12, f, len); memset((u8 *)(b + 12) + len, 0xfc, 4);
 	/* protected management frames: untouched only if the card was told so (0x8344, bit 2). Else it takes them for data: spoilt, and an error */
@@ -597,6 +603,7 @@ static void test_receive(u32 frames)
 		card_time(100);
 	}
 	for (int k = 0; k < 30000 && rx_got < frames; k++) card_time(100);
+	OK(R(0x60) == 4096 - 48);		/* the room behind the report: with more, a long frame runs into the next buffer */
 	OK(rx_got == frames && !rx_wrong); OK(rx_group == in_group && in_group); OK(no_room > full && bad_ones);
 	printf("  %u frames in, %u for all, %u wrong, %u damaged ones between them, no room %u times\n", rx_got, rx_group, rx_wrong, bad_ones, no_room - full);
 	/* some with a damaged code, under a wrong key, in clear text: not one of these may come through */
