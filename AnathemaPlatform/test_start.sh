@@ -26,7 +26,7 @@ done <<'M'
         OSSafeReleaseNULL(output); =>
 {linearKey, value}, {askKey, asked}, {answerKey, asked} => 
 if (name == askKey) { => if (name == askKey) { set(v);
-levels[i] < least) continue; => false) continue;
+s.levels[i] < least) continue; => false) continue;
 || !macSets => 
             panel->release();\n =>
 { OSSafeReleaseNULL(panel); return false; } => return false;
@@ -54,11 +54,22 @@ if (chosen) return kIOReturnBusy; =>
 v < kBrightnessAtLogin ? (uint32_t)kBrightnessAtLogin : v => v
         messageClients(kIOMessageServicePropertyChange); =>
         OSSafeReleaseNULL(light); =>
-if (firmware || => if (
+if (firmware) return startLending(provider); =>
+if (!apple) return false; =>
+if (!moves && IOService => if (IOService
+moves(l, max, before) || moves => moves
+ || moves(l, other, before); => ;
+if (levels[i] < max && levels[i] <= (min + max) / 2 && => if (
+else if (known) firmwareSet(was); =>
+if (yes) apply(); => if (yes) firmwareSet(was);
+if (chosen) apply();\n        else read(); => read();
+        if (lent) lent->backlight->lend(nullptr); =>
+                lent->backlight->lend(provider); =>
 if (!ok) provider->release();\n        else ok = => ok =
 if (power == kIODisplayPowerStateOff) best = kPanelLightOff; =>
 if (light && power == kIODisplayPowerStateOn) read(); =>
-            if (ask(kPanelLightGet, 0, &l) != kIOReturnSuccess) return; =>
+        OSSafeReleaseNULL(keys);\n        if (lock) IOLockFree(lock); =>        OSSafeReleaseNULL(keys);
+if (!said || => if (
 i < 2 ? 100 : i - 2 => i
                 product->setProperty("builtin-battery", &yes, sizeof(yes)); =>
                 product->release(); =>
