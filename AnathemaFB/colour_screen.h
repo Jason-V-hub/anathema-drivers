@@ -106,5 +106,6 @@ public:
 	void again();                   // the output was set up anew
 	void setAwake(bool yes);        // no: the card's memory is not to be touched; yes: everything is drawn anew
 	void setLit(bool yes);          // only the display sleeps or wakes, the card stays on
+	void setFrames(bool yes);       // macOS draws this screen with Metal
 	void stop();                    // macOS's mappings point to the card again, the timer is gone
 };

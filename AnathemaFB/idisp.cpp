@@ -1051,7 +1051,14 @@ bool idReadSink(IDisp *d)
 {
 	d->sink = IDSink{};
 	if (isDP(d)) {
-		if (!aux(d, 9, 0, d->sink.dpcd, 16)) { LOG(d, "dp: no answer from the monitor"); return false; }
+		uint32_t &mute = idChip(d)->mute;
+		if (!aux(d, 9, 0, d->sink.dpcd, 16)) {
+			// some boards report an empty socket as taken for ever, and it is asked again for as long as the machine runs
+			if (!(mute & 1u << d->ddi)) LOG(d, "dp: no answer from the monitor on port %c", 'A' + d->ddi);
+			mute |= 1u << d->ddi;
+			return false;
+		}
+		mute &= ~(1u << d->ddi);
 		if (!edidOn(d, 0)) return false;
 	} else {
 		// the usual wiring is B on 5, C on 4, D on 6. A board may differ: then any pin, best the monitor whose own size
@@ -1344,7 +1351,9 @@ bool idAnswers(IDisp *d) { return d->gen == kIDHaswell && rd(d, SDEISR) != ~0u; 
 uint32_t idPlugged(IDisp *d)
 {
 	const IDPlug *p = idPlug(d);
-	return p ? p->live(d) & kIDSockets : d->ddi >= 0 ? 1u << d->ddi : 0;
+	const uint32_t live = p ? p->live(d) & kIDSockets : d->ddi >= 0 ? 1u << d->ddi : 0;
+	idChip(d)->mute &= live;
+	return live;
 }
 
 bool idConnected(IDisp *d) { return !idPlug(d) || d->ddi < 1 || d->ddi > 3 || idPlugged(d) & 1u << d->ddi; }

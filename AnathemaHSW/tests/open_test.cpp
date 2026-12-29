@@ -220,6 +220,35 @@ static void chains()
 		if (v.worst > 100) { printf("FAIL open: one signal keeps every program from its sync objects\n"); fails++; }
 	}
 }
+// One UNMAP over more than the chip can address, as Mesa gives a whole reserved heap back (8 GiB in one call): over full, partly used and never mapped ranges, beside
+// another program's small jobs. A driver that refuses it for its size loses that program's device
+static uint32_t entriesLeft(uint64_t from, uint64_t to)
+{
+	uint32_t n = 0; hswLock();
+	for (uint32_t i = 1; i < HGT_SPACES; i++) { const HgtSpace &s = h->space[i]; if (!s.scratch.cpu) continue; const uint32_t none = hswPTE(s.scratch.bus[0]);
+		for (uint64_t p = from >> 12; p < to >> 12; p++) if (s.pt[p >> 10].cpu && ((volatile uint32_t *)s.pt[p >> 10].cpu)[p & 1023] != none) n++; }
+	hswUnlock(); return n;
+}
+static void heap()
+{
+	const uint64_t GB = 1ull << 30, BIG = 32ull << 20, all = 8 * GB;
+	program = (task_t)2; test_uid = 501; Conn a; CHECK(a.ready()); a.store(); const uint32_t code = a.bo; CHECK(a.buffer(BIG)); const uint32_t bo = a.bo; a.bo = code;
+	std::atomic<bool> stop{false}; Frames f; std::thread v([&] { program = (task_t)3; test_uid = 88; Conn d; CHECK(d.ready()); d.store(); while (!stop) { Frames g = frames(d, 0.2); f.worst = std::max(f.worst, g.worst); f.sum += g.sum; f.n += g.n; } });
+	auto fill = [&](uint32_t n) { uint32_t k = 0; for (; k < n && !a.bind(AGPU_VM_BIND_OP_MAP, bo, 0x4000000 + k * BIG, BIG); k++) {} return k; };
+	auto gone = [&](const char *what, uint64_t va, uint64_t size) { const uint64_t t = now(); const IOReturn r = a.bind(AGPU_VM_BIND_OP_UNMAP, 0, va, size); printf("%-86s rc %x, %.2f ms\n", what, r, ms(now() - t)); CHECK(!r); };
+	const uint32_t most = 60;                               // 64 MiB to nearly 2 GiB
+	gone("8 GiB unmapped, never mapped, beyond the chip's 2 GiB:", 16 * GB, all);
+	gone("8 GiB unmapped, never mapped, from 64 MiB on:", 0x4000000, all);
+	CHECK(fill(most) == most); gone("8 GiB unmapped, 1920 MiB of it mapped:", 0x4000000, all); CHECK(!entriesLeft(0x4000000, 2 * GB));
+	CHECK(fill(3) == 3); gone("8 GiB unmapped, 96 MiB of it mapped:", 0x4000000, all); CHECK(!entriesLeft(0x4000000, 2 * GB));
+	CHECK(fill(2) == 2); gone("8 GiB unmapped, from the middle of a buffer on:", 0x4000000 + BIG / 2, all);
+	CHECK(entriesLeft(0x4000000, 0x4000000 + BIG / 2) == BIG / 2 >> 12 && !entriesLeft(0x4000000 + BIG / 2, 2 * GB));
+	gone("8 GiB unmapped, the half that was left:", 0x4000000, all);
+	CHECK(fill(most) == most);                              // the whole range can be used again
+	const uint64_t s = a.sync(); CHECK(!a.exec(s) && !a.wait(s, 1)); gone("everything at once, from 0:", 0, all);
+	stop = true; v.join(); printf("  another user's program meanwhile: %d small jobs, mean %.1f ms, slowest %.1f ms\n", f.n, f.sum / f.n, f.worst);
+	if (f.worst > 100) { printf("FAIL open: a whole heap unmapped at once keeps everybody waiting\n"); fails++; }
+}
 // Buffers closed while the program still has them mapped stay in one list, walked every 50 ms under the lock that every EXEC takes
 static void left(uint32_t n)
 {
@@ -348,6 +377,7 @@ int main(int argc, char **argv)
 	if (asked(argc, argv, "chain")) for (uint32_t n : {1000u, 25000u, 50000u, 100000u}) chain(n);
 	if (asked(argc, argv, "chains")) chains();
 	if (asked(argc, argv, "left")) for (uint32_t n : {1000u, 100000u, 400000u}) left(n);
+	if (asked(argc, argv, "heap")) heap();
 	if (asked(argc, argv, "killed")) { killed(false); killed(true); killedInside(); }
 	if (asked(argc, argv, "code")) codeGone();
 	if (asked(argc, argv, "crowd")) crowd();

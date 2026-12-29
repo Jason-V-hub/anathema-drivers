@@ -91,6 +91,7 @@ struct IDChip {
 	uint32_t hpdFor;                  // the pipes whose output wants the sockets' interrupt
 	uint32_t irqHpd;                  // the sockets whose hot plug interrupt is on, as a mask (IDPlug)
 	uint32_t plugSeen;                // sockets with an event nobody has looked at yet
+	uint32_t mute;                    // sockets that say "something is plugged in", but it doesn't answer: said once in the log
 	uint32_t irqs, irqsLooked;     // interrupts taken, and how many at the last idIrqCheck()
 	uint32_t irqSaw[6];            // what idIrqCheck() found wrong: master, mask, enable, event of the pipe; mask, enable of the sockets
 	uint64_t irqSince;             // a cause that doesn't clear: events since then (ms), too many a second turn the interrupt off

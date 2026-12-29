@@ -1268,6 +1268,7 @@ IOReturn AnathemaFB::setAttribute(IOSelect attribute, uintptr_t value)
 		FB_LOG("output %u: WindowServer %s%s (wsrv 0x%x, was 0x%x): %s", hw.head, st <= 5 ? names[st] : "?",
 		       (v & kIOWSAA_Transactional) ? ", transactional" : "", v, wsaa,
 		       take ? "accepted" : "left to IOFramebuffer (Metal off)");
+		if (colours) colours->setFrames(take && (st == kIOWSAA_Accelerated || st == kIOWSAA_To_Accelerated));      // without Metal it says accelerated too
 		if (!take) return IOFramebuffer::setAttribute(attribute, value);
 		wsaa = v;
 		setProperty("AnathemaWSAA", (unsigned long long)v, 32);
@@ -1501,7 +1502,8 @@ const AnaScanoutOps AnathemaFB::scanoutOps = {
 };
 
 // Haswell: the first output's show() takes every linear 32-bit frame, and its scanoutMemory is one of the pipe's screens, real
-// pages the family can wire. The others' show() declines, and the accelerator copies into their scanoutMemory, software's screen
+// pages the family can wire, or software's screen while the mode is too large for them. The others' show() declines, and the
+// accelerator copies into their scanoutMemory, software's screen
 const AnaScanoutOps AnathemaFB::intelOps = {
 	kAnaScanoutMagic, kAnaScanoutVersion, sizeof(AnaScanoutOps), kAnaScanoutShowCopies | kAnaScanoutDeviceMemory,
 	opScanoutMemory, opShow, opDone, opRelease, opAnnounceMode, nullptr, opCopyBegin, opFlush, opHostVisible, nullptr,
@@ -1513,8 +1515,9 @@ const AnaScanoutOps AnathemaFB::amdOps = {
 	opScanoutMemory, opShow, opDone, opRelease, opAnnounceMode, nullptr, opCopyBegin, opFlush, opHostVisible, nullptr,
 };
 
-// "AnathemaFBFlush" / flush: the display pipe (AnathemaGA) has copied a frame into the aperture. Only virtio-gpu and the Radeon
-// need to be told: the host sees guest memory only when it is transferred. Everything else is scanned out as it is.
+// "AnathemaFBFlush" / flush: the display pipe (AnathemaGA) has copied a frame into the aperture. virtio-gpu and the
+// Radeon need to be told: the host sees guest memory only when it is transferred. Haswell puts the screen that was copied into on
+// show. Everything else is scanned out as it is.
 IOReturn AnathemaFB::opFlush(IOService *s)
 {
 	AnathemaFB *fb = OSDynamicCast(AnathemaFB, s);

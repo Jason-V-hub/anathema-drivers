@@ -184,6 +184,7 @@ static uint8_t monitorIn[4] = {0, 1, 0, 0};      // the EDID's first byte, 0: sa
 static int sets, setsFail;
 static uint32_t setSizes[4];                     // the PIPESRC of the last sets, the newest first
 static bool lightsUp(IDisp *d) { sets++; return d->on = !(setsFail && setsFail--); }
+static bool planeSticks;                         // the chip reads on where it did, whatever it is told
 static int pipesLit = 1, others;                 // by the firmware; 1: the others can be ours, 0: they stay
 bool idProbe(IDisp *d)
 {
@@ -237,7 +238,7 @@ bool idReadSink(IDisp *d)
 uint32_t idEdidModes(const uint8_t *, uint32_t len, FBMode *m, uint32_t, IDEdidWork *) { memcpy((void *)m, offered, sizeof offered); return len ? offeredN : 0; }
 static void sockets(uint32_t p, uint8_t b, uint8_t c, uint8_t dd) { plugged = p; monitorIn[1] = b; monitorIn[2] = c; monitorIn[3] = dd; }
 bool idModeOK(const IDisp *, const FBMode &) { return true; }
-bool idCompute(const IDisp *, const FBMode &m, const IDSurface &, IDState *s) { *s = IDState{}; s->pipesrc = (uint32_t)m.srcW << 16 | m.srcH; s->pclkKHz = m.pclkKHz; return true; }
+bool idCompute(const IDisp *, const FBMode &m, const IDSurface &at, IDState *s) { *s = IDState{}; s->planeSurf = at.ggtt; s->pipesrc = (uint32_t)m.srcW << 16 | m.srcH; s->pclkKHz = m.pclkKHz; return true; }
 static int armed, powers;
 static bool powerFails;
 bool idSetPower(IDisp *d, bool on)
@@ -265,6 +266,8 @@ bool idSetMode(IDisp *d, IDState *s)
 	if (d->asleep && !idResume(d)) return false;
 	if (!lightsUp(d)) return false;
 	d->cur = *s;
+	d->io.wr(d->io.ctx, PLANE_SURF + 0x1000 * (uint32_t)d->pipe, s->planeSurf);
+	if (!planeSticks) d->io.wr(d->io.ctx, PLANE_SURFLIVE + 0x1000 * (uint32_t)d->pipe, s->planeSurf);
 	return true;
 }
 bool idRestoreFirmware(IDisp *) { return true; }
@@ -302,6 +305,7 @@ static void firmware(FBHW *h, uint32_t w, uint32_t hh, uint32_t stride)
 	reg(PLANE_CTL) = ENABLE | 6u << 26;
 	reg(PLANE_STRIDE) = stride;
 	reg(CLOCK) = 1;
+	for (uint32_t i = 0; i * 4096 < stride * hh; i++) reg(0x200000 + i * 4) = 0x40000001 + i * 4096;
 }
 static void up(FBHW *h)
 {
@@ -1407,6 +1411,22 @@ static void testThree()
 }
 
 // Haswell: beside the firmware's picture, three screens, three cursors and the display pipe's in one aperture
+// What macOS gets as screen memory (getVRAMRange, getApertureRange, the pipe's screens) must have memory behind every page. On the real chip a CPU read
+// of an entry nobody filled goes to the page the firmware or another system left there: a DMA fault on a PC with an IOMMU, for a screenshot too (12-28)
+static const uint32_t FILLER = 0xffa31001;
+static void nobodysTable() { for (uint32_t i = 0; i < 65536; i++) reg(0x200000 + i * 4) = FILLER; }
+static bool mapped(uint64_t from, uint64_t len)
+{
+	for (uint64_t p = from >> 12; p < (from + len + 4095) >> 12; p++) { const uint32_t e = reg(0x200000 + (uint32_t)p * 4); if (p >= 65536 || !(e & 1) || e == FILLER) return false; }
+	return len != 0;
+}
+static bool screensMapped(FBHW *h)
+{
+	bool ok = mapped(h->surfOffset, h->surfMax) && (uint64_t)h->stride * h->modes[h->curMode].srcH <= h->surfMax;
+	for (int i = 0; i < I(h)->flip.n; i++) ok = ok && mapped(I(h)->flip.addr[i], I(h)->flipBytes);
+	return ok;
+}
+
 static void testHaswellThree()
 {
 	FBHW h[3], x = {};
@@ -1438,9 +1458,12 @@ static void testHaswellThree()
 	pci.mem.len = 256u << 20;
 
 	firmware(&h[0], 1024, 768, 4096);
+	nobodysTable();
+	for (uint32_t i = 0; i < 768; i++) reg(0x200000 + i * 4) = 0x40000001 + i * 4096;       // the firmware's own picture
 	sets = 0;
 	for (uint32_t i = 0; i < 512; i++) was[i] = reg(0x200000 + (65536 - 512 + i) * 4) = 0x1000 + i;
 	CHECK(intelProbe(&h[0]) && intelStart(&h[0]) && !sets && I(&h[0])->d.on && !I(&h[0])->ours);         // the picture still stands
+	CHECK(screensMapped(&h[0]));
 	for (uint32_t i = 1; i < 3; i++) { h[i] = FBHW{}; CHECK(intelAttachHead(&h[i], &h[0], i) && intelStart(&h[i]) && I(&h[i])->d.on && h[i].hwCursor && h[i].ddi == (int)i + 1); }
 	CHECK(!intelAttachHead(&x, &h[0], 3) && intelSetMode(&h[0], 1) && I(&h[0])->ours);
 	{	// Metal: every output has memory for its pipe, with a monitor or without. Only the first flips, the others' frames are copied into what they show
@@ -1453,6 +1476,19 @@ static void testHaswellThree()
 		for (int i = 1; i < 3; i++) CHECK(intelFlipMemory(&h[i]) == I(&h[i])->fb && h[i].surfOffset == I(&h[i])->fbGGTT && !I(&h[i])->flip.n && intelFlipShow(&h[i], &f) != kIOReturnSuccess);
 	}
 	CHECK(h[0].surfOffset == 128u << 20 && h[0].curGGTT == (256u << 20) - 64 * 4096);
+	for (auto &o : h) CHECK(screensMapped(&o));
+	{	// a sleep that forgets the table: all of it is there again before macOS draws or reads
+		for (int i : {2, 1, 0}) intelPower(&h[i], false);
+		uint32_t fw[768], top[512];
+		for (uint32_t i = 0; i < 768; i++) fw[i] = reg(0x200000 + i * 4);
+		for (uint32_t i = 0; i < 512; i++) top[i] = reg(0x200000 + (65536 - 512 + i) * 4);
+		nobodysTable();
+		for (uint32_t i = 0; i < 768; i++) reg(0x200000 + i * 4) = fw[i];
+		for (uint32_t i = 0; i < 512; i++) reg(0x200000 + (65536 - 512 + i) * 4) = top[i];
+		CHECK(!screensMapped(&h[0]));
+		for (auto &o : h) intelPower(&o, true);
+		for (auto &o : h) CHECK(screensMapped(&o));
+	}
 	// nobody's place reaches into another's, with what the display engine reads ahead
 	CHECK(intelFlipMemory(&h[0]) == I(&h[0])->flipMem[0]);
 	struct { uint64_t from, to; } at[16];
@@ -1481,6 +1517,199 @@ static void testHaswellThree()
 	intelFree(&h[2]); intelFree(&h[1]); intelFree(&h[0]);
 	CHECK(!locks);
 	joins = 1;
+}
+
+// The accelerator's part (AnathemaGA dp_show): it maps what intelFlipMemory gives anew after each mode change, and copies a frame that
+// show() declines there. picture() says whether the memory the chip reads afterwards has that frame in it, however it got there
+struct Accel {
+	FBHW *h;
+	IOMemoryDescriptor *to = nullptr;
+	uint32_t w = 0, ht = 0, n = 0;
+	bool flipped = false;
+	~Accel() { OSSafeReleaseNULL(to); }
+	void remap()
+	{
+		OSSafeReleaseNULL(to);
+		if ((to = intelFlipMemory(h))) to->refs++;
+		w = h->modes[h->curMode].srcW, ht = h->modes[h->curMode].srcH;
+	}
+	const uint8_t *onScreen()          // nullptr: not a screen of ours
+	{
+		const uint32_t at = reg(PLANE_SURF);
+		for (int i = 0; i < I(h)->flip.n; i++) if (at == I(h)->flip.addr[i]) return I(h)->flipMem[i]->b.data();
+		return I(h)->fb && at == I(h)->fbGGTT ? I(h)->fb->b.data() : nullptr;
+	}
+	bool picture(uint32_t compression = 0)
+	{
+		const FBMode &m = h->modes[h->curMode];
+		if (m.srcW != w || m.srcH != ht) remap();
+		IOMemoryDescriptor surface;
+		surface.b.assign((size_t)w * ht * 4, (uint8_t)(++n | 0x80));
+		AnaScanoutFrame f = {};
+		f.md = &surface; f.w = w; f.h = ht; f.stride = w * 4; f.format = 'BGRA'; f.compression = compression;
+		const uint64_t before = intelFlipFrames(h);
+		flipped = intelFlipShow(h, &f) == kIOReturnSuccess;
+		if (!flipped) {
+			if (!to) return false;
+			for (uint32_t y = 0; y < ht && (size_t)(y + 1) * h->stride <= to->b.size(); y++) memcpy(&to->b[(size_t)y * h->stride], &surface.b[(size_t)y * w * 4], w * 4);
+			intelCopied(h);
+		}
+		const uint8_t *s = onScreen();
+		if (!s || !screensMapped(h)) return false;
+		for (uint32_t y : {0u, ht / 2, ht - 1}) for (uint32_t x : {0u, w * 4 - 1}) if (s[(size_t)y * h->stride + x] != (uint8_t)(n | 0x80)) return false;
+		return intelFlipFrames(h) == before + 1;       // else the watch over WindowServer takes it for one that draws nothing
+	}
+};
+static Accel *early;
+static bool plug(FBHW *h, uint8_t edid, uint32_t w, uint32_t ht)       // and macOS sets its mode
+{
+	offered[0] = rate(w, ht, 30000);
+	sockets(2, edid, 0, 0);
+	CHECK(intelReplug(h) == 3);
+	for (uint32_t i = 0; i < h->modeCount; i++) if (h->modes[i].srcW == w && h->modes[i].srcH == ht) return intelSetMode(h, i);
+	return false;
+}
+static void small(FBHW *h)             // on, with a 1080p monitor
+{
+	joins = 1;
+	sockets(2, 1, 0, 0);
+	pipeAtStart = true;
+	firmware(h, 1024, 768, 4096);
+	nobodysTable();
+	for (uint32_t i = 0; i < 768; i++) reg(0x200000 + i * 4) = 0x40000001 + i * 4096;
+	offered[0] = rate(1920, 1080, 60000);
+	offeredN = 1;
+	CHECK(intelProbe(h) && intelStart(h) && intelSetMode(h, 0));
+}
+static void gone(FBHW *h)              // and nothing of ours is left in the chip's table
+{
+	intelStop(h);
+	for (uint32_t i = (0xa800000 >> 12) - SCREEN_GUARD; i < 0xf800000 >> 12; i++) CHECK(!reg(0x200000 + i * 4) || reg(0x200000 + i * 4) == FILLER);
+	intelFree(h);
+	CHECK(!locks);
+}
+
+// A larger monitor plugged in later. Its frames went into the first one's screens, which nobody shows, and 4K stayed black (the real
+// HD 4600, 12-28)
+static void testFlipGrows()
+{
+	FBHW h;
+	small(&h);
+	Accel a{&h};
+	CHECK(a.picture() && a.flipped && a.picture() && a.flipped);
+	const uint64_t old = I(&h)->flip.seq;
+	CHECK(plug(&h, 7, 3840, 2160));
+	CHECK(intelFlipDone(&h, old));                                    // the accelerator may still wait for one of before
+	CHECK(a.picture() && a.flipped && a.picture() && a.flipped && I(&h)->flip.seq == old + 2);
+	CHECK(plug(&h, 5, 1920, 1080) && a.picture() && a.flipped);       // and back
+	// pulled in the middle, another one comes; then a sleep of the whole PC with it
+	sockets(0, 0, 0, 0);
+	CHECK(intelReplug(&h) == 4 && a.picture());
+	later(60);
+	intelReplug(&h);
+	CHECK(a.picture() && plug(&h, 9, 3840, 2160) && a.picture() && a.flipped);
+	intelPower(&h, false);
+	for (uint32_t i = 0xa000000 >> 12; i < 65536; i++) reg(0x200000 + i * 4) = 0;
+	CHECK(!screensMapped(&h) && intelWake(&h) && a.picture() && a.flipped);
+	// the accelerator asks for its memory in the middle of the mode set, and has software's screen from then on
+	CHECK(plug(&h, 5, 1920, 1080) && a.picture());
+	intelStop(&h);
+	intelFree(&h);
+	small(&h);
+	a.remap();
+	CHECK(a.picture() && a.flipped);
+	early = &a;
+	halfway = [] { early->remap(); };
+	CHECK(plug(&h, 7, 3840, 2160) && a.to == I(&h)->fb);
+	halfway = nullptr;
+	CHECK(a.picture() && a.flipped && a.picture(1) && !a.flipped && a.picture() && a.flipped);
+	gone(&h);
+}
+
+// no memory for the larger ones: software's screen shows the frames, and the next mode set tries again
+static void testFlipGrowsPoor()
+{
+	for (int left : {0, 1}) {                                         // how many there still is memory for
+		FBHW h;
+		small(&h);
+		Accel a{&h};
+		CHECK(a.picture() && plug(&h, 7, 3840, 2160));
+		asked = 0;
+		refuse = -(left + 1);
+		CHECK(a.picture() && !a.flipped && a.picture() && !a.flipped && !I(&h)->flip.n);
+		for (auto *m : I(&h)->flipMem) CHECK(!m);
+		refuse = 0;
+		CHECK(a.picture() && !a.flipped);                         // not with every frame
+		CHECK(intelSetMode(&h, h.curMode));
+		a.remap();
+		CHECK(a.picture() && a.flipped);
+		gone(&h);
+	}
+}
+
+// the chip doesn't leave the old screens: they stay where they are, for it reads them, and no frame gets lost
+static void testFlipStuck()
+{
+	FBHW h;
+	small(&h);
+	Accel a{&h};
+	CHECK(a.picture() && a.flipped);
+	planeSticks = true;
+	reg(PLANE_SURFLIVE) = reg(PLANE_SURF);
+	const uint32_t at = I(&h)->flip.addr[0];
+	const uint64_t bytes = I(&h)->flipBytes;
+	CHECK(plug(&h, 7, 3840, 2160) && I(&h)->flip.n == 3 && mapped(at, bytes));
+	CHECK(a.picture() && !a.flipped);
+	planeSticks = false;
+	CHECK(intelSetMode(&h, h.curMode));
+	a.remap();
+	CHECK(a.picture() && a.flipped);
+	gone(&h);
+}
+
+// a frame that show() declines for what it is, not for its size, between others that it takes
+static void testFlipDeclined()
+{
+	for (bool sets : {true, false}) {
+		FBHW h;
+		if (sets) small(&h);
+		else {                                                    // the firmware's mode, and nothing but it
+			firmware(&h, 1024, 768, 4096);
+			h.flags = kANFBEnable;
+			nobodysTable();
+			for (uint32_t i = 0; i < 768; i++) reg(0x200000 + i * 4) = 0x40000001 + i * 4096;
+			CHECK(intelProbe(&h) && intelStart(&h) && !intelSetsModes(&h));
+		}
+		Accel a{&h};
+		CHECK(a.picture(1) && !a.flipped);                        // the first one ever
+		CHECK(a.picture() && a.flipped && a.picture() && a.flipped);
+		CHECK(a.picture(1) && !a.flipped && a.picture(1) && !a.flipped);
+		CHECK(a.picture() && a.flipped && a.picture(1) && !a.flipped);
+		gone(&h);
+	}
+}
+
+// the firmware's picture has pages without memory: macOS never gets it to draw into, and the driver's own modes don't mind
+static void testFirmwareHoles()
+{
+	static const struct { uint32_t from, n; } t[] = {{0, 0}, {0, 8}, {300, 8}, {760, 8}, {767, 1}, {0, 768}};
+	for (auto &x : t) for (uint32_t e : {0u, FILLER}) for (bool sets : {true, false}) {
+		if (e && x.n == 1) continue;                              // one filler page alone looks like any other
+		FBHW h;
+		small(&h);
+		intelStop(&h);
+		intelFree(&h);
+		firmware(&h, 1024, 768, 4096);
+		if (!sets) h.flags = kANFBEnable;
+		for (uint32_t i = 0; i < x.n; i++) reg(0x200000 + (x.from + i) * 4) = e;
+		CHECK(intelProbe(&h) && I(&h)->fwHoles == (e && x.n ? x.n - 1 : x.n));
+		CHECK(intelStart(&h) == (sets || !x.n) && (!sets || intelSetsModes(&h)));
+		if (sets) CHECK(intelSetMode(&h, 0) && h.surfOffset == I(&h)->fbGGTT);
+		if (sets || !x.n) CHECK(mapped(h.surfOffset, h.surfMax) && intelFlipMemory(&h) && screensMapped(&h));
+		intelStop(&h);
+		intelFree(&h);
+		CHECK(!locks);
+	}
 }
 
 static void off(FBHW *a, FBHW *b) { intelStop(b); intelFree(b); intelStop(a); intelFree(a); CHECK(!locks && !b->intel); }
@@ -1620,6 +1849,8 @@ int main(int argc, char **argv)
 	if (!only || only == 22) testTwo();
 	if (!only || only == 25) testThree();
 	if (!only || only == 26) testHaswellThree();
+	if (!only || only == 28) { testFlipGrows(); testFlipGrowsPoor(); testFlipStuck(); testFlipDeclined(); }
+	if (!only || only == 29) testFirmwareHoles();
 	if (!only || only == 23) testTake();
 	if (!only || only == 1) testFlipWhileOff();
 	if (!only || only == 1) testStop();

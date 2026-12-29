@@ -74,6 +74,7 @@ struct Intel {
 	uint32_t looks;                        // at sockets with something in them that says nothing, in a row
 	uint32_t late;                         // looks at a chip that hasn't come up after a system sleep
 	uint64_t fwSurf, fwMax;                // its surface in the aperture
+	uint32_t fwHoles;                      // pages of it without memory of their own
 	uint32_t fwStride;
 	bool ours;                             // our memory is on screen
 	IOSimpleLock *lock;                    // around every register access, and around the whole interrupt
@@ -85,6 +86,8 @@ struct Intel {
 	uint64_t flipBytes, flipSaid;
 	uint32_t *flipLine;                    // a row on its way when its colours change
 	bool flipAsked;
+	IOMemoryDescriptor *flipGiven;         // where the accelerator copies the frames show() declines. Only compared, never used
+	bool flipRefused;                      // show() declined the last frame: a copy of it comes
 	uint64_t copied;                       // frames the accelerator copied into software's screen: outputs after the first have no other
 	uint32_t flipLost;                     // the tick's alone
 	bool stopped;                          // under flipLock: intelStop has taken the screens away, no new ones
@@ -250,6 +253,20 @@ FBKind intelKind(uint16_t did)
 	return kFBNone;
 }
 
+// Pages of a surface whose entry isn't valid, or is the one of the page before: that is a filler page. Nothing says what is behind
+// them, and macOS's drawing would go there. Only read
+static uint32_t holesIn(FBHW *h, uint64_t from, uint64_t len, uint32_t *first)
+{
+	uint32_t n = 0, k = 0;
+	uint64_t last = 0;
+	for (uint64_t p = from >> 12; p < (from + len + 4095) >> 12; p++, k++) {
+		const uint64_t e = ggttRead(h, (uint32_t)p);
+		if ((!(e & 1) || e == last) && !n++) *first = k;
+		last = e;
+	}
+	return n;
+}
+
 bool intelProbe(FBHW *h)
 {
 	IOPhysicalAddress pa;
@@ -329,6 +346,11 @@ bool intelProbe(FBHW *h)
 	}
 	// only the firmware's own allocation is known to be mapped in the GGTT
 	h->surfMax = (uint64_t)h->stride * m.srcH;
+	uint32_t at = 0;
+	I(h)->fwHoles = holesIn(h, h->surfOffset, h->surfMax, &at);
+	if (I(h)->fwHoles)
+		FB_LOG("intel: %u of the %llu pages of the firmware's picture have no memory of their own, the first is page %u",
+		       I(h)->fwHoles, (h->surfOffset % 4096 + h->surfMax + 4095) / 4096, at);
 	h->native = m;
 	FB_LOG("intel: %s %04x, pipe %c transcoder %d ddi %c mode %d, timing %ux%u (total %ux%u), source %ux%u, "
 	       "surface 0x%llx stride %u", h->kind == kFBIntelHSW ? "haswell" : "gen9", h->deviceID, 'A' + h->pipe,
@@ -680,6 +702,8 @@ static bool startOutput(FBHW *h, bool taken)
 	if (in->none) FB_LOG("intel: no monitor: waiting for one in any socket");
 	else if (!h->edidLen) FB_LOG("intel: no EDID");
 	in->setsModes = startModeSets(h);
+	// macOS would draw into the firmware's screen for good. With our own modes nobody draws there
+	if (in->fwHoles && !in->setsModes && h->kind == kFBIntelHSW) { FB_LOG("intel: the firmware's picture is left as it is"); return false; }
 	if (beside && in->setsModes) makeMore(h);
 	if (in->setsModes) in->live = idPlugged(&in->d) & ownSocket(in);
 	if (in->d.cold) {
@@ -793,10 +817,10 @@ static bool flipMake(FBHW *h)          // flipLock held
 	Intel *in = I(h);
 	if (in->stopped) return false;
 	if (in->flip.n) return true;
-	if (h->kind != kFBIntelHSW || in->flipBytes || in->d.num) return false;            // tried before; there is room for the first output's only
+	if (h->kind != kFBIntelHSW || in->flipBytes || in->d.num) return false;            // tried since the last mode set; there is room for the first output's only
 	if (!in->flipLine && !(in->flipLine = (uint32_t *)IOMalloc(FLIP_LINE))) return false;
-	// as large as this monitor's largest mode (4K fits twice, anything up to 3840x1600 three times); one plugged in later that needs
-	// more gets its frames through software's screen
+	// as large as this monitor's largest mode (4K fits twice, anything up to 3840x1600 three times); for one plugged in later that
+	// needs more they are made anew (flipFit)
 	uint64_t bytes = h->surfMax;
 	if (in->setsModes) {
 		bytes = 2560 * 1600 * 4;
@@ -829,7 +853,9 @@ static bool flipMake(FBHW *h)          // flipLock held
 		}
 		return false;
 	}
+	const Flip was = in->flip;                 // the frames are counted on: the accelerator may still ask for one of before
 	flipInit(&in->flip, n, at, (uint32_t)room);
+	in->flip.seq = was.seq, in->flip.told = was.told, in->flip.late = was.late;
 	FB_LOG("intel: %d screens of %llu KB for the display pipe at 0x%x", n, bytes >> 10, at);
 	return true;
 }
@@ -837,8 +863,45 @@ static bool flipMake(FBHW *h)          // flipLock held
 static void flipBindAgain(FBHW *h)     // the entries are gone after a system sleep
 {
 	Intel *in = I(h);
+	IOLockLock(in->flipLock);
 	for (int i = 0; i < in->flip.n; i++)
 		ggttBind(h, in->flip.addr[i], in->flipMem[i], (uint32_t)(in->flipBytes / 4096), SCREEN_GUARD);
+	IOLockUnlock(in->flipLock);
+}
+
+static bool flipFits(FBHW *h) { return (uint64_t)h->stride * h->modes[h->curMode].srcH <= I(h)->flipBytes; }
+
+static bool planeOnOurs(FBHW *h)       // does the chip still read one of the pipe's screens?
+{
+	const Flip &f = I(h)->flip;
+	const uint32_t live = planeRuns(h) ? planeLive(h) & ~0xfffu : (uint32_t)h->surfOffset;
+	for (int i = 0; i < f.n; i++) if (live == f.addr[i]) return true;
+	return false;
+}
+
+// After a mode set that worked, which left the chip on software's screen: screens that are too small for the new mode go, and
+// flipMake makes larger ones when the pipe asks next. The accelerator holds what it has mapped of the old ones itself
+static void flipFit(FBHW *h)
+{
+	Intel *in = I(h);
+	FlipPlane p = plane(h);
+	IOLockLock(in->flipLock);
+	if (!in->flip.n) in->flipBytes = 0;                // there was no memory for them: one more try with each mode set
+	else if (!flipFits(h)) {
+		flipHome(&in->flip, planeRuns(h) ? &p : nullptr, true);      // a frame that came in the middle of the mode set
+		for (int ms = 0; ms < 50 && planeOnOurs(h); ms += 5) IOSleep(5);
+		if (planeOnOurs(h)) FB_LOG("intel: the plane doesn't leave the display pipe's screens: they stay, and frames are copied");
+		else {
+			for (int i = 0; i < in->flip.n; i++) {
+				ggttUnbind(h, in->flip.addr[i], (uint32_t)(in->flipBytes / 4096), SCREEN_GUARD);
+				OSSafeReleaseNULL(in->flipMem[i]);
+			}
+			in->flip.n = 0;
+			in->flipBytes = 0;
+			in->flipGiven = nullptr;
+		}
+	}
+	IOLockUnlock(in->flipLock);
 }
 
 // Back to the screen software draws into. program false: the caller sets the plane next
@@ -864,20 +927,43 @@ void intelFlipCheck(FBHW *h)
 }
 
 // The family needs memory of every output: a pipe without it never becomes active and its screen stays black under Metal. An output
-// without screens of its own to flip (all but the first) gives software's, where the accelerator copies what show() declines.
+// without screens of its own to flip (all but the first, and the first while its own are too small) gives software's, where the
+// accelerator copies what show() declines. intelCopied shows what was given.
 IOMemoryDescriptor *intelFlipMemory(FBHW *h)
 {
 	Intel *in = I(h);
 	if (!in) return nullptr;
 	IOLockLock(in->flipLock);
 	in->flipAsked = true;
-	IOMemoryDescriptor *md = flipMake(h) ? in->flipMem[0] : !in->stopped && in->fb && h->surfOffset == in->fbGGTT ? in->fb : nullptr;
+	IOMemoryDescriptor *md = flipMake(h) && flipFits(h) ? in->flipMem[0] : !in->stopped && in->fb && h->surfOffset == in->fbGGTT ? in->fb : nullptr;
+	in->flipGiven = md;
 	IOLockUnlock(in->flipLock);
 	return md;
 }
 
 uint64_t intelFlipFrames(FBHW *h) { return I(h) ? I(h)->flip.seq + I(h)->copied : 0; }
-void intelCopied(FBHW *h) { if (I(h) && I(h)->d.num) I(h)->copied++; }
+
+// The accelerator has copied a frame that show() declined into what intelFlipMemory gave: that is what has to be on the screen
+// now, not the last frame that was flipped
+void intelCopied(FBHW *h)
+{
+	Intel *in = I(h);
+	if (!in) return;
+	if (in->d.num) { in->copied++; return; }
+	FlipPlane p = plane(h);
+	IOLockLock(in->flipLock);
+	if (in->flipRefused && !in->stopped) {
+		if (in->flip.n && in->flipGiven == in->flipMem[0] && flipFits(h)) {
+			if (planeRuns(h)) flipTo(&in->flip, &p, 0, (uint32_t)h->surfOffset, nowNS());
+		} else {
+			flipHome(&in->flip, planeRuns(h) ? &p : nullptr, true);
+			in->copied++;
+		}
+	}
+	in->flipRefused = false;
+	IOLockUnlock(in->flipLock);
+}
+
 bool intelFlipAsked(FBHW *h, bool forget)
 {
 	const bool was = I(h) && I(h)->flipAsked;
@@ -909,7 +995,7 @@ void intelMarksReset(FBHW *h)
 	IOLockUnlock(I(h)->markLock);
 }
 
-IOReturn intelFlipShow(FBHW *h, AnaScanoutFrame *f)
+static IOReturn flipShow(FBHW *h, AnaScanoutFrame *f)
 {
 	Intel *in = I(h);
 	const int format = flipFormat(f->format);
@@ -918,7 +1004,7 @@ IOReturn intelFlipShow(FBHW *h, AnaScanoutFrame *f)
 	IOReturn r = kIOReturnUnsupported;
 	IOLockLock(in->flipLock);
 	const FBMode &m = h->modes[h->curMode];
-	if (f->mdOffset < f->md->getLength() && m.srcW * 4 <= FLIP_LINE && flipMake(h) && (uint64_t)h->stride * m.srcH <= in->flipBytes) {
+	if (f->mdOffset < f->md->getLength() && m.srcW * 4 <= FLIP_LINE && flipMake(h) && flipFits(h)) {
 		FlipPlane p = plane(h);
 		const int i = flipBack(&in->flip, planeRuns(h) ? &p : nullptr);
 		Surface src = {f->md, f->mdOffset};
@@ -933,6 +1019,16 @@ IOReturn intelFlipShow(FBHW *h, AnaScanoutFrame *f)
 	}
 	IOLockUnlock(in->flipLock);
 	f->md->complete(kIODirectionOut);
+	return r;
+}
+
+IOReturn intelFlipShow(FBHW *h, AnaScanoutFrame *f)
+{
+	const IOReturn r = flipShow(h, f);
+	if (!I(h)) return r;
+	IOLockLock(I(h)->flipLock);
+	I(h)->flipRefused = r != kIOReturnSuccess;
+	IOLockUnlock(I(h)->flipLock);
 	return r;
 }
 
@@ -967,7 +1063,7 @@ static bool setReal(FBHW *h, uint32_t idx)
 	showing(h, true, idx, stride);
 	if (!wasOurs || was != idx) fbClearSurface(h, (uint64_t)stride * m.srcH);
 	h->curVisible = false;
-	if (idSetMode(&in->d, &st)) return true;
+	if (idSetMode(&in->d, &st)) { flipFit(h); return true; }
 	if (!in->d.cold) {                             // idisp shows the firmware's mode now; the one before is what the user had
 		if (wasOurs && wasOn && was != idx && idSetMode(&in->d, &old)) showing(h, true, was, strideFor(h->modes[was]));
 		else showing(h, false, in->fwMode, in->fwStride);
@@ -1153,6 +1249,7 @@ int intelReplug(FBHW *h, bool probe)
 	if (!now) return in->none || in->gone || !here ? 4 : 2;
 	*now = *d;
 	bool found = idFindMonitor(now, here ? here : plugged);
+	idChip(d)->mute = idChip(now)->mute;           // the first output's copy is a chip of its own
 	// another output's monitor in another socket: macOS knows it there, with its place and its windows
 	for (uint32_t i = 0; found && !here && i < kIDOuts; i++) {
 		const Intel *o = nthHead(in, i);
