@@ -169,14 +169,17 @@ class AnathemaUSBTrackpad : public IOService {
     }
     static int32_t inside(int32_t v, int32_t low, int32_t high) { return v < low ? low : v > high ? high : v; }
 
+    void afresh() {
+        aborting = true;
+        pipe->abort(IOUSBHostIOSource::kAbortSynchronous, kIOReturnAborted);
+        aborting = false;
+        if (pipe->clearStall(true) != kIOReturnSuccess) pipe->clearStall(false);        // it didn't take it: our side at least
+    }
     static void work(thread_call_param_t owner, thread_call_param_t) {
         AnathemaUSBTrackpad *me = (AnathemaUSBTrackpad *)owner;
         if (me->over || me->asleep) return;
         if (me->broken) {
-            me->aborting = true;
-            me->pipe->abort(IOUSBHostIOSource::kAbortSynchronous, kIOReturnAborted);
-            me->aborting = false;
-            if (me->pipe->clearStall(true) != kIOReturnSuccess) me->pipe->clearStall(false);     // it didn't take it: our side at least
+            me->afresh();
             if (me->over || me->asleep) return;
             me->broken = false;
             me->fingers = false;        // who knows what it still knows
@@ -282,6 +285,7 @@ class AnathemaUSBTrackpad : public IOService {
         done.owner = this;
         done.action = heard;
         done.parameter = nullptr;
+        afresh();       // whoever read here before us (a driver unloaded by hand) may have left the ring where no read of ours is ever found
         fingers = ask(true, kRequestMs);        // refused: it is tried again, and the reports that come count all the same
         device = OSTypeAlloc(AnathemaUSBTrackpadDevice);
         if (!device) return false;
