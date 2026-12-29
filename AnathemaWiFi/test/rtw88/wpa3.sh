@@ -11,8 +11,9 @@ nice -n 39 clang $F $N -c test/rtw88/wpa3_card.c -o "$W/card.o" & c=$!
 nice -n 39 clang++ -std=gnu++17 -g -O1 -w -fsanitize=address,undefined -fno-access-control -DCARD_RTW88 -I"$W/inc" -Isrc/iwl -c test/rtw89/test_wpa3.cpp -o "$W/test.o"
 wait $c
 nice -n 39 clang++ -fsanitize=address,undefined $(ls "$O"/*.o | grep -v '/test_card\.o') "$W"/*.o -lpthread -Wl,--wrap=ieee80211_stop_queue -o "$W/test_wpa3"
+# (the leave cases need 43 s of a processor, which on a crowded PC were more than 600 s)
 one() { CHIP=$1 PULL_LINK=$2 ASAN_OPTIONS=detect_leaks=0:handle_abort=1 timeout -s ABRT ${LIMIT:-600} "$W/test_wpa3"; }
-r=0; p=; for c in ${CHIPS:-8821c 8822b 8822c 8723d 8723b}; do [ -n "${ONLY_LINK:-}" ] || { one $c "" > "$W/$c.txt" 2>&1 & p="$p $!:$c"; LEAVE=1 one $c "" > "$W/$c-leave.txt" 2>&1 & p="$p $!:$c-leave"; }
+r=0; p=; for c in ${CHIPS:-8821c 8822b 8822c 8723d 8723b}; do [ -n "${ONLY_LINK:-}" ] || { one $c "" > "$W/$c.txt" 2>&1 & p="$p $!:$c"; LEAVE=1 LIMIT=${LIMIT:-3000} one $c "" > "$W/$c-leave.txt" 2>&1 & p="$p $!:$c-leave"; }
 one $c 1 > "$W/$c-link.txt" 2>&1 & p="$p $!:$c-link"; done
 for x in $p; do wait ${x%:*} || r=1; echo "${x#*:}"; cat "$W/${x#*:}.txt"; done
 [ $r != 0 ] || [ -n "${NO_MUTANTS:-}" ] || [ ! -f test/rtw88/mutants_wpa3.sh ] || bash test/rtw88/mutants_wpa3.sh || r=1
