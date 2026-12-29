@@ -34,6 +34,7 @@
 #include "colour.h"
 #include "../accel.h"
 #include "../uapi/AnathemaGPU.h"
+#include "../nvos/heads.h"
 #include "../../../shared/screen_rights.h"
 #include "../../../shared/mirror_end.h"
 
@@ -1683,7 +1684,7 @@ bool NVCleanFB::isConsoleDevice()
     // a physical address with bit 0 set from the booter, or the kernel mapping displayUp gave it
     uint64_t base = (uint64_t)v.v_baseAddr & ~1ULL, phys = mk_mapped_phys((const void *)v.v_baseAddr);
     if (phys) base = phys;
-    return base >= card->desc.bar[1].phys && base < card->desc.bar[1].phys + card->desc.bar[1].size;
+    return screen_is_console(s->n, base, card->desc.bar[1].phys, card->desc.bar[1].size);
 }
 
 IOReturn NVCleanFB::registerForInterruptType(IOSelect type, IOFBInterruptProc proc, OSObject *target, void *ref,

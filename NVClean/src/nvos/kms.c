@@ -354,9 +354,11 @@ static struct head_state {
 } heads[NVC_HEADS];
 static int heads_n = 1;                             /* how many of them are used: nvc_heads(), and no more than the card has */
 
+/* After a start that died only one is lit. The framebuffers are counted before the record of that start is read: the others then stay
+ * without a monitor, as on a card with fewer heads. */
 int nvc_heads(void)
 {
-    const NvU64 n = mk_boot_arg("nvc_heads", 1);
+    const NvU64 n = mk_boot_died() ? 1 : mk_boot_arg("nvc_heads", 1);
     return n < 1 ? 1 : n > NVC_HEADS ? NVC_HEADS : (int)n;
 }
 
@@ -647,7 +649,7 @@ static struct NvKmsKapiRequestedModeSetConfig *olut_request(struct head_state *h
 }
 
 /* Lights display on head with this mode and surface; without commit NVKMS only says whether it could. The request is left in req. */
-static int set_mode(struct head_state *hs, struct NvKmsKapiRequestedModeSetConfig *req, struct NvKmsKapiModeSetReplyConfig *reply, NvU32 head, NvKmsKapiDisplay display,
+static int set_once(struct head_state *hs, struct NvKmsKapiRequestedModeSetConfig *req, struct NvKmsKapiModeSetReplyConfig *reply, NvU32 head, NvKmsKapiDisplay display,
                     const struct NvKmsKapiDisplayMode *best, struct NvKmsKapiSurface *surface, NvU32 sw, NvU32 sh, NvBool commit)
 {
     struct NvKmsKapiHeadRequestedConfig *h = &req->headRequestedConfig[head];
@@ -701,6 +703,39 @@ static int set_mode(struct head_state *hs, struct NvKmsKapiRequestedModeSetConfi
     head_view.w = 0;
     if (ok && commit) olut_taken(hs, &h->modeSetConfig);
     return ok;
+}
+
+/* The next lower rate the monitor names at this size, as riftaway7-code's faster_mode() does it (a65ae2d6). */
+static int lower_mode(NvKmsKapiDisplay display, struct NvKmsKapiDisplayMode *m)
+{
+    const NvU32 refused = m->timings.refreshRate, w = m->timings.hVisible, h = m->timings.vVisible;
+    struct NvKmsKapiDisplayMode mode;
+    int found = 0;
+    NvU32 i;
+    for (i = 0; ; i++) {
+        NvBool valid = NV_FALSE, preferred = NV_FALSE;
+        if (kapi.getDisplayMode(kdev, display, i, &mode, &valid, &preferred) <= 0) return found;
+        if (!valid || mode.timings.hVisible != w || mode.timings.vVisible != h || mode.timings.flags.interlaced || mode.timings.flags.doubleScan) continue;
+        if (mode.timings.refreshRate >= refused || (found && mode.timings.refreshRate <= m->timings.refreshRate)) continue;
+        *m = mode; found = 1;
+    }
+}
+
+/* nvc_lower=1 (never needed on a card yet): a monitor whose rate is too much for the link or for the card beside the others is lit at a
+ * lower one instead of not at all. Only at a screen's start, which tells macOS the rate from best afterwards: there nothing is armed yet.
+ * Not for a mode that macOS chose, nor in nvc_head_light, where macOS has been told the rate already. */
+static int set_mode(struct head_state *hs, struct NvKmsKapiRequestedModeSetConfig *req, struct NvKmsKapiModeSetReplyConfig *reply, NvU32 head, NvKmsKapiDisplay display,
+                    struct NvKmsKapiDisplayMode *best, struct NvKmsKapiSurface *surface, NvU32 sw, NvU32 sh, NvBool commit)
+{
+    const int starts = commit && best != &hs->next.mode && hs->flip_req && !hs->flip_req->headsMask && mk_boot_arg("nvc_lower", 0);
+    int left = 8;
+    while (!set_once(hs, req, reply, head, display, best, surface, sw, sh, commit)) {
+        const NvU32 refused = best->timings.refreshRate;
+        if (!starts || !left-- || !lower_mode(display, best)) return 0;
+        DLOG("display: %u.%03u Hz refused (flip result %d): trying %u.%03u Hz", refused / 1000, refused % 1000, (int)reply->flipResult,
+             best->timings.refreshRate / 1000, best->timings.refreshRate % 1000);
+    }
+    return 1;
 }
 
 /* a flip is the same request with nothing changed but the primary layer's surface */

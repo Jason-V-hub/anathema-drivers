@@ -39,8 +39,15 @@ void mk_sleep_ms(uint32_t ms) { nap((int)ms); }
 void mk_delay_us(uint64_t us) { (void)us; }
 void mk_yield(void) { sched_yield(); }
 static volatile uint64_t arg_heads;                     /* headsim.c: nvc_heads */
-static int arg_swap;      /* nvc_mock_swap */
-uint64_t mk_boot_arg(const char *n, uint64_t def) { return arg_swap && !strcmp(n, "nvc_mock_swap") ? 1 : arg_heads && !strcmp(n, "nvc_heads") ? arg_heads : def; }
+static int arg_swap;                                    /* nvc_mock_swap */
+static int arg_lower, boot_died;                        /* nvc_lower; the start before this one did not finish */
+int mk_boot_died(void) { return boot_died; }
+uint64_t mk_boot_arg(const char *n, uint64_t def)
+{
+    if (arg_swap && !strcmp(n, "nvc_mock_swap")) return 1;
+    if (arg_lower && !strcmp(n, "nvc_lower")) return 1;
+    return arg_heads && !strcmp(n, "nvc_heads") ? arg_heads : def;
+}
 extern int sim_mock;
 int mk_boot_screen(mk_screen *s)
 {
