@@ -525,6 +525,18 @@ static void testPulled()
 	CHECK(intelReplug(&h) == 4 && intelPower(&h, true) && intelReplug(&h) == 4);
 	later(11);
 	CHECK(intelReplug(&h) == 1 && intelNoMonitor(&h));
+	// a sleep with it gone: no link is trained with an empty socket at the wake; one plugged in during the sleep is lit
+	CHECK(intelPower(&h, false));
+	sets = powers = 0;
+	CHECK(intelWake(&h) && !sets && !powers && !in->d.on && intelNoMonitor(&h) && intelReplug(&h) == 4);
+	CHECK(intelPower(&h, false));
+	back();
+	CHECK(intelWake(&h) && in->d.on);
+	CHECK(intelReplug(&h) == 3 && in->d.on && intelPower(&h, false));
+	sockets(0, 0, 0, 0);
+	CHECK(intelPower(&h, true) && intelReplug(&h) == 4);
+	later(11);
+	CHECK(intelReplug(&h) == 1 && intelNoMonitor(&h));
 	// pulled while WindowServer starts over and over (the 3D driver gave up) and turns the output on every five seconds: told all the same
 	back();
 	CHECK(intelReplug(&h) == 3 && intelMonitorThere(&h));
@@ -1681,6 +1693,17 @@ static void testTwo()
 	// each asleep and awake alone, a mode of each
 	CHECK(intelPower(&a, false) && !I(&a)->d.on && I(&b)->d.on && intelPower(&a, true) && intelSetMode(&b, 1) && b.modes[b.curMode].srcW == 1920 &&
 	      a.modes[a.curMode].srcW == 2560 && intelPower(&b, false) && I(&a)->d.on && intelWake(&b) && I(&b)->d.on);
+	// the PC slept: the first one awake brings the memory of all, macOS draws into the other one's before its turn
+	{
+		CHECK(intelPower(&a, false) && intelPower(&b, false));
+		const uint32_t from = I(&b)->fbGGTT / 4096, n = (uint32_t)(I(&b)->fbBytes / 4096);
+		std::vector<uint64_t> was;
+		for (uint32_t i = 0; i < n; i++) { was.push_back(ggttRead(&b, from + i)); ggttWrite(&b, from + i, 0); }
+		CHECK(n > 1000 && was[0] & 1 && was[n - 1] & 1 && intelWake(&a) && !I(&b)->d.on);
+		uint32_t same = 0;
+		for (uint32_t i = 0; i < n; i++) same += ggttRead(&b, from + i) == was[i];
+		CHECK(same == n && intelWake(&b) && I(&b)->d.on);
+	}
 	// each its own colour table, the other pipe's planes and table stay as they are
 	{
 		static AnaRamp t;
@@ -1948,8 +1971,34 @@ static void testBroadwellPanel()
 	intelFree(&h);
 }
 
+// A chip that is as good as dead for the processor: neither a black screen nor the family's picture holds macOS for long
+#include "paint_limit.h"
+static uint64_t paintClock, paintStepNS;
+static uint64_t paintNow() { return paintClock += paintStepNS; }
+static void paints()
+{
+	static uint64_t m[1 << 18];                               // 2 MB
+	for (uint64_t i = 0; i < 1 << 18; i++) m[i] = i * 0x9e3779b97f4a7c15ull;
+	const uint64_t room = sizeof m, k4 = 3840 * 2160 * 4ull;
+	paintStepNS = 100000;                                     // 8 KB in 0.8 ms, ten times slower than any real one
+	CHECK(paintNS(m, k4, paintNow) < kPictureNS);
+	paintStepNS = 2000000;                                    // 0.5 MB/s: a minute
+	CHECK(paintNS(m, k4, paintNow) > 5 * kPictureNS && paintNS(m, 4096, paintNow) == 0);
+	for (uint64_t i = 0; i < 1 << 18; i++) CHECK(m[i] == i * 0x9e3779b97f4a7c15ull);      // looking changes nothing
+	// one look that was held up says nothing
+	int calls = 0;
+	CHECK(paintNS(m, k4, [&] { return paintClock += ++calls <= 16 ? 5000000 : 1000; }) < kPictureNS && calls == 32);
+	const uint64_t t0 = paintClock;
+	paintStepNS = 130000000;                                  // 64 KB in 0.13 s
+	const uint64_t done = paintBlack((volatile uint8_t *)m, room, paintNow);
+	CHECK(done == 16 * kPaintStep && paintClock - t0 < 2 * kClearNS && !m[0] && !m[done / 8 - 1] && m[done / 8]);
+	paintStepNS = 10000;
+	CHECK(paintBlack((volatile uint8_t *)m, room - 100, paintNow) == room - 100 && !m[(room - 104) / 8 - 1] && m[(1 << 18) - 1]);
+}
+
 int main(int argc, char **argv)
 {
+	paints();
 	const int only = argc > 1 ? atoi(argv[1]) : 0;
 	if (!only || only == 22) testTwo();
 	if (!only || only == 25) testThree();

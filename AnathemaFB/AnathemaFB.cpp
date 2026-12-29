@@ -29,6 +29,7 @@ typedef uint32_t IOPMDriverAssertionLevel;
 #include <IOKit/IOTimerEventSource.h>
 #include <pexpert/pexpert.h>
 #include "sleep_order.h"
+#include "paint_limit.h"
 #include "virtio_gpu.h"
 #include "svga3d.h"
 #include "refresh_pace.h"
@@ -63,6 +64,8 @@ bool fbMapBar(FBHW *h, uint32_t barReg, IOMemoryMap **map, volatile uint8_t **va
 	return true;
 }
 
+static uint64_t uptimeNS() { uint64_t ns; absolutetime_to_nanoseconds(mach_absolute_time(), &ns); return ns; }
+
 // blank the scanout before a mode change so the old picture does not show at the wrong pitch
 void fbClearSurface(FBHW *h, uint64_t bytes)
 {
@@ -74,7 +77,8 @@ void fbClearSurface(FBHW *h, uint64_t bytes)
 		if (!h->apertureMap) return;
 	}
 	if (bytes > h->surfMax) bytes = h->surfMax;
-	bzero((void *)h->apertureMap->getVirtualAddress(), (size_t)bytes);
+	const uint64_t done = paintBlack((volatile uint8_t *)h->apertureMap->getVirtualAddress(), bytes, uptimeNS);
+	if (done < bytes) FB_LOG("output %u: the card is too slow, %llu of the screen's %llu KB are black, the rest stays", h->head, done >> 10, bytes >> 10);
 }
 
 class AnathemaFB : public IOFramebuffer {
@@ -194,7 +198,13 @@ public:
 	// Only passes it on, but it has to lie in this kext: a change of power that takes longer than 45 s is a panic when the
 	// function belongs to Apple's IOGraphicsFamily, and a line in the log when it belongs to anyone else (IOServicePM.cpp).
 	IOReturn setPowerState(unsigned long state, IOService *who) override { return IOFramebuffer::setPowerState(state, who); }
-	bool cardAnswers() { return hw.kind == kFBBochs ? bochsAnswers(&hw) : hw.kind == kFBSvga ? svgaAnswers(&hw) : true; }
+	bool cardAnswers() { return hw.kind == kFBBochs ? bochsAnswers(&hw) : hw.kind == kFBSvga ? svgaAnswers(&hw) : hw.intel ? !tooSlow() : true; }
+	// the family is about to write a whole picture: not into a chip that would take longer than macOS waits
+	bool tooSlow()
+	{
+		const uint64_t bytes = (uint64_t)hw.stride * hw.modes[hw.curMode].srcH;
+		return fFrameBuffer && bytes <= hw.surfMax && paintNS((volatile uint64_t *)fFrameBuffer, bytes, uptimeNS) > kPictureNS;
+	}
 	IODeviceMemory *getApertureRange(IOPixelAperture aperture) override;
 	IOReturn setGammaTable(UInt32 channels, UInt32 count, UInt32 width, void *data) override;
 	IODeviceMemory *getVRAMRange() override;
@@ -1202,8 +1212,6 @@ IOReturn AnathemaFB::systemPower(void *target, void *, UInt32 message, IOService
 	return kIOReturnSuccess;        // acknowledged: nothing to wait for
 }
 
-static uint64_t nowNs() { uint64_t ns; absolutetime_to_nanoseconds(mach_absolute_time(), &ns); return ns; }
-
 // WindowServer opens the screen: AnathemaHSW may still be finding out whether this start draws on the chip (intel_desk.h)
 void AnathemaFB::deskWait()
 {
@@ -1222,7 +1230,7 @@ void AnathemaFB::close()
 	// there, a restart waited 15 s for that (VMware's card in QEMU).
 	volatile unsigned char *const picture = fFrameBuffer;
 	const bool there = !picture || cardAnswers();
-	if (!there) { FB_LOG("closed: output %u: no card, the screen is not painted black", hw.head); fFrameBuffer = nullptr; }
+	if (!there) { FB_LOG("closed: output %u: %s, the screen is not painted black", hw.head, hw.intel ? "the card is too slow" : "no card"); fFrameBuffer = nullptr; }
 	IOFramebuffer::close();
 	if (!there && !fFrameBuffer) fFrameBuffer = picture;
 }
@@ -1236,7 +1244,7 @@ IOReturn AnathemaFB::newUserClient(task_t task, void *security, UInt32 type, IOU
 	const bool desk = type == kIOFBServerConnectType && hw.kind == kFBIntelHSW;
 	if (desk || (type == kIOFBServerConnectType && hw.kind == kFBAmd)) deskWait();
 	const IOReturn rc = IOFramebuffer::newUserClient(task, security, type, client);
-	if (desk && rc == kIOReturnSuccess) { deskPid = proc_selfpid(); deskTask = task; intelMarksReset(&hw); intelFlipAsked(&hw, true); deskAt = nowNs(); }
+	if (desk && rc == kIOReturnSuccess) { deskPid = proc_selfpid(); deskTask = task; intelMarksReset(&hw); intelFlipAsked(&hw, true); deskAt = uptimeNS(); }
 	if (rc == kIOReturnSuccess && type == kIOFBServerConnectType && hw.kind == kFBVirtio) virtioServer(&hw, task);
 	return rc;
 }
@@ -1316,7 +1324,7 @@ IOReturn AnathemaFB::setAttribute(IOSelect attribute, uintptr_t value)
 	// (restoreFramebuffer). Everybody else asks for null first, and waits for the gate this thread holds.
 	volatile unsigned char *const picture = fFrameBuffer;
 	const bool there = cardAnswers();
-	if (!there) { FB_LOG("wake: output %u: no card, no picture written", hw.head); fFrameBuffer = nullptr; }
+	if (!there) { FB_LOG("wake: output %u: %s, no picture written", hw.head, hw.intel ? "the card is too slow" : "no card"); fFrameBuffer = nullptr; }
 	handleEvent(kIOFBNotifyDidWake, (void *)true);
 	if (!there && !fFrameBuffer) fFrameBuffer = picture;
 	return kIOReturnSuccess;

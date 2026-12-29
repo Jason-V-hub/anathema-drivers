@@ -1141,7 +1141,10 @@ bool intelPower(FBHW *h, bool on)
 	if (on) flipBindAgain(h);
 	if (on && in->fb) ggttBind(h, in->fbGGTT, in->fb, (uint32_t)(in->fbBytes / 4096), SCREEN_GUARD);   // gone after a system sleep
 	if (on && h->hwCursor) ggttBind(h, h->curGGTT, h->curBuf, CUR_PAGES, curGuard(h));
-	if (in->none || idSetPower(&in->d, on)) return true;
+	if (in->none) return true;
+	// macOS was told that this monitor is gone and nothing is in a socket: nobody to train a link with. intelReplug lights the next one
+	if (on && in->gone && !in->d.on && !socketsFor(&in->d)) return true;
+	if (idSetPower(&in->d, on)) return true;
 	gaveUp(h);
 	return false;
 }
@@ -1171,6 +1174,23 @@ bool intelFenceBack(FBHW *h)
 	return false;
 }
 
+// A system sleep loses the whole table, and macOS draws into all screens as soon as the first output is awake: the others'
+// memory has to be there by then, not only when their own turn comes
+static void othersMemory(FBHW *h)
+{
+	Intel *in = I(h);
+	for (uint32_t i = 0; i < kIDOuts; i++) {
+		Intel *o = nthHead(in, i);
+		if (!o || o == in || !o->setsModes || !o->fb) continue;
+		const uint32_t last = (uint32_t)((o->fbGGTT + o->fbBytes) / 4096) - 1;
+		if (ggttRead(h, o->fbGGTT / 4096) & 1 && ggttRead(h, last) & 1) continue;      // it slept alone, or was first
+		ggttBind(h, o->fbGGTT, o->fb, (uint32_t)(o->fbBytes / 4096), SCREEN_GUARD);
+		IOLockLock(o->flipLock);
+		for (int f = 0; f < o->flip.n; f++) ggttBind(h, o->flip.addr[f], o->flipMem[f], (uint32_t)(o->flipBytes / 4096), SCREEN_GUARD);
+		IOLockUnlock(o->flipLock);
+	}
+}
+
 bool intelWake(FBHW *h)
 {
 	Intel *in = I(h);
@@ -1180,6 +1200,7 @@ bool intelWake(FBHW *h)
 	// go on all the same: turning it on tries once more, and so does every later look at the sockets
 	if (in && in->setsModes && !idResume(&in->d)) FB_LOG("intel: the display engine doesn't start after the sleep");
 	if (in && intelPanel(h)) panelPages(h);
+	if (in) othersMemory(h);
 	return intelPower(h, true);
 }
 
