@@ -708,6 +708,90 @@ cez_doorbell(struct cez *c, uint32_t off, uint64_t v, int size)
 }
 
 void cez_break(struct cez *c, unsigned int how) { c->how = how; }
+
+/* ---- the state written down and read back ----
+ * Both struct cez (the second is display pipe 1) as they lie in memory, so a new member is in it by itself. The pointers are left out: cez_new has set the
+ * first chip's, the rest is made anew from numbers. All times in it are now_ns's, so whatever is under way goes on where it was, if that clock does. */
+
+struct cez_head { uint32_t magic, size; uint8_t two, there[NRING]; };
+
+static void
+no_pointers(struct cez *c)
+{
+	int i;
+
+	memset(&c->op, 0, sizeof(c->op));
+	c->ctx = NULL;
+	c->vram = NULL;
+	c->main = NULL;
+	for (i = 0; i < NRING; i++) {
+		c->ring[i].name = NULL;
+		c->ring[i].hq = NULL;
+	}
+}
+
+size_t cez_state_size(void) { return (sizeof(struct cez_head) + 2 * sizeof(struct cez)); }
+
+void
+cez_save(const struct cez *c, void *to)
+{
+	struct cez_head h;
+	struct cez *t = malloc(2 * sizeof(*t));
+	int i;
+
+	memset(&h, 0, sizeof(h));
+	h.magic = 0x325a4543;	/* "CEZ2" */
+	h.size = sizeof(struct cez);
+	h.two = c[1].main != NULL;
+	for (i = 0; i < NRING; i++)
+		h.there[i] = c->ring[i].name != NULL;
+	memcpy(t, c, 2 * sizeof(*t));
+	no_pointers(&t[0]);
+	no_pointers(&t[1]);
+	memcpy(to, &h, sizeof(h));
+	memcpy((uint8_t *)to + sizeof(h), t, 2 * sizeof(*t));
+	free(t);
+}
+
+const char *
+cez_load(struct cez *c, const void *from)
+{
+	struct cez_head h;
+	struct cez_ops op = c->op;
+	void *ctx = c->ctx;
+	uint8_t *vram = c->vram;
+	uint64_t fb_pa = c->fb_pa;
+	int i, k;
+
+	memcpy(&h, from, sizeof(h));
+	if (h.magic != 0x325a4543 || h.size != sizeof(struct cez))
+		return ("the state of another model");
+	memcpy(c, (const uint8_t *)from + sizeof(h), 2 * sizeof(*c));
+	no_pointers(&c[0]);	/* what was saved there is nothing to follow */
+	no_pointers(&c[1]);
+	if (c->fb_pa != fb_pa)
+		return ("the card's memory was at another address");
+	for (k = 0; k <= !!h.two; k++) {
+		c[k].op = op;
+		c[k].ctx = ctx;
+		c[k].vram = vram;
+	}
+	if (h.two)
+		c[1].main = c;
+	for (i = 0; i < NRING; i++) {
+		struct ring *r = &c->ring[i];
+
+		if (!h.there[i])
+			continue;
+		if (r->me < 0 || r->me > 3 || r->pipe < 0 || r->pipe > 3 || r->q < 0 || r->q > 7 || r->depth < 0 || r->depth > IBDEPTH ||
+		    r->type != (i == 0 ? R_GFX : i == NRING - 1 ? R_SDMA : R_COMPUTE))
+			return ("a ring that cannot be");
+		r->name = i == 0 ? "graphics" : i == NRING - 1 ? "copy" : r->me == 2 ? "kernel queue" : "compute";
+		if (r->type == R_COMPUTE)
+			r->hq = &c->hq[r->me][r->pipe][r->q];
+	}
+	return (NULL);
+}
 const struct cez_stats *cez_stats(struct cez *c) { return (&c->st); }
 
 /* ---- what the BIOS leaves ---- */

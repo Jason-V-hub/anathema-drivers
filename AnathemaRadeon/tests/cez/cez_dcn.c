@@ -1428,6 +1428,29 @@ cez_panel_set(struct cez *c, const char *text)
 	return (0);
 }
 
+/* every switch as it stands, NAME=VALUE with a space behind each, pipe 1's after "pipe=1" */
+void
+cez_panel_switches(struct cez *c, char *text, size_t size)
+{
+	const struct cez *k = c;
+	uint32_t i, sum;
+	size_t n = 0;
+
+	for (; k != NULL; k = k == c ? cez_second(c) : NULL) {
+		if (k != c)
+			n += snprintf(text + n, size - n, "pipe=1 ");
+		for (i = 0; i < P_N && n < size; i++)
+			if (i != P_SCREENS && i != P_EDIDFILE)
+				n += snprintf(text + n, size - n, "%s=%lld ", names[i], (long long)k->dcn.set[i]);
+		for (i = 0; i < k->dcn.nrange && n < size; i++)
+			n += snprintf(text + n, size - n, "screens=%#x:%#x:%u ", k->dcn.range[i].first, k->dcn.range[i].each, k->dcn.range[i].n);
+		for (i = 0, sum = 2166136261u; i < sizeof(k->dcn.i2c.edid); i++)
+			sum = (sum ^ k->dcn.i2c.edid[i]) * 16777619;
+		if (k == c && n < size)
+			n += snprintf(text + n, size - n, "monitor=%08x ", sum);
+	}
+}
+
 /* ---- what somebody in front of the panel sees ---- */
 
 int cez_gone(struct cez *c) { return (c->gone); }

@@ -47,8 +47,9 @@ static void t_error(void *x, const char *s) { errs++; snprintf(last, sizeof(last
 static uint64_t t_now(void *x) { return (now); }
 static void t_note(void *x, const char *s) { notes++; snprintf(note, sizeof(note), "%s", s); }
 
-static uint32_t rd(uint32_t reg) { return (cez_mmio_read(chip, reg * 4)); }
-static void wr(uint32_t reg, uint32_t v) { cez_mmio_write(chip, reg * 4, v); }
+static void saved(void);
+static uint32_t rd(uint32_t reg) { saved(); return (cez_mmio_read(chip, reg * 4)); }
+static void wr(uint32_t reg, uint32_t v) { saved(); cez_mmio_write(chip, reg * 4, v); }
 
 static void
 check_(int ok, const char *what, int line)
@@ -64,12 +65,109 @@ check_(int ok, const char *what, int line)
 /* what the chip must refuse, with a word of the reason */
 #define REFUSED(word, ...) do { unsigned int e_ = errs; last[0] = 0; __VA_ARGS__; check_(errs == e_ + 1 && strstr(last, word), "refused: " #__VA_ARGS__, __LINE__); } while (0)
 
+static const struct cez_ops ops = { t_dma, t_irq, t_error, t_kick, t_now, t_note };
+
+/* ---- the chip saved, thrown away and loaded into another one before every `every`th register access ---- */
+
+static unsigned int every, turn, turns;	/* every 0: not at all */
+static size_t hole, hole_len;		/* planted: these bytes of both chips are left out of what was saved */
+
+static void
+save(const struct cez *c, uint8_t *b)
+{
+	const size_t head = cez_state_size() - 2 * sizeof(*c);
+
+	cez_save(c, b);
+	memset(b + head + hole, 0, hole_len);
+	memset(b + head + sizeof(*c) + hole, 0, hole_len);
+}
+
+static void
+saved(void)
+{
+	static uint8_t *b;
+
+	if (every == 0 || ++turn % every != 0)
+		return;
+	turns++;
+	if (b == NULL)
+		b = malloc(cez_state_size());
+	save(chip, b);
+	memset(chip, 0xa5, 2 * sizeof(*chip));	/* nobody may still look at it */
+	free(chip);
+	chip = cez_new(&ops, NULL, vram, 0x80000000ull);
+	if (cez_load(chip, b) != NULL)
+		abort();
+}
+
+/* every byte of the state comes back, except the pointers, and those point into the new chip; and nothing in the file is an address */
+static void
+t_save(void)
+{
+	struct cez *a, *b, *x;
+	uint8_t *f = malloc(cez_state_size()), *p;
+	uint64_t r = 1227, w;
+	size_t i, n;
+	const char *why;
+	int k;
+
+	a = cez_new(&ops, NULL, vram, 0x80000000ull);
+	b = cez_new(&ops, NULL, vram, 0x80000000ull);
+	for (p = (uint8_t *)a, i = 0; i < 2 * sizeof(*a); i++) {
+		r = r * 6364136223846793005ull + 1442695040888963407ull;
+		p[i] = (uint8_t)(r >> 56) | 1;	/* never 0, so that whatever is left out shows */
+	}
+	for (k = 0; k < 2; k++) {
+		a[k].op = ops;
+		a[k].ctx = NULL;
+		a[k].vram = vram;
+		a[k].fb_pa = 0x80000000ull;
+		a[k].main = k ? a : NULL;
+		for (i = 0; i < NRING; i++)
+			a[k].ring[i].name = NULL, a[k].ring[i].hq = NULL;
+	}
+	for (i = 0; i < NRING; i++) {
+		struct ring *g = &a->ring[i];
+
+		g->type = i == 0 ? R_GFX : i == NRING - 1 ? R_SDMA : R_COMPUTE;
+		g->me = i == 3 ? 2 : 1, g->pipe = 3, g->q = 7, g->depth = 1;
+		if (i != 4)
+			g->name = i == 0 ? "graphics" : i == NRING - 1 ? "copy" : i == 3 ? "kernel queue" : "compute";
+		if (i != 4 && g->type == R_COMPUTE)
+			g->hq = &a->hq[g->me][3][7];
+	}
+	save(a, f);
+	for (n = 0, i = 0; i + 8 <= cez_state_size(); i += 4) {
+		memcpy(&w, f + i, 8);
+		n += (w >= (uintptr_t)a && w < (uintptr_t)(a + 2)) || (w >= (uintptr_t)vram && w < (uintptr_t)vram + CEZ_VRAM) || w == (uintptr_t)a->ring[0].name || w == (uintptr_t)t_now;
+	}
+	CHECK(n == 0);
+	CHECK(cez_load(b, f) == NULL);
+	CHECK(b[1].main == b && b->main == NULL && b->vram == vram && b[1].vram == vram && b->op.now_ns == t_now && b[1].op.irq == t_irq);
+	for (i = 0; i < NRING; i++) {
+		CHECK((a->ring[i].name == NULL) == (b->ring[i].name == NULL) && (a->ring[i].name == NULL || strcmp(a->ring[i].name, b->ring[i].name) == 0));
+		CHECK((uint8_t *)b->ring[i].hq - (uint8_t *)b == (uint8_t *)a->ring[i].hq - (uint8_t *)a || (a->ring[i].hq == NULL && b->ring[i].hq == NULL));
+		b->ring[i].name = a->ring[i].name;
+		b->ring[i].hq = a->ring[i].hq;
+	}
+	b[1].main = a;
+	CHECK(memcmp(a, b, 2 * sizeof(*a)) == 0);
+	/* what does not fit is said */
+	x = cez_new(&ops, NULL, vram, 0x90000000ull);
+	why = cez_load(x, f);
+	CHECK(why != NULL && strstr(why, "another address") != NULL);
+	a->ring[2].pipe = 4;
+	save(a, f);
+	CHECK(cez_load(x = (free(x), cez_new(&ops, NULL, vram, 0x80000000ull)), f) != NULL);
+	f[4] ^= 8;
+	CHECK(strcmp(cez_load(x, f), "the state of another model") == 0);
+	free(a), free(b), free(x), free(f);
+}
+
 /* a new chip, just lit: frame 0, line 0 */
 static void
 lit(const char *how)
 {
-	static const struct cez_ops ops = { t_dma, t_irq, t_error, t_kick, t_now, t_note };
-
 	free(chip);
 	now = 5000000000ull;
 	errs = notes = irqs = kicks = 0;
@@ -2119,10 +2217,40 @@ main(void)
 	int i, missed = 0, n = 0;
 
 	vram = calloc(1, CEZ_VRAM);
+	if (getenv("CEZ_SAVE_EVERY") != NULL)	/* 1: the whole test on a chip that is another one at each access */
+		every = (unsigned)atoi(getenv("CEZ_SAVE_EVERY"));
+	if (getenv("CEZ_HOLES") != NULL) {	/* a file of "OFFSET SIZE NAME" lines, struct cez's members: is each missed when it is left out? */
+		FILE *f = fopen(getenv("CEZ_HOLES"), "r");
+		unsigned int by_use = 0;
+		char name[80];
+
+		loud = 0;
+		while (f != NULL && fscanf(f, "%zu %zu %79s", &hole, &hole_len, name) == 3) {
+			n++;
+			bad = 0;
+			t_save();
+			if (bad == 0 && ++missed)
+				printf("  LEFT OUT, NOT NOTICED: %s\n", name);
+			if (every != 0) {
+				all();
+				by_use += bad != 0;
+				printf("  %s: %s\n", name, bad ? "the display's checks notice it too" : "only the comparison notices it");
+			}
+		}
+		printf("saving: %d members left out one by one, %d not noticed, %u noticed by the display's checks\n", n, missed, by_use);
+		return (n == 0 || missed != 0);
+	}
 	all();
 	printf("display: %u checks, %u wrong\n", checks, bad);
+	if (every != 0)
+		printf("saved and loaded %u times\n", turns);
 	if (bad)
 		return (1);
+	checks = 0;
+	t_save();
+	printf("saving: %u checks, %u wrong\n", checks, bad);
+	if (bad || every != 0)
+		return (bad != 0);
 	loud = 0;
 	for (i = 1; i < MUT_FAULTS + P_N; i++) {
 		if (i == MUT_END)

@@ -39,6 +39,12 @@ int cez_run(struct cez *c);
 /* the machine took this page back: an error if the chip still has a translation to it */
 void cez_page_freed(struct cez *c, uint64_t pa);
 void cez_break(struct cez *c, unsigned int how);
+/* All that the chip keeps, but not its memory: cez_state_size() bytes, for the very same build of the model in the same machine (the same fb_pa). Between two
+ * calls of this file nothing is half done, so every such moment will do. cez_load wants a chip from cez_new and says NULL, or what does not fit; the chip
+ * is of no use then. now_ns has to go on from where it stood at the save. */
+size_t cez_state_size(void);
+void cez_save(const struct cez *c, void *to);
+const char *cez_load(struct cez *c, const void *from);
 
 struct cez_smu_msg { uint8_t msg, way; uint32_t arg; };	/* way 0: the register itself, 1: through an index/data pair */
 struct cez_stats {
@@ -76,6 +82,8 @@ struct cez_panel {		/* what somebody in front of it sees */
 };
 void cez_panel(struct cez *c, struct cez_panel *p);
 void cez_panel_text(struct cez *c, char *buf, unsigned int len);	/* the same in one line */
+/* all switches as they stand, "NAME=VALUE " each, in a fixed order: to compare two chips by; 6000 bytes are enough */
+void cez_panel_switches(struct cez *c, char *text, size_t size);
 int cez_panel2(struct cez *c, struct cez_panel *p);	/* what the second monitor shows (with pixclk=: what display pipe 1 sends out); 0: there is none (switch two=1) */
 /* The display's interrupts, only for who wants them: _next says at what now_ns the next message is due (~0: none; ask again after a kick), _tick sends what is due */
 uint64_t cez_panel_next(struct cez *c);
