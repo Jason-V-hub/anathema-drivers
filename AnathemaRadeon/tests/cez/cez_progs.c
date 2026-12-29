@@ -873,6 +873,13 @@ t_brim(void)
 		next_system = 0;
 		while (n < (int)nitems(d) && (r = buf_new(&a, &d[n], 8 << 20, k[c].domain, k[c].flags)) == 0)
 			n++;
+		if (k[c].system) {			/* and what the card has itself: half of the machine's memory in all, not more */
+			while (n < (int)nitems(d) && (r = buf_new(&a, &d[n], 8 << 20, VRAM, k[c].flags)) == 0)
+				n++;
+			xkpi_apps_use(v);
+			printf("brim: programs and system hold %llu MiB of %llu\n", (unsigned long long)(v[1] + v[3]) >> 20, (unsigned long long)cez_host_mem());
+			CHECK(v[1] + v[3] <= ((uint64_t)cez_host_mem() << 20) / 2);
+		}
 		CHECK(n > 8);
 		one = (struct drm_gem_close){ .handle = n > 0 ? d[--n].h : 0 };	/* room for page tables */
 		CHECK(CALL(&a, 0x09, one) == 0);

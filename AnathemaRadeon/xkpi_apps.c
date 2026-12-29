@@ -48,19 +48,30 @@ app_here(void)			/* under xkpi_apps_lock */
 	return (NULL);
 }
 
-/* A quarter of the machine's memory for one program and three eighths for all, so that WindowServer always finds some of the half TTM
- * gives out in all (ttm_device.c). 0, or -ENOMEM; *app: who pays (NULL: the driver itself), with a reference */
+/* A quarter of the machine's memory for one program, three eighths for all, and half for programs and system together, so that WindowServer
+ * always finds some and macOS keeps the rest. TTM has a limit of a half, too, but goes beyond it when nothing can be swapped out
+ * (ttm_tt_populate), and here nothing can. Under xkpi_apps_lock */
+static int
+room(const struct xkpi_app *a, uint64_t bytes)
+{
+	uint64_t mem = xb_mem_bytes();
+
+	if (bytes > mem / 2 || apps_bytes + system_bytes + bytes > mem / 2)
+		return (0);
+	return (a->system || (a->bytes + bytes <= mem / 4 && apps_bytes + bytes <= mem / 8 * 3));
+}
+
+/* 0, or -ENOMEM; *app: who pays (NULL: the driver itself), with a reference */
 static int
 charge(uint64_t bytes, struct xkpi_app **app)
 {
-	uint64_t mem = xb_mem_bytes();
 	struct xkpi_app *a;
 	unsigned long f;
 	int r = 0;
 
 	spin_lock_irqsave(&xkpi_apps_lock, f);
 	a = app_here();
-	if (a != NULL && !a->system && (bytes > mem / 4 || a->bytes + bytes > mem / 4 || apps_bytes + bytes > mem / 8 * 3))
+	if (a != NULL && !room(a, bytes))
 		r = -ENOMEM;
 	else if (a != NULL) {
 		a->bytes += bytes;
