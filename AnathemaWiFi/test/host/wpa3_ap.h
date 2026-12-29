@@ -58,6 +58,8 @@ struct Ap {
 	 * second and throws the station out after the fourth time. The first LOSEM4 answers to message 3 and LOSEG2 to a group key never arrive */
 	bool strict = false; unsigned fresh = 0;       /* FRESH: a strict one's group keys are all different */
 	unsigned loseM4 = 0, loseG2 = 0;
+	unsigned silent3 = 0;                                                           /* so many times it takes message 2 and says nothing more */
+	std::function<void()> atLost;                                                   /* an answer has just been lost */
 	enum { kNothing, kFour, kTwo } awaits = kNothing;
 	unsigned tries = 0, question = 0, fours = 0, twos = 0, unread = 0, bare = 0, uncalled = 0, threw = 0;  /* UNREAD: sealed, and it has no key; BARE: in clear, and it has one */
 	unsigned open = 0, shut = 0;                                                    /* all key messages of the station, in clear and sealed */
@@ -219,7 +221,7 @@ struct Ap {
 		in(1000, [this, q] {
 			if (q != question || !awaits) return;
 			if (++tries < 4) { ask(); return; }
-			threw++; awaits = kNothing;
+			threw++; awaits = kNothing; there = false;
 			if (keyedUp && pmf) ours(0xc0, B({ 15, 0 })); else clear(0xc0, B({ 15, 0 }));
 		});
 	}
@@ -238,7 +240,7 @@ struct Ap {
 		T(!memcmp(d, was, 16), "the check sum of an answer");
 		T(p[16] == replay, "an answer to question %u, not %u", p[16], replay);
 		unsigned &lose = four ? loseM4 : loseG2;
-		if (lose) { lose--; return; }
+		if (lose) { lose--; if (atLost) atLost(); return; }
 		awaits = kNothing;
 		keyedUp = true;
 	}
@@ -278,6 +280,7 @@ struct Ap {
 		const uint8_t *q = (const uint8_t *)w.data() + 24;
 		const uint32_t n = (uint32_t)w.size() - 24;
 		sent.push_back({ sub, (f[1] & 0x40) != 0, open, w.substr(24), now() });
+		if (sub == 0xc0) there = false;                                         /* a new exchange may begin */
 		if (sub == 0xb0) {
 			keyedUp = up = false;
 			akmNow = q[0] == 3 ? 8 : 2;
@@ -313,6 +316,7 @@ struct Ap {
 		if (akmNow == 8) anx_kdf_sha256(pmk, 32, "Pairwise key expansion", ctx, 76, next, 48);
 		else anx_wpa_prf(pmk, 32, (const uint8_t *)"Pairwise key expansion", 23 /* with its 0 */, ctx, 76, next, 48);
 		up = true;
+		if (silent3) { silent3--; return; }
 		/* message 3 goes out under the key before (if there is one), signed with the new one */
 		memcpy(ptk, next, 48);
 		if (strict && !keyedUp) { pn = 0; theirs = 0; question++; tries = 0; awaits = kFour; first3.clear(); ask(); return; }

@@ -66,6 +66,8 @@ enum {
 	kMaxIes = 2048,           /* elements kept of each: a whole frame's */
 	kBssMaxAgeMs = 6000,      /* scan results older than this are not joined without a fresh scan */
 	kKeyingMs = 10000,        /* time for the 4-way handshake */
+	kSilentMs = 4000,         /* our message 2 is out and the access point says nothing more: it repeats its own for about three seconds */
+	kFourthMs = 1500,         /* message 4 has no acknowledgement: it asks again within a second, or it has the message all the same */
 	kExtKeyingMs = 10000,     /* external supplicant: time from association to setKey(pairwise) */
 	kScanMs = 21000,          /* a scan takes a few seconds; the firmware gives up by itself after 20, and says so */
 	kRxiHwDecrypted = 1,      /* IEEE80211_RXI_HWDEC */
@@ -93,6 +95,7 @@ enum : uint32_t {
 	EV_WOKE = 1u << 15,       /* the machine was asleep, and the card in use before */
 	EV_NUMBERS = 1u << 16,    /* the packet numbers are lost (replay_row.h) */
 	EV_SA = 1u << 17,         /* protected management frames: something to ask the AP, or to answer (saWork()) */
+	EV_FOURTH = 1u << 18,     /* our key message was reported, or its key is there (keyDue) */
 	EV_QUIT = 1u << 31,
 };
 
@@ -243,6 +246,15 @@ public:
 	uint8_t eapolFrame[512];
 	uint32_t eapolLen = 0;
 	struct anx_clear4 clear4 = {};         /* which key message in clear is answered in clear (../wpa/rx_rules.h) */
+	/* The pairwise key is agreed on and not in the card yet. This chip gives everything it sends to a station with a key that key, and neither
+	 * ath11k nor OpenBSD has a way to keep one frame open. So the key goes in when message 4 was acknowledged: until then a repeat of
+	 * message 3, which means that it was lost, is answered in clear by itself. Nothing but key messages is sent in this time, and
+	 * nothing but message 3 of our access point is taken */
+	volatile bool keyDue = false;
+	WiFiKey due[5] = {};                                    /* a front end's keys until then, as in inUse (under evLock) */
+	volatile uint64_t keyMsgAt = 0;                         /* our last key message: when, and whether the card took it */
+	volatile bool keyMsgSent = false;
+	bool again = false;                                     /* the second try after an access point that fell silent */
 	uint8_t earlyEapol[14 + 512];
 	uint32_t earlyEapolLen = 0;
 	struct anx_bss_params heard{};                          /* the AP's beacon, as last heard (EV_BSS) */
@@ -350,6 +362,9 @@ public:
 	bool holdTx() { return txStop(kGateHeld, [] { IOSleep(1); }) && (txDrained(2000) || txEmpty()); }
 	int changePairwise(const uint8_t *key, uint32_t len);
 	void startOver(unsigned n, uint64_t from);
+	bool keyMayGoIn();
+	void dropDue();
+	void extKeys();
 	int installKey(bool pairwise, uint8_t idx, const uint8_t *key, uint32_t len, const uint8_t *rsc);
 	int sendMgmt(uint16_t fc, const uint8_t *body, uint32_t len);
 	int sendAssoc(const WiFiJoinParams &p);
@@ -894,6 +909,7 @@ void qwx_glue_scan_done(void *os, int failed)
 	report((QwxBackend *)os, EV_SCAN_DONE);
 }
 void qwx_glue_reg_changed(void *os) { report((QwxBackend *)os, EV_REG); }
+void qwx_glue_tx_watched(void *os) { report((QwxBackend *)os, EV_FOURTH); }
 void qwx_glue_beacon_miss(void *os) { report((QwxBackend *)os, EV_BEACON_MISS); }
 void qwx_glue_bus_master(void *os) { QwxBackend *b = (QwxBackend *)os; b->ran = true; anaPCIMaster(b->pci, !b->gate.late()); }
 
@@ -1571,8 +1587,8 @@ void QwxBackend::handleData(const uint8_t *f, uint32_t len, uint32_t flags, cons
 	memcpy(eth + 6, f + 16, 6);                             /* SA = addr3 */
 	memcpy(eth + 12, p + 6, 2);
 	memcpy(eth + 14, p + 8, payload);
-	/* (looked at without keys too: they may be in before the answer leaves) */
-	if (!(flags & kRxiHwDecrypted) && !anx_clear4_rx(&clear4, eth, 14 + payload, mac, cur.r.bssid) && keysSet) {
+	/* (looked at without keys too: they may be in before the answer leaves; while the key waits, message 3 is all that is taken) */
+	if (!(flags & kRxiHwDecrypted) && !anx_clear4_rx(&clear4, eth, 14 + payload, mac, cur.r.bssid) && (keysSet || keyDue)) {
 		stats.rxDropped++;                      /* the port is protected */
 		return;
 	}
@@ -1667,7 +1683,8 @@ int QwxBackend::sendAssoc(const WiFiJoinParams &p)
 	return sendMgmt(0x0000, body, o);
 }
 
-/* TYPEANDPAYLOAD: the ethertype and what follows it. Once the pairwise key is in, the chip encrypts what is marked as protected */
+/* TYPEANDPAYLOAD: the ethertype and what follows it. PROTECT is only the mark in the header: with
+ * the pairwise key in, the chip encrypts every frame, whatever its mark says (that is why the key waits for message 4: keyMayGoIn()) */
 int QwxBackend::sendData(const uint8_t *da, const uint8_t *typeAndPayload, size_t len, bool protect)
 {
 	uint8_t hdr[24 + 6];
@@ -1684,6 +1701,12 @@ int QwxBackend::sendData(const uint8_t *da, const uint8_t *typeAndPayload, size_
 	int r = qwx_card_tx_data(card, hdr, sizeof hdr, typeAndPayload, len);
 	if (r == ENOSPC)
 		txFull = true;                  /* qwx_glue_tx_done() clears it and the client hears of it */
+	if (typeAndPayload[0] == 0x88 && typeAndPayload[1] == 0x8e) {
+		keyMsgAt = nowMs();
+		keyMsgSent = !r;
+		if (!r)
+			qwx_card_tx_watch(card);
+	}
 	unlock();
 	return wifiErr(r);
 }
@@ -1967,7 +1990,7 @@ void QwxBackend::setLink(uint32_t state, int reason)
 		upSince = nowMs();
 	}
 	txGateFor(state, openNet, keysSet);
-	if (!w3.hold(state, reason) && (state != kLinkDown || !joinWaits()))
+	if (!w3.hold(state, reason) && !(again && state != kLinkUp) && (state != kLinkDown || !joinWaits()))
 		client->wifiLinkChanged(state, reason);
 }
 
@@ -2061,6 +2084,52 @@ int QwxBackend::installKey(bool pairwise, uint8_t idx, const uint8_t *key, uint3
 	return kWiFiOK;
 }
 
+/* Message 4 has got to the access point; or it wasn't acknowledged, and no message 3 came again */
+bool QwxBackend::keyMayGoIn()
+{
+	lock();
+	bool got = keyMsgSent && qwx_card_tx_watched(card) > 0;
+	unlock();
+	uint64_t ms = nowMs() - keyMsgAt;
+	if (got || ms >= kFourthMs)
+		LOG("message 4 %s after %u ms: the key goes in", got ? "acknowledged" : "not acknowledged", (unsigned)ms);
+	return got || ms >= kFourthMs;
+}
+
+void QwxBackend::dropDue()
+{
+	IOLockLock(evLock);
+	keyDue = false;
+	anxWipe(due, sizeof due);
+	IOLockUnlock(evLock);
+}
+
+/* the keys a front end has handed over with setKey() while message 4 was on its way */
+void QwxBackend::extKeys()
+{
+	WiFiKey k[5];
+	IOLockLock(evLock);
+	memcpy(k, due, sizeof k);
+	IOLockUnlock(evLock);
+	int r = installKey(true, 0, k[4].key, k[4].keyLen, nullptr);
+	if (!r) {
+		keysSet = true;
+		IOLockLock(evLock);
+		memcpy(k, due, sizeof k);
+		keyDue = false;                 /* (from here on setKey() puts them in by itself) */
+		anxWipe(due, sizeof due);
+		IOLockUnlock(evLock);
+		for (int i = 0; i < 4 && !r; i++)
+			if (k[i].keyLen)
+				r = installKey(false, (uint8_t)i, k[i].key, k[i].keyLen, k[i].rsc);
+	}
+	anxWipe(k, sizeof k);
+	if (r)
+		doDisconnect(1, true);
+	else
+		setLink(kLinkUp, 0);
+}
+
 /* a leave, another join or the end of the driver came while we ask */
 bool QwxBackend::joinCancelled()
 {
@@ -2084,7 +2153,17 @@ int QwxBackend::doJoin(const WiFiJoinParams &p)
 	struct {
 		QwxBackend *b;
 		const WiFiJoinParams &p;
-		int once() { return b->joinOnce(p); }
+		int once()
+		{
+			int r = b->joinOnce(p);
+			if (b->again && !over()) {
+				LOG("the access point fell silent in the middle of the key agreement: once more from the start");
+				keep();
+				r = b->joinOnce(p);
+			}
+			b->again = false;
+			return r;
+		}
 		bool over()
 		{
 			IOLockLock(b->evLock);
@@ -2135,6 +2214,7 @@ int QwxBackend::joinOnce(const WiFiJoinParams &p)
 	openNet = p.security == kWiFiSecOpen;
 	keysSet = false;
 	anx_clear4_reset(&clear4);
+	dropDue();
 	if (!openNet && !externalSupplicant) {
 		memcpy(wpa.spa, mac, 6);
 		if ((r = w3.prepare(&wpa, p, cur.r, cur.ies)))
@@ -2334,17 +2414,24 @@ int QwxBackend::joinOnce(const WiFiJoinParams &p)
 
 	/* the 4-way handshake */
 	/* (as long as wpa_supplicant gives it: an AP says each of its messages again for three seconds or more) */
-	uint64_t deadline = nowMs() + kKeyingMs;
-	while (nowMs() < deadline && !wpa.done && !joinCancelled()) {       /* (sleep too: it waits for this join) */
-		uint32_t got = waitEvents(EV_EAPOL | EV_DEAUTH | EV_FW_ERROR | EV_QUIT, 100);       /* so soon is a leave noticed */
+	uint64_t deadline = nowMs() + kKeyingMs, heardAt = nowMs();
+	int news = 0, ones = 0;
+	clearEvents(EV_FOURTH);
+	while (!joinCancelled()) {              /* (sleep too: it waits for this join) */
+		const bool silent = wpa.tptk_set && nowMs() - heardAt >= kSilentMs;
+		if (keyDue ? keyMayGoIn() : nowMs() >= deadline || silent)
+			break;
+		uint32_t got = waitEvents(EV_EAPOL | EV_FOURTH | EV_DEAUTH | EV_FW_ERROR | EV_QUIT, 100);       /* so soon is a leave noticed */
 		if (got & (EV_FW_ERROR | EV_QUIT)) {
 			post(got & (EV_FW_ERROR | EV_QUIT));
 			doDisconnect(1, false);
 			return kWiFiErrIO;
 		}
 		if (got & EV_DEAUTH) {
-			doDisconnect(deauthReason, false);
-			return kWiFiErrAuth;
+			again = !again && wpa.done;     /* message 3 was good, so it isn't the password: it never got a message 4 */
+			const int why = wpa.done ? kWiFiErrTimeout : kWiFiErrAuth;
+			doDisconnect(deauthReason, false);      /* (forgets the key agreement) */
+			return why;
 		}
 		if (!(got & EV_EAPOL))
 			continue;
@@ -2354,8 +2441,11 @@ int QwxBackend::joinOnce(const WiFiJoinParams &p)
 		inLen = eapolLen;
 		memcpy(in, eapolFrame, inLen);
 		IOLockUnlock(evLock);
+		heardAt = nowMs();
 		int ev = anx_wpa_input(&wpa, in, inLen, out, &outLen);
 		LOG("EAPOL-Key from the AP (%zu bytes): events 0x%x", inLen, ev);
+		if (keyDue && (ev & (ANX_WPA_EV_BAD_MIC | ANX_WPA_EV_BAD_IE)))
+			continue;               /* a good message 3 was here already: this one is somebody else's */
 		if (ev & ANX_WPA_EV_BAD_MIC) {
 			LOG("4-way handshake: MIC check failed (wrong password?)");
 			doDisconnect(15 /* 4-way handshake timeout */, true);
@@ -2366,17 +2456,12 @@ int QwxBackend::joinOnce(const WiFiJoinParams &p)
 			doDisconnect(ANX_WPA_REASON_IE_DIFFERS, true);
 			return kWiFiErrAuth;
 		}
+		news |= ev;
+		ones += ev == ANX_WPA_EV_SEND;
+		if (ev & ANX_WPA_EV_INSTALL_PTK)
+			keyDue = true;
 		if (ev & ANX_WPA_EV_SEND)
 			sendEapol(out, outLen, false);
-		/* (installing the pairwise key waits until message 4 has left) */
-		if (((ev & ANX_WPA_EV_INSTALL_PTK) && installKey(true, 0, anx_wpa_tk(&wpa), 16, nullptr)) ||
-		    ((ev & ANX_WPA_EV_INSTALL_GTK) &&
-		    installKey(false, (uint8_t)wpa.gtk_idx, wpa.gtk, (uint32_t)wpa.gtk_len, wpa.gtk_rsc))) {
-			doDisconnect(1, true);
-			return kWiFiErrIO;
-		}
-		if (ev & ANX_WPA_EV_INSTALL_IGTK)
-			installIgtk();
 	}
 	if (joinCancelled()) {  /* also one that came with message 3: nobody hears of a link he has left */
 		LOG("join: called off");
@@ -2385,10 +2470,21 @@ int QwxBackend::joinOnce(const WiFiJoinParams &p)
 	}
 	if (!wpa.done) {
 		LOG("4-way handshake timed out");
+		/* doJoin(): once, and the front end hears only what comes of that. One that asks for message 2 again and again doesn't like ours:
+		 * the wrong password */
+		again = !again && ones == 1;
 		doDisconnect(15, true);
 		return kWiFiErrTimeout;
 	}
+	if (installKey(true, 0, anx_wpa_tk(&wpa), 16, nullptr) || ((news & ANX_WPA_EV_INSTALL_GTK) &&
+	    installKey(false, (uint8_t)wpa.gtk_idx, wpa.gtk, (uint32_t)wpa.gtk_len, wpa.gtk_rsc))) {
+		doDisconnect(1, true);
+		return kWiFiErrIO;
+	}
+	if (news & ANX_WPA_EV_INSTALL_IGTK)
+		installIgtk();
 	keysSet = true;
+	keyDue = false;
 	setLink(kLinkUp, 0);
 	LOG("link up (%s, CCMP keys in the firmware%s), %u interrupts", w3.wpa3 ? "WPA3" : "WPA2-PSK",
 	    w3.protect ? ", protected management frames" : "", irqs);
@@ -2419,11 +2515,22 @@ int QwxBackend::setKey(const WiFiKey &k)
 		}
 		return c;
 	}
+	if (k.keyLen != 16 || k.index > 3)
+		return kWiFiErrInval;
+	/* the first pairwise key waits until message 4 has got there (ctlLoop), and the group keys behind it */
+	IOLockLock(evLock);
+	const bool waits = linkState == kLinkKeying && !keysSet && (k.pairwise || keyDue);
+	if (waits) {
+		due[k.pairwise ? 4 : k.index] = k;
+		keyDue = true;
+	}
+	IOLockUnlock(evLock);
+	if (waits) {
+		post(EV_FOURTH);
+		return kWiFiOK;
+	}
 	int r = installKey(k.pairwise, k.index, k.key, k.keyLen, k.pairwise ? nullptr : k.rsc);
-	if (!r && k.pairwise) {
-		keysSet = true;
-		setLink(kLinkUp, 0);
-	} else if (r == kWiFiErrIO && linkState == kLinkUp) {   /* as in rekey() */
+	if (r == kWiFiErrIO && linkState == kLinkUp) {  /* as in rekey() */
 		deauthReason = 1;
 		post(EV_DEAUTH);
 	}
@@ -2545,6 +2652,7 @@ void QwxBackend::doDisconnect(uint16_t reason, bool sendDeauth)
 		unlock();
 	}
 	keysSet = txQuiet = false;
+	dropDue();
 	csaAt = 0;
 	bzero(inUse, sizeof inUse);
 	setLink(kLinkDown, reason);
@@ -2657,9 +2765,9 @@ void QwxBackend::ctlLoop()
 {
 	while (!quitting) {
 		uint64_t sw = csaAt, t = nowMs();
-		const uint32_t most = pmf.query ? 50 : 1000;
+		const uint32_t most = pmf.query || keyDue ? 50 : 1000;
 		uint32_t got = waitEvents(EV_REQUEST | EV_DEAUTH | EV_NUMBERS | EV_FW_ERROR | EV_QUIT | EV_EAPOL | EV_BEACON_MISS | EV_REG |
-		    EV_BSS | EV_WOKE | EV_SA, !sw || sw > t + most ? most : sw > t ? (uint32_t)(sw - t) : 1);
+		    EV_BSS | EV_WOKE | EV_SA | EV_FOURTH, !sw || sw > t + most ? most : sw > t ? (uint32_t)(sw - t) : 1);
 		showNotes(pci);
 		if (quitting || (got & EV_QUIT))
 			break;
@@ -2679,6 +2787,7 @@ void QwxBackend::ctlLoop()
 			txStop(kGateShut, [] { IOSleep(1); });
 			up = false;
 			scanning = keysSet = assocDone = txQuiet = false;
+			dropDue();
 			csaAt = 0;
 			lock();
 			qwx_card_dead(card);
@@ -2723,6 +2832,8 @@ void QwxBackend::ctlLoop()
 		}
 		if ((got & EV_BEACON_MISS) && linkState == kLinkUp)
 			checkAp();
+		if (linkState == kLinkKeying && externalSupplicant && keyDue && keyMayGoIn())
+			extKeys();
 		if (linkState == kLinkKeying && externalSupplicant && nowMs() - keyingSince > kExtKeyingMs) {
 			LOG("external supplicant: no pairwise key after %u ms", (unsigned)kExtKeyingMs);
 			doDisconnect(15 /* 4-way handshake timeout */, true);

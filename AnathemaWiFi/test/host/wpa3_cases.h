@@ -13,8 +13,10 @@ struct Client3 : WiFiBackendClient {
 	unsigned fatal = 0, downs = 0, data = 0; int reason = -1;
 	void wifiScanResult(const WiFiScanResult &) override {}
 	void wifiScanDone(int) override {}
-	void wifiLinkChanged(uint32_t s, int r) override { if (s == kLinkDown) { downs++; reason = r; } }
-	void wifiRxPacket(const uint8_t *, size_t) override { data++; }
+	void wifiLinkChanged(uint32_t s, int r) override { if (s == kLinkDown) { downs++; reason = r; } if (onLink) onLink(s); }
+	std::function<void(const uint8_t *, size_t)> supplicant;         /* one of the front end's own: gets the key messages */
+	std::function<void(uint32_t)> onLink;
+	void wifiRxPacket(const uint8_t *p, size_t n) override { if (supplicant && n > 14 && p[12] == 0x88 && p[13] == 0x8e) supplicant(p + 14, n - 14); else data++; }
 	void wifiFatalError(int) override { fatal++; }
 };
 static Client3 CL;
@@ -424,6 +426,9 @@ static void clearKeys(bool wpa3)
 {
 	begin(wpa3 ? "WPA3, key messages in clear" : "WPA2, key messages in clear", false, wpa3 ? kRequired : kPlain, 0, wpa3 ? 8 : 2);
 	AP.strict = true; AP.loseM4 = 99; keysIn[0] = keysIn[1] = 0;
+#ifdef CARD_UP_UNHEARD
+	CARD_UP_UNHEARD;                                /* how this card's link comes up although the access point has no message 4 */
+#endif
 	T(go() == kWiFiOK && joined(), "%s", kitLastLog);
 	run(100);
 	if (!joined() || AP.fours != 1) { T(false, "%u answers to the first message 3", AP.fours); return; }

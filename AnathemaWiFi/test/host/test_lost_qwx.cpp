@@ -72,6 +72,9 @@ int qwx_card_tx_data(qwx_softc *c, const uint8_t *h, size_t, const uint8_t *, si
 	return 0;
 }
 int qwx_card_tx_null(qwx_softc *c) { uint8_t h[24] = { 0x48 }; c->nulls++; return qwx_card_tx_data(c, h, 24, nullptr, 0); }
+static uint32_t watched;
+void qwx_card_tx_watch(qwx_softc *c) { watched = c->nth; }
+int qwx_card_tx_watched(qwx_softc *c) { return !c->open.count(watched); }
 int qwx_card_tx_waiting(qwx_softc *c) { return (int)c->open.size(); }
 int qwx_card_mgmt_waiting(qwx_softc *) { return 0; }
 uint32_t qwx_card_tx_mark(qwx_softc *c) { return c->nth + 1; }
