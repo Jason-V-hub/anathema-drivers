@@ -2,6 +2,7 @@
 # join_tries.sh: test_join_tries.cpp on every maker's driver, then with each part of the rule taken out, which it must notice.
 # SRC=folder of another AnathemaWiFi: its sources instead of ours, no mutants. ONLY="INTEL MEDIATEK": these drivers only
 cd "$(dirname "$0")/.." || exit 1
+. test/judge.sh
 d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; t=$d/AnathemaWiFi; S=${SRC:-.}; bad=0; n=0
 mkdir -p "$t/test" "$d/o"; cp -r "$S/include" "$S/src" "$t/"; cp -r test/host "$t/test/"; cp -r "$S/../shared" "$d/"; cp -r "$S/../portable" "$d/" 2>/dev/null
 sh "$t/test/host/forward.sh" "$d/inc"
@@ -15,10 +16,11 @@ for f in src/mt76/mt76_fw.c src/mt76/mt76_air.c; do clang $F -c $f -o "$d/o/m-$(
 # what Rtw89Backend asks the chip's part besides the join: nothing here calls it with an answer that matters
 for f in rtw_os_firmware rtw_os_lock rtw_os_unlock rtw_sta_{channel_rule,get,info,poll,probe,protect,radio_off,remove,scan,scan_abort,set_key,set_mgmt_key,start,start_anew,stop,tx}; do echo "long $f(void) { return 0; }"; done > "$d/rest.c"
 clang -w -c "$d/rest.c" -o "$d/o/rest.o" || exit 1
-one() {         # DRIVER -> the program's own result; 9: does not build
+one() {         # DRIVER [MUTANT'S NAME] -> the program's own result, for a mutant what judge says; 9: does not build
 	local o="$d/o/*.c.o" i=iwl; case $1 in MEDIATEK) i=mt76;; QUALCOMM) i=qwx;; REALTEK) i=rtw89;; esac
 	[ $1 = MEDIATEK ] || o=$(ls "$d"/o/[!m]*.o)
 	clang++ -std=gnu++17 $F -fno-access-control -D$1 -I"$d/inc" -I"$t/src/crypto" -I"$t/src/$i" -I"$t/src/iwl" "$t/test/host/test_join_tries.cpp" $o -o "$d/$1" || return 9
+	[ -z "$2" ] || { ASAN_OPTIONS=detect_leaks=0 judge "$2" "$d/$1.txt" 300 "$d/$1"; return; }
 	ASAN_OPTIONS=detect_leaks=0 timeout 300 "$d/$1" > "$d/$1.txt" 2>&1
 }
 A=${ONLY:-INTEL INTEL1 MEDIATEK QUALCOMM REALTEK}
@@ -28,7 +30,9 @@ mut() {         # DRIVERS, FILE, WHAT, the text, what it becomes
 	local c r; cp src/$2 "$d/was"; cp "$t/src/$2" "$d/seam"
 	grep -qF -- "$4" "$t/src/$2" || { echo "join_tries: '$4' is not in $2"; bad=1; return; }
 	F_=$4 T_=$5 perl -0pi -e '$f = $ENV{F_}; $t = $ENV{T_}; s/\Q$f\E/$t/g' "$t/src/$2"
-	for c in $1; do n=$((n + 1)); one $c 2>/dev/null; r=$?; [ $r != 9 ] || { echo "does not build: $c, $3"; bad=1; }; [ $r != 0 ] || { echo "NOT caught: $c, $3"; bad=1; }; done
+	for c in $1; do n=$((n + 1)); one $c "$c, $3" 2>/dev/null; r=$?
+		if [ $r = 9 ]; then echo "does not build: $c, $3"; bad=1; elif [ $r != 0 ]; then bad=1; elif [ -n "${SHOW:-}" ]; then echo "caught: $c, $3: $SEEN"; fi
+	done
 	cp "$d/seam" "$t/src/$2"
 }
 mut "$A" mlme/join_tries.h 'five tries' 'kJoinTries = 6' 'kJoinTries = 5'
