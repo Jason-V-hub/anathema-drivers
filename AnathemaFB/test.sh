@@ -27,11 +27,24 @@ for o in -O0 -O2 -O3 "-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=
 	# shellcheck disable=SC2086
 	${CXX:-c++} -std=gnu++17 -Wall -Wextra -Werror -Wno-unused-parameter -Ihosttest/colour $o -fno-sanitize=vptr colour_screen_test.cpp -o "$T/t"
 	"$T/t"
+	# the same with threads: the kernel's text console paints through all of it, holding a spin lock
+	echo "== ${CXX:-c++} $o colour_threads_test.cpp"
+	# shellcheck disable=SC2086
+	${CXX:-c++} -std=gnu++17 -Wall -Wextra -Werror -Wno-unused-parameter -pthread -Ihosttest/colour_threads -Ihosttest/colour $o -fno-sanitize=vptr colour_threads_test.cpp -o "$T/t"
+	"$T/t"
 	# the virtio driver's own code against a device that is gone, silent or odd, and without memory (hosttest/ stands in for IOKit)
 	echo "== ${CXX:-c++} $o virtio_fault_test.cpp"
 	# shellcheck disable=SC2086
 	${CXX:-c++} -std=gnu++17 -Wall -Werror -Wno-multichar -Wno-address-of-packed-member -Wno-mismatched-tags -Ihosttest $o virtio_fault_test.cpp edid.cpp -o "$T/t"
 	"$T/t"
+done
+# that test must notice when the console is not sent aside before an exchange, or nobody waits for the character it paints
+mkdir "$T/m"; cp colour_threads_test.cpp colour_screen.h "$T/m/"
+for cut in '/^\t\taper->consoleAside();$/s/.*/\t\tbreak;/' 's/if (now >= aper->clearAt) break;/break;/'; do
+	sed "$cut" colour_screen.cpp > "$T/m/colour_screen.cpp"
+	if cmp -s colour_screen.cpp "$T/m/colour_screen.cpp"; then echo "nothing cut out: $cut"; exit 1; fi
+	${CXX:-c++} -std=gnu++17 -w -O2 -pthread -I. -Ihosttest/colour_threads -Ihosttest/colour "$T/m/colour_threads_test.cpp" -o "$T/t"
+	if "$T/t"; then echo "colour_threads_test.cpp did not notice: $cut"; exit 1; fi
 done
 for o in -O2 "-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all"; do
 	echo "== ${CC:-cc} $o edid_modes_test.c"
