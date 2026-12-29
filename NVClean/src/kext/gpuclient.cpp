@@ -134,7 +134,8 @@ struct Chan {
     uint64_t paidJob;           // the last job that is in the account, counted from 1: one job, one charge, whoever sees its end first
     bool sharing;               // the thread is at it: pollRemove waits for it
     bool leaving;               // chanDestroy waits for its last job: neither buffers nor turns any more, but still asked who is on the card
-    uint64_t turnAt;            // when it was last let on, or came: whoever comes later is behind it
+    uint64_t turnAt;            // its place in the queue: when it came, or when the pause after its last turn was over; on its turn: since when
+    bool hadTurn;               // and hasn't queued up again yet
     uint32_t asks;              // EXECs that want to queue something behind the job it has out
     uint64_t mayEnd;            // on the runlist until then, so that its only job can report its end
     uint64_t atWork;            // seen at work then, when it was to go off the runlist
@@ -295,7 +296,7 @@ static void blocksLocked(Chan *c)
 {
     c->suspect = 0;
     if (!c->blocks) mk_log("work: %s[%d] of user %u keeps WindowServer waiting: takes turns from now on", c->name, c->pid, c->uid);
-    c->blocks = true;
+    c->blocks = c->hadTurn = true;          // its first long job as well: nobody had given that one a turn
     if (onTurn == c) onTurn = nullptr;
 }
 // the programs that take turns and have work, c's among them
@@ -515,9 +516,12 @@ static void shareThread(void *)
             if (onTurn && onTurn->suspect && onTurn->jobDone - onTurn->turnDone >= onTurn->suspect) { onTurn->blocks = false; onTurn->suspect = 0; onTurn = nullptr; }
             if (onTurn && now > onTurn->turnAt + 500 * kMsec) { onTurn->blocks = false; onTurn->suspect = 0; onTurn = nullptr; }
             if (!onTurn) {
+                // Who came during a turn and its pause goes before the one that had it, who comes later goes behind: so everybody waits for at
+                // most one turn of each that was there, however many come
+                if (nvc_accel_rule(NVC_RULE_NEW)) for (Chan *c = liveChans; c; c = c->nextLive) if (c->hadTurn) { c->hadTurn = false; c->turnAt = now; }
                 for (Chan *c = liveChans; c; c = c->nextLive)
                     if (c->blocks && !c->out && !c->leaving && workOut(c) && (!onTurn || c->turnAt < onTurn->turnAt)) onTurn = c;
-                if (onTurn) { onTurn->turnAt = now; onTurn->turnDone = onTurn->jobDone; }
+                if (onTurn) { onTurn->turnAt = now; onTurn->hadTurn = true; onTurn->turnDone = onTurn->jobDone; }
             }
         }
         Chan *c = liveChans;
