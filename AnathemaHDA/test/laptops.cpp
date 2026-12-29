@@ -28,6 +28,8 @@ static void coefsAtPowerOn() { memset(coefs, 0, sizeof coefs); if (chip.vid == 0
 static bool mute;	// the analog codec answers nothing, the display codec does
 static int deaf;	// a pin that doesn't answer what is in it
 static int dead;	// a part of the codec that answers nothing
+struct Group { uint32_t power, data, mask, dir; }; static Group group;	// the function group (dirty.h)
+static std::vector<std::string> everyName;
 static int nonsense; static std::vector<Codec> everyChip;	// one answer in this many is anything at all
 static uint32_t verb(uint32_t v)
 {
@@ -35,6 +37,7 @@ static uint32_t verb(uint32_t v)
 	int nid = v >> 20 & 0x7f; uint32_t id = v >> 8 & 0xfff, p = v & 0xff, x = 0;
 	if ((id >> 8) != 7 && (id >> 8) != 0xf) { p = v & 0xffff; id = (v >> 16 & 0xf) << 8; }
 	if (id == 0xf00 && nid == 0) return p == 0 ? chip.vid : p == 2 ? 0x100203 : p == 4 ? 0x10001 : 0;
+	if (nid == 1) { if (id == 0x705) group.power = p; else if (id == 0x715) group.data = p; else if (id == 0x716) group.mask = p; else if (id == 0x717) group.dir = p; else if (id == 0x7ff) return 0; else if (id == 0xf05) return group.power * 0x11; else if (id == 0xf15) return group.data; else if (id == 0xf16) return group.mask; else if (id == 0xf17) return group.dir; }
 	if (nid == 1) return id != 0xf00 ? 0 : p == 4 ? 0x20000 | (chip.n.rbegin()->first - 1) : p == 5 ? 1 : p == 0xa ? 0xe05f0 : p == 0xb;
 	if (nid == 0x20 && ((id >= 0x400 && id <= 0x500) || id >= 0xc00 && id <= 0xd00)) {	// the vendor widget's coefficients
 		uint16_t &at = coefs[coefAt & 0xff];
@@ -113,7 +116,7 @@ static int heardAt(int nid, int depth = 0)
 		best = 0;
 	} else if (type == 4 && depth) return kSilent;
 	else if (type == 2) { for (size_t i = 0; i < w.c.size(); i++) { int g = heardAt(w.c[i], depth + 1), a = amp(w.in[i][0], w.ai); if (g != kSilent && a != kSilent) best = IOMax(best, g + a); } }
-	else if (w.sel < w.c.size()) best = heardAt(w.c[w.sel], depth + 1);
+	else if (w.sel < w.c.size()) { best = heardAt(w.c[w.sel], depth + 1); if (type == 3 && (w.w & 2) && best != kSilent) { int a = amp(w.in[w.sel][0], w.ai); best = a == kSilent ? kSilent : best + a; } }
 	if (best == kSilent) return best;
 	if (type == 4 && (!(w.ctl & 0x40) || ((w.pin & 0x10000) && (!(w.eapd & 2) || (coefs[4] & 0x8000))))) return kSilent;
 	if (w.w & 4) { int l = amp(w.out[0], w.ao), r = w.w & 1 ? amp(w.out[1], w.ao) : l; if (l == kSilent || r == kSilent) return kSilent; best += IOMin(l, r); }
@@ -275,6 +278,7 @@ static void machine(uint32_t sub)
 #include "pch.h"
 #include "lineout.h"
 #include "late.h"
+#include "dirty.h"
 int main(int argc, char **argv)
 {
 	FILE *f = fopen(argv[1], "r"); if (argc > 2) { only = argv[2]; quiet = false; }
@@ -284,10 +288,10 @@ int main(int argc, char **argv)
 		if (sscanf(l, "codec %x", &a) == 1) { now = {}; now.vid = a; }
 		else if (sscanf(l, "node %x %x %x %x %x %x %n", &a, &b, &c, &d, &e, &g, &u) == 6) { Node &w = now.n[a]; w.w = b; w.pin = c; w.ai = d; w.ao = e; w.pcm = g; for (char *q = strtok(l + u, ",\n"); q && *q != '-'; q = strtok(nullptr, ",\n")) w.c.push_back(strtoul(q, nullptr, 16)); }
 		else if (sscanf(l, "machine %x %63s %n", &a, o, &u) == 2) {
-			char s[16]; snprintf(s, sizeof s, "%08x", a); if (only && strcmp(only, s) && strcmp(only, "faults") && strcmp(only, "pch") && strcmp(only, "lineout") && strcmp(only, "late") && a != 0x102806bb) continue;
+			char s[16]; snprintf(s, sizeof s, "%08x", a); if (only && strcmp(only, s) && strcmp(only, "faults") && strcmp(only, "pch") && strcmp(only, "lineout") && strcmp(only, "late") && strcmp(only, "dirty") && a != 0x102806bb) continue;
 			chip = now; for (char *q = strtok(l + u, " \n"); q; q = strtok(nullptr, " \n")) if (sscanf(q, "%x=%x", &b, &c) == 2) chip.n[b].cfg = c;
 			if (a == 0x102806bb) desktop = chip;
-			everyChip.push_back(chip);
+			everyChip.push_back(chip); everyName.push_back(s);
 			if (only && strcmp(only, s)) continue;
 			who = std::string(s) + " (" + std::to_string(now.vid & 0xf) + ")"; snprintf(o, sizeof o, "%08x ALC%x", a, now.vid & 0xffff); who = o;
 			int before = bad; machine(a); run++; failed += bad != before; dev = nullptr;
@@ -297,6 +301,7 @@ int main(int argc, char **argv)
 	if (!only || !strcmp(only, "faults")) { int before = bad; run++; allFaults(); failed += bad != before; }
 	if (!only || !strcmp(only, "lineout")) { int before = bad; run++; allLineOuts(); failed += bad != before; }
 	if (!only || !strcmp(only, "late")) { int before = bad; run++; allLate(); failed += bad != before; }
+	if (!only || !strcmp(only, "dirty")) { int before = bad; run++; allDirty(); failed += bad != before; }
 	if (!only || !strcmp(only, "pch")) { int before = bad; run++; allPch((std::string(argv[1]).substr(0, std::string(argv[1]).rfind('/')) + "/../Info.plist").c_str()); failed += bad != before; }
 	printf("%d machines, %d with faults, %d faults\n", run, failed, bad);
 	return bad || !run;
