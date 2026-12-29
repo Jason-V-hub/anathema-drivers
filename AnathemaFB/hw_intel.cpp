@@ -20,6 +20,7 @@
 #include "AnaScanout.h"
 #include "intel_colour.h"
 #include "idisp.h"
+#include "idisp_fence.h"
 #include <libkern/OSAtomic.h>
 #include <stdarg.h>
 
@@ -42,6 +43,7 @@ const uint32_t PS_CTRL = 0x68180, PS_WIN_POS = 0x68170, PS_WIN_SZ = 0x68174;  //
 const uint32_t WM_PIPE[3] = {0x45100, 0x45104, 0x45200};                      // HSW pipe watermarks
 const uint32_t WM_LP[3] = {0x45108, 0x4510C, 0x45110};
 const uint32_t GFX_FLSH_CNTL = 0x101008;
+const uint32_t PIPE_CONF_EDP = 0x7F008;
 
 const uint32_t ENABLE = 1u << 31;
 
@@ -65,6 +67,8 @@ struct Intel {
 	FBMode pref;                           // the timing the monitor likes best of those this output can make
 	bool none;                             // no monitor yet: a screen in memory, the output off
 	bool asleep;                           // macOS has turned the output off
+	uint64_t *fwPTE;                       // Broadwell's panel: the table's entries under the firmware's picture, for after a sleep
+	uint32_t fwPTEs;
 	bool gone;                             // it was pulled, and macOS has been told. The output runs on
 	uint64_t awayAt;                       // since when its socket is empty; 0: it isn't
 	uint64_t litAt;                        // when macOS turned the output on last
@@ -74,6 +78,7 @@ struct Intel {
 	uint32_t looks;                        // at sockets with something in them that says nothing, in a row
 	uint32_t late;                         // looks at a chip that hasn't come up after a system sleep
 	uint64_t fwSurf, fwMax;                // its surface in the aperture
+	uint64_t fwBytes;                      // of the firmware's picture in the table: a tiled one ends with a whole row of tiles
 	uint32_t fwHoles;                      // pages of it without memory of their own
 	uint32_t fwStride;
 	bool ours;                             // our memory is on screen
@@ -95,6 +100,7 @@ struct Intel {
 	AnaBusyMarks marks;                    // surfaces the 3D side still draws into
 	IntelColour colour;                    // the pipe's own colour table
 	uint32_t colourSaid; uint64_t colourAt; // lines about it, and when the last one came
+	bool colourNone;                       // the last one said there is no table
 	uint32_t changing;                     // under RegLock: an output is being set up or turned off, its colour table is not to be touched
 };
 Intel *I(FBHW *h) { return (Intel *)h->intel; }
@@ -176,7 +182,7 @@ uint64_t gSavedPTE[kIDOuts][CUR_PAGES + 2 * CUR_GUARD];
 
 void ggttWrite(FBHW *h, uint32_t page, uint64_t pte)
 {
-	if (h->kind == kFBIntelHSW) {
+	if (h->kind == kFBIntelHSW && !h->bdw) {
 		iWr(h, 0x200000 + page * 4, (uint32_t)pte);
 	} else {
 		iWr(h, (uint32_t)(h->mmioLen / 2) + page * 8, (uint32_t)pte);
@@ -186,7 +192,7 @@ void ggttWrite(FBHW *h, uint32_t page, uint64_t pte)
 
 uint64_t ggttRead(FBHW *h, uint32_t page)
 {
-	if (h->kind == kFBIntelHSW) return iRd(h, 0x200000 + page * 4);
+	if (h->kind == kFBIntelHSW && !h->bdw) return iRd(h, 0x200000 + page * 4);
 	uint32_t off = (uint32_t)(h->mmioLen / 2) + page * 8;
 	return iRd(h, off) | ((uint64_t)iRd(h, off + 4) << 32);
 }
@@ -198,8 +204,8 @@ bool ggttBind(FBHW *h, uint32_t ggtt, IOMemoryDescriptor *md, uint32_t pages, ui
 		uint32_t p = i < guard ? 0 : i - guard < pages ? i - guard : pages - 1;
 		uint64_t pa = md->getPhysicalSegment((IOByteCount)p * 4096, nullptr, kIOMemoryMapperNone);
 		if (!pa || pa >> 39) return false;
-		// Haswell: address 38:32 in bits 10:4, valid, uncached. Gen9: present, writable, PAT 0
-		ggttWrite(h, first + i, h->kind == kFBIntelHSW ? (uint32_t)pa | ((pa >> 28) & 0x7f0) | 1 : pa | 3);
+		// Haswell: address 38:32 in bits 10:4, valid, uncached. Broadwell: 8 bytes, address and present. Gen9: present, writable, PAT 0
+		ggttWrite(h, first + i, h->bdw ? pa | 1 : h->kind == kFBIntelHSW ? (uint32_t)pa | ((pa >> 28) & 0x7f0) | 1 : pa | 3);
 	}
 	(void)ggttRead(h, first + pages + 2 * guard - 1);
 	iWr(h, GFX_FLSH_CNTL, 1);
@@ -253,6 +259,9 @@ FBKind intelKind(uint16_t did)
 	return kFBNone;
 }
 
+// HD 6000 of the MacBookAir7,2. Only by boot-arg anfbbdw=1 (2: and the panel stays lit): without it the generic path keeps the firmware's picture
+bool intelBroadwell(uint16_t did) { return did == 0x1626; }
+
 // Pages of a surface whose entry isn't valid, or is the one of the page before: that is a filler page. Nothing says what is behind
 // them, and macOS's drawing would go there. Only read
 static uint32_t holesIn(FBHW *h, uint64_t from, uint64_t len, uint32_t *first)
@@ -267,6 +276,21 @@ static uint32_t holesIn(FBHW *h, uint64_t from, uint64_t len, uint32_t *first)
 	return n;
 }
 
+// The GGTT entries this driver writes are physical addresses. Under VT-d the chip would take them for addresses of its own space and
+// read, or draw into, whatever lies there. Then the firmware's picture stays: its memory is mapped one to one for it.
+// The graphics unit's place is in GFXVTBAR (Intel's datasheet, MCHBAR 5400h), seen here through the chip's own window; +1Ch is its
+// status, bit 31: it translates. Only read
+static bool vtdOn(FBHW *h)
+{
+	if (h->pci->getProperty("iommu-parent")) { FB_LOG("intel: macOS maps this chip's memory accesses (VT-d): not driven, the firmware's picture stays"); return true; }
+	const uint32_t lo = iRd(h, 0x145400), hi = iRd(h, 0x145404);
+	if (lo == ~0u || !(lo & 1) || hi || lo >> 20 != 0xFED) { FB_LOG("intel: VT-d: no unit seen (%08x %08x)", hi, lo); return false; }
+	const uint32_t st = fbReadPhys((lo & ~4095u) + 0x1C);
+	if (st == ~0u || !(st >> 31)) { FB_LOG("intel: VT-d: off (unit %08x, status %08x)", lo & ~4095u, st); return false; }
+	FB_LOG("intel: VT-d translates this chip's memory accesses (unit %08x, status %08x): not driven, the firmware's picture stays", lo & ~4095u, st);
+	return true;
+}
+
 bool intelProbe(FBHW *h)
 {
 	IOPhysicalAddress pa;
@@ -274,6 +298,7 @@ bool intelProbe(FBHW *h)
 		FB_LOG("intel: cannot map GTTMMADR");
 		return false;
 	}
+	if (h->bdw && vtdOn(h)) return false;
 	IODeviceMemory *ap = h->pci->getDeviceMemoryWithRegister(kIOPCIConfigBaseAddress2);
 	if (!ap) { FB_LOG("intel: no aperture BAR"); return false; }
 	h->apertureBase = ap->getPhysicalAddress();
@@ -288,10 +313,11 @@ bool intelProbe(FBHW *h)
 	in->colour.init();
 	in->d.io = IDIO{h, ioRd, ioWr, ioDelay, ioLog};
 	in->d.gen = h->kind == kFBIntelHSW ? kIDHaswell : kIDGen9;
+	in->d.bdw = h->bdw;
 	in->d.ultULX = h->kind == kFBIntelHSW && (h->deviceID & 0xff00) == 0x0a00;
 	if (!idProbe(&in->d)) {
 		// nothing on screen: a chip handed to a VM. Turning it on writes registers, so that waits for start()
-		in->d.cold = h->kind == kFBIntelHSW ? !in->d.ultULX && (h->flags & kANFBModes) : h->flags & (kANFBModes | kANFBGen9Off);
+		in->d.cold = h->kind == kFBIntelHSW ? !in->d.ultULX && !h->bdw && (h->flags & kANFBModes) : h->flags & (kANFBModes | kANFBGen9Off);
 		FB_LOG("intel: the firmware left no pipe running%s", in->d.cold ? ": starting one" : "");
 		return in->d.cold;
 	}
@@ -325,12 +351,21 @@ bool intelProbe(FBHW *h)
 	uint32_t surf = iRd(h, PLANE_SURF + po) & ~0xfffu;
 	if (h->kind == kFBIntelHSW) {
 		uint32_t fmt = (cntl >> 26) & 0xf;
-		if (fmt != 6 || (cntl & (1u << 10))) {   // BGRX8888, linear
+		const bool tiled = cntl & idi::TILED;
+		if (fmt != 6 || (tiled && !h->bdw)) {   // BGRX8888, linear
 			FB_LOG("intel: firmware plane is not linear 32 bpp (ctl 0x%x)", cntl);
 			return false;
 		}
 		h->stride = iRd(h, PLANE_STRIDE + po) & 0xffc0;
-		h->surfOffset = (uint64_t)surf + iRd(h, PLANE_LINOFF + po);
+		h->surfOffset = (uint64_t)surf + (tiled ? 0 : iRd(h, PLANE_LINOFF + po));
+		if (tiled) {
+			const char *why = idi::fenceFor(in->d.io, surf, h->stride, iRd(h, PLANE_OFFSET + po), m.srcH, &in->d.fence);
+			if (why) { FB_LOG("intel: %s (ctl 0x%x surface 0x%x stride %u)", why, cntl, surf, h->stride); return false; }
+			FB_LOG("intel: a tiled picture under fence %u (%08x %08x)", in->d.fence.num, in->d.fence.hi, in->d.fence.lo);
+		} else if (h->bdw && idi::fenceOver(in->d.io, h->surfOffset, (uint64_t)h->stride * m.srcH)) {
+			FB_LOG("intel: a fence lies over the firmware's linear picture");
+			return false;
+		}
 	} else {
 		uint32_t fmt = (cntl >> 24) & 0xf;
 		if (fmt != 4 || ((cntl >> 10) & 7)) {    // XRGB8888, linear
@@ -340,17 +375,18 @@ bool intelProbe(FBHW *h)
 		h->stride = (iRd(h, PLANE_STRIDE + po) & 0x3ff) * 64;
 		h->surfOffset = surf;
 	}
-	if (h->stride < m.srcW * 4 || h->surfOffset + (uint64_t)h->stride * m.srcH > h->apertureLen) {
+	in->fwBytes = in->d.fence.used ? idi::tiledBytes(h->stride, m.srcH) : (uint64_t)h->stride * m.srcH;
+	if (h->stride < m.srcW * 4 || h->surfOffset + in->fwBytes > h->apertureLen) {
 		FB_LOG("intel: firmware surface outside the aperture (off 0x%llx stride %u)", h->surfOffset, h->stride);
 		return false;
 	}
 	// only the firmware's own allocation is known to be mapped in the GGTT
 	h->surfMax = (uint64_t)h->stride * m.srcH;
 	uint32_t at = 0;
-	I(h)->fwHoles = holesIn(h, h->surfOffset, h->surfMax, &at);
+	I(h)->fwHoles = holesIn(h, h->surfOffset, in->fwBytes, &at);
 	if (I(h)->fwHoles)
 		FB_LOG("intel: %u of the %llu pages of the firmware's picture have no memory of their own, the first is page %u",
-		       I(h)->fwHoles, (h->surfOffset % 4096 + h->surfMax + 4095) / 4096, at);
+		       I(h)->fwHoles, (h->surfOffset % 4096 + in->fwBytes + 4095) / 4096, at);
 	h->native = m;
 	FB_LOG("intel: %s %04x, pipe %c transcoder %d ddi %c mode %d, timing %ux%u (total %ux%u), source %ux%u, "
 	       "surface 0x%llx stride %u", h->kind == kFBIntelHSW ? "haswell" : "gen9", h->deviceID, 'A' + h->pipe,
@@ -482,6 +518,8 @@ static bool startModeSets(FBHW *h)
 	in->fbGGTT = (uint32_t)screenAt(h, in->d.num);
 	if (in->lead->more[0] && in->fbBytes + 2 * SCREEN_GUARD * 4096 > screenRoom(h)) { FB_LOG("intel: no room for a screen of %llu bytes", in->fbBytes); return false; }
 	if (h->surfOffset + h->surfMax > in->fbGGTT - SCREEN_GUARD * 4096) return false;
+	// this screen is linear, and a fence takes the CPU's writes for a tiled one
+	if (h->bdw && idi::fenceOver(in->d.io, in->fbGGTT - SCREEN_GUARD * 4096, in->fbBytes + 2 * SCREEN_GUARD * 4096)) { FB_LOG("intel: a fence lies over the place for our screen"); return false; }
 	in->fb = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task, kIOMapInhibitCache, in->fbBytes, 0x7FFFFFF000ULL);
 	if (!in->fb) { FB_LOG("intel: no memory for the screen (%llu bytes)", in->fbBytes); return false; }
 	// the CPU only writes it through the aperture from here on: nothing of it may stay in the caches
@@ -521,6 +559,7 @@ static void freeState(Intel *in)
 	for (Intel *m : in->more) freeState(m);
 	if (in->lock) IOSimpleLockFree(in->lock);
 	if (in->flipLine) IOFree(in->flipLine, FLIP_LINE);
+	if (in->fwPTE) IOFree(in->fwPTE, in->fwPTEs * sizeof(uint64_t));
 	if (in->flipLock) IOLockFree(in->flipLock);
 	if (in->markLock) IOLockFree(in->markLock);
 	if (in->chipLock) IOLockFree(in->chipLock);
@@ -565,6 +604,7 @@ bool intelAttachHead(FBHW *h, FBHW *primary, uint32_t index)
 	h->kind = primary->kind;
 	h->pci = primary->pci;
 	h->deviceID = primary->deviceID;
+	h->bdw = primary->bdw;
 	h->flags = primary->flags;
 	h->mmio = primary->mmio;
 	h->mmioLen = primary->mmioLen;
@@ -745,13 +785,24 @@ static bool startOutput(FBHW *h, bool taken)
 		}
 		h->modeCount = 0;
 		h->modes[h->modeCount++] = h->native;          // mode 1: exactly what the firmware set
-		if (h->flags & kANFBScaled)
+		if (h->flags & kANFBScaled && !in->d.fence.used)        // the fence knows one row length
 			addStdModes(h, h->native, true, h->native.srcW, h->native.srcH, h->surfMax);
 		h->curMode = 0;
 	}
 
 	if (h->kind == kFBIntelGen9 && h->flags & kANFBGen9Off && !in->setsModes)
 		FB_LOG("intel: the output %s while the display sleeps", idGen9Arm(&in->d) ? "goes off" : "stays on");
+
+	if (h->bdw && idPanelArm(&in->d)) {
+		FB_LOG("intel: the panel %s while the display sleeps", h->staysLit ? "stays on" : "goes off");
+		const uint32_t n = (uint32_t)((h->surfOffset % 4096 + in->fwBytes + 4095) / 4096);
+		if (!in->fwPTE && (in->fwPTE = (uint64_t *)IOMalloc(n * sizeof(uint64_t)))) {
+			in->fwPTEs = n;
+			for (uint32_t i = 0; i < n; i++) in->fwPTE[i] = ggttRead(h, (uint32_t)(h->surfOffset / 4096) + i);
+		}
+		// monitors beside the panel, which stays the firmware's: only once its power is ours, idJoin refuses else
+		if (in->lead == in && h->flags & kANFBModes) makeMore(h);
+	}
 
 	if (h->kind == kFBIntelHSW && !(h->flags & kANFBNoCursor)) {
 		h->curBuf = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
@@ -817,6 +868,8 @@ static bool flipMake(FBHW *h)          // flipLock held
 	Intel *in = I(h);
 	if (in->stopped) return false;
 	if (in->flip.n) return true;
+	// a tiled plane would read the screens made here, which are linear, as tiles
+	if (in->d.fence.used && !in->setsModes) return false;
 	if (h->kind != kFBIntelHSW || in->flipBytes || in->d.num) return false;            // tried since the last mode set; there is room for the first output's only
 	if (!in->flipLine && !(in->flipLine = (uint32_t *)IOMalloc(FLIP_LINE))) return false;
 	// as large as this monitor's largest mode (4K fits twice, anything up to 3840x1600 three times); for one plugged in later that
@@ -1085,6 +1138,7 @@ static void gaveUp(FBHW *h)
 bool intelSetsModes(FBHW *h) { return I(h) && I(h)->setsModes; }
 bool intelSwitches(FBHW *h) { return I(h) && I(h)->d.g9.armed; }
 bool intelInterrupts(FBHW *h) { return intelSetsModes(h) || intelSwitches(h); }
+bool intelPanel(FBHW *h) { return intelSwitches(h) && h->bdw; }
 bool intelDark(FBHW *h) { return intelSwitches(h) && !I(h)->d.on && !I(h)->d.dead && I(h)->d.g9.onFails < 6; }
 
 // the output off (monitor sleeps) and on again. false: it came back at the firmware's mode, not at the current one
@@ -1094,7 +1148,11 @@ bool intelPower(FBHW *h, bool on)
 	if (!in) return true;
 	ChipLock c(h);
 	Changing ch(h);
-	if (!in->setsModes) return !in->d.g9.armed || idSetPower(&in->d, on);
+	if (!in->setsModes) {
+		// macOS switches a locked screen off after 30 s, also with display sleep set to never. Lighting it again is what a first start hasn't shown yet
+		if (!on && h->staysLit) return false;
+		return !in->d.g9.armed || idSetPower(&in->d, on);
+	}
 	intelFlipHome(h, false);
 	h->curVisible = false;
 	in->asleep = !on;
@@ -1103,9 +1161,54 @@ bool intelPower(FBHW *h, bool on)
 	if (on) flipBindAgain(h);
 	if (on && in->fb) ggttBind(h, in->fbGGTT, in->fb, (uint32_t)(in->fbBytes / 4096), SCREEN_GUARD);   // gone after a system sleep
 	if (on && h->hwCursor) ggttBind(h, h->curGGTT, h->curBuf, CUR_PAGES, curGuard(h));
-	if (in->none || idSetPower(&in->d, on)) return true;
+	if (in->none) return true;
+	// macOS was told that this monitor is gone and nothing is in a socket: nobody to train a link with. intelReplug lights the next one
+	if (on && in->gone && !in->d.on && !socketsFor(&in->d)) return true;
+	if (idSetPower(&in->d, on)) return true;
 	gaveUp(h);
 	return false;
+}
+
+// The table lies in memory that a sleep keeps, but the firmware runs before we do. Only what differs is written, and nothing to a chip that is gone
+static void panelPages(FBHW *h)
+{
+	Intel *in = I(h);
+	if (in->d.on || iRd(h, PIPE_CONF_EDP) == ~0u) return;
+	uint32_t other = 0;
+	for (uint32_t i = 0; i < in->fwPTEs; i++) {
+		const uint32_t page = (uint32_t)(h->surfOffset / 4096) + i;
+		if (ggttRead(h, page) != in->fwPTE[i]) { ggttWrite(h, page, in->fwPTE[i]); other++; }
+	}
+	if (other) { iWr(h, GFX_FLSH_CNTL, 1); FB_LOG("intel: %u of the picture's %u pages were elsewhere after the sleep", other, in->fwPTEs); }
+	if (h->hwCursor) ggttBind(h, h->curGGTT, h->curBuf, CUR_PAGES, curGuard(h));
+}
+
+// A tiled picture's fence. Also for the 3D driver, after each reset of its engines and before anyone draws again
+bool intelFenceBack(FBHW *h)
+{
+	Intel *in = I(h);
+	if (!in) return true;
+	ChipLock c(h);
+	if (idi::fenceBack(idChip(&in->d)->io, idChip(&in->d)->fence)) return true;
+	FB_LOG("intel: the picture's fence doesn't hold");
+	return false;
+}
+
+// A system sleep loses the whole table, and macOS draws into all screens as soon as the first output is awake: the others'
+// memory has to be there by then, not only when their own turn comes
+static void othersMemory(FBHW *h)
+{
+	Intel *in = I(h);
+	for (uint32_t i = 0; i < kIDOuts; i++) {
+		Intel *o = nthHead(in, i);
+		if (!o || o == in || !o->setsModes || !o->fb) continue;
+		const uint32_t last = (uint32_t)((o->fbGGTT + o->fbBytes) / 4096) - 1;
+		if (ggttRead(h, o->fbGGTT / 4096) & 1 && ggttRead(h, last) & 1) continue;      // it slept alone, or was first
+		ggttBind(h, o->fbGGTT, o->fb, (uint32_t)(o->fbBytes / 4096), SCREEN_GUARD);
+		IOLockLock(o->flipLock);
+		for (int f = 0; f < o->flip.n; f++) ggttBind(h, o->flip.addr[f], o->flipMem[f], (uint32_t)(o->flipBytes / 4096), SCREEN_GUARD);
+		IOLockUnlock(o->flipLock);
+	}
 }
 
 bool intelWake(FBHW *h)
@@ -1113,8 +1216,11 @@ bool intelWake(FBHW *h)
 	Intel *in = I(h);
 	ChipLock c(h);
 	Changing ch(h);
+	intelFenceBack(h);
 	// go on all the same: turning it on tries once more, and so does every later look at the sockets
 	if (in && in->setsModes && !idResume(&in->d)) FB_LOG("intel: the display engine doesn't start after the sleep");
+	if (in && intelPanel(h)) panelPages(h);
+	if (in) othersMemory(h);
 	return intelPower(h, true);
 }
 
@@ -1133,6 +1239,7 @@ void intelIrqEnable(FBHW *h, bool on)
 uint32_t intelIrq(FBHW *h) { RegLock l(h); return idIrq(&I(h)->d, nowNS() / 1000000); }     // interrupt context
 
 bool intelIrqCheck(FBHW *h) { ChipLock c(h); RegLock l(h); return I(h) && idIrqCheck(&I(h)->d); }
+const char *intelGoneNews(FBHW *h) { ChipLock c(h); RegLock l(h); return I(h) ? idGoneNews(&I(h)->d) : nullptr; }
 uint32_t intelDry(FBHW *h) { return I(h) ? I(h)->d.dry : 0; }
 const uint32_t *intelIrqSaw(FBHW *h) { return idChip(&I(h)->d)->irqSaw; }
 
@@ -1242,6 +1349,7 @@ int intelReplug(FBHW *h, bool probe)
 		seen |= in->plugSeen;
 		in->plugSeen = 0;
 	}
+	in->sockets = plugged;                         // this look has seen them: the next one of our own must not take it for news and light it again
 	in->live |= here;
 	if (here && !in->gone) in->awayAt = 0;
 	if (!plugged) { in->looks = 0; return pulled(h) ? 1 : 4; }
@@ -1336,6 +1444,13 @@ bool intelSetMode(FBHW *h, uint32_t idx)
 	if (I(h)->setsModes) return setReal(h, idx);
 	if (!I(h)->d.on && !intelPower(h, true)) return false;         // else the output would come back with the old mode's registers
 	const FBMode &m = h->modes[idx];
+	// under a fence the plane keeps the firmware's row bytes, longer than the picture's: there is this one mode
+	if (I(h)->d.fence.used) {
+		if (idx) return false;
+		fbClearSurface(h, h->surfMax);
+		h->curMode = 0;
+		return true;
+	}
 	uint32_t po = pipeOff(h->pipe), pf = (uint32_t)h->pipe * 0x800;
 	uint32_t stride = idx == 0 ? h->modes[0].srcW * 4 : m.srcW * 4;
 	stride = (stride + 63) & ~63u;
@@ -1419,11 +1534,14 @@ int intelColour(FBHW *h, const AnaRamp *t, bool all)
 	uint32_t v[3];
 	bool through;
 	const uint64_t now = nowNS();                                   // a fade is up to 60 tables a second
-	if (all && c.pipe >= 0 && I(h)->colourSaid < 200 && (!t || !I(h)->colourAt || now - I(h)->colourAt > 1000000000ull) && c.back(io, h->pipe, at, v, &through)) {
+	const bool news = t ? !I(h)->colourAt || now - I(h)->colourAt > 1000000000ull : !I(h)->colourNone;       // macOS sets "none" a dozen times in a row
+	if (all && c.pipe >= 0 && I(h)->colourSaid < 200 && news && c.back(io, h->pipe, at, v, &through)) {
 		I(h)->colourSaid++; I(h)->colourAt = now;
 		FB_LOG("intel: colour table %s: the chip's black %08x, middle %08x, white %08x, %s", !t ? "none" : r == IntelColour::kTaken ? "set" : "not taken",
 		       v[0], v[1], v[2], through ? "in use" : "passed by");
+		I(h)->colourNone = !t;
 	}
+	if (t) I(h)->colourNone = false;
 	return r;
 }
 PanelIO intelPanelIO(FBHW *h) { return PanelIO{h, ioRd, ioWr}; }
@@ -1459,7 +1577,7 @@ void intelStop(FBHW *h)
 		idIrqDisable(&in->d);
 		if (in->ours && idRestoreFirmware(&in->d)) showing(h, false, in->fwMode, in->fwStride);
 	}
-	else if (in->d.g9.armed && !in->d.on) idSetPower(&in->d, true);                  // Gen9: whoever draws next expects a picture
+	else if (in->d.g9.armed && !in->d.on) idSetPower(&in->d, true);                  // Gen9, Broadwell: whoever draws next expects a picture
 	// memory the pipe may still read stays
 	if (in->fb && (!in->ours || !in->d.on)) {
 		ggttUnbind(h, in->fbGGTT, (uint32_t)(in->fbBytes / 4096), SCREEN_GUARD);

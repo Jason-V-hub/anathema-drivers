@@ -27,10 +27,11 @@ struct PanelPWM {
 	// Which PCH it is, by its LPC bridge (00:1f.0; the ids are OpenBSD's pcidevs). The processor's name doesn't tell: an 8th
 	// generation laptop may have the 200 series (9d4e, known) or the 300 series (9d84, a303 and up). No public manual
 	// describes the 300 series' backlight registers, and later chips lay them out differently: those get no slider.
-	static bool known(bool haswell, uint32_t id)
+	static bool known(bool haswell, uint32_t id, bool broadwell = false)
 	{
 		if ((id & 0xffff) != 0x8086) return false;
 		const uint32_t family = id >> 16 & 0xffe0;
+		if (broadwell) return family == 0x9cc0 || family == 0x9c40;               // 9 series, low power: the same registers (i915, MIT)
 		if (haswell) return family == 0x8c40 || family == 0x9c40;                 // 8 series
 		return family == 0xa140 || family == 0x9d40 || family == 0xa2c0;          // 100 and 200 series
 	}
@@ -53,12 +54,12 @@ struct PanelPWM {
 	bool byCPU(uint32_t c1) const { return haswell && !(c1 & OVERRIDE); }
 
 	// nullptr: this PWM lights the panel, and its state is noted. Else why it is left alone. Writes nothing.
-	const char *take(const PanelIO &with, bool isHaswell, uint32_t pch)
+	const char *take(const PanelIO &with, bool isHaswell, uint32_t pch, bool broadwell = false)
 	{
 		io = with;
 		haswell = isHaswell;
 		wrote = GONE;
-		if (!known(haswell, pch)) return "no public description of this chipset's backlight registers";
+		if (!known(haswell, pch, broadwell)) return "no public description of this chipset's backlight registers";
 		const uint32_t pp = io.rd(io.c, PP_STATUS);
 		ctl1 = io.rd(io.c, CTL1);
 		const uint32_t c2 = io.rd(io.c, CTL2);

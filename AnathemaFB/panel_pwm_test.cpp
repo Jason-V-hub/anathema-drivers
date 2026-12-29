@@ -112,6 +112,8 @@ int main()
 		for (uint32_t reg : {P::CTL1, P::CTL2}) { uint32_t was = c.r[reg]; size_t n = c.order.size(); c.r[reg] = ~0u; CHECK(!p.show(true) && !p.look(&l, &others) && c.order.size() == n); c.r[reg] = was; }
 	}
 	// Haswell with the override: as Skylake
+	// the MacBook Air's chipset (9 series): only for a Broadwell, and Haswell's stays as it was
+	{ Chip c = haswell(true); P p{}; CHECK(p.take(c.io(), true, 0x9cc38086)); CHECK(!p.take(c.io(), true, 0x9cc38086, true)); CHECK(p.take(c.io(), true, SKL, true)); CHECK(c.order.empty()); }
 	{ Chip c = haswell(true); P p{}; CHECK(!p.take(c.io(), true, HSW)); p.level = 0; CHECK(p.show(true)); CHECK(c.light() == 50 && c.cpu() == 600 && c.r[P::CTL1] == 0xc0000000); CHECK(p.giveBack() && c.light() == 600); }
 	// Haswell without: the CPU's register, its upper half and the PCH's stay
 	{

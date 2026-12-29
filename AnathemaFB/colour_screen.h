@@ -91,8 +91,8 @@ class AnathemaFBColourScreen : public OSObject
 	bool look(bool all, uint32_t limitUS);
 	bool byChip(bool all);          // the chip has done it, nothing is left to do here
 public:
-	static bool wanted();           // ancolour=0: no
-	static AnathemaFBColourScreen *make(IOService *owner, const char *who);      // null too when not wanted
+	static bool wanted(bool chip = false);   // ancolour=0: no, 1: yes; without it only for a chip with a table of its own
+	static AnathemaFBColourScreen *make(IOService *owner, const char *who, bool chip = false);      // null too when not wanted
 	void free() override;
 	// The range macOS is to map, for a mode of 32-bit pixels. Takes the reference on `range`, returns one.
 	IODeviceMemory *aperture(IODeviceMemory *range, uint64_t bytes, uint32_t width, uint32_t height, uint32_t rowBytes);

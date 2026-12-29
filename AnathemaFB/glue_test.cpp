@@ -14,7 +14,6 @@
 #endif
 
 #include "../shared/intel_desk.h"
-#include "../shared/radeon_sleep.h"
 
 #pragma GCC diagnostic ignored "-Wunused-function"      // of the kit below
 
@@ -70,14 +69,14 @@ struct IOPCIDevice { uint64_t getRegistryEntryID() { return 1; } };
 struct FBHW {
 	FBKind kind;
 	uint16_t deviceID;
+	bool bdw = false;
 	IOPCIDevice *pci;
 	uint32_t head;
 	void *intel;
 	uint32_t flags, modeCount, edidLen;
-	bool hwCursor, powerStays, powerGoes;
+	bool hwCursor;
 	uint8_t edid[256];
 };
-static bool radeonMay, radeonOff;
 static int stops, replugs, replugSays = 3, shown;
 static uint32_t plane[64 * 64];
 static bool intelStart(FBHW *h) { h->hwCursor = !(h->flags & kANFBNoCursor); return true; }
@@ -111,6 +110,8 @@ static bool intelNoMonitor(FBHW *) { return empty; }
 static bool virtioNoMonitor(FBHW *) { return empty; }
 static bool setsModes = true;
 static bool intelSetsModes(FBHW *) { return setsModes; }
+static bool panelOurs;
+static bool intelPanel(FBHW *h) { return h->bdw && panelOurs; }
 static bool intelSeesUnplug(FBHW *) { return true; }
 #define kReportsUnplug "AnathemaReportsUnplug"
 static bool changed;
@@ -120,6 +121,7 @@ static uint32_t intelLookAgain(FBHW *) { return lookIn; }
 static uint32_t intelDry(FBHW *) { return 0; }
 static void intelFlipCheck(FBHW *) {}
 static bool intelIrqCheck(FBHW *) { return false; }
+static const char *intelGoneNews(FBHW *) { return nullptr; }
 static const uint32_t *intelIrqSaw(FBHW *) { static const uint32_t none[6] = {}; return none; }
 static bool intelCursorImage(FBHW *, const uint32_t *p) { memcpy(plane, p, sizeof plane); shown++; return true; }
 
@@ -146,15 +148,13 @@ struct IOFramebuffer : IOService {
 };
 static const char *const kIOFBGammaWidthKey = "IOFBGammaWidth", *const kIOFBGammaCountKey = "IOFBGammaCount";
 struct AnaRamp; static int intelColour(FBHW *, const AnaRamp *, bool) { return 2; }
-struct AnathemaFBColourScreen { static AnathemaFBColourScreen *make(void *, const char *) { static AnathemaFBColourScreen one; return noMemory ? nullptr : &one; }
+struct AnathemaFBColourScreen { static inline bool chip; static AnathemaFBColourScreen *make(void *, const char *, bool c) { static AnathemaFBColourScreen one; chip = c; return noMemory ? nullptr : &one; }
 	void hardware(int (*)(void *, const AnaRamp *, bool), void *) {} void again() {} };
 struct AnathemaFB : IOFramebuffer {
 	FBHW hw = {};
 	uint32_t *cursorTmp = nullptr, *cursorPlane = nullptr;
 #include "fb_client.inc"
 #include "fb_sleep.inc"
-	bool radeonMaySleep() { return radeonMay; }
-	bool radeonSleepsOff() { return radeonOff; }
 	IOFilterInterruptEventSource *irqSource = nullptr;
 	bool hasVblank() { return irqSource || (first && first->irqSource); }
 	AnathemaFB *heads[2] = {}, *first = nullptr;
@@ -235,12 +235,6 @@ static void testCursor()
 	fb.hw.kind = kFBIntelHSW;
 	fb.hw.intel = &chip;
 	CHECK(fb.start(&pci) && fb.hw.hwCursor);
-	for (int may = 0; may < 2; may++) for (int off = 0; off < 2; off++) {	// radeonsleep=: the chip rests with its power, or is started again; never both
-		AnathemaFB r;
-		radeonMay = may, radeonOff = off;
-		CHECK(r.start(&pci) && r.hw.powerGoes == (may && off) && r.hw.powerStays == (may && !off));
-	}
-	radeonMay = radeonOff = false;
 	spinLock = true;
 	CHECK(fb.setCursorImage(nullptr) == kIOReturnSuccess);
 	spinLock = false;
@@ -262,7 +256,7 @@ static void testColours()
 	int chip;
 	const struct { FBKind kind; bool intel, metal, memory, want; } cases[] = {
 		{ kFBBochs, false, false, true, true }, { kFBBochs, false, false, false, false }, { kFBIntelHSW, true, false, true, true },
-		{ kFBIntelHSW, true, true, true, false }, { kFBSvga, false, false, true, false }, { kFBSvga, false, true, true, false },
+		{ kFBIntelHSW, true, true, true, false }, { kFBSvga, false, false, true, false },
 	};
 	for (const auto &c : cases) {
 		AnathemaFB fb;
@@ -271,6 +265,7 @@ static void testColours()
 		fb.metal = c.metal;
 		noMemory = !c.memory;
 		CHECK(fb.start(&pci) && !!fb.colours == c.want);
+		CHECK(!c.want || AnathemaFBColourScreen::chip == !!c.intel);     // on by default only for a chip with a table of its own
 		CHECK(fb.gammaWidth == (c.want ? 16u : 0u) && fb.gammaCount == (c.want ? 256u : 0u));
 		noMemory = false;
 		free(fb.cursorPlane);
@@ -695,7 +690,8 @@ static void testShown()
 	CHECK(accel.probes == 1);
 }
 
-// who lets the machine sleep: the HD 4600 of desktop processors with modes of our own, and else exactly who did before
+// who lets the machine sleep: the HD 4600 of desktop processors with modes of our own, the HD 6000 whose panel is switched
+// here (and the monitors beside it), and else exactly who did before
 static void testSleep()
 {
 	static const struct { FBKind kind; uint16_t id; } cards[] = {
@@ -705,7 +701,7 @@ static void testSleep()
 	};
 	uint32_t changed = 0, same = 0;
 	for (auto &c : cards) for (uint32_t flags = 0; flags < 256; flags++) for (int own = 0; own < 2; own++) {
-		AnathemaFB f, stays;
+		AnathemaFB f;
 		f.hw.kind = c.kind;
 		f.hw.deviceID = c.id;
 		f.hw.flags = flags;
@@ -714,18 +710,16 @@ static void testSleep()
 		const bool desk = c.kind == kFBIntelHSW && c.id == 0x0412 && own;
 		CHECK(f.restoresPicture() == (before || desk));
 		if (f.restoresPicture() != before) changed++; else same++;
-		stays.hw = f.hw;
-		stays.hw.powerStays = true;
-		CHECK(stays.restoresPicture());
-		stays.hw.powerStays = false;
-		stays.hw.powerGoes = true;
-		CHECK(stays.restoresPicture());
 	}
-	// radeonsleep=: only on the laptop chip, 1 only where the devices keep their power, anything unknown is no
-	for (uint32_t arg = 0; arg < 9; arg++) for (int idle = 0; idle < 2; idle++) {
-		CHECK(radeonSleeps(0x1002, 0x1638, arg, idle) == ((arg == 1 && idle) || arg == 2 || (arg == 3 && !idle)));
-		CHECK(!radeonSleeps(0x1002, 0x1636, arg, idle) && !radeonSleeps(0x8086, 0x1638, arg, idle));
+	for (int m = 0; m < 16; m++) {
+		AnathemaFB f;
+		f.hw.kind = kFBIntelHSW;
+		f.hw.deviceID = 0x1626;
+		f.hw.flags = 1;
+		f.hw.bdw = m & 1; panelOurs = m & 2; setsModes = m & 4; f.hw.head = m >> 3;
+		CHECK(f.restoresPicture() == ((m & 1) && (m & 6)));
 	}
+	panelOurs = false;
 	setsModes = true;
 	CHECK(changed == 128 && same == sizeof cards / sizeof cards[0] * 512 - 128);
 }

@@ -76,15 +76,18 @@ IOMemoryMap *AnathemaFBAperture::makeMapping(IOMemoryDescriptor *, task_t task, 
 	return m;
 }
 
-bool AnathemaFBColourScreen::wanted()
+// Off by default where the picture has to be copied: the exchange empties the page tables behind the kernel's text console too,
+// and a console that paints at that moment holds a spin lock, cannot take the page fault and panics without an end (seen at a
+// shutdown, 2026-12-29). A chip with a table of its own needs no exchange.
+bool AnathemaFBColourScreen::wanted(bool chip)
 {
-	uint32_t n = 1;
-	return !PE_parse_boot_argn("ancolour", &n, sizeof(n)) || n;
+	uint32_t n = 0;
+	return PE_parse_boot_argn("ancolour", &n, sizeof(n)) ? n != 0 : chip;
 }
 
-AnathemaFBColourScreen *AnathemaFBColourScreen::make(IOService *owner, const char *who)
+AnathemaFBColourScreen *AnathemaFBColourScreen::make(IOService *owner, const char *who, bool chip)
 {
-	if (!wanted()) return nullptr;
+	if (!wanted(chip)) return nullptr;
 	AnathemaFBColourScreen *s = OSTypeAlloc(AnathemaFBColourScreen);
 	if (!s) return nullptr;
 	if (!s->init()) { s->release(); return nullptr; }
@@ -263,6 +266,7 @@ bool AnathemaFBColourScreen::exchange(IOMemoryDescriptor *with, bool readBack)
 
 bool AnathemaFBColourScreen::on()
 {
+	if (!wanted()) return false;                  // the chip turned out to keep no table
 	const size_t bytes = (size_t)aper->getLength(), pixels = (size_t)w * h * 4;
 	if (bytes < (size_t)stride * h) return false;
 	ram = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, kIODirectionInOut | kIOMemoryPageable | kIOMemoryKernelUserShared, bytes, page_size);
