@@ -3,7 +3,11 @@
 #pragma once
 #include "hgt.h"
 #if HGT_GEN == 8
+#ifdef HGT_MARKS_TEST_NEVER_SHIP
+#define HSW_NAME "AnathemaBDW-MARKS-TEST-NEVER-SHIP"
+#else
 #define HSW_NAME "AnathemaBDW"
+#endif
 #define HSW_ARG "anbdw3d"
 #define HSW_OFF "bdw3d"
 #else

@@ -7,6 +7,8 @@ here=$(cd "$(dirname "$0")" && pwd); S=$(cd "${SDKFREE:-$here/../../../aot/rt/sd
 W=$(mktemp -d "${out%/*}/.smoke.XXXX"); trap 'rm -rf "$W"' EXIT
 clang -target x86_64-apple-macos14.0 -O2 -Wall -std=gnu++17 -fno-exceptions -fno-rtti -fno-stack-protector -nostdinc -isystem "$(clang -print-resource-dir)/include" -isystem "$S" \
 	-c "$here/${2:-hsw-client}.cpp" -o "$W/o.o"
+# a C++ name nobody defined is our own function left out; a stub for it would only make the program abort at its start
+if llvm-nm -u "$W/o.o" | grep -E ' ?__Z'; then echo "not defined in ${2:-hsw-client}.cpp" >&2; exit 1; fi
 stub() { # file install-name pattern: the object's undefined names that match (-v: that do not)
 	printf -- "--- !tapi-tbd\ntbd-version: 4\ntargets: [ x86_64-macos ]\ninstall-name: '%s'\nexports:\n  - targets: [ x86_64-macos ]\n    symbols: [ %s ]\n...\n" \
 		"$2" "$( (llvm-nm -u "$W/o.o" | awk '{print $NF}'; echo dyld_stub_binder) | grep -E ${4:-} "$3" | paste -sd, | sed 's/,/, /g')" > "$W/$1.tbd"; }

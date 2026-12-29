@@ -767,7 +767,10 @@ bool enter(Hgt *h, HgtSpace *s)
 		fresh = true;
 	}
 	h->cur = nullptr;
-	const bool other = s->idx && h->residue && h->residue != s && !h->keepResidue;
+	bool other = s->idx && h->residue && h->residue != s && !h->keepResidue;
+#ifdef HGT_MARKS_TEST_NEVER_SHIP
+	other = other && !hgtMarksKept;
+#endif
 #if HGT_GEN == 8
 	// A thread that a shader has asked for and that hasn't started yet is nowhere to be seen: the clearing finds no thread of it, and it would start in the next client's time. The PRM names no bit
 	// that tells (INSTDONE isn't in volume 2c at all), and the clearing's own threads don't push it out: they hold every place, so it starts when the first of them ends. A reset of the render domain
@@ -1488,7 +1491,7 @@ HgtSpace *hgtOpen(Hgt *h, int *err, const HgtOwner &owner)
 		return nullptr;
 	}
 #endif
-#if HGT_GEN == 8 && !HGT_CLEAR_PROVEN
+#if HGT_GEN == 8 && !HGT_CLEAR_PROVEN && !defined(HGT_MARKS_TEST_NEVER_SHIP)
 	// Nobody has seen yet that the clearing job reaches everything on a real chip: whoever comes second might read what the first left in registers and local memory. So the engine belongs to the first
 	// program until the driver starts anew, also when that one has gone. "The same" is number, user and code: a later run of
 	// the same program by the same user that happens to get the same number gets in too. And a new start of the driver, which only root can cause, forgets the first: what was left on the chip then isn't cleared either

@@ -1,6 +1,7 @@
 // A Broadwell render engine for hgt's host tests: global table with 8-byte entries, ring, register images, and the three levels of a client's page tables, which it walks itself and
 // remembers (tlb) until it is told to forget. What must not happen counts as a violation. Written against 3D-STATE's register facts, not against a real chip. SPDX-License-Identifier: MIT
 #pragma once
+#include "bdw_eu.h"
 #include "../hgt.h"
 #include "../hgt_regs.h"
 #include "../hgt_eu.h"
@@ -14,6 +15,8 @@
 
 enum : uint32_t { BORDER = 65536, GPR = 0x2600, OP_SPIN = 0x7e, OP_WORK = 0x7d, OP_LOOK = 0x7c, IMAGE_AT = 0x40 };       // OP_SPIN: never ends. OP_WORK: us in the next dword. OP_LOOK: GPR = what is at that address
 struct Sim {
+	Eus eus; bool runs = false;                              // the units' registers and local memories. runs: a client had a shader run, from then on the clearing's own programs run, too (slow)
+	struct Work { uint64_t base[5] = {}; uint32_t curbe = 0, desc = 0; bool vfe = false, compute = false; std::vector<Eus::Thread> threads; } work;      // a client's commands
 	std::map<uint32_t, uint32_t> reg;
 	std::vector<uint64_t> own = std::vector<uint64_t>(HGT_GGTT_END, 0);
 	uint64_t *gtt = own.data();
@@ -29,7 +32,7 @@ struct Sim {
 	bool hung = false, verbose = false, irq = false;
 	// planted
 	bool never = false, ones = false, loseIrq = false, gdrstStuck = false, frozen = false;
-	int lazyThread = -1, lazySlm = -1, lazyTimes = 1 << 30; uint32_t alsoAt = 0;       // a thread, a local memory that the clearing job doesn't reach; a mark more, at that dword
+	int lazyThread = -1, lazySlm = -1, lazyTimes = 1 << 30; uint32_t alsoAt = 0; int hole = -1;       // a thread, a local memory that the clearing job doesn't reach; a mark more, at that dword; an instruction of the clearing that does nothing, though it reads as if it were there
 	int failAt = -1; uint32_t oddIn = 0; uint32_t oddReg = 0, oddValue = 0; int oddTimes = 0; uint64_t seed = 1;
 	uint32_t writeCount = 0, loseWriteAt = 0;       // that one write to the global table gets lost
 	const char *last = "";
@@ -83,27 +86,53 @@ struct Sim {
 	bool secondClient = false;                              // a client's batch ran on units that hold another's data
 	const Hgt *drv = nullptr;
 	// The clearing job's commands, read from the global table. No unit's code runs here: the simulator knows both programs by their words and does what they are meant to do, so that they do it is
-	// for a real chip to show. What it does check is everything around them: lengths, addresses, sizes, which units and memories the job asks for
+	// for a real chip to show (except after `runs`: bdw_eu.h). What it does check is everything around them: lengths, addresses, sizes, which units and memories the job asks for
+	static bool ofUnits(uint32_t c) { const uint32_t k = c & 0xffff0000; return c >> 16 == PIPELINE_SELECT >> 16 || k == (PIPE_CONTROL & 0xffff0000) || k == MEDIA_STATE_FLUSH || k == (STATE_BASE_ADDRESS & 0xffff0000) || k == (MEDIA_VFE_STATE & 0xffff0000)
+		|| k == (MEDIA_CURBE_LOAD & 0xffff0000) || k == (MEDIA_INTERFACE_DESCRIPTOR_LOAD & 0xffff0000) || k == (GPGPU_WALKER & 0xffff0000); }
+	// One dispatch's groups to the places: with local memory each to a subslice of its own, else to whatever places are left
+	void threads(Work &w, uint64_t code, uint64_t k, uint64_t out, uint32_t bytes, uint32_t groups, bool slm, bool client)
+	{
+		std::vector<bool> used(Eus::PLACES); for (const Eus::Thread &t : w.threads) used[t.place] = true;
+		std::vector<uint32_t> words; uint32_t con[8] = {};
+		for (uint32_t i = 0; i < 512; i++) { const uint32_t *p = walk(code + i * 4, false); if (!p) { bad("a program where nothing is", code); return; } words.push_back(*p); }
+		if (!client && !slm && hole >= 0) words[hole * 4] = 126;
+		for (uint32_t i = 0; i < 8; i++) if (const uint32_t *p = walk(k + i * 4, false)) con[i] = *p;
+		for (uint32_t g = 0, place = 0; g < groups; g++) {
+			if (slm) place = g * Eus::PER; else while (place < Eus::PLACES && used[place]) place++;
+			if (place >= Eus::PLACES) { bad("more groups at once than places", groups); return; }
+			used[place] = true;
+			if ((int)place == lazyThread && lazyTimes) continue;
+			Eus::Thread t; t.place = (int)place; t.code = words; t.bytes = bytes; t.slm = slm; t.mem = [this, out](uint64_t a, bool wr) { return walk(out + a, wr); };
+			eus.start(t, g, con); w.threads.push_back(t);
+		}
+	}
 	void clearing(uint32_t a)
 	{
-		uint64_t base[5] = {}; uint32_t curbe = 0, desc = 0; bool vfe = false, compute = false;
-		auto at = [&](uint64_t va) { const uint32_t *p = walk(va, false); if (!p) { bad("the clearing job reads where nothing is", va); static const uint32_t none = 0; return none; } return *p; };
-		auto is = [&](uint64_t va, const uint32_t *k, uint32_t n) { for (uint32_t i = 0; i < n; i++) if (at(va + i * 4) != k[i]) return false; return true; };
+		Work w;
 		slms = 0;
 		for (int n = 0; !hung; n++) {
 			uint32_t c[16] = {*gg(a)};
 			const bool select = c[0] >> 16 == PIPELINE_SELECT >> 16;
 			const uint32_t l = select ? 1 : c[0] >> 23 == OP_BATCH_END ? 1 : c[0] >> 29 == 3 ? (c[0] & 0xff) + 2 : c[0] ? 99 : 1;
-			auto want = [&](uint32_t w) { if (l != w) { bad("a clearing command of a wrong length", c[0]); hung = true; } return l == w; };
 			if (l > 16 || n > 60) { bad("the clearing job goes astray", c[0]); hung = true; return; }
 			for (uint32_t i = 1; i < l; i++) c[i] = *gg(a + i * 4);
 			a += l * 4;
 			if (c[0] >> 23 == OP_BATCH_END) return;
-			if (select) compute = (c[0] & 3) == 2;
+			unit(c, l, w, false);
+		}
+	}
+	// One command of the clearing job, or of a client's job of the same form (tests/marksjob.h)
+	void unit(const uint32_t *c, uint32_t l, Work &w, bool client)
+	{
+		uint64_t (&base)[5] = w.base; uint32_t &curbe = w.curbe, &desc = w.desc; bool &vfe = w.vfe, &compute = w.compute;
+		const bool select = c[0] >> 16 == PIPELINE_SELECT >> 16;
+		auto want = [&](uint32_t n) { if (l != n) { bad("a clearing command of a wrong length", c[0]); hung = true; } return l == n; };
+		auto at = [&](uint64_t va) { const uint32_t *p = walk(va, false); if (!p) { bad("the clearing job reads where nothing is", va); static const uint32_t none = 0; return none; } return *p; };
+		auto is = [&](uint64_t va, const uint32_t *k, uint32_t n) { for (uint32_t i = 0; i < n; i++) if (at(va + i * 4) != k[i]) return false; return true; };			if (select) compute = (c[0] & 3) == 2;
 			else switch (c[0] & 0xffff0000) {
 			case 0: break;
 			case PIPE_CONTROL & 0xffff0000: want(6); break;
-			case MEDIA_STATE_FLUSH: want(2); break;
+			case MEDIA_STATE_FLUSH: want(2); if (!w.threads.empty()) { eus.run(w.threads); w.threads.clear(); if (eus.wrong) { bad(eus.wrong); eus.wrong = nullptr; hung = true; } } break;
 			case STATE_BASE_ADDRESS & 0xffff0000:
 				if (!want(16)) break;
 				for (int i = 0; i < 5; i++) { const int d = i ? 2 + i * 2 : 1; if (!(c[d] & 1)) bad("a base that isn't set", i); base[i] = (uint64_t)c[d + 1] << 32 | (c[d] & ~0xfffu); }      // general, surface, dynamic, indirect, instructions
@@ -133,8 +162,10 @@ struct Sim {
 				if ((reg[CACHE_MODE_1] & 0x2840) != 0x40 || reg[CACHE_MODE_0] & HIZ_RAW_STALL_OPT_DISABLE) bad("a client's mode is still set");
 				const uint32_t mark = at(k + 4);
 				const int ro = roWrites;
-				auto leave = [&](uint32_t dw) { if (uint32_t *p = walk(out + dw * 4, true)) *p = mark; else if (roWrites == ro) bad("a mark that can't be written"); };
+				auto leave = [&](uint32_t dw) { if (uint32_t *p = walk(out + dw * 4, true)) { if (!runs) *p = mark; } else if (roWrites == ro) bad("a mark that can't be written"); };
 				const uint32_t rest = 336 - 6;
+				if (client) { runs = true; threads(w, code, k, out, (uint32_t)bytes, c[7], at(d + 24) >> 16 & 31, true); break; }
+				if (runs) threads(w, code, k, out, (uint32_t)bytes, c[7], at(d + 24) >> 16 & 31, false);
 				if (at(k + 12) != rest - 1 || at(k) || !mark) bad("constants of the clearing job");
 				if (is(code, kClearSlm, sizeof kClearSlm / 4)) {
 					if ((at(d + 24) >> 16 & 31) != 16) bad("not all of a local memory");
@@ -156,7 +187,6 @@ struct Sim {
 				break; }
 			default: bad("an unknown clearing command", c[0]); hung = true;
 			}
-		}
 	}
 	void masked(uint32_t r, uint32_t v) { reg[r] = (reg[r] & ~(v >> 16)) | (v & v >> 16 & 0xffff); }
 	void image(uint32_t a, bool save)
@@ -176,12 +206,13 @@ struct Sim {
 		if (asked && asked != pdp(0)) { secondClient = true; bad("a thread that another client asked for starts in this one's time"); }
 		units = asked = pdp(0);
 		for (uint32_t n = 0; !hung; n++) {
-			uint32_t c[8] = {};
+			uint32_t c[16] = {};
 			const uint32_t *p = walk(va, false);
 			if (!p || n > 400000) { hung = true; return; }
 			c[0] = *p;
-			for (uint32_t i = 1; i < len(c[0]) && i < 8; i++) { p = walk(va + i * 4, false); if (!p) return; c[i] = *p; }
+			for (uint32_t i = 1; i < len(c[0]) && i < 16; i++) { p = walk(va + i * 4, false); if (!p) return; c[i] = *p; }
 			reg[RING_ACTHD] = va;
+			if (ofUnits(c[0])) { const uint32_t l = c[0] >> 16 == PIPELINE_SELECT >> 16 ? 1 : len(c[0]); if (l <= 16) unit(c, l, work, true); va += l * 4; continue; }
 			switch (c[0] >> 23) {
 			case OP_NOOP: break;
 			case OP_BATCH_END: return;

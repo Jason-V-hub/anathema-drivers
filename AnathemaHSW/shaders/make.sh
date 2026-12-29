@@ -11,6 +11,13 @@ echo "#pragma once"
 echo "#include <stdint.h>"
 echo "// shaders/clear8.asm"; GEN=bdw one "$1" clear8.asm kClear
 echo "// shaders/clear8_slm.asm and clear8.asm"; GEN=bdw one "$1" "$T/s" kClearSlm; } > ../hgt_kernels8.h
+cat look8.asm look8_end.asm > "$T/s"; cat look8.asm look8_slm.asm look8_end.asm > "$T/s2"
+{ echo "// Test programs for Broadwell's execution units (bdw-marks): made by shaders/make.sh, don't edit. SPDX-License-Identifier: MIT"
+echo "#pragma once"
+echo "#include <stdint.h>"
+echo "// shaders/look8.asm and look8_end.asm"; GEN=bdw one "$1" "$T/s" kLook
+echo "// shaders/look8.asm, look8_slm.asm and look8_end.asm"; GEN=bdw one "$1" "$T/s2" kLookSlm; } > ../tests/marks_kernels8.h
+rm "$T/s2"; cat clear8_slm.asm clear8.asm > "$T/s"
 [ -n "$2" ] || { rm "$T/x" "$T/s"; rmdir "$T"; echo "only the Gen8 header was made: no LINUX_KERNEL given" >&2; exit; }
 { echo "// Programs for Haswell's execution units: made by shaders/make.sh, don't edit. SPDX-License-Identifier: MIT"
 echo "#pragma once"

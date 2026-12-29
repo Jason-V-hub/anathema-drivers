@@ -132,6 +132,14 @@ enum { HGT_LOST_WEARS = 30, HGT_JOB_MS = 3000, HGT_JOB_ALONE_MS = 10000, HGT_LEA
 // pieces (hgt_parse.h, HP_MARK) as took so long the last time, at most four times as many as the last one, and at first a single one
 static const uint64_t HGT_PART_NS = 5000000, HGT_FINE_NS = 30ull * 1000000000;
 static const uint64_t HGT_DESK_SLICE_NS = 200000;       // so long a client may go on with its own jobs while WindowServer waits (else sliceUs): two changes of client
+#ifdef HGT_MARKS_TEST_NEVER_SHIP
+// SECURITY: a build for one test (tools/bdw-marks.cpp): a second program gets the engine before a chip has shown that the clearing works, and root can even take the clearing out. It has a name and a
+// bundle identifier of its own that say so (AnathemaBDW/build.sh, MARKS_TEST=never-ship), wants the boot argument anbdwmarks=1, and doesn't start after the day it was built for
+#if HGT_GEN != 8 || !defined(HGT_MARKS_UNTIL)
+#error "only for Broadwell, and only with a day on which it ends"
+#endif
+extern bool hgtMarksKept;               // no clearing and no reset between two programs
+#endif
 enum { HGT_COARSE = 64 };               // so many pieces in a part: they are tiny, and fewer marks will do
 
 struct HgtBatch { uint32_t va, bytes; };

@@ -23,6 +23,16 @@ void mk_trace_error(const char *f, ...) { char b[256]; va_list a; va_start(a, f)
 uint64_t mk_boot_arg(const char *name, uint64_t def) { uint64_t v = 0; return PE_parse_boot_argn(name, &v, sizeof v) ? v : def; }
 int mk_boot_died(void) { return 0; }             // NVClean's: its card hangs the machine while it starts; an engine of ours that does leaves "trying" behind
 bool hswByDefault;
+#ifdef HGT_MARKS_TEST_NEVER_SHIP
+bool hgtMarksKept;
+bool hswMarksMay(void)
+{
+	clock_sec_t s; clock_usec_t u; clock_get_calendar_microtime(&s, &u);
+	const bool may = mk_boot_arg("anbdwmarks", 0) == 1 && (uint64_t)s < HGT_MARKS_UNTIL;
+	IOLog(HSW_NAME ": SECURITY: a test build that lets a second program in. %s\n", may ? "It runs" : "It doesn't start: no anbdwmarks=1, or its days are over");
+	return may;
+}
+#endif
 uint64_t hswClientLevel(void)
 {
 	const uint64_t level = mk_boot_arg(HSW_ARG "client", hswByDefault ? HSW_CLIENT_ALL : 0);
@@ -126,6 +136,9 @@ public:
 	{
 		const kauth_cred_t c = kauth_cred_get();
 		if (!hswMayOpen(hswClientLevel(), kauth_cred_getuid(c), kauth_cred_getruid(c), kauth_cred_getsvuid(c))) return kIOReturnNotPrivileged;
+#ifdef HGT_MARKS_TEST_NEVER_SHIP
+		if (const uint32_t t = (type ^ AGPU_CLIENT_TYPE) >> 24; t == 'K' || t == 'C') { hgtMarksKept = t == 'K'; type ^= t << 24; IOLog(HSW_NAME ": the clearing between two programs is %s\n", hgtMarksKept ? "TAKEN OUT" : "in"); }
+#endif
 		return HSWGpuBase::newUserClient(task, id, type, p, out);
 	}
 };

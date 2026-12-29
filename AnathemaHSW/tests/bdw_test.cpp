@@ -3,6 +3,7 @@
 #include "bdw_sim.h"
 #include "../hgt_parse.h"
 #include <memory>
+#include "marksjob.h"
 
 static int checks, failed, evil;
 static const char *part = "";
@@ -297,10 +298,35 @@ static void readOnly()
 	fresh.h.roGood = false;
 	OK(!fresh.e && !fresh.open(0));
 }
+#if HGT_CLEAR_PROVEN && defined(REAL_CHECKER)
+// One program leaves marks in every register and all local memory and goes, the next looks for them (marksjob.h). The programs of the units are run, also the clearing's own (bdw_eu.h).
+// taken: the clearing taken out. hole: of the 330 big groups' clearing one instruction (g12 and g13) does nothing, and its marks say all is well. It has to find them both times
+static void marks(bool taken, bool hole = false)
+{
+	Rig r; OK(!r.e); if (r.e) return;
+	r.h.keepResidue = taken; r.s.runs = true; if (hole) r.s.hole = 2;
+	enum : uint32_t { VA = 0x40000000, CMD = EU_PAGES * 4096, PATTERN = 0xb1a5f00d };
+	MarksSeen seen[2] = {};
+	for (int i = 0; i < 2; i++) {
+		OK(r.open(i)); if (!r.c[i]) return;
+		const uint32_t bytes = marksJob(r.word(i, CMD / 4), r.word(i, 0), VA, PATTERN, i == 1); OK(bytes);
+		uint64_t q; const HgtBatch b = {VA + CMD, bytes}; const int e = hgtSubmit(&r.h, r.c[i], &b, 1, &q); OK(!e); if (e) { printf("  refused: %d\n", e); return; }
+		OK(r.settle(20000)); OK(!r.c[i]->dead);
+		seen[i] = marksSeen(r.word(i, 0));
+		OK(hgtClose(&r.h, r.c[i]));
+	}
+	const MarksSeen &m = seen[1];
+	printf("marks, %s: %u of 336 threads and %u of 6 local memories looked at; found in %u threads, %u registers, %u dwords\n", taken ? "clearing taken out" : hole ? "clearing with a hole" : "with the clearing", m.threads, m.slms, m.hit, m.regs, m.words);
+	OK(m.threads == 336 && m.slms == 6);
+	if (taken && r.s.violations != 3) printf("  complaints: %d\n", r.s.violations);
+	if (taken) OK(m.hit == 336 && m.regs >= 336 * 110 && m.words == 6 * 16384 && r.s.violations == 3); else if (hole) OK(m.hit == 330 && m.regs == 660 && !m.words && !r.s.violations); else { OK(!m.hit && !m.regs && !m.words); clean(r); }
+	r.stop();
+}
+#endif
 int main(int argc, char **argv)
 {
 #ifdef REAL_CHECKER
-	real();
+	real(); marks(true); marks(false, true); marks(false);
 #elif !HGT_CLEAR_PROVEN
 	alone(); readOnly();
 #else

@@ -158,8 +158,14 @@ HgtOps AnathemaHSW::ops()
 	return o;
 }
 
+#ifdef HGT_MARKS_TEST_NEVER_SHIP
+extern bool hswMarksMay(void);
+#endif
 IOService *AnathemaHSW::probe(IOService *provider, SInt32 *score)
 {
+#ifdef HGT_MARKS_TEST_NEVER_SHIP
+	if (!hswMarksMay()) return nullptr;
+#endif
 	IOPCIDevice *d = OSDynamicCast(IOPCIDevice, provider);
 	const uint16_t device = d ? d->configRead16(kIOPCIConfigDeviceID) : 0;
 #if HGT_GEN == 8
