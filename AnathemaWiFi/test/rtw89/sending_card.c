@@ -16,6 +16,7 @@ int card_lose, card_dumb;	/* LOSE: one report in so many gets lost, -1: the last
 unsigned card_lazy, card_tuned(void);		/* the frames stay in the card for as long as it is on this channel */
 int card_stuck, card_has_key, card_slow;		/* SLOW: so many rounds of card_time() until a change of keys is done and told */
 static struct { int left; bool key, gone; u8 number; } change;
+unsigned card_changes, card_soon;		/* changes of keys done; answers to the access point that left before one, or while one was under way */
 
 static void take(struct sk_buff *s, bool enc)
 {
@@ -47,6 +48,7 @@ static void changed(void)
 		cpu_to_le32(1u | H2C_CL_MAC_ADDR_CAM_UPDATE << 2 | H2C_FUNC_MAC_ADDR_CAM_UPD << 8 | (u32)change.number << 24) } };
 	struct sk_buff c2h = { .data = (u8 *)&a, .len = sizeof a };
 	card_has_key = change.key;
+	card_changes++;
 	rtw_firmware_spoke(dev, &c2h);
 }
 
@@ -84,6 +86,7 @@ static void out(unsigned n, bool sent)
 		if (sent && ieee80211_is_data(h->frame_control)) {
 			if (s->len > at + 8 && s->data[at + 6] == 0x88 && s->data[at + 7] == 0x8e) {
 				card_seen.eapol++;
+				card_soon += !card_changes || change.left;
 				card_seen.open += !enc && !(h->frame_control & IEEE80211_FCTL_PROTECTED);	/* readable without the key */
 			} else {
 				card_seen.data++;

@@ -12,7 +12,9 @@
 #include <functional>
 #include <set>
 #include <vector>
+#define anx_wpa_input testWpaInput                      /* the handshake says what the test wants */
 #include "../../src/mt76/Mt76Backend.cpp"
+#undef anx_wpa_input
 extern "C" {
 bool anx_fw_get(const char *, const uint8_t **, size_t *) { return false; } bool anx_fw_need(const char *const *, unsigned) { return true; }
 const struct anx_mt76_fw_image anx_mt76_fw_images[1] = {}; const unsigned int anx_mt76_fw_image_count = 0; int anx_fw_pin_index(const char *) { return -1; }
@@ -26,6 +28,14 @@ static const uint8_t other[6] = { 2, 9, 9, 9, 9, 9 }, all[6] = { 255, 255, 255, 
 
 struct Key { uint8_t k[16]; uint8_t idx; uint64_t rsc; };
 static Key K(uint8_t n, uint8_t idx, uint64_t rsc) { Key k = {}; memset(k.k, n, 16); k.idx = idx; k.rsc = rsc; return k; }
+
+static Key wpaKey;                              /* the key in the access point's message */
+extern "C" int testWpaInput(struct anx_wpa *w, const uint8_t *, size_t, uint8_t *, size_t *n)
+{
+	*n = 99; w->gtk_idx = wpaKey.idx; w->gtk_len = 16; memcpy(w->gtk, wpaKey.k, 16);
+	for (int j = 0; j < 8; j++) w->gtk_rsc[j] = (uint8_t)(wpaKey.rsc >> 8 * j);
+	return ANX_WPA_EV_SEND | ANX_WPA_EV_INSTALL_GTK;
+}
 
 enum Says { TRUTH, ZERO, ONE, OTHER };
 static const char *const saysName[] = { "truth", "always 0", "always 1", "a wrong number" };
@@ -41,7 +51,8 @@ struct Chip : WiFiBackendClient {
 	unsigned handed = 0, installs = 0, removes = 0, ring = 0;
 	uint16_t seq = 1;
 	uint64_t restUntil = 0;
-	std::function<void()> atRemove, afterRemove, atInstall;
+	std::function<void()> atRemove, afterRemove, atInstall, whileWaiting;
+	bool deaf = false; unsigned deafFor = 0;        /* it answers no command */
 
 	void wifiScanResult(const WiFiScanResult &) override {}
 	void wifiScanDone(int) override {}
@@ -80,8 +91,10 @@ struct Chip : WiFiBackendClient {
 	{
 		if (busy) return;
 		busy = true;
+		if (whileWaiting) whileWaiting();
 		uint32_t cpu = b->mcuCpu;
-		if (b->rd(MT_TX_RING(MT7921_TXQ_MCU_WM) + 12) != cpu) {
+		if (deaf && b->rd(MT_TX_RING(MT7921_TXQ_MCU_WM) + 12) != cpu) deafFor++;
+		else if (b->rd(MT_TX_RING(MT7921_TXQ_MCU_WM) + 12) != cpu) {
 			const uint8_t *c = b->mcuBufs.va((cpu + kMcuRingSize - 1) % kMcuRingSize);
 			bool ok = command(c + sizeof(struct mt76_connac2_mcu_uni_txd));
 			b->wr(MT_TX_RING(MT7921_TXQ_MCU_WM) + 12, cpu);
@@ -381,6 +394,34 @@ int main()
 		}
 		T(g == 1000 && !again, "%u of 1000 frames, %u twice", g, again);
 		T(c.removes == (says == TRUTH ? 0 : 199), "the key was taken out %u times", c.removes);
+	}
+	/* A change by the access point, from its message on. It uses the new key as soon as it has our answer (the old one until then), and
+	 * sends a broadcast whenever the driver waits: none under the new key may be lost, and one answer goes out, whatever the chip says.
+	 * (A silent chip gets 3 s for a command and 1 s for the next one; it starts anew after that, as after any command) */
+	for (Says says : { TRUTH, ZERO }) for (int how = 0; how < 3; how++) {
+		static const char *const hows[] = { "the access point's change", "the same, the chip refuses the key", "the same, the chip is silent" };
+		name = hows[how]; Chip c(says);
+		Key now = K(1, 1, 0); uint64_t pn = 0;
+		c.give(now); c.many(now, 1, 5); pn = 5;
+		unsigned lost = 0, sent = 0, answers = 0;
+		for (int i = 0; i < (how ? 1 : 20); i++) {
+			uint32_t from = c.b->txCpu; uint64_t pnNew = 0;
+			wpaKey = K((uint8_t)(i + 2), (uint8_t)(2 - (i & 1)), 0);
+			auto queued = [&] { return (c.b->txCpu + kTxRingSize - from) % kTxRingSize; };
+			auto broadcast = [&] { if (queued()) sent++, lost += !c.air(&wpaKey, ++pnNew); else c.air(&now, ++pn); };
+			c.dropInstall = how == 1; c.deaf = how == 2;
+			c.whileWaiting = broadcast; c.b->eapolLen = 99;
+			uint64_t t = kitNs; c.b->groupRekey(); t = (kitNs - t) / 1000000;
+			c.whileWaiting = nullptr;
+			answers += queued();
+			T(t < (how == 2 ? 4500 : 100), "%llu ms until the answer", (unsigned long long)t);
+			if (how) break;
+			broadcast(); now = wpaKey; pn = pnNew;
+		}
+		T(answers == (how ? 1 : 20), "%u answers", answers);
+		T(how || (sent >= 20 && !lost), "%u of %u broadcasts under the new key lost", lost, sent);
+		T(how < 2 || c.deafFor, "the chip was not silent");
+		T(c.b->linkState == kLinkUp, "the link ended");
 	}
 	printf(bad ? "%d FAILED\n" : "test_groupkey: ok\n", bad);
 	return bad != 0;
