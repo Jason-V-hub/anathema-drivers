@@ -490,6 +490,7 @@ void lpPch(IDisp *d)
 void linkOff(IDisp *d)
 {
 	uint32_t b = BUF_CTL + D(d);
+	if (!powered(d)) return;                           // Broadwell's well never came on: the port is off, and can't be read
 	if (!isPanel(d)) wr(d, TRANS_CLK_SEL + 4 * d->trans, 0);
 	bool ran = rd(d, b) & ON;
 	rmw(d, b, ON, 0);

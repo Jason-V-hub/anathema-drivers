@@ -326,6 +326,15 @@ void sensorsAndWell()
 	p.c.noWell = false;
 	CHECK(p.find() && p.mode(hd()) && p.alive(), "not later either");
 	p.kept("well");
+	Pair q(false);                                                     // found, then the well doesn't come on for the mode: its registers stay unread
+	q.plug(1, true);
+	CHECK(q.find(), "no monitor");
+	q.c.r[0x45404] = 0;
+	q.c.noWell = true;
+	CHECK(!q.mode(hd()) && !q.more.on && q.c.good(), "the mode without the well");
+	q.c.noWell = false;
+	CHECK(q.mode(hd()) && q.alive(), "nor with it");
+	q.kept("well at the mode");
 }
 
 void sleeping()
