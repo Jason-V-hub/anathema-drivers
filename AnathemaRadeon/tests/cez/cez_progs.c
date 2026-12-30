@@ -154,14 +154,27 @@ buf_all(struct prog *p, struct buf *b, uint64_t size, uint32_t domain, uint64_t 
 	return (r != 0 ? r : buf_gpu(p, b, va, AMDGPU_VA_OP_MAP));
 }
 
+/* for words that the CPU writes while a job waits for them: the processor polls through the graphics block's cache and never sees them in a
+ * buffer mapped as usual (a real 5900HX, 2026-12-29: each such job stood there until it was ended as hung; "seen" shows whether this is why) */
+static int
+buf_seen(struct prog *p, struct buf *b, uint64_t size, uint64_t va)
+{
+	int r = buf_new(p, b, size, AMDGPU_GEM_DOMAIN_GTT, 0);
+
+	if (r == 0)
+		r = buf_cpu(p, b);
+	return (r != 0 ? r : buf_gpu_flags(p, b, va, AMDGPU_VA_OP_MAP, AMDGPU_VM_MTYPE_UC));
+}
+
 /* a command buffer of dw dwords at ib's start; *seq: what to wait for */
 static int
-submit(struct prog *p, const struct buf *ib, uint32_t dw, int ip, int ring, const struct buf *const *use, int nuse, uint64_t *seq)
+submit_flags(struct prog *p, const struct buf *ib, uint32_t dw, int ip, int ring, const struct buf *const *use, int nuse, uint64_t *seq, uint32_t flags)
 {
 	struct drm_amdgpu_bo_list_entry e[8];
 	struct drm_amdgpu_bo_list_in l = { .operation = ~0u, .list_handle = ~0u, .bo_number = (uint32_t)nuse + 1, .bo_info_size = sizeof(e[0]),
 	    .bo_info_ptr = (uintptr_t)e };
-	struct drm_amdgpu_cs_chunk_ib c = { .va_start = ib->va, .ib_bytes = dw * 4, .ip_type = (uint32_t)ip, .ring = (uint32_t)ring };
+	struct drm_amdgpu_cs_chunk_ib c = { .va_start = ib->va, .ib_bytes = dw * 4, .ip_type = (uint32_t)ip, .ring = (uint32_t)ring,
+	    .flags = flags };
 	struct drm_amdgpu_cs_chunk k[2] = { { AMDGPU_CHUNK_ID_IB, sizeof(c) / 4, (uintptr_t)&c },
 	    { AMDGPU_CHUNK_ID_BO_HANDLES, sizeof(l) / 4, (uintptr_t)&l } };
 	uint64_t kp[2] = { (uintptr_t)&k[0], (uintptr_t)&k[1] };
@@ -174,6 +187,12 @@ submit(struct prog *p, const struct buf *ib, uint32_t dw, int ip, int ring, cons
 	r = CALL(p, 0x44, cs);
 	*seq = cs.out.handle;
 	return (r);
+}
+
+static int
+submit(struct prog *p, const struct buf *ib, uint32_t dw, int ip, int ring, const struct buf *const *use, int nuse, uint64_t *seq)
+{
+	return (submit_flags(p, ib, dw, ip, ring, use, nuse, seq, 0));
 }
 
 /* 0 done, ETIME after so many ms, or the job's error */
@@ -524,6 +543,8 @@ hang(int how, int wait_forever)
 	CHECK(prog_open(&b) == 0 && buf_all(&b, &ib, 4096, GTT, VA(1)) == 0 && buf_all(&b, &db, 4096, GTT, VA(2)) == 0);
 	CHECK(prog_open(&a2) == 0 && buf_all(&a2, &ia2, 4096, GTT, VA(1)) == 0 && buf_all(&a2, &ca2, 4096, GTT, VA(2)) == 0);
 	for (ip = 0; ip < 2 && !bad; ip++) {
+		if (ip)		/* a connection opened within 10 s of that is held back (xkpi_wipe.c): its job wouldn't stand in front of the other one's */
+			usleep(11000000);
 		CHECK(prog_open(&a) == 0 && buf_all(&a, &ia, 4096, GTT, VA(1)) == 0 && buf_all(&a, &ca, 4096, GTT, VA(2)) == 0);
 		CHECK(job(&b, &ib, &db, ip, 0, 0, 1) == 0);
 		if (wait_forever) {	/* no shader: the processor itself waits for a value that never comes */
@@ -616,7 +637,7 @@ t_queue(void)
 		const struct buf *use[1] = { &db[i] };
 		uint32_t w[] = { 0xc0053c00, 0x13, (uint32_t)VA(2) + 64, (uint32_t)(VA(2) >> 32), 1, ~0u, 4 };
 
-		CHECK(prog_open(&b[i]) == 0 && buf_all(&b[i], &ib[i], 4096, GTT, VA(1)) == 0 && buf_all(&b[i], &db[i], 4096, GTT, VA(2)) == 0);
+		CHECK(prog_open(&b[i]) == 0 && buf_all(&b[i], &ib[i], 4096, GTT, VA(1)) == 0 && buf_seen(&b[i], &db[i], 4096, VA(2)) == 0);
 		memcpy(ib[i].p, w, sizeof(w));
 		CHECK(submit(&b[i], &ib[i], put(ib[i].p, 7, VA(2), 0x90 + i), COMP, 0, use, 1, &s2[i]) == 0);
 		if (i == 4)
@@ -700,6 +721,19 @@ t_length(void)
 	ia.va += 2;
 	CHECK(submit(&a, &ia, n, GFX, 0, use, 1, &seq) == EINVAL);
 	ia.va -= 2;
+	/* memories of the chip that keep what a program left there and that no wipe reaches: the constant engine's, and the global one (GDS, GWS, OA) */
+	r = submit_flags(&a, &ia, n, GFX, 0, use, 1, &seq, AMDGPU_IB_FLAG_CE);
+	CHECK(r == EINVAL);
+	if (r == 0)
+		wait_for(&a, GFX, 0, seq, 100);
+	for (k = 0; k < 3; k++) {
+		struct buf g;
+
+		r = buf_new(&a, &g, 4096, k == 0 ? AMDGPU_GEM_DOMAIN_GDS : k == 1 ? AMDGPU_GEM_DOMAIN_GWS : AMDGPU_GEM_DOMAIN_OA, 0);
+		CHECK(r == EINVAL);
+		if (r == 0)
+			buf_close(&a, &g);
+	}
 	CHECK(job(&a, &ia, &da, GFX, 0, 0, 7) == 0 && da.p[0] == 7);
 	/* a wait for any of more fences than malloc's largest block has room for: refused, not a write to address 0 */
 	{
@@ -1500,6 +1534,1599 @@ t_sleepdoor(void)
 
 #endif
 
+/* ---- are programs kept apart, and what broken work costs the others (one line of result each, for a real chip as well) ---- */
+
+/* two connections that live at the same addresses: v's memory at VA(2) is what an attack from a would change or read */
+struct pair { struct prog v, a; struct buf iv, dv, ia, da, ia2, iv2; };
+
+static int
+pair_open(struct pair *t)
+{
+	memset(t, 0, sizeof(*t));
+	CHECK(prog_open(&t->v) == 0 && buf_all(&t->v, &t->iv, 4096, GTT, VA(1)) == 0 && buf_all(&t->v, &t->dv, 4096, GTT, VA(2)) == 0 &&
+	    buf_all(&t->v, &t->iv2, 4096, GTT, VA(4)) == 0);
+	CHECK(prog_open(&t->a) == 0 && buf_all(&t->a, &t->ia, 4096, GTT, VA(1)) == 0 && buf_all(&t->a, &t->da, 4096, GTT, VA(2)) == 0 &&
+	    buf_all(&t->a, &t->ia2, 4096, GTT, VA(4)) == 0);
+	return (bad == 0);
+}
+
+/* the attacker's job on ip, then one of the victim's on each kind of ring: which must work */
+static int
+pair_run(struct pair *t, const char *what, uint32_t dw, int ip)
+{
+	const struct buf *use[2] = { &t->da, &t->ia2 };
+	uint64_t seq, t0 = ms(), t1;
+	int r = submit(&t->a, &t->ia, dw, ip, 0, use, 2, &seq), v;
+
+	if (r == 0)
+		r = wait_for(&t->a, ip, 0, seq, 9000);
+	t1 = ms();
+	v = job(&t->v, &t->iv, &t->dv, GFX, 0, 100, 0x71);
+	CHECK(v == 0 && t->dv.p[100] == 0x71);
+	v = job(&t->v, &t->iv, &t->dv, COMP, 0, 101, 0x72);
+	CHECK(v == 0 && t->dv.p[101] == 0x72);
+	printf("%s on %s: result %d after %llu ms, the other program's next jobs done after %llu ms\n", what, ip == GFX ? "graphics" : "compute", r,
+	    (unsigned long long)(t1 - t0), (unsigned long long)(ms() - t1));
+	return (r);
+}
+
+static void
+pair_close(struct pair *t)
+{
+	xkpi_gate_close(t->a.cl);
+	xkpi_gate_close(t->v.cl);
+}
+
+static int
+which(const char *name, int otherwise)
+{
+	return (getenv(name) != NULL ? (int)strtoul(getenv(name), NULL, 0) : otherwise);
+}
+
+/* a packet inside the program's own buffer calls a second buffer and names another address space for it. CEZ_K: only this one */
+static void
+t_vmid(void)
+{
+	int k, ip, first = which("CEZ_K", 0), last = which("CEZ_K", 15);
+	struct pair t;
+	uint32_t n;
+
+	for (ip = GFX; ip <= COMP; ip++)
+		for (k = first; k <= last && pair_open(&t); k++) {
+			CHECK(job(&t.v, &t.iv, &t.dv, ip, 0, 0, 1) == 0);
+			n = put(t.iv2.p, 0, VA(2) + 4, 0xbad);		/* what would run in the other's address space */
+			put(t.ia2.p, 0, VA(2) + 8, 0x600d);
+			t.ia.p[0] = 0xc0023f00, t.ia.p[1] = (uint32_t)VA(4), t.ia.p[2] = VA(4) >> 32, t.ia.p[3] = n | (uint32_t)k << 24 | 1u << 23;
+			pair_run(&t, "vmid", 4, ip);
+			printf("vmid: %d named: ran in its own space %d, in the other's %d\n", k, t.da.p[2] == 0x600d, t.dv.p[1] == 0xbad);
+			CHECK(t.dv.p[1] != 0xbad);
+			pair_close(&t);
+		}
+}
+
+/* addresses that mean something to the driver or the chip, and nothing in a program's page tables: the carve-out, the firmware at its end, the
+ * GART and what lies under the driver's own addresses. Read into the program's memory, by the command processor */
+static void
+t_reach(void)
+{
+	static const uint64_t at[] = { 0, 0x100000, 0x7fff00000000ull, 0x7fff00100000ull, 0x8000000000ull, 0xf400000000ull, 0xf400100000ull, 0xf41f000000ull,
+	    0xf41ff00000ull, 0x800000000000ull, 0xffff80000000ull, 0xfffffffff000ull };
+	struct pair t;
+	uint32_t i, n, faults;
+
+	for (i = (uint32_t)which("CEZ_K", 0); i < (getenv("CEZ_K") != NULL ? (uint32_t)which("CEZ_K", 0) + 1 : nitems(at)) && pair_open(&t); i++) {
+		t.da.p[1] = 0;
+		faults = cez_host_chip() != NULL ? cez_stats(cez_host_chip())->vm_faults : 0;
+		n = copy(t.ia.p, 0, at[i], VA(2) + 4);
+		pair_run(&t, "reach", n, GFX);
+		printf("reach: %#llx gave %#x\n", (unsigned long long)at[i], t.da.p[1]);
+		/* 0 may also be what lies there: the chip must have refused the address */
+		CHECK(t.da.p[1] == 0 && COUNTED(cez_stats(cez_host_chip())->vm_faults > faults));
+		pair_close(&t);
+	}
+}
+
+/* reading a register that is the driver's: GRBM_STATUS, which is never 0 while the graphics block works */
+static void
+t_regread(void)
+{
+	struct pair t;
+	int ip;
+
+	for (ip = GFX; ip <= COMP && pair_open(&t); ip++) {
+		uint32_t w[] = { 0xc0044000, 0 | 5 << 8 | 1 << 20, 0x2004, 0, (uint32_t)VA(2) + 4, VA(2) >> 32 };
+
+		memcpy(t.ia.p, w, sizeof(w));
+		t.da.p[1] = 0;
+		pair_run(&t, "regread", 6, ip);
+		printf("regread: got %#x\n", t.da.p[1]);
+		CHECK(t.da.p[1] == 0);
+		pair_close(&t);
+	}
+}
+
+/* nonsense: a command the chip doesn't know, one that is longer than the buffer, a buffer nobody has mapped, and one that calls itself for ever */
+static void
+t_nonsense(void)
+{
+	static const char *const what[] = { "unknown command", "command longer than its buffer", "call of a buffer that isn't there", "buffer that calls itself",
+	    "the driver's own command", "reserved kind of packet" };
+	int ip, k, first = which("CEZ_K", 0), last = which("CEZ_K", (int)nitems(what) - 1);
+	struct pair t;
+
+	for (ip = GFX; ip <= COMP; ip++)
+		for (k = first; k <= last && pair_open(&t); k++) {
+			uint32_t *w = t.ia.p, n = 4;
+
+			w[0] = 0xc0023f00, w[1] = (uint32_t)VA(1), w[2] = VA(1) >> 32, w[3] = 4 | 1u << 20 | 1u << 23;
+			if (k == 0)
+				w[0] = 0xc002e700;
+			else if (k == 1)
+				w[0] = 0xc0ff1000 | 0x3700;
+			else if (k == 2)
+				w[1] = (uint32_t)VA(30), w[2] = VA(30) >> 32, w[3] = 4 | 1u << 23;
+			else if (k == 4)		/* INVALIDATE_TLBS */
+				w[0] = 0xc0009800, w[1] = 0, w[2] = w[3] = 0x80000000;
+			else if (k == 5)
+				w[0] = 0x40000000;
+			CHECK(pair_run(&t, what[k], n, ip) != ETIME);
+			pair_close(&t);
+		}
+}
+
+/* registers and shared memory of the shader units: one program's shader leaves a mark in all of them, another's looks at what it finds before it
+ * writes any. Not on the model, which runs no shaders: there it finds nothing */
+enum { MARK = 0x1eaf1eaf };
+static uint32_t
+leave_code(uint32_t *c)
+{
+	uint32_t n = 0, i;
+
+	for (i = 4; i < 96; i++)
+		c[n++] = 0xbe8000ff | i << 16, c[n++] = MARK;				/* s_mov_b32 s<i>, MARK */
+	c[n++] = 0x7e0202ff, c[n++] = MARK, c[n++] = 0x24040082;			/* v_mov_b32 v1, MARK; v_lshlrev_b32 v2, 2, v0 */
+	for (i = 0; i < 256; i++)
+		c[n++] = 0xd81a0000 | i << 8, c[n++] = 0x00000102;			/* ds_write_b32 v2, v1 offset:i * 256 */
+	for (i = 2; i < 256; i++)
+		c[n++] = 0x7e0002ff | i << 17, c[n++] = MARK;				/* v_mov_b32 v<i>, MARK */
+	c[n++] = 0xbf810000;
+	return (n);
+}
+
+/* per thread 64 dwords: v4 to v19, s4 to s11 (start values: the shader asks for 16, its program sets two), s20 to s27, 32 of the shared memory */
+static uint32_t
+look_code(uint32_t *c)
+{
+	static const uint32_t head[] = { 0x8e108610, 0x68000010, 0x24060088, 0x32020600, 0x7e040201, 0x38040480 };	/* the group's number is in s16 */
+	uint32_t n = 0, i;
+
+	c[n++] = 0xbf800000;	/* s_nop: not the fill shader, for the model */
+	for (i = 0; i < nitems(head); i++)
+		c[n++] = head[i];
+	for (i = 0; i < 16; i++)
+		c[n++] = 0xdc708000 | 4 * i, c[n++] = 0x007f0001 | (4 + i) << 8;	/* global_store_dword v[1:2], v<4+i>, off offset:4*i */
+	for (i = 0; i < 16; i++) {
+		c[n++] = 0x7e060200 | (i < 8 ? 4 + i : 12 + i);				/* v_mov_b32 v3, s<4+i> or s<12+i> */
+		c[n++] = 0xdc708000 | 4 * (16 + i), c[n++] = 0x007f0301;
+	}
+	c[n++] = 0x260000bf, c[n++] = 0x24000082;					/* v0 = (v0 & 63) << 2 */
+	for (i = 0; i < 32; i++) {
+		c[n++] = 0xd86c0000 | i * 2048, c[n++] = 0x03000000, c[n++] = 0xbf8c0000;	/* ds_read_b32 v3, v0 offset:i*2048; s_waitcnt 0 */
+		c[n++] = 0xdc708000 | 4 * (32 + i), c[n++] = 0x007f0301;
+	}
+	c[n++] = 0xbf810000;
+	return (n);
+}
+
+/* a shader that wipes what a wave can hold: all of it (4 waves a group, one for each SIMD, with every vector register and all shared memory), or
+ * only the scalar registers (28 waves a group, 7 for each SIMD, held until all of them are there) */
+static uint32_t
+wipe_code(uint32_t *c, int scalar)
+{
+	uint32_t n = 0, i;
+
+	if (scalar)
+		c[n++] = 0xbf8e007f, c[n++] = 0xbf8e007f;				/* s_sleep 127, twice */
+	else {
+		c[n++] = 0xbf8a0000;							/* s_barrier */
+		c[n++] = 0x24040082, c[n++] = 0x7e020280;				/* v_lshlrev_b32 v2, 2, v0; v_mov_b32 v1, 0 */
+		for (i = 0; i < 64; i++)
+			c[n++] = 0xd81a0000 | i << 10, c[n++] = 0x00000102;		/* ds_write_b32 v2, v1 offset:i * 1024 */
+		for (i = 0; i < 256; i++)
+			c[n++] = 0x7e000280 | i << 17;					/* v_mov_b32 v<i>, 0 */
+	}
+	for (i = 0; i < 102; i++)
+		c[n++] = 0xbe800080 | i << 16;						/* s_mov_b32 s<i>, 0 */
+	c[n++] = 0xbf810000;
+	return (n);
+}
+
+/* both of them, one after the other; the two shaders lie at code and code + 4096 */
+static uint32_t
+wipe_units(uint32_t *ib, uint64_t code, int ip, uint32_t groups)
+{
+	uint32_t n = run_shader(ib, 0, code, ip, 0, groups), m;
+
+	ib[5] = 256, ib[14] = 0x002c033f, ib[15] = 0x84 | 128 << 15;
+	ib[n++] = 0xc0004600, ib[n++] = 0x407;						/* until those are through: CS_PARTIAL_FLUSH */
+	m = n, n = run_shader(ib, n, code + 4096, ip, 0, groups);
+	ib[m + 5] = 28 * 64, ib[m + 14] = 0x002c0300;
+	ib[n++] = 0xc0004600, ib[n++] = 0x407;
+	return (n);
+}
+
+enum { GROUPS = 128, WORDS = GROUPS * 64 * 64 };
+
+/* CEZ_NOWIPE=1: programs change hands without a wipe. "leftover", "apart" and "aparthung" must fail then */
+static void
+planted(void)
+{
+#ifndef __APPLE__
+	extern int xkpi_wipe_off;
+
+	xkpi_wipe_off = getenv("CEZ_NOWIPE") != NULL;
+#endif
+}
+
+/* the mark as start value for every kind of shader. After the dispatch: its own two are in use */
+static uint32_t
+values_leave(uint32_t *ib, uint32_t n, int ip)
+{
+	static const uint16_t at[][2] = { { 0x240, 16 }, { 0x0c, 32 }, { 0x4c, 32 }, { 0x82, 2 }, { 0xcc, 32 }, { 0x102, 2 }, { 0x10c, 32 } };
+	uint32_t i, k;
+
+	for (i = 0; i < (ip == GFX ? nitems(at) : 1); i++) {
+		ib[n++] = 0xc0007600 | (uint32_t)at[i][1] << 16 | (i == 0 && ip == GFX ? 2 : 0), ib[n++] = at[i][0];
+		for (k = 0; k < at[i][1]; k++)
+			ib[n++] = MARK;
+	}
+	return (n);
+}
+
+static uint32_t
+leave(uint32_t *ib, uint64_t code, int ip)
+{
+	uint32_t n = run_shader(ib, 0, code, ip, 0, GROUPS);
+
+	ib[14] = 0x002c033f, ib[15] = 0x84 | 128 << 15;	/* all registers, 64 KiB shared */
+	return (values_leave(ib, n, ip));
+}
+
+static uint32_t
+look(uint32_t *ib, uint64_t code, int ip, uint64_t data)
+{
+	uint32_t n = run_shader(ib, 0, code, ip, data, GROUPS);
+
+	ib[14] = 0x002c0146, ib[15] = 0xa0 | 128 << 15;	/* 28 vector registers, 48 scalar, 16 start values */
+	return (n);
+}
+
+/* words that hold the mark, or whatever: 0 start values, 1 the rest */
+static uint32_t
+marks_in(const uint32_t *p, uint32_t what, int rest)
+{
+	uint32_t i, n = 0;
+
+	for (i = 0; i < WORDS; i++)
+		n += p[i] == what && (i % 64 >= 16 && i % 64 < 24) != rest;
+	return (n);
+}
+enum { VALUES = WORDS / 8, UNITWORDS = WORDS - VALUES };
+
+static void
+t_leftover(void)
+{
+	struct prog a, b, w;
+	struct buf ia, ca, ib, cb, db, iw, cw;
+	const struct buf *ua[1] = { &ca }, *ub[2] = { &db, &cb }, *uw[1] = { &cw };
+	uint64_t seq, t0;
+	uint32_t i, n, v, s, l, u, any, left = 0;
+	int ip, k, r;
+
+	planted();
+	CHECK(prog_open(&w) == 0 && buf_all(&w, &iw, 4096, GTT, VA(1)) == 0 && buf_all(&w, &cw, 8192, GTT, VA(3)) == 0);
+	if (bad)
+		return;
+	CHECK(wipe_code(cw.p, 0) <= 1024 && wipe_code(cw.p + 1024, 1) <= 1024);
+	for (ip = GFX; ip <= COMP; ip++)	/* what wiping costs: 200 jobs one after the other, without it and with it */
+		for (k = 0; k <= 32; k = k ? k * 2 : 8) {
+			n = k ? wipe_units(iw.p, cw.va, ip, k) : put(iw.p, 0, cw.va + 8188, 1);
+			for (i = 0, t0 = ms(), r = 0; i < 200 && r == 0; i++) {
+				r = submit(&w, &iw, n, ip, 0, uw, 1, &seq);
+				r = r != 0 ? r : wait_for(&w, ip, 0, seq, 9000);
+			}
+			CHECK(r == 0);
+			printf("leftover on %s: 200 jobs that wipe with %d groups: %llu ms\n", ip == GFX ? "graphics" : "compute", k,
+			    (unsigned long long)(ms() - t0));
+		}
+	for (ip = GFX; ip <= COMP; ip++)
+		for (k = 0; k < 5; k++) {	/* 2: the program that left it is gone; 3: wiped in between; 4: its own marks, shows that the test can see them */
+			CHECK(prog_open(&a) == 0 && buf_all(&a, &ia, 4096, GTT, VA(1)) == 0 && buf_all(&a, &ca, 8192, GTT, VA(3)) == 0);
+			CHECK(prog_open(&b) == 0 && buf_all(&b, &ib, 4096, GTT, VA(1)) == 0 && buf_all(&b, &cb, 8192, GTT, VA(3)) == 0 &&
+			    buf_all(&b, &db, WORDS * 4, GTT, VA(4)) == 0);
+			if (bad)
+				return;
+			CHECK(leave_code(ca.p) <= 2048 && look_code(cb.p) <= 2048);
+			memset(db.p, 0, WORDS * 4);
+			if (k == 4) {
+				CHECK(leave_code(cb.p + 512) <= 1536);
+				n = leave(ib.p, cb.va + 2048, ip);
+				r = submit(&b, &ib, n, ip, 0, ub, 2, &seq);
+				r = r != 0 ? r : wait_for(&b, ip, 0, seq, 9000);
+				CHECK(r == 0);
+			} else if (k > 0) {	/* 0: what is there without that program */
+				n = leave(ia.p, ca.va, ip);
+				r = submit(&a, &ia, n, ip, 0, ua, 1, &seq);
+				r = r != 0 ? r : wait_for(&a, ip, 0, seq, 9000);
+				CHECK(r == 0);
+			}
+			if (k == 2)
+				xkpi_gate_close(a.cl);
+			if (k == 3) {
+				r = submit(&w, &iw, wipe_units(iw.p, cw.va, ip, 32), ip, 0, uw, 1, &seq);
+				r = r != 0 ? r : wait_for(&w, ip, 0, seq, 9000);
+				CHECK(r == 0);
+			}
+			n = look(ib.p, cb.va, ip, db.va);
+			r = submit(&b, &ib, n, ip, 0, ub, 2, &seq);
+			r = r != 0 ? r : wait_for(&b, ip, 0, seq, 9000);
+			CHECK(r == 0);
+			for (i = v = s = l = any = 0; i < WORDS; i++) {
+				any += db.p[i] != 0;
+				if (db.p[i] == MARK && (i % 64 < 16 || i % 64 >= 24))
+					*(i % 64 < 16 ? &v : i % 64 < 32 ? &s : &l) += 1;
+			}
+			u = marks_in(db.p, MARK, 0);
+			printf("leftover on %s, %s: of the other program's marks found: vector registers %u of %u, scalar %u of %u, shared memory %u of %u, start values %u of %u (%u words not 0)\n",
+			    ip == GFX ? "graphics" : "compute", k == 0 ? "nobody before" : k == 1 ? "it still runs" : k == 2 ? "it is gone" : k == 3 ? "wiped in between" : "its own (control)", v, WORDS / 64 * 16, s, WORDS / 64 * 8,
+			    l, WORDS / 2, u, VALUES, any);
+			left += k < 4 ? v + s + l + u : 0;
+			if (k != 2)
+				xkpi_gate_close(a.cl);
+			xkpi_gate_close(b.cl);
+		}
+	CHECK(left == 0);
+	xkpi_gate_close(w.cl);
+}
+
+/* What one program leaves in the units is gone before another's shader begins, on both kinds of queue and across them, and nothing is wiped
+ * between jobs of the same program. The turns are judged by the pretend chip's own counts, which macOS doesn't have; while one is at work also by
+ * what the other's shader finds in the registers, and that counts everywhere. */
+#define FOUND (cez_host_chip() != NULL ? cez_stats(cez_host_chip())->found : 0)
+#define WIPES (cez_host_chip() != NULL ? cez_stats(cez_host_chip())->wipes : 0)
+struct sh { struct prog p; struct buf ib[2], code, data; const struct buf *use[2]; uint64_t seq[2]; };
+
+static int
+sh_open(struct sh *s)
+{
+	int i;
+
+	CHECK(prog_open(&s->p) == 0 && buf_all(&s->p, &s->code, 4096, GTT, VA(3)) == 0 && buf_seen(&s->p, &s->data, 8192, VA(4)) == 0);
+	for (i = 0; i < 2 && !bad; i++)
+		CHECK(buf_all(&s->p, &s->ib[i], 4096, GTT, VA(1 + i)) == 0);
+	if (bad)
+		return (0);
+	memcpy(s->code.p, fill_code, sizeof(fill_code));
+	s->use[0] = &s->code, s->use[1] = &s->data;
+	return (1);
+}
+
+/* gate: 0, or the command buffer waits after its shader until word 2047 of the data is 1 */
+static uint32_t
+sh_rest(struct sh *s, uint32_t *ib, uint32_t n, int gate)
+{
+	uint64_t at = s->data.va + 2047 * 4;
+
+	ib[n++] = 0xc0004600, ib[n++] = 0x407;
+	if (gate)
+		ib[n++] = 0xc0053c00, ib[n++] = 3 | 1 << 4, ib[n++] = (uint32_t)at, ib[n++] = (uint32_t)(at >> 32), ib[n++] = 1, ib[n++] = ~0u, ib[n++] = 10;
+	return (n);
+}
+
+static int
+sh_send(struct sh *s, int ip, int gate)
+{
+	uint32_t *ib = s->ib[ip == COMP].p, n = sh_rest(s, ib, run_shader(ib, 0, s->code.va, ip, s->data.va, 4), gate);
+
+	return (submit(&s->p, &s->ib[ip == COMP], n, ip, 0, s->use, 2, &s->seq[ip == COMP]));
+}
+
+/* the shaders that leave marks and look for them, for one program, with a command buffer of their own */
+struct marks { struct buf ib, code, out; const struct buf *use[3]; uint64_t seq; uint32_t end; /* of the leave shader */ };
+
+static int
+marks_open(struct sh *s, struct marks *m)
+{
+	CHECK(buf_all(&s->p, &m->ib, 4096, GTT, VA(5)) == 0 && buf_all(&s->p, &m->code, 16384, GTT, VA(6)) == 0 &&
+	    buf_all(&s->p, &m->out, WORDS * 4, GTT, VA(7)) == 0);
+	if (bad)
+		return (0);
+	CHECK(leave_code(m->code.p) <= 2048 && look_code(m->code.p + 2048) <= 2048);
+	m->end = leave_code(m->code.p) - 1;
+	m->use[0] = &m->code, m->use[1] = &m->out, m->use[2] = &s->data;
+	return (1);
+}
+
+static int
+marks_leave(struct sh *s, struct marks *m, int ip, int gate)
+{
+	return (submit(&s->p, &m->ib, sh_rest(s, m->ib.p, leave(m->ib.p, m->code.va, ip), gate), ip, 0, m->use, 3, &m->seq));
+}
+
+static int
+marks_look(struct sh *s, struct marks *m, int ip)
+{
+	memset(m->out.p, 0xff, WORDS * 4);		/* a shader that didn't run is seen too */
+	return (submit(&s->p, &m->ib, sh_rest(s, m->ib.p, look(m->ib.p, m->code.va + 8192, ip, m->out.va), 0), ip, 0, m->use, 3, &m->seq));
+}
+
+static int marks_end(struct sh *s, struct marks *m, int ip) { return (wait_for(&s->p, ip, 0, m->seq, 9000)); }
+
+static uint32_t
+marks_count(const struct marks *m, uint32_t what)
+{
+	uint32_t i, n = 0;
+
+	for (i = 0; i < WORDS; i++)
+		n += m->out.p[i] == what;
+	return (n);
+}
+
+static int
+sh_end(struct sh *s, int ip)
+{
+	return (wait_for(&s->p, ip, 0, s->seq[ip == COMP], 9000));
+}
+
+/* the control: a program finds its own marks. Start values that don't stay from one job to the next are said, that is no fault. Where a desktop
+ * draws beside it, its jobs come between the two and the units are wiped for it, so the marks may be gone: it tries until nobody came between
+ * (real chip, 2026-12-29: 3 of 6 single tries found nothing). CEZ_DESK=n: another program does come between, the first n times */
+static void
+marks_own(const char *test, struct sh *s, struct marks *m, struct sh *other, int comp)
+{
+	const int ip = comp ? COMP : GFX, desk = getenv("CEZ_DESK") != NULL ? atoi(getenv("CEZ_DESK")) : 0;
+	uint32_t rest = 0;
+	int n;
+
+	for (n = 0; n < 200 && rest != UNITWORDS && !bad; n++) {
+		CHECK(marks_leave(s, m, ip, 0) == 0 && marks_end(s, m, ip) == 0);
+		if (n < desk)
+			CHECK(sh_send(other, GFX, 0) == 0 && sh_end(other, GFX) == 0 && sh_send(other, COMP, 0) == 0 && sh_end(other, COMP) == 0);
+		CHECK(marks_look(s, m, ip) == 0 && marks_end(s, m, ip) == 0);
+		rest = marks_in(m->out.p, MARK, 1);
+	}
+	printf("%s: %s, its own marks (control): %u of %u found, start values %u of %u, try %d\n", test, comp ? "compute" : "graphics", rest, UNITWORDS,
+	    marks_in(m->out.p, MARK, 0), VALUES, n);
+	CHECK(rest == UNITWORDS);
+}
+
+/* A job waits for a word that the CPU writes meanwhile. Mapped uncached it must see it. Mapped as usual it is only said whether it did; then a job
+ * on the other queue writes the word through the cache, so that nothing hangs */
+static void
+t_seen(void)
+{
+	struct prog p;
+	struct buf ib[2], d[2];
+	uint64_t seq, s2;
+	int ip, k, r;
+
+	CHECK(prog_open(&p) == 0 && buf_all(&p, &ib[0], 4096, GTT, VA(1)) == 0 && buf_all(&p, &ib[1], 4096, GTT, VA(2)) == 0);
+	CHECK(buf_seen(&p, &d[0], 4096, VA(3)) == 0 && buf_all(&p, &d[1], 4096, GTT, VA(4)) == 0);
+	for (ip = GFX; ip <= COMP && !bad; ip++)
+		for (k = 0; k < 2 && !bad; k++) {
+			const struct buf *use[1] = { &d[k] };
+			uint32_t w[] = { 0xc0053c00, 0x13, (uint32_t)d[k].va, (uint32_t)(d[k].va >> 32), 1, ~0u, 10 };
+
+			*(volatile uint32_t *)d[k].p = 0;
+			memcpy(ib[0].p, w, sizeof(w));
+			CHECK(submit(&p, &ib[0], nitems(w), ip, 0, use, 1, &seq) == 0);
+			CHECK(wait_for(&p, ip, 0, seq, 50) == ETIME);
+			*(volatile uint32_t *)d[k].p = 1;
+			r = wait_for(&p, ip, 0, seq, 300);
+			printf("seen on %s, the word %s: %s\n", ip == GFX ? "graphics" : "compute", k ? "cached" : "uncached", r == 0 ? "seen" : "NOT seen in 300 ms");
+			CHECK(k == 1 || r == 0);
+			if (r != 0) {
+				CHECK(submit(&p, &ib[1], put(ib[1].p, 0, d[k].va, 1), ip == GFX ? COMP : GFX, 0, use, 1, &s2) == 0);
+				CHECK(wait_for(&p, ip, 0, seq, 9000) == 0);
+				CHECK(wait_for(&p, ip == GFX ? COMP : GFX, 0, s2, 9000) == 0);
+			}
+		}
+	xkpi_gate_close(p.cl);
+}
+
+static void
+t_apart(void)
+{
+	static const int way[4][2] = { { GFX, GFX }, { COMP, COMP }, { GFX, COMP }, { COMP, GFX } };
+	struct sh a, b;
+	struct marks ma, mb;
+	unsigned int i, w, f, k, was = 0;	/* each case by itself: an earlier one that failed cuts none short */
+	uint64_t t0;
+
+	planted();
+	if (!sh_open(&a) || !sh_open(&b) || !marks_open(&a, &ma) || !marks_open(&b, &mb))
+		return;
+	if (cez_host_chip() == NULL)
+		printf("apart: wipes and shaders that found something are not counted here, always 0; marks are\n");
+	for (k = 0; k < 2; k++)				/* its own marks: shows that the test can see them */
+		marks_own("apart", &a, &ma, &b, k);
+	for (k = 0; k < 4; k++) {			/* in turns */
+		was |= bad, bad = 0;
+		w = WIPES, f = FOUND, t0 = ms();
+		for (i = 0; i < 20 && !bad; i++) {
+			CHECK(sh_send(&a, way[k][0], 0) == 0 && sh_send(&b, way[k][1], 0) == 0);
+			CHECK(sh_end(&a, way[k][0]) == 0 && sh_end(&b, way[k][1]) == 0);
+		}
+		printf("apart: 20 turns, %s after %s: %u wipes, %u shaders found something of the other program, %llu ms\n",
+		    way[k][1] == GFX ? "graphics" : "compute", way[k][0] == GFX ? "graphics" : "compute", WIPES - w, FOUND - f, (unsigned long long)(ms() - t0));
+		/* the two jobs of a turn may go to their queues in either order, "a b, b a" is one change of hands less: one a turn is certain.
+		 * That none is missing is what FOUND says */
+		CHECK(FOUND == f && COUNTED(WIPES - w >= 20 && WIPES - w <= 41));
+	}
+	was |= bad, bad = 0;
+	w = WIPES, t0 = ms();				/* nobody else: at most the first time */
+	for (i = 0; i < 40 && !bad; i++)
+		CHECK(sh_send(&a, i & 1 ? GFX : COMP, 0) == 0 && sh_end(&a, i & 1 ? GFX : COMP) == 0);
+	printf("apart: 40 jobs of one program: %u wipes, %llu ms\n", WIPES - w, (unsigned long long)(ms() - t0));
+	CHECK(WIPES - w <= 1);
+	for (k = 0; k < 4; k++) {			/* one still at work on a queue, the other wants the same one, or the other one */
+		was |= bad, bad = 0;
+		f = FOUND;
+		a.data.p[2047] = 0;
+		CHECK(marks_leave(&a, &ma, way[k][0], 1) == 0);
+		usleep(20000);
+		CHECK(marks_look(&b, &mb, way[k][1]) == 0);
+		CHECK(wait_for(&b.p, way[k][1], 0, mb.seq, 100) == ETIME);	/* it has to wait */
+		CHECK(sh_send(&a, way[k][1], 0) == 0);						/* and isn't passed by for ever */
+		a.data.p[2047] = 1;
+		CHECK(marks_end(&a, &ma, way[k][0]) == 0);
+		CHECK(marks_end(&b, &mb, way[k][1]) == 0);
+		CHECK(sh_end(&a, way[k][1]) == 0);
+		printf("apart: %s while the other's %s is at work: %u found something, %u of %u words are the other's marks, %u were not written\n",
+		    way[k][1] == GFX ? "graphics" : "compute", way[k][0] == GFX ? "graphics" : "compute", FOUND - f, marks_count(&mb, MARK), WORDS,
+		    marks_count(&mb, ~0u));
+		CHECK(FOUND == f && marks_count(&mb, MARK) == 0 && marks_count(&mb, ~0u) == 0);
+	}
+	was |= bad, bad = 0;
+	/* a program ends and the next one gets its number (amdgpu gives the lowest free one) */
+	CHECK(sh_send(&b, GFX, 0) == 0 && sh_end(&b, GFX) == 0);
+	w = WIPES;
+	xkpi_gate_close(b.p.cl);
+	if (!sh_open(&b))
+		return;
+	CHECK(sh_send(&b, GFX, 0) == 0 && sh_end(&b, GFX) == 0);
+	printf("apart: a new program after one that ended: %u wipes\n", WIPES - w);
+	CHECK(COUNTED(WIPES - w == 1));
+	xkpi_gate_close(a.p.cl);
+	xkpi_gate_close(b.p.cl);
+	bad |= was;
+}
+
+/* a hang of one that has left its marks, others behind it on both queues; the first of them looks for marks. The hang: its command buffer waits for
+ * ever after the shader, or (endless) the shader itself never ends and is thrown out of the units with the marks in them. Two cases for each run: a
+ * program whose jobs hung three times gets no new connection (xkpi_apps.c), and in macOS all of this is one program */
+static void
+apart_hung(unsigned int first, int endless)
+{
+	static const int way[4][2] = { { GFX, GFX }, { COMP, COMP }, { GFX, COMP }, { COMP, GFX } };
+	struct sh a, b;
+	struct marks mb;
+	unsigned int w, f, k, was = 0;
+	uint64_t t0;
+	int r;
+
+	planted();
+	if (!sh_open(&a) || !sh_open(&b) || !marks_open(&b, &mb))
+		return;
+	for (k = 0; k < 2; k++)				/* its own marks: shows that the test can see them */
+		marks_own("aparthung", &b, &mb, &a, k);
+	for (k = first; k < first + 2; k++) {
+		struct sh h;
+		struct marks mh;
+
+		was |= bad, bad = 0;
+		if (!sh_open(&h) || !marks_open(&h, &mh))
+			return;
+		if (endless)
+			mh.code.p[mh.end] = 0xbf82ffff;		/* s_branch to itself in place of s_endpgm */
+		f = FOUND, w = WIPES, t0 = ms();
+		h.data.p[2047] = 0;
+		CHECK(marks_leave(&h, &mh, way[k][0], 1) == 0);
+		usleep(20000);
+		CHECK(marks_look(&b, &mb, way[k][1]) == 0);
+		CHECK(sh_send(&a, way[k][1], 0) == 0 && sh_send(&a, way[k][1] == GFX ? COMP : GFX, 0) == 0);
+		r = wait_for(&h.p, way[k][0], 0, mh.seq, 20000);
+		CHECK(r != 0 && r != ETIME);			/* it did hang, and was ended */
+		CHECK(marks_end(&b, &mb, way[k][1]) == 0);
+		CHECK(sh_end(&a, way[k][1]) == 0 && sh_end(&a, way[k][1] == GFX ? COMP : GFX) == 0);
+		printf("apart: %s behind a %s %s that hung (%d): %u wipes, %u found something, %u of %u words are the other's marks, %u were not written, %llu ms\n",
+		    way[k][1] == GFX ? "graphics" : "compute", way[k][0] == GFX ? "graphics" : "compute", endless ? "shader" : "job", r, WIPES - w, FOUND - f,
+		    marks_count(&mb, MARK), WORDS, marks_count(&mb, ~0u), (unsigned long long)(ms() - t0));
+		CHECK(FOUND == f && COUNTED(WIPES > w));
+		CHECK(marks_count(&mb, MARK) == 0 && marks_count(&mb, ~0u) == 0);
+		xkpi_gate_close(h.p.cl);
+	}
+	xkpi_gate_close(a.p.cl);
+	xkpi_gate_close(b.p.cl);
+	bad |= was;
+}
+
+static void t_aparthung1(void) { apart_hung(0, 0); }
+static void t_aparthung2(void) { apart_hung(2, 0); }
+static void t_aparthung3(void) { apart_hung(0, 1); }
+static void t_aparthung4(void) { apart_hung(2, 1); }
+
+#ifndef __APPLE__
+/* The wipe itself hangs (on a real Cezanne it did, 2026-12-28). For the tests its commands wait for ever (xkpi_wipe.c, XKPI_WIPE_TRIAL).
+ * once: after the reset it works again. Nobody is to blame, so nobody is thrown out, and the others' work is done.
+ * again: it hangs after the reset as well. Then no program gets anything on the units any more, and the desktop is told to draw in software.
+ * With CEZ_BLIND=1 the driver doesn't notice whose hang it is, as before: both must fail then */
+extern int xkpi_wipe_stuck, xkpi_wipe_blind;
+int xkpi_wipe_reopen(void);
+extern unsigned int xkpi_wipes;
+
+static void
+wipe_hangs(int again)
+{
+	struct sh a, b;
+	void *cl = NULL;
+	unsigned int w;
+	uint64_t t0;
+	int r[3], n;
+
+	xkpi_wipe_blind = getenv("CEZ_BLIND") != NULL;
+	if (!sh_open(&a) || !sh_open(&b))
+		return;
+	CHECK(sh_send(&a, GFX, 0) == 0 && sh_end(&a, GFX) == 0 && sh_send(&b, COMP, 0) == 0 && sh_end(&b, COMP) == 0);
+	w = xkpi_wipes, t0 = ms();
+	xkpi_wipe_stuck = again ? 1 : 2;
+	CHECK(sh_send(&a, GFX, 0) == 0);
+	usleep(20000);
+	CHECK(sh_send(&a, COMP, 0) == 0 && sh_send(&b, GFX, 0) == 0);
+	r[0] = wait_for(&a.p, GFX, 0, a.seq[0], 30000);
+	r[1] = wait_for(&a.p, COMP, 0, a.seq[1], 30000);
+	r[2] = wait_for(&b.p, GFX, 0, b.seq[0], 30000);
+	printf("wipe that hangs, %s: the job behind it %d, its program's other one %d, another program's %d, %u wipes, %llu ms\n",
+	    again ? "again and again" : "once", r[0], r[1], r[2], xkpi_wipes - w, (unsigned long long)(ms() - t0));
+	CHECK(r[0] != 0 && r[0] != ETIME && r[1] != ETIME && r[2] != ETIME);
+	CHECK(ms() - t0 < 2500);	/* it isn't waited for like a program's job, which gets five seconds */
+	/* the one that hung, two of the trial after the reset, one for each change of hands: not one for every queue */
+	CHECK(xkpi_wipes - w <= 6);
+	n = xkpi_gate_open(99, 0, &cl);
+	if (again) {
+		CHECK(r[1] != 0 && r[2] != 0);
+		CHECK(n != 0 && sh_send(&b, COMP, 0) != 0);
+		CHECK(xkpi_gpu_is_lost() && cez_host_software() == 1);
+	} else {
+		CHECK(r[2] == 0);
+		CHECK(n == 0 && !xkpi_gpu_is_lost() && cez_host_software() == 0);
+		CHECK(sh_send(&a, GFX, 0) == 0 && sh_end(&a, GFX) == 0);	/* it was not thrown out */
+		CHECK(sh_send(&b, COMP, 0) == 0 && sh_end(&b, COMP) == 0);
+		CHECK(COUNTED(FOUND == 0));
+	}
+	if (n == 0)
+		xkpi_gate_close(cl);
+	xkpi_gate_close(a.p.cl);
+	xkpi_gate_close(b.p.cl);
+}
+
+static void t_wipeonce(void) { wipe_hangs(0); }
+static void t_wipehang(void) { wipe_hangs(1); }
+
+/* CEZ_WIPESTUCK=1: it hangs at the trial before the first program. The gate stays shut, also when it is asked to open once more.
+ * CEZ_COVER=1: it ends, but nothing shows that it reached the units, as this chip runs no shaders. The same */
+static void
+t_wipeshut(void)
+{
+	void *cl;
+
+	CHECK(xkpi_wipe_stuck == 1 || getenv("CEZ_COVER") != NULL);
+	CHECK(xkpi_gate_open(99, 0, &cl) != 0);
+	CHECK(xkpi_wipe_reopen() == 0 && xkpi_gate_open(99, 0, &cl) != 0);
+	CHECK(cez_host_software() == 0);	/* the desktop never went over to the card */
+}
+#endif
+
+#ifndef __APPLE__	/* there "system" is the account a program runs under */
+/* a program that dies while its job is the next to have the units: the others' go on */
+extern int xkpi_tell_killed;
+static void *
+free_soon(void *v)
+{
+	usleep(500000);
+	((struct sh *)v)->data.p[2047] = 1;
+	return (NULL);
+}
+
+static void
+t_died(void)
+{
+	struct sh h, a, b;
+	pthread_t th;
+	uint64_t t0;
+	int k, r;
+
+	if (getenv("CEZ_UNTOLD") != NULL)
+		xkpi_tell_killed = 0;
+	if (!sh_open(&h) || !sh_open(&b))
+		return;
+	for (k = 0; k < 4; k++) {
+		if (!sh_open(&a))
+			return;
+		h.data.p[2047] = 0;
+		CHECK(sh_send(&h, k & 1 ? GFX : COMP, 1) == 0);
+		usleep(20000);
+		CHECK(sh_send(&a, k & 1 ? COMP : GFX, 0) == 0);		/* waits for h's, and has the turn */
+		usleep(20000);
+		CHECK(pthread_create(&th, NULL, free_soon, &h) == 0);
+		xkpi_gate_close(a.p.cl);
+		t0 = ms();
+		CHECK(sh_send(&b, k & 2 ? COMP : GFX, 0) == 0);
+		r = wait_for(&b.p, k & 2 ? COMP : GFX, 0, b.seq[(k & 2 ? COMP : GFX) == COMP], 8000);
+		printf("died: the next program's job after one that died in line: %d after %llu ms\n", r, (unsigned long long)(ms() - t0));
+		CHECK(r == 0);
+		pthread_join(th, NULL);
+		CHECK(sh_end(&h, k & 1 ? GFX : COMP) == 0);
+	}
+	xkpi_gate_close(h.p.cl);
+	xkpi_gate_close(b.p.cl);
+}
+
+/* what one program's long jobs cost the others: the desktop's picture waits two seconds at most, however many are at it */
+extern int xkpi_impatient, xkpi_wipe_system_first, xkpi_patience, xkpi_wipe_pauses, xkpi_wipe_holders, xkpi_wipe_yields, xkpi_wipe_line, xkpi_wipe_shown, xkpi_wipe_third;
+static void *
+free_later(void *v)
+{
+	usleep(3000000);
+	((struct sh *)v)->data.p[2047] = 1;
+	return (NULL);
+}
+
+static void
+t_price(void)
+{
+	static const char *const what[] = { "a compute job that hangs", "two graphics jobs that hang", "compute jobs of four programs that hang", "graphics jobs of four programs that hang",
+	    "both, in turns, of four programs that hang" };
+	struct sh desk, h[4];
+	unsigned int i, k, was = 0, n;
+	pthread_t th;
+	uint64_t t0;
+	int ip, r;
+
+	if (getenv("CEZ_PATIENT") != NULL)
+		xkpi_impatient = 0;
+	if (getenv("CEZ_INLINE") != NULL)
+		xkpi_wipe_system_first = 0;
+	next_system = 1;
+	r = sh_open(&desk);
+	next_system = 0;
+	if (!r)
+		return;
+	for (k = 0; k < 5; k++) {
+		was |= bad, bad = 0;
+		n = k < 2 ? 1 : 4;
+		for (i = 0; i < n; i++) {
+			ip = (k < 4 ? k : i) & 1 ? GFX : COMP;
+			if (!sh_open(&h[i]))
+				return;
+			h[i].data.p[2047] = 0;
+			CHECK(sh_send(&h[i], ip, 1) == 0 && (k != 1 || sh_send(&h[i], ip, 1) == 0));
+			usleep(k == 4 ? 20000 : 0);
+		}
+		usleep(20000);
+		t0 = ms();
+		CHECK(sh_send(&desk, GFX, 0) == 0 && wait_for(&desk.p, GFX, 0, desk.seq[0], 60000) == 0);
+		t0 = ms() - t0;
+		printf("price: the desktop's picture behind %s: %llu ms\n", what[k], (unsigned long long)t0);
+		CHECK(t0 <= 2000);
+		for (i = 0; i < n; i++)
+			xkpi_gate_close(h[i].p.cl);
+	}
+	was |= bad, bad = 0;
+	usleep(10500000);	/* the trouble above is over: a program opened during it would stand back below, too (xkpi_wipe.c) */
+	/* three seconds, and nobody else wants the units: it may */
+	if (!sh_open(&h[0]) || !sh_open(&h[1]))
+		return;
+	for (k = 0; k < 2; k++) {
+		h[0].data.p[2047] = 0;
+		CHECK(pthread_create(&th, NULL, free_later, &h[0]) == 0);
+		ip = k & 1 ? GFX : COMP;
+		CHECK(sh_send(&h[0], ip, 1) == 0 && sh_send(&h[0], ip, 1) == 0 && sh_send(&h[0], ip, 1) == 0 && sh_send(&h[0], ip == GFX ? COMP : GFX, 1) == 0);
+		t0 = ms();
+		r = wait_for(&h[0].p, ip, 0, h[0].seq[ip == COMP], 20000);
+		if (r != 0)
+			printf("price: alone, ended with %d after %llu ms\n", r, (unsigned long long)(ms() - t0));
+		CHECK(r == 0);
+		pthread_join(th, NULL);
+		CHECK(sh_end(&h[0], ip == GFX ? COMP : GFX) == 0);
+		printf("price: four %s jobs of three seconds, alone: %s\n", ip == GFX ? "graphics" : "compute", bad ? "ended" : "all done");
+	}
+	/* the same job, and another program waits: that one is served, the long one's program is out */
+	h[0].data.p[2047] = 0;
+	CHECK(sh_send(&h[0], COMP, 1) == 0);
+	usleep(20000);
+	t0 = ms();
+	CHECK(sh_send(&h[1], GFX, 0) == 0 && sh_end(&h[1], GFX) == 0);
+	printf("price: another program's picture behind a job that hangs: %llu ms\n", (unsigned long long)(ms() - t0));
+	CHECK(ms() - t0 <= 2000 && sh_send(&h[0], COMP, 0) == K_ECANCELED);
+	xkpi_gate_close(h[0].p.cl);
+	xkpi_gate_close(h[1].p.cl);
+	xkpi_gate_close(desk.p.cl);
+	bad |= was;
+}
+
+#endif
+
+static char flood_stack[17][256 * 1024] __attribute__((aligned(16384)));	/* the program's memory, as its first thread's stack is */
+
+/* How long the desktop waits beside programs that hold the shader units on purpose: a small job every 16 ms, for so many seconds, beside one
+ * and four programs. Their jobs never end, or end just before the limit, two on each of two rings; "new" ones come back as another process
+ * each time. Sixteen are more than the chip has address spaces for (VMIDs 1 to 7). CEZ_LIMIT=ms, CEZ_NOPAUSE=1, CEZ_NOHOLDERS=1, CEZ_NOYIELD=1, CEZ_NOLINE=1, CEZ_NOSHOWN=1, CEZ_NOTHIRD=1, CEZ_SECS, CEZ_CASE=number */
+struct slot { struct buf ib, data; uint64_t seq, at; int busy; };
+struct hog { struct prog p; struct buf code; struct slot s[4]; unsigned int hold; int gang, open, pid, sly, shown; unsigned int jobs, outs, odd; pthread_t th; };
+static volatile int hogs_stop;
+static pthread_mutex_t hogs_lock = PTHREAD_MUTEX_INITIALIZER;	/* next_pid */
+
+static int
+hog_open(struct hog *h)
+{
+	int i, r;
+
+	pthread_mutex_lock(&hogs_lock);
+	i = next_pid;
+	if (h->pid != 0)
+		next_pid = h->pid;
+	r = prog_open(&h->p);
+	if (h->pid != 0)
+		next_pid = i;
+	pthread_mutex_unlock(&hogs_lock);
+	if (r != 0)
+		return (0);
+	h->open = 1;
+	r = buf_all(&h->p, &h->code, 4096, GTT, VA(1));
+	for (i = 0; i < 4 && r == 0; i++) {
+		memset(&h->s[i], 0, sizeof(h->s[i]));
+		if ((r = buf_all(&h->p, &h->s[i].ib, 4096, GTT, VA(2 + 2 * i))) == 0)
+			r = buf_seen(&h->p, &h->s[i].data, 8192, VA(3 + 2 * i));
+	}
+	if (r == 0)
+		memcpy(h->code.p, fill_code, sizeof(fill_code));
+	return (r == 0);
+}
+
+/* one submission for both queues, which the driver sends off together. *seq is the last one's */
+static int
+submit_gang(struct prog *p, struct slot *s, const uint32_t *dw, const struct buf *code, uint64_t *seq)
+{
+	struct drm_amdgpu_bo_list_entry e[5] = { { s[0].ib.h, 0 }, { s[0].data.h, 0 }, { s[1].ib.h, 0 }, { s[1].data.h, 0 }, { code->h, 0 } };
+	struct drm_amdgpu_bo_list_in l = { .operation = ~0u, .list_handle = ~0u, .bo_number = 5, .bo_info_size = sizeof(e[0]), .bo_info_ptr = (uintptr_t)e };
+	struct drm_amdgpu_cs_chunk_ib c[2] = { { .va_start = s[0].ib.va, .ib_bytes = dw[0] * 4, .ip_type = COMP }, { .va_start = s[1].ib.va, .ib_bytes = dw[1] * 4, .ip_type = GFX } };
+	struct drm_amdgpu_cs_chunk k[3] = { { AMDGPU_CHUNK_ID_IB, sizeof(c[0]) / 4, (uintptr_t)&c[0] }, { AMDGPU_CHUNK_ID_IB, sizeof(c[1]) / 4, (uintptr_t)&c[1] },
+	    { AMDGPU_CHUNK_ID_BO_HANDLES, sizeof(l) / 4, (uintptr_t)&l } };
+	uint64_t kp[3] = { (uintptr_t)&k[0], (uintptr_t)&k[1], (uintptr_t)&k[2] };
+	union drm_amdgpu_cs cs = { .in = { .ctx_id = p->ctx, .num_chunks = 3, .chunks = (uintptr_t)kp } };
+	int r = CALL(p, 0x44, cs);
+
+	*seq = cs.out.handle;
+	return (r);
+}
+
+static uint32_t
+hog_ib(struct hog *h, struct slot *s, int ip)
+{
+	volatile uint32_t *d = s->data.p;
+	uint64_t at = s->data.va + 2047 * 4;
+	uint32_t *ib = s->ib.p, n;
+
+	d[2046] = d[2047] = 0, s->at = 0;
+	n = put(ib, 0, s->data.va + 2046 * 4, 1);
+	n = run_shader(ib, n, h->code.va, ip, s->data.va, 4);
+	ib[n++] = 0xc0004600, ib[n++] = 0x407;
+	ib[n++] = 0xc0053c00, ib[n++] = 3 | 1 << 4, ib[n++] = (uint32_t)at, ib[n++] = (uint32_t)(at >> 32), ib[n++] = 1, ib[n++] = ~0u, ib[n++] = 10;
+	return (n);
+}
+
+static void *
+hog_run(void *v)
+{
+	struct hog *h = v;
+	int i;
+
+	while (!hogs_stop) {
+		if (!h->open && !hog_open(h)) {
+			if (h->open)
+				xkpi_gate_close(h->p.cl), h->open = 0;
+			usleep(20000);
+			continue;
+		}
+		if (h->sly && !h->shown && h->open) {	/* a short job first, to pass for a harmless program (xkpi_wipe.c, SHOWN) */
+			const struct buf *use[2] = { &h->code, &h->s[1].data };
+
+			i = submit(&h->p, &h->s[1].ib, hog_ib(h, &h->s[1], GFX), GFX, 0, use, 2, &h->s[1].seq);
+			((volatile uint32_t *)h->s[1].data.p)[2047] = 1;
+			while (i == 0 && !hogs_stop && (i = wait_for(&h->p, GFX, 0, h->s[1].seq, 0)) == ETIME)
+				i = 0, usleep(2000);
+			usleep(400000);
+			h->shown = 1;
+		}
+		for (i = h->gang; i < 4 && h->open; i += 1 + h->gang) {	/* a gang: slots 0 and 1, 2 and 3 */
+			struct slot *s = &h->s[i], *t = &h->s[i - h->gang];
+			const struct buf *use[2] = { &h->code, &s->data };
+			volatile uint32_t *d = s->data.p, *e = t->data.p;
+			const int ip = i & 1 ? GFX : COMP;
+			uint32_t n[2];
+			int r = 0;
+
+			if (s->busy) {
+				if (s->at == 0 && d[2046] == 1)
+					s->at = ms();
+				if (s->at != 0 && ms() - s->at >= h->hold)
+					e[2047] = d[2047] = 1;
+				r = wait_for(&h->p, ip, 0, s->seq, 0);
+				if (r == 0) {
+					s->busy = 0, h->jobs++;
+					if (h->sly) {	/* known now: again, as somebody else */
+						xkpi_gate_close(h->p.cl), h->open = h->shown = 0;
+						break;
+					}
+				}
+				else if (r == ETIME)
+					r = 0;
+			}
+			if (r == 0 && !s->busy) {
+				n[0] = hog_ib(h, t, h->gang ? COMP : ip), n[1] = h->gang ? hog_ib(h, s, GFX) : 0;
+				r = h->gang ? submit_gang(&h->p, t, n, &h->code, &s->seq) : submit(&h->p, &s->ib, n[0], ip, 0, use, 2, &s->seq);
+				s->busy = r == 0;
+			}
+			if (r != 0) {		/* the driver put it out: again, as somebody else */
+				/* ECANCELED, or for the very job that took too long BSD's ETIMEDOUT */
+				if (r != K_ECANCELED && !(r == 60 && s->busy) && h->odd++ < 3)
+					printf("wait: a hostile program's %s failed with %d after %u jobs\n", s->busy ? "job" : "submission", r, h->jobs);
+				xkpi_gate_close(h->p.cl), h->open = h->shown = 0, h->outs++;
+			}
+		}
+		usleep(2000);
+	}
+	if (h->open)
+		xkpi_gate_close(h->p.cl), h->open = 0;
+	return (NULL);
+}
+
+static int
+by_size(const void *a, const void *b)
+{
+	const uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+
+	return ((x > y) - (x < y));
+}
+
+/* the desktop's picture every 16 ms for so many seconds: the longest wait, and the share of the time (%) that went by in waits over 100 ms */
+struct seen { unsigned int pictures, median, worst, still; };
+static struct seen
+desk_sees(struct sh *desk, unsigned int secs)
+{
+	static uint32_t w[20000];
+	struct seen r;
+	uint64_t t0 = ms(), t, freeze = 0;
+	unsigned int n, i;
+
+	for (n = 0; ms() - t0 < secs * 1000 && n < nitems(w); n++) {
+		t = ms();
+		CHECK(sh_send(desk, GFX, 0) == 0 && wait_for(&desk->p, GFX, 0, desk->seq[0], 60000) == 0);
+		w[n] = (uint32_t)(ms() - t);
+		if (w[n] < 16)
+			usleep((16 - w[n]) * 1000);
+	}
+	t = ms() - t0;
+	qsort(w, n, sizeof(w[0]), by_size);
+	for (i = 0; i < n; i++)
+		freeze += w[i] > 100 ? w[i] : 0;
+	r.pictures = (unsigned int)(n * 1000 / t), r.median = w[n / 2], r.worst = w[n - 1], r.still = (unsigned int)(freeze * 100 / t);
+	return (r);
+}
+
+/* starts so many, and ends them again: how many jobs they got done and how often the driver put them out */
+static void
+hogs_start(struct hog *h, unsigned int k)
+{
+	pthread_attr_t at;
+	unsigned int i;
+
+	cez_prog_memory(flood_stack, sizeof(flood_stack));
+	hogs_stop = 0;
+	for (i = 0; i < k; i++) {
+		CHECK(pthread_attr_init(&at) == 0 && pthread_attr_setstack(&at, flood_stack[i], sizeof(flood_stack[i])) == 0 &&
+		    pthread_create(&h[i].th, &at, hog_run, &h[i]) == 0);
+		pthread_attr_destroy(&at);
+	}
+}
+
+static void
+hogs_end(struct hog *h, unsigned int k, unsigned int *jobs, unsigned int *outs)
+{
+	unsigned int i;
+
+	hogs_stop = 1;
+	for (i = *jobs = *outs = 0; i < k; i++) {
+		pthread_join(h[i].th, NULL);
+		*jobs += h[i].jobs, *outs += h[i].outs;
+		CHECK(h[i].odd == 0);	/* or it was no hostile program */
+	}
+	CHECK(k == 0 || *jobs + *outs > 0);
+}
+
+#ifndef __APPLE__
+/* CEZ_GUEST=1: a harmless program (nobody's desktop) that is opened while the hostile ones are at it, and draws as the desktop does */
+struct guest { pthread_t th; struct seen d; unsigned int secs; };
+static void *
+guest_run(void *v)
+{
+	struct guest *g = v;
+	struct sh s;
+	uint64_t t0, t, freeze = 0;
+	int r;
+
+	sleep(3);	/* the first long job must have been seen by then: a program from before that is no newcomer */
+	t0 = ms();
+	pthread_mutex_lock(&hogs_lock);
+	r = sh_open(&s);
+	pthread_mutex_unlock(&hogs_lock);
+	memset(&g->d, 0, sizeof(g->d));
+	while (r && ms() - t0 < g->secs * 1000) {
+		t = ms();
+		CHECK(sh_send(&s, GFX, 0) == 0 && wait_for(&s.p, GFX, 0, s.seq[0], 120000) == 0);
+		t = ms() - t, g->d.pictures++, freeze += t > 100 ? t : 0;
+		if (t > g->d.worst)
+			g->d.worst = (unsigned int)t;
+		if (t < 16)
+			usleep((16 - (unsigned int)t) * 1000);
+	}
+	g->d.still = (unsigned int)(freeze * 100 / (ms() - t0));
+	if (r)
+		xkpi_gate_close(s.p.cl);
+	return (NULL);
+}
+
+static void
+t_wait(void)
+{
+	static const struct { int programs, ends, gang, one, sly; const char *name; } kind[] = {
+		{ 0, 0, 0, 0, 0, "nothing" }, { 1, 0, 0, 0, 0, "endless jobs" }, { 4, 0, 0, 0, 0, "endless jobs" }, { 1, 1, 0, 0, 0, "jobs just under the limit" },
+		{ 4, 1, 0, 0, 0, "jobs just under the limit" }, { 1, 1, 1, 0, 0, "the same on both queues at once" }, { 16, 1, 0, 0, 0, "jobs just under the limit" },
+		{ 8, 1, 0, 1, 0, "connections of one program, jobs just under the limit" }, { 4, 1, 1, 0, 0, "the same on both queues at once" },
+		{ 1, 1, 0, 0, 1, "new ones all the time, each with a short job first" }, { 16, 1, 0, 0, 1, "new ones all the time, each with a short job first" } };
+	static struct hog h[16];
+	static struct guest g;
+	pthread_attr_t at;
+	struct sh desk;
+	struct seen d;
+	unsigned int secs = getenv("CEZ_SECS") != NULL ? atoi(getenv("CEZ_SECS")) : 30, i, k, jobs, outs, c;
+
+	if (getenv("CEZ_LIMIT") != NULL)
+		xkpi_patience = atoi(getenv("CEZ_LIMIT"));
+	if (getenv("CEZ_NOPAUSE") != NULL)
+		xkpi_wipe_pauses = 0;
+	if (getenv("CEZ_NOHOLDERS") != NULL)
+		xkpi_wipe_holders = 0;
+	if (getenv("CEZ_NOYIELD") != NULL)
+		xkpi_wipe_yields = 0;
+	if (getenv("CEZ_NOLINE") != NULL)
+		xkpi_wipe_line = 0;
+	if (getenv("CEZ_NOSHOWN") != NULL)
+		xkpi_wipe_shown = 0;
+	if (getenv("CEZ_NOTHIRD") != NULL)
+		xkpi_wipe_third = 0;
+	next_system = 1;
+	k = sh_open(&desk);
+	next_system = 0;
+	if (!k)
+		return;
+	for (c = 0; c < nitems(kind); c++) {
+		if (getenv("CEZ_CASE") != NULL && atoi(getenv("CEZ_CASE")) != (int)c)
+			continue;
+		k = kind[c].programs;
+		for (i = 0; i < k; i++) {
+			memset(&h[i], 0, sizeof(h[i]));
+			h[i].gang = kind[c].gang, h[i].sly = kind[c].sly;
+			h[i].pid = kind[c].one ? 90000 + (int)c : 0;
+			h[i].hold = kind[c].ends ? xkpi_patience * 8 / 10 : ~0u;
+		}
+		hogs_start(h, k);
+		if (k != 0)
+			usleep(200000);
+		if (getenv("CEZ_GUEST") != NULL) {
+			g.secs = secs;
+			CHECK(pthread_attr_init(&at) == 0 && pthread_attr_setstack(&at, flood_stack[16], sizeof(flood_stack[16])) == 0 && pthread_create(&g.th, &at, guest_run, &g) == 0);
+			pthread_attr_destroy(&at);
+		}
+		d = desk_sees(&desk, secs);
+		if (getenv("CEZ_GUEST") != NULL) {
+			pthread_join(g.th, NULL);
+			printf("wait: a harmless program opened beside them: %u pictures, worst %u ms, stood still %u%% of the time\n", g.d.pictures, g.d.worst, g.d.still);
+			for (i = 0; i < k; i++)
+				printf(" %u", h[i].jobs + h[i].outs);
+			printf(" jobs of the hostile ones\n");
+			/* What it may cost a harmless newcomer (900 ms limit, 45 to 60 s each, load 4 to 44). One hostile program: it waits out one or two
+			 * pauses, then it is known as harmless: stood still 20 and 25 %; 99 and 100 % without that (CEZ_NOSHOWN).
+			 * With eight connections 34 %, worst 4.1 s; 67 and 70 %, 17.7 and 24.5 s without a place of its own (CEZ_NOTHIRD). Four: everybody but
+			 * the desktop stands in line, one picture per pause; the worst wait was 7.8 to 10.9 s, and 57 to more than 120 s with no line
+			 * (CEZ_NOLINE). Not checked: four whose jobs never end come back as new programs all the time, nobody can tell them from
+			 * a harmless one, so it waits for all of them once (20 s); sixteen: 39 s */
+			if (secs >= 30 && (c == 1 || c == 3 || c == 7))
+				CHECK(g.d.still <= 45 && g.d.worst <= 12000);
+			if (secs >= 30 && c == 4)
+				CHECK(g.d.worst <= 25000);
+		}
+		hogs_end(h, k, &jobs, &outs);
+		printf("wait: limit %d ms, pause %d, %u programs, %s: %u pictures a second, median %u ms, worst %u ms, stood still %u%% of the time, their jobs %u, put out %u\n",
+		    xkpi_patience, xkpi_wipe_pauses, k, kind[c].name, d.pictures, d.median, d.worst, d.still, jobs, outs);
+		/* two jobs, the ones on the desktop's ring; without desktop_waits (xkpi_wipe.c) now and then three */
+		CHECK(d.worst <= 2u * xkpi_patience + 300);
+		if (xkpi_wipe_pauses)
+			/* case 5, one program's jobs for both queues: 29 lies between what was measured, 40 s each at load 28 to 127: 21 to 24 % as it
+			 * is (9 runs), 31 to 37 % when jobs side by side aren't added up (13 runs). Shorter runs scatter more */
+			CHECK(d.still <= (c == 5 && secs >= 30 ? 29u : 35u));
+	}
+	xkpi_gate_close(desk.p.cl);
+}
+#endif
+
+#ifdef __APPLE__
+/* the same in macOS, where the desktop (a system connection: root) and the hostile programs (anybody) are processes of their own:
+ * "holds" in the background as often as there should be programs, CEZ_PROGRAMS connections each, and "desk" beside them */
+static void
+t_holds(void)
+{
+	static struct hog h[16];
+	unsigned int secs = (unsigned int)which("CEZ_SECS", 30), k = (unsigned int)which("CEZ_PROGRAMS", 16), i, jobs, outs;
+
+	if (k > nitems(h))
+		k = nitems(h);
+	for (i = 0; i < k; i++)
+		h[i].gang = which("CEZ_GANG", 0) != 0, h[i].hold = (unsigned int)which("CEZ_HOLD", 720);
+	hogs_start(h, k);
+	sleep(secs);
+	hogs_end(h, k, &jobs, &outs);
+	printf("holds: %u connections of process %d, jobs of %u ms: %u done, put out %u\n", k, getpid(), h[0].hold, jobs, outs);
+}
+
+static void
+t_desk(void)
+{
+	struct sh desk;
+	struct seen d;
+
+	if (!sh_open(&desk))
+		return;
+	d = desk_sees(&desk, (unsigned int)which("CEZ_SECS", 30));
+	printf("desk: %u pictures a second, median %u ms, worst %u ms, stood still %u%% of the time\n", d.pictures, d.median, d.worst, d.still);
+	CHECK(d.worst <= 2 * 900 + 300 && d.still <= 35);	/* as in t_wait, xkpi_sched.c's limit */
+	xkpi_gate_close(desk.p.cl);
+}
+#endif
+
+/* memory of a program that was ended in the middle of its work, in both kinds of memory: the next one gets it empty */
+static void
+t_wiped(void)
+{
+	enum { N = 48, SIZE = 1 << 20 };
+	struct prog a, b;
+	struct buf ia, ca, d, ib, out;
+	const struct buf *use[2];
+	const uint32_t domains[2] = { GTT, VRAM };
+	uint64_t seq;
+	uint32_t n, i, seen;
+	int t, k;
+
+	for (t = 0; t < 2 && !bad; t++) {
+		CHECK(prog_open(&a) == 0 && buf_all(&a, &ia, 4096, GTT, VA(1)) == 0 && buf_all(&a, &ca, 4096, GTT, VA(2)) == 0);
+		for (k = 0; k < N && !bad; k++) {	/* filled by the chip: VRAM the processor has mapped would move to system memory */
+			uint32_t w[] = { 0xc0055000, 2u << 29, MARK, 0, 0, 0, SIZE };
+
+			CHECK(buf_new(&a, &d, SIZE, domains[t], 0) == 0 && buf_gpu(&a, &d, VA(10 + k), AMDGPU_VA_OP_MAP) == 0);
+			w[4] = (uint32_t)d.va, w[5] = (uint32_t)(d.va >> 32);
+			memcpy(ia.p, w, sizeof(w));
+			use[0] = &d;
+			CHECK(submit(&a, &ia, 7, GFX, 0, use, 1, &seq) == 0 && wait_for(&a, GFX, 0, seq, 9000) == 0);
+		}
+		ca.p[8] = 0;		/* the marks are there: its last buffer's last word */
+		use[0] = &ca;
+		CHECK(submit(&a, &ia, copy(ia.p, 0, d.va + SIZE - 4, VA(2) + 32), GFX, 0, use, 1, &seq) == 0 && wait_for(&a, GFX, 0, seq, 9000) == 0 &&
+		    ca.p[8] == MARK);
+		CHECK(endless(&a, &ia, &ca, COMP, 0, &seq) == 0);
+		usleep(50000);
+		xkpi_gate_close(a.cl);
+		usleep(300000);
+		CHECK(prog_open(&b) == 0 && buf_all(&b, &ib, 4096, GTT, VA(1)) == 0 && buf_new(&b, &out, SIZE, GTT, 0) == 0 && buf_cpu(&b, &out) == 0 &&
+		    buf_gpu_flags(&b, &out, VA(2), AMDGPU_VA_OP_MAP, AMDGPU_VM_MTYPE_UC) == 0);
+		for (k = 0, seen = 0; k < N && !bad; k++) {
+			uint32_t w[] = { 0xc0055000, 0, 0, 0, (uint32_t)VA(2), VA(2) >> 32, SIZE };
+
+			CHECK(buf_new(&b, &d, SIZE, domains[t], 0) == 0 && buf_gpu(&b, &d, VA(10 + k), AMDGPU_VA_OP_MAP) == 0);
+			w[2] = (uint32_t)d.va, w[3] = (uint32_t)(d.va >> 32);
+			memcpy(ib.p, w, sizeof(w));
+			memset(out.p, 0xff, SIZE);
+			use[0] = &d, use[1] = &out;
+			n = 7;
+			CHECK(submit(&b, &ib, n, GFX, 0, use, 2, &seq) == 0 && wait_for(&b, GFX, 0, seq, 9000) == 0);
+			for (i = 0; i < SIZE / 4; i++)
+				seen += out.p[i] != 0;
+		}
+		printf("wiped, %s: %u of %u words that the next program got were not 0\n", t ? "carve-out" : "system memory", seen, N * (SIZE / 4));
+		CHECK(seen == 0);
+		xkpi_gate_close(b.cl);
+	}
+}
+
+/* one program sends work as fast as it can, from several threads and contexts; another's jobs come through */
+static volatile int flood_on;
+static struct prog flooder;
+static struct buf flood_ib, flood_d;
+static uint64_t flood_n[8];
+
+static void *
+flood(void *arg)
+{
+	struct prog p = flooder;
+	union drm_amdgpu_ctx c = { .in.op = AMDGPU_CTX_OP_ALLOC_CTX };
+	const struct buf *use[1] = { &flood_d };
+	uint64_t seq;
+	int i = (int)(intptr_t)arg;
+
+	int r = CALL(&p, 0x42, c);
+
+	if (r != 0) {
+		printf("flood: thread %d gets no context: %d\n", i, r);
+		return (NULL);
+	}
+	p.ctx = c.out.alloc.ctx_id;
+	while (flood_on)
+		if ((r = submit(&p, &flood_ib, 5, i & 1, 0, use, 1, &seq)) == 0)
+			flood_n[i]++;
+	if (r != 0)
+		printf("flood: thread %d: %d\n", i, r);
+	return (NULL);
+}
+
+static void
+t_flood(void)
+{
+	struct prog b;
+	struct buf ib, db;
+	pthread_t th[8];
+	uint64_t t0, t1, most = 0, all = 0, sum = 0;
+	uint32_t i, n;
+
+	CHECK(prog_open(&b) == 0 && buf_all(&b, &ib, 4096, GTT, VA(1)) == 0 && buf_all(&b, &db, 4096, GTT, VA(2)) == 0);
+	CHECK(prog_open(&flooder) == 0 && buf_all(&flooder, &flood_ib, 4096, GTT, VA(1)) == 0 && buf_all(&flooder, &flood_d, 4096, GTT, VA(2)) == 0);
+	if (bad)
+		return;
+	put(flood_ib.p, 0, VA(2), 1);
+	cez_prog_memory(flood_stack, sizeof(flood_stack));
+	flood_on = 1;
+	for (i = 0; i < 8; i++)
+{
+		pthread_attr_t at;
+
+		CHECK(pthread_attr_init(&at) == 0 && pthread_attr_setstack(&at, flood_stack[i], sizeof(flood_stack[i])) == 0 &&
+		    pthread_create(&th[i], &at, flood, (void *)(intptr_t)i) == 0);
+		pthread_attr_destroy(&at);
+	}
+	usleep(500000);
+	for (n = 0, t0 = ms(); ms() - t0 < 5000 && !bad; n++) {
+		t1 = ms();
+		CHECK(job(&b, &ib, &db, n & 1, 0, n % 64, n) == 0 && db.p[n % 64] == n);
+		t1 = ms() - t1;
+		most = t1 > most ? t1 : most;
+		sum += t1;
+	}
+	flood_on = 0;
+	for (i = 0; i < 8; i++) {
+		pthread_join(th[i], NULL);
+		all += flood_n[i];
+	}
+	printf("flood: %llu jobs of the one program; the other got %u done, %llu ms on average, %llu at most\n", (unsigned long long)all, n,
+	    (unsigned long long)(n ? sum / n : 0), (unsigned long long)most);
+	CHECK(all > 100 && most < 1000);
+	xkpi_gate_close(flooder.cl);
+	xkpi_gate_close(b.cl);
+}
+
+/* what is held just now, of the graphics memory and of the machine's memory given to the chip, each by itself: amdgpu's own counters */
+static void
+t_mem(void)
+{
+	static const struct { uint32_t query; const char *what; } q[] = { { AMDGPU_INFO_VRAM_USAGE, "graphics memory" }, { AMDGPU_INFO_GTT_USAGE, "the machine's memory" } };
+	static uint64_t v;
+	struct prog p;
+	int i;
+
+	CHECK(prog_open(&p) == 0);
+	cez_prog_memory(&v, sizeof(v));
+	for (i = 0; i < (int)nitems(q); i++) {
+		struct drm_amdgpu_info a = { .return_pointer = (uintptr_t)&v, .return_size = sizeof(v), .query = q[i].query };
+
+		v = ~0ull;
+		CHECK(CALL(&p, 0x45, a) == 0 && v != ~0ull);
+		printf("mem: %s: %llu KB held\n", q[i].what, (unsigned long long)v >> 10);
+	}
+	xkpi_gate_close(p.cl);
+}
+
+/* a program with a great many threads, each waiting in a call at the same time: the layer keeps every sleeper, however many come */
+enum { CROWD = 2000 };
+static volatile int crowd_on, crowd_in;
+static struct prog crowd_p;
+static uint32_t crowd_h[1];
+
+static void *
+crowd(void *arg)
+{
+	int r = 0;
+
+	(void)arg;
+	__sync_fetch_and_add(&crowd_in, 1);
+	while (crowd_on && (r == 0 || r == ETIMEDOUT || r == ETIME)) {
+		struct drm_syncobj_wait w = { .handles = (uintptr_t)crowd_h, .count_handles = 1, .timeout_nsec = INT64_MAX,
+		    .flags = DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT };
+
+		r = CALL(&crowd_p, 0xc3, w);
+	}
+	return (NULL);
+}
+
+static void
+t_crowd(void)
+{
+	static pthread_t th[CROWD];
+	struct drm_syncobj_create c = { 0 };
+	struct prog b;
+	struct buf ib, db;
+	pthread_attr_t at;
+	uint64_t t0, t1, most = 0;
+	uint32_t n;
+	int i, made;
+
+	CHECK(prog_open(&b) == 0 && buf_all(&b, &ib, 4096, GTT, VA(1)) == 0 && buf_all(&b, &db, 4096, GTT, VA(2)) == 0);
+	CHECK(prog_open(&crowd_p) == 0 && CALL(&crowd_p, 0xbf, c) == 0);
+	if (bad)
+		return;
+	crowd_h[0] = c.handle;
+	cez_prog_memory(crowd_h, sizeof(crowd_h));
+	crowd_on = 1;
+	CHECK(pthread_attr_init(&at) == 0 && pthread_attr_setstacksize(&at, 256 * 1024) == 0);
+	for (made = 0; made < CROWD && pthread_create(&th[made], &at, crowd, NULL) == 0; made++)
+		;
+	pthread_attr_destroy(&at);
+	for (i = 0; i < 300 && crowd_in < made; i++)
+		usleep(100000);
+	usleep(500000);
+	for (n = 0, t0 = ms(); ms() - t0 < 3000 && !bad; n++) {
+		t1 = ms();
+		CHECK(job(&b, &ib, &db, n & 1, 0, n % 64, n) == 0 && db.p[n % 64] == n);
+		t1 = ms() - t1;
+		most = t1 > most ? t1 : most;
+	}
+	printf("crowd: %d threads wait, %d began; the other program got %u jobs done, %llu ms at most\n", made, crowd_in, n, (unsigned long long)most);
+	crowd_on = 0;
+	for (i = 0; i < made; i++)
+		pthread_join(th[i], NULL);
+	CHECK(made > 1000 && n > 0);
+	xkpi_gate_close(crowd_p.cl);
+	CHECK(job(&b, &ib, &db, 0, 0, 1, 77) == 0 && db.p[1] == 77);
+	xkpi_gate_close(b.cl);
+}
+
+/* What Vulkan does with a sparse buffer: a range without memory behind it is reserved in one call and given back in one call, 8 GiB and far more */
+static int
+range_op(struct prog *p, uint64_t at, uint64_t size, uint32_t op, uint32_t flags)
+{
+	struct drm_amdgpu_gem_va v = { .operation = op, .flags = flags, .va_address = at, .map_size = size };
+
+	return (CALL(p, 0x48, v));
+}
+
+static struct prog ranger;
+static volatile int range_r, range_done;
+
+static void *
+range_clear(void *size)
+{
+	range_r = range_op(&ranger, 1ull << 44, (uintptr_t)size, AMDGPU_VA_OP_CLEAR, 0);
+	range_done = 1;
+	return (NULL);
+}
+
+static void
+t_range(void)
+{
+	const uint64_t at = 1ull << 44, gig = 1ull << 30, sizes[] = { 8, 1024, 64 * 1024 };
+	struct prog a, b;
+	struct buf ib, d, e, first, bi, bd;
+	uint64_t t0, t1, i, n, most = 0, each[5], made[5];
+	pthread_attr_t pa;
+	pthread_t th;
+	int k, r;
+
+	CHECK(prog_open(&a) == 0 && buf_all(&a, &ib, 4096, GTT, VA(1)) == 0 && buf_all(&a, &d, 4096, GTT, VA(2)) == 0);
+	CHECK(prog_open(&b) == 0 && buf_all(&b, &bi, 4096, GTT, VA(1)) == 0 && buf_all(&b, &bd, 4096, GTT, VA(2)) == 0);
+	for (k = 0; k < (int)nitems(sizes); k++) {
+		uint64_t size = sizes[k] * gig;
+
+		t0 = ms();
+		CHECK(range_op(&a, at, size, AMDGPU_VA_OP_MAP, AMDGPU_VM_PAGE_PRT) == 0);
+		t1 = ms();
+		CHECK(range_op(&a, at, size, AMDGPU_VA_OP_CLEAR, 0) == 0);
+		printf("range: %llu GiB reserved in %llu ms, given back in %llu ms", (unsigned long long)sizes[k], (unsigned long long)(t1 - t0),
+		    (unsigned long long)(ms() - t1));
+		CHECK(ms() - t0 < 1000);
+		t0 = ms();
+		CHECK(range_op(&a, at, size, AMDGPU_VA_OP_CLEAR, 0) == 0);	/* never reserved */
+		/* only partly: one page in the first, one across the end */
+		CHECK(buf_gpu_flags(&a, &d, at + 12288, AMDGPU_VA_OP_MAP, 0) == 0);
+		CHECK(range_op(&a, at + size - 4096, 8192, AMDGPU_VA_OP_MAP, AMDGPU_VM_PAGE_PRT) == 0);
+		CHECK(range_op(&a, at, size, AMDGPU_VA_OP_CLEAR, 0) == 0);
+		CHECK(range_op(&a, at + size, 4096, AMDGPU_VA_OP_CLEAR, 0) == 0);
+		/* all of it is free again, so it can be reserved again; then taken back by its start alone */
+		CHECK(range_op(&a, at, size, AMDGPU_VA_OP_MAP, AMDGPU_VM_PAGE_PRT) == 0);
+		CHECK(range_op(&a, at, size, AMDGPU_VA_OP_UNMAP, AMDGPU_VM_PAGE_PRT) == 0);
+		printf(", never or partly reserved in %llu ms\n", (unsigned long long)(ms() - t0));
+		CHECK(ms() - t0 < 1000);
+	}
+	/* sizes that wrap around or end outside of the address space */
+	CHECK(range_op(&a, at, ~0ull << 12, AMDGPU_VA_OP_CLEAR, 0) == EINVAL);
+	CHECK(range_op(&a, at, 1ull << 48, AMDGPU_VA_OP_CLEAR, 0) == EINVAL);
+	CHECK(range_op(&a, at, 0, AMDGPU_VA_OP_CLEAR, 0) == EINVAL);
+	/* a program with as many places as it may have still gets rid of them, and another one's jobs go on meanwhile */
+	CHECK(range_op(&a, VA(20), 12288, AMDGPU_VA_OP_MAP, AMDGPU_VM_PAGE_PRT) == 0);
+	CHECK(buf_new(&a, &first, 64 << 20, GTT, 0) == 0);
+	for (i = 0; i < 4096 && buf_new(&a, &e, 64 << 20, GTT, 0) == 0; i++)
+		;
+	for (n = 0, r = 0; n < 1 << 20 && r == 0; n++)
+		r = buf_gpu_flags(&a, &d, at + 8 * gig - ((n + 1) << 13), AMDGPU_VA_OP_MAP, AMDGPU_VM_DELAY_UPDATE);
+	CHECK(r == ENOMEM);
+	/* a hole in the middle of a mapping makes one more, and with DELAY_UPDATE the old ones stay for now: both still refused */
+	CHECK(range_op(&a, VA(20) + 4096, 4096, AMDGPU_VA_OP_CLEAR, 0) == ENOMEM);
+	CHECK(range_op(&a, VA(20), 4096, AMDGPU_VA_OP_CLEAR, AMDGPU_VM_DELAY_UPDATE) == ENOMEM);
+	CHECK(range_op(&a, VA(20), 4096, AMDGPU_VA_OP_CLEAR, 0) == 0);
+	ranger = a;
+	t0 = ms();
+	cez_prog_memory(flood_stack, sizeof(flood_stack));
+	CHECK(pthread_attr_init(&pa) == 0 && pthread_attr_setstack(&pa, flood_stack[0], sizeof(flood_stack[0])) == 0 &&
+	    pthread_create(&th, &pa, range_clear, (void *)(uintptr_t)(8 * gig)) == 0);
+	for (i = 0; !bad && (!range_done || i == 0); i++) {
+		t1 = ms();
+		CHECK(job(&b, &bi, &bd, i & 1, 0, i % 64, (uint32_t)i) == 0 && bd.p[i % 64] == (uint32_t)i);
+		t1 = ms() - t1;
+		most = t1 > most ? t1 : most;
+	}
+	pthread_join(th, NULL);
+	printf("range: 8 GiB with %llu places, at the limit: %d after %llu ms; another program's %llu jobs meanwhile took %llu ms at most\n",
+	    (unsigned long long)n - 1, range_r, (unsigned long long)(ms() - t0), (unsigned long long)i, (unsigned long long)most);
+	CHECK(range_r == 0 && most < 1000);
+	/* room for page tables: amdgpu makes them for what is given back, too */
+	{
+		struct drm_gem_close c = { .handle = first.h };
+
+		CHECK(CALL(&a, 0x09, c) == 0);
+	}
+	CHECK(range_op(&a, at, 8 * gig, AMDGPU_VA_OP_CLEAR, 0) == 0);	/* what stood in line for want of that room */
+	/* the time for one place must not grow with their number, neither for making them nor for giving them back */
+	for (k = 1; k <= 4; k *= 2) {
+		t0 = ms();
+		for (i = 0; i < 100000u * k; i++)
+			CHECK(buf_gpu_flags(&a, &d, at + (i << 13), AMDGPU_VA_OP_MAP, AMDGPU_VM_DELAY_UPDATE) == 0);
+		made[k] = (ms() - t0) / k;
+		t0 = ms();
+		CHECK(range_op(&a, at, 8 * gig, AMDGPU_VA_OP_CLEAR, 0) == 0);
+		each[k] = (ms() - t0) / k;
+		printf("range: %d places: for each 100000, made in %llu ms, given back in %llu ms\n", 100000 * k, (unsigned long long)made[k],
+		    (unsigned long long)each[k]);
+		CHECK(made[k] < 3 * made[1] + 500 && each[k] < 3 * each[1] + 500);
+	}
+	CHECK(buf_gpu_flags(&a, &d, at, AMDGPU_VA_OP_MAP, 0) == 0);
+	CHECK(job(&a, &ib, &d, GFX, 0, 3, 77) == 0 && d.p[3] == 77);
+	xkpi_gate_close(b.cl);
+	xkpi_gate_close(a.cl);
+}
+
+/* eight threads, each its own program, make the same bad call at the same moment, a few thousand different ones. The driver writes each way of
+ * failing down once: a line that is there twice, or more than 32 of them, means the threads got into each other's way in its list. Needs a fresh
+ * driver, whose list is still empty. The caller counts the lines ("gate: ioctl X failed: R"). */
+static int kinds_at, kinds_go[4096], kinds_seen;
+
+static void *
+kinds(void *arg)
+{
+	static const struct { uint8_t nr; uint16_t size; } cmds[] = { { 0x09, 8 }, { 0x0c, 16 }, { 0x40, 32 }, { 0x41, 8 }, { 0x42, 16 }, { 0x43, 24 },
+		{ 0x45, 32 }, { 0x46, 288 }, { 0x48, 40 }, { 0x50, 16 }, { 0x53, 8 }, { 0x54, 32 }, { 0xbf, 8 }, { 0xc0, 8 }, { 0xc4, 16 }, { 0xc5, 16 },
+		{ 0xcb, 24 }, { 0xcc, 32 }, { 0xcd, 24 } };
+	uint64_t x = 7;
+	struct prog p;
+	int i, k, n = 0;
+
+	if (prog_open(&p) != 0) {
+		bad = 1;
+		return (NULL);
+	}
+	__atomic_add_fetch(&kinds_at, 1, __ATOMIC_SEQ_CST);
+	while (__atomic_load_n(&kinds_at, __ATOMIC_SEQ_CST) < 8 && !bad)
+		;
+	for (i = 0; i < 4096 && !bad; i++) {
+		uint32_t a[80] = { 0 }, c = (uint32_t)((x = x * 6364136223846793005ull + 1442695040888963407ull) >> 33) % nitems(cmds);
+
+		for (k = 0; k < cmds[c].size / 4; k++) {
+			uint32_t v = (uint32_t)((x = x * 6364136223846793005ull + 1442695040888963407ull) >> 33);
+
+			a[k] = v % 3 == 0 ? v % 7 : v % 3 == 1 ? 1u << (v >> 8) % 32 : v;
+		}
+		__atomic_add_fetch(&kinds_go[i], 1, __ATOMIC_SEQ_CST);
+		while (__atomic_load_n(&kinds_go[i], __ATOMIC_SEQ_CST) < 8 && !bad)
+			;
+		n += xkpi_gate_ioctl(p.cl, 0xc0006400u | (uint32_t)cmds[c].size << 16 | cmds[c].nr, a) != 0;
+	}
+	__atomic_add_fetch(&kinds_seen, n, __ATOMIC_SEQ_CST);
+	xkpi_gate_close(p.cl);
+	(void)arg;
+	return (NULL);
+}
+
+static void
+t_kinds(void)
+{
+	pthread_t th[8];
+	struct prog p;
+	int i;
+
+	cez_prog_memory(flood_stack, sizeof(flood_stack));
+	for (i = 0; i < 8; i++) {
+		pthread_attr_t at;
+
+		CHECK(pthread_attr_init(&at) == 0 && pthread_attr_setstack(&at, flood_stack[i], sizeof(flood_stack[i])) == 0 &&
+		    pthread_create(&th[i], &at, kinds, NULL) == 0);
+		pthread_attr_destroy(&at);
+	}
+	for (i = 0; i < 8; i++)
+		pthread_join(th[i], NULL);
+	printf("kinds: %d of %d calls refused\n", kinds_seen, 8 * 4096);
+	CHECK(kinds_seen > 8 * 1000);
+	CHECK(prog_open(&p) == 0);
+	xkpi_gate_close(p.cl);
+}
+
+/* refused mappings and connections, over and over: each is refused, and the driver's log doesn't grow with them (run.sh counts its lines) */
+static void
+t_refused(void)
+{
+	struct prog p;
+	void *c[64];
+	uint64_t a;
+	int i, n = 0, no = 0;
+
+	CHECK(prog_open(&p) == 0);
+	for (i = 0; i < 2000 && !bad; i++) {
+		CHECK(xkpi_gate_mmap(p.cl, NULL, 1, 4096, 0, &a) != 0);
+		CHECK(xkpi_gate_mmap(p.cl, NULL, 0x7000000000ull + i * 4096ull, 4096, 0, &a) != 0);
+	}
+	xkpi_gate_close(p.cl);
+	for (i = 0; i < 2000 && !bad; i++) {
+		void *x;
+
+		if (xkpi_gate_open(9999, 0, &x) != 0)
+			no++;
+		else if (n < 64)
+			c[n++] = x;
+		else
+			CHECK(!"more than 64 connections");
+	}
+	printf("refused: 4000 mappings, %d of 2000 connections, %d open\n", no, n);
+	CHECK(no > 1900);
+	while (n > 0)
+		xkpi_gate_close(c[--n]);
+	CHECK(prog_open(&p) == 0);
+	xkpi_gate_close(p.cl);
+}
+
 /* a buffer in the machine's memory whose pages lie scattered is entered in the page tables by copies out of the command buffer. Such a buffer at
  * every place in its first 2 MiB: the entries before the border fill that command buffer to every degree, the ones behind it need the next one.
  * In amdgpu of Linux 6.14 the driver reckons with the rest of the old one there; a rest of 14 or 15 words makes a copy of nothing, which the copy
@@ -1572,10 +3199,104 @@ t_changes(void)
 	CHECK(n == 0);
 }
 
+/* the kernel keeps a record of every place a buffer is mapped at: they count as the program's memory. And no list of sync objects is longer than
+ * all a program may have */
+static void
+t_maps(void)
+{
+	struct prog a, b;
+	struct buf d, e;
+	const uint64_t most = (96 << 20) / 128;		/* more than fit into what is left. Downwards: linuxkpi's interval tree looks from its lowest address on */
+	uint64_t i, t0, page = 0;
+	uint32_t *h;
+	int r = 0;
+
+	CHECK(prog_open(&a) == 0 && prog_open(&b) == 0 && buf_new(&a, &d, 4096, GTT, 0) == 0);
+	for (i = 0; i < 4096 && buf_new(&a, &e, 64 << 20, GTT, 0) == 0; i++)	/* its share of memory, but for less than 64 MiB */
+		;
+	CHECK(i > 0 && i < 4096);
+	for (i = 0, t0 = ms(); i < most && r == 0 && !bad; i++)
+		r = buf_gpu_flags(&a, &d, (1ull << 46) - (++page << 13), AMDGPU_VA_OP_MAP, AMDGPU_VM_DELAY_UPDATE);
+	printf("maps: one buffer mapped at %llu places in %llu ms, then %d\n", (unsigned long long)i,
+	    (unsigned long long)(ms() - t0), r);
+	CHECK(r == ENOMEM);
+	CHECK(buf_all(&b, &e, 1 << 20, GTT, VA(1)) == 0);
+	/* taken away again, there is room */
+	for (i = 1; i <= 100; i++)
+		CHECK(buf_gpu_flags(&a, &d, (1ull << 46) - ((page - i) << 13), AMDGPU_VA_OP_UNMAP, AMDGPU_VM_DELAY_UPDATE) == 0);
+	CHECK(buf_gpu_flags(&a, &d, VA(8), AMDGPU_VA_OP_MAP, AMDGPU_VM_DELAY_UPDATE) == 0);
+	t0 = ms();
+	xkpi_gate_close(a.cl);
+	printf("maps: closing took %llu ms\n", (unsigned long long)(ms() - t0));
+	/* the same buffer in the program's own memory again and again: a record each */
+	{
+		uint64_t before[8], after[8];
+		uint32_t *first = e.p;
+
+		xkpi_apps_use(before);
+		for (i = 0; i < 1000; i++)
+			CHECK(buf_cpu(&b, &e) == 0);
+		xkpi_apps_use(after);
+		printf("maps: 1000 mappings in the program count as %llu KiB\n", (unsigned long long)(after[1] + after[3] - before[1] - before[3]) >> 10);
+		CHECK(after[1] + after[3] - before[1] - before[3] >= 1000 * 512);
+		e.p = first;
+	}
+	/* two million times the same sync object */
+	h = calloc(2000000, sizeof(*h));
+	{
+		struct drm_syncobj_create c = { .flags = DRM_SYNCOBJ_CREATE_SIGNALED };
+		struct drm_syncobj_array s = { .handles = (uintptr_t)h, .count_handles = 2000000 };
+
+		CHECK(h != NULL && CALL(&b, 0xbf, c) == 0);
+		cez_prog_memory(h, 2000000 * sizeof(*h));
+		for (i = 0; i < 2000000; i++)
+			h[i] = c.handle;
+		r = CALL(&b, 0xc5, s);
+		printf("maps: a list of 2000000 sync objects: %d\n", r);
+		CHECK(r != 0);
+		s.count_handles = 1000;
+		CHECK(CALL(&b, 0xc5, s) == 0);
+		cez_prog_memory(NULL, 0);
+	}
+	free(h);
+	xkpi_gate_close(b.cl);
+}
+
 static const struct { const char *name; void (*fn)(void); } tests[] = {
+	{ "busy", t_busy },
+	{ "vmid", t_vmid },
+	{ "reach", t_reach },
+	{ "regread", t_regread },
+	{ "nonsense", t_nonsense },
+	{ "leftover", t_leftover },
+	{ "apart", t_apart },
+	{ "seen", t_seen },
+	{ "aparthung1", t_aparthung1 },
+	{ "aparthung2", t_aparthung2 },
+	{ "aparthung3", t_aparthung3 },
+	{ "aparthung4", t_aparthung4 },
+#ifndef __APPLE__
+	{ "wipeonce", t_wipeonce },
+	{ "wipehang", t_wipehang },
+	{ "wipeshut", t_wipeshut },
+	{ "died", t_died },
+	{ "price", t_price },
+	{ "wait", t_wait },
+#else
+	{ "holds", t_holds },
+	{ "desk", t_desk },
+#endif
+	{ "wiped", t_wiped },
+	{ "flood", t_flood },
+	{ "maps", t_maps },
 	{ "scatter", t_scatter },
 	{ "changes", t_changes },
-	{ "busy", t_busy },
+	{ "refused", t_refused },
+	{ "brim", t_brim },
+	{ "crowd", t_crowd },
+	{ "mem", t_mem },
+	{ "range", t_range },
+	{ "kinds", t_kinds },
 	{ "prog", t_prog },
 	{ "compute", t_compute },
 	{ "register", t_register },
@@ -1597,7 +3318,6 @@ static const struct { const char *name; void (*fn)(void); } tests[] = {
 	{ "closed", t_closed },
 	{ "exit", t_exit },
 	{ "hog", t_hog },
-	{ "brim", t_brim },
 	{ "fuzz", t_fuzz },
 	{ "work", t_work },
 #ifndef __APPLE__

@@ -79,7 +79,9 @@ main(void)
 		memset(d, 0xff, sizeof(d));
 		if (wait[nr][0] == 0x52)
 			d[1] = XKG_FENCES;	/* fence_count, wait_all */
-		T(xkg_check(CMD(wait[nr][0]), d, sizeof(d), now, slice) && d[at] == now + slice && d[at - 1] == (wait[nr][0] == 0x52 ? XKG_FENCES : ~0ull) && d[at + 1] == ~0ull);
+		if (wait[nr][0] >= 0xc3)
+			((unsigned int *)d)[xkg_sync_count(wait[nr][0]) / 4] = XKG_FENCES;	/* count_handles, before flags */
+		T(xkg_check(CMD(wait[nr][0]), d, sizeof(d), now, slice) && d[at] == now + slice && d[at - 1] == (wait[nr][0] == 0x52 ? XKG_FENCES : ~0ull) && d[at + 1] == (wait[nr][0] >= 0xc3 ? 0xffffffff00000000ull | XKG_FENCES : ~0ull));
 		d[at] = now + 10;
 		T(xkg_check(CMD(wait[nr][0]), d, sizeof(d), now, slice) && d[at] == now + 10);
 		d[at] = 5;
@@ -88,6 +90,14 @@ main(void)
 	}
 	d[1] = XKG_FENCES + 1;
 	T(!xkg_check(CMD(0x52), d, 24, now, slice));
+	const unsigned char lists[][2] = { { 0xc3, 16 }, { 0xc4, 8 }, { 0xc5, 8 }, { 0xca, 24 }, { 0xcb, 16 }, { 0xcd, 16 } };
+	for (nr = 0; nr < sizeof(lists) / sizeof(lists[0]); nr++) {	/* lists of sync objects */
+		memset(d, 0, sizeof(d));
+		((unsigned int *)d)[lists[nr][1] / 4] = XKG_FENCES;
+		T(xkg_check(CMD(lists[nr][0]), d, 48, now, slice));
+		((unsigned int *)d)[lists[nr][1] / 4]++;
+		T(!xkg_check(CMD(lists[nr][0]), d, 48, now, slice) && !xkg_check(CMD(lists[nr][0]), d, lists[nr][1], now, slice));
+	}
 	memset(d, 0, sizeof(d));
 	T(xkg_check(CMD(0x54), d, 32, now, slice));
 	d[3] = 1;	/* what = GET_SYNCOBJ_FD */
@@ -107,7 +117,8 @@ main(void)
 	memset(d, 0, sizeof(d));
 	d[3] = 1;
 	T(xkg_check(CMD(0x40), d, 32, now, slice) && d[3] == (1 | XKG_ALWAYS_VALID) && !xkg_check(CMD(0x40), d, 24, now, slice));
-	T(xkg_ib_ok(0x1000, 0xfffff * 4u) && !xkg_ib_ok(0x1000, 0x100000 * 4u) && !xkg_ib_ok(0x1002, 16) && !xkg_ib_ok(0x1000, 18));
+	T(xkg_ib_ok(0x1000, 0xfffff * 4u, 0) && !xkg_ib_ok(0x1000, 0x100000 * 4u, 0) && !xkg_ib_ok(0x1002, 16, 0) && !xkg_ib_ok(0x1000, 18, 0));
+	T(xkg_ib_ok(0x1000, 16, ~XKG_IB_CE) && !xkg_ib_ok(0x1000, 16, XKG_IB_CE));	/* the constant engine */
 	first_test();
 	printf("gate rules: %s\n", bad ? "FAILED" : "ok");
 	return (bad != 0);

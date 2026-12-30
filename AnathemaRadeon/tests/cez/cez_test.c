@@ -14,6 +14,40 @@ int xkpi_gpu_is_lost(void);
 int xkpi_init(int verbose);
 int xkpi_desk_state(uint64_t *off, uint64_t *room);
 extern unsigned int cpu_feature2;
+extern int xkpi_wipe_stuck, xkpi_wipe_nocheck;
+extern void (*xkpi_wipe_play)(int code, int how, unsigned int number, unsigned int *here, unsigned int *found_s, unsigned int *found_v);
+#include "../../xkpi_wipe_code.h"
+
+/* CEZ_COVER=2 to 5: what the shaders would have written in 8 units. 2: all is well. 3: one scalar register stays. 4: one word of shared
+ * memory. 5: one wave of the wipe is missing */
+static void
+play(int code, int how, unsigned int number, unsigned int *here, unsigned int *found_s, unsigned int *found_v)
+{
+	static int s[8][40], v[8], m[8];
+	const int fault = atoi(getenv("CEZ_COVER"));
+	int u, i;
+
+	for (u = (how & 2) != 0; u < 8; u++) {
+		const int at = u + 32 * (u & 1);	/* not one after another in the tables */
+
+		v[u] = code == FILL_V ? 255 : code == WIPE_V ? 0 : v[u], m[u] = code == FILL_V ? 64 : code == WIPE_V ? (fault == 4 && u == 7) : m[u];
+		for (i = 0; i < 40; i++) {
+			const int slot = i / 10 * 16 + i % 10;
+
+			if (code == FILL_S || (code == WIPE_S || code == LOOSE_S) & (!(how & 1) || i % 10 < 5))
+				s[u][i] = code == FILL_S ? WIPE_SCALARS : fault == 3 && u == 5 && i == 39;
+			if ((code == WIPE_S || code == FILL_S || code == READ_S) && !(fault == 5 && code == WIPE_S && u == 2 && i == 11))
+				here[at * 128 + slot] = number;
+			if (code == READ_S)
+				found_s[at * 128 + slot] = s[u][i];
+		}
+		for (i = 0; i < 4 && code == WIPE_V; i++)
+			here[at * 128 + 64 + i * 16 + 3] = number;
+		for (i = 0; i < 256 && code == READ_V; i++)
+			found_v[at * 256 + i] = v[u] | (m[u] == 1 ? i == 77 : m[u]) << 16;
+	}
+}
+
 
 static void put(const char *s) { fputs(s, stdout); }
 
@@ -41,7 +75,7 @@ main(int argc, char **argv)
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	if (argc < 2)
 		return (2);
-	alarm(300);
+	alarm(getenv("CEZ_ALARM") != NULL ? atoi(getenv("CEZ_ALARM")) : 300);
 	cez_host_start();
 	if (getenv("CEZ_BREAK") != NULL)	/* what the chip shall not do (cez.h), from the start on */
 		cez_break(cez_host_chip(), (unsigned)atoi(getenv("CEZ_BREAK")));
@@ -49,6 +83,12 @@ main(int argc, char **argv)
 		xkpi_init(0);
 		cpu_feature2 |= 1u << 31;
 	}
+	cez_open = getenv("CEZ_OPEN") != NULL;
+	xkpi_wipe_nocheck = getenv("CEZ_COVER") == NULL;	/* this chip runs no shaders, so nothing proves the wipe: CEZ_COVER lets that count */
+	if (getenv("CEZ_COVER") != NULL && atoi(getenv("CEZ_COVER")) > 1)
+		xkpi_wipe_play = play;
+	if (getenv("CEZ_WIPESTUCK") != NULL)	/* every wipe of the shader units hangs, from the start on */
+		xkpi_wipe_stuck = 1;
 	r = xkpi_main(cez_host_pci(), argv[1]);
 	printf("xkpi_main: %d\n", r);
 	if (strcmp(argv[1], "discovery") == 0) {	/* it has to stop by itself, and only look */

@@ -28,6 +28,9 @@ done
 $CC -Wall -Werror $SAN -I"$R/user" -pthread -o "$out/andrm_test" andrm_test.c "$R/user/andrm.c"
 "$out/andrm_test"
 
+echo "== the shaders that wipe the units, on a model of one unit"
+if python3 -c "import numpy" 2>/dev/null && command -v llvm-mc >/dev/null; then python3 -I "$T/wipe_code.py"; else echo "NOT RUN: needs numpy and llvm-mc"; fi
+
 echo "== the layer's self-tests"
 python3 -I "$R/build.py" --host-test "$out/layer"
 
@@ -55,25 +58,77 @@ start() {
   runs+=("$1")
 }
 for s in discovery selftest; do start $s "$P" $s; done
-for t in prog spaces compute register stray again reggfx regcomp straygfx straycomp alias closed length endless stubborn stuck double queue lost exit hog scatter changes brim; do
+for t in prog spaces compute register stray again reggfx regcomp straygfx straycomp alias closed length endless stubborn stuck double queue lost exit hog vmid reach regread leftover apart seen aparthung1 aparthung2 aparthung3 aparthung4 died price wiped flood maps scatter changes brim crowd mem refused kinds range; do
   start $t "$P" sdma $t
 done
+for k in 0 1 2 3 4 5; do start nonsense$k CEZ_K=$k "$P" sdma nonsense; done
+for t in wipeonce wipehang; do start $t "$P" sdma $t; done
+start wipeshut CEZ_WIPESTUCK=1 "$P" sdma wipeshut
+start wipecover CEZ_COVER=1 "$P" sdma wipeshut
+start coverok CEZ_COVER=2 radeonwipetry=1 "$P" sdma prog
+for i in 3 4 5; do start cover$i CEZ_COVER=$i "$P" sdma wipeshut; done
+start wipetry radeonwipetry=1 "$P" sdma prog
+for t in wipeonce wipehang; do start blind$t CEZ_BLIND=1 "$P" sdma $t; done	# must fail: below
+for t in leftover apart aparthung1 aparthung2 aparthung3 aparthung4; do start nowipe$t CEZ_NOWIPE=1 "$P" sdma $t; done	# must fail: below
+start nowalkreach CEZ_OPEN=1 "$P" sdma reach; start reusealias CEZ_REUSE=1 "$P" sdma alias	# must fail: below
+start deskbeside CEZ_DESK=3 "$P" sdma apart; start deskalways CEZ_DESK=1000 "$P" sdma apart	# another program between a program's own two jobs; the second must fail: below
 start brimbeside CEZ_DESK=1 "$P" sdma brim; start brimkept CEZ_DESK=200 "$P" sdma brim; start brimswap CEZ_DESK=1 CEZ_SWAP=1 "$P" sdma brim	# a desktop makes buffers meanwhile; the second and third must fail: below
 start noreport radeonprivint=0 "$P" sdma reggfx
 for t in fuzz work; do start $t CEZ_SEED=1 CEZ_CALLS=2000 "$P" sdma $t; done
 wait
-# the log tells work a closed program left behind (stopped on purpose) from a job that hung; amdgpu's own line calls both "timeout"
-says() { # LOG with|without TEXT
-  if grep -q "$3" "$out/$1.log"; then [ "$2" = with ]; else [ "$2" = without ]; fi || { echo "$1.log: expected $2 '$3'" >>"$out/$1.log"; touch "$out/$1.failed"; }
-}
-says exit with "work left behind by process"
-says exit without "a job that hung"
-says endless with "a job that hung, of process"
-for n in "brimkept FAILED.*i < 100" "brimswap FAILED.*round for ever"; do
+start waits CEZ_SECS=10 "$P" sdma wait	# measures waiting times: alone
+wait
+# a harmless program opened beside one hostile program, four, and one with eight connections; and that the test sees it when a rule for it is off
+for k in 3 4 7; do start newcomer$k CEZ_GUEST=1 CEZ_SECS=40 CEZ_CASE=$k "$P" sdma wait; done
+wait
+start noshown CEZ_GUEST=1 CEZ_NOSHOWN=1 CEZ_SECS=40 CEZ_CASE=3 "$P" sdma wait
+# without its place of its own the newcomer is lucky in about two runs of five (12-29: 38, 39, 51, 68, 76 % still): one bad run of six is enough
+start nothird CEZ_GUEST=1 CEZ_NOTHIRD=1 CEZ_SECS=40 CEZ_CASE=7 bash -c 'for i in 1 2 3 4 5 6; do "$0" sdma wait || exit 1; done' "$P"
+start noline CEZ_GUEST=1 CEZ_NOLINE=1 CEZ_SECS=40 CEZ_CASE=4 "$P" sdma wait
+wait
+for n in noshown nothird noline; do
+  if [ -e "$out/$n.failed" ] && grep -q "FAILED.*g\.d\.\|FAILED.*wait_for" "$out/$n.log"; then rm "$out/$n.failed"; echo "ok      $n fails, as it must"
+  else echo "$n.log: this run must fail at the newcomer's bound" >>"$out/$n.log"; touch "$out/$n.failed"; fi
+done
+for n in blindwipeonce blindwipehang; do
+  if [ -e "$out/$n.failed" ] && grep -q "FAILED.*xkpi_wipes\|FAILED.*lost\|FAILED.*sh_send" "$out/$n.log"; then rm "$out/$n.failed"; echo "ok      $n fails, as it must"
+  else echo "$n.log: this run must fail" >>"$out/$n.log"; touch "$out/$n.failed"; fi
+done
+for n in nowipeleftover nowipeapart nowipeaparthung1 nowipeaparthung2 nowipeaparthung3 nowipeaparthung4; do
+  if [ -e "$out/$n.failed" ] && grep -q "524288 of 524288 words are the other's marks\|still runs: .* found: vector registers 131072 of" "$out/$n.log"; then rm "$out/$n.failed"; echo "ok      $n fails, as it must"
+  else echo "$n.log: this run must find the other program's marks" >>"$out/$n.log"; touch "$out/$n.failed"; fi
+done
+for n in "nowalkreach FAILED.*vm_faults" "reusealias FAILED.*hit == 0" "deskalways FAILED.*rest == UNITWORDS" "brimkept FAILED.*i < 100" "brimswap FAILED.*round for ever"; do
   t=${n#* } n=${n%% *}
   if [ -e "$out/$n.failed" ] && grep -q "$t" "$out/$n.log"; then rm "$out/$n.failed"; echo "ok      $n fails, as it must"
   else echo "$n.log: this run must fail at '$t'" >>"$out/$n.log"; touch "$out/$n.failed"; fi
 done
+# the log tells work a closed program left behind (stopped on purpose) from a job that hung; amdgpu's own line calls both "timeout"
+says() { # LOG with|without TEXT
+  if grep -q "$3" "$out/$1.log"; then [ "$2" = with ]; else [ "$2" = without ]; fi || { echo "$1.log: expected $2 '$3'" >>"$out/$1.log"; touch "$out/$1.failed"; }
+}
+says wipehang with "THE WIPE OF THE SHADER UNITS HANGS"
+says wipehang without "the program's connection is out"
+says wipecover with "gate stays shut: the shader units can't be wiped"
+says wipecover with "the wipe was in 0 of"
+says coverok with "left 25600 of 25600 scalar registers, 522240 of 522240 vector registers, 131072 of 131072 shared words (2368 of 2368"
+says coverok with "left 0 of 25600 scalar registers, 0 of 522240 vector registers, 0 of 131072 shared words (2368 of 2368"
+says coverok with "gate open for programs"
+says cover3 with "and 1, 0, 0 (2368) after it"
+says cover4 with "and 0, 0, 1 (2368) after it"
+says cover5 with "the wipe was in 7 of 8 shader units, and in 1 not"
+for i in 3 4 5; do says cover$i with "gate stays shut: the shader units can't be wiped"; done
+says wipeshut with "gate stays shut: the shader units can't be wiped"
+says exit with "work left behind by process"
+says exit without "a job that hung"
+says endless with "takes more than 900 ms and others wait"	# another program's job is in line there
+says register with "a job that hung, of process"		# nobody waits: five seconds
+# 4000 refused mappings and almost 2000 refused connections, 64 lines of each kind at most
+lines=$(grep -c "AnathemaRadeon: gate:" "$out/refused.log" || true)
+[ "$lines" -le 150 ] || { echo "refused.log: $lines lines from the driver" >>"$out/refused.log"; touch "$out/refused.failed"; }
+# eight threads fail the same way at the same time: each way is written down once
+twice=$(grep -o "gate: ioctl .* failed: .*" "$out/kinds.log" | sort | uniq -d)
+[ -z "$twice" ] || { echo "kinds.log: written down twice: $twice" >>"$out/kinds.log"; touch "$out/kinds.failed"; }
 bad=0
 for n in "${runs[@]}"; do
   [ -e "$out/$n.failed" ] || continue

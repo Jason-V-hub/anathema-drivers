@@ -76,3 +76,4 @@ sed -n '/^read_pipe_reg(/,/^}/p; /^read_pipes(/,/^}/p' xkpi_guard.c | sed 's/^re
 bash tests/run_xtx_aperture.sh
 bash tests/run_xtx_identity.sh
 bash tests/run_xtx_guard.sh
+bash tests/run_present.sh

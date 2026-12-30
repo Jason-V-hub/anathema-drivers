@@ -169,7 +169,7 @@ main(int argc, char **argv)
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	if (argc < 2)
 		return (2);
-	alarm(300);
+	alarm(getenv("CEZ_ALARM") != NULL ? atoi(getenv("CEZ_ALARM")) : 300);
 	bad = cez_test(argv[1]);
 	printf("cezmac %s as uid %d: %s\n", argv[1], getuid(), bad ? "FAILED" : "ok");
 	return (bad != 0);

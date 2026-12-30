@@ -76,6 +76,7 @@ static uint8_t used[RAM_PAGES];		/* 1: the driver's, 2: given back, but a progra
 static uint16_t shown[RAM_PAGES];	/* mappings in programs */
 static uint8_t kmapped[RAM_PAGES];	/* the kernel's own by physical address (xb_vmap) */
 static unsigned long live;
+static size_t freed_at;		/* CEZ_REUSE: what was given back is the next to be handed out */
 static pthread_mutex_t mem_lock = PTHREAD_MUTEX_INITIALIZER, chip_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t chip_cv = PTHREAD_COND_INITIALIZER, irq_cv = PTHREAD_COND_INITIALIZER;
 static pthread_mutex_t irq_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -234,6 +235,8 @@ xb_pages_alloc(size_t size, int contig, uint64_t max_phys, void **handle)
 	struct pg *h;
 
 	pthread_mutex_lock(&mem_lock);
+	if (freed_at != 0)	/* CEZ_REUSE */
+		hint = freed_at, freed_at = 0;
 	for (tried = 0, i = hint; tried < 2 * (size_t)RAM_PAGES; tried++, i++) {
 		if (i >= RAM_PAGES)
 			i = run = 0;
@@ -297,10 +300,12 @@ xb_pages_free(void *handle)
 			host_panic("pmap_recycle_page: page is referenced (the kernel still maps it)");
 		}
 		if (shown[i] != 0)		/* mapped through its owner, so macOS keeps the page for whoever still maps it */
-			used[i] = 2;
+			used[i] = getenv("CEZ_REUSE") != NULL ? 0 : 2;	/* CEZ_REUSE: a wrong layer, "alias" must fail then */
 		else
 			used[i] = 0;
 	}
+	if (getenv("CEZ_REUSE") != NULL)
+		freed_at = h->first;
 	live -= h->n;
 	pthread_mutex_unlock(&mem_lock);
 	for (i = h->first; i < h->first + h->n; i++)
