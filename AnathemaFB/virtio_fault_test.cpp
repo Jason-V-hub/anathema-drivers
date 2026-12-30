@@ -284,6 +284,17 @@ static void works(bool b)
 	((uint32_t *)headOf(&h)->fbva)[5] = 1;
 	bool sent = false;
 	CHECK(virtioRefresh(&h, &sent) && sent, "refresh");
+	if (!b) {                               // (these checks are Jason-V-hub's, #65: refused once, right after the start)
+		kit::pass(1000000);
+		const uint32_t old = headOf(&h)->res, mode = h.curMode, stride = h.stride;
+		refuseType = SET_SCANOUT; refuseTimes = 1;
+		CHECK(!virtioSetMode(&h, 2) && !refuseType, "the host refused nothing");
+		CHECK(headOf(&h)->res == old && h.curMode == mode && h.stride == stride, "lost the old mode");
+		CHECK(((uint32_t *)headOf(&h)->fbva)[5] == 1, "a refused mode erased the picture");
+		((uint32_t *)headOf(&h)->fbva)[5] = 2;
+		sent = false;
+		CHECK(virtioRefresh(&h, &sent) && sent, "the old mode is not drawn any more");
+	}
 	CHECK(h.modeCount > 2 && virtioSetMode(&h, 2) && h.curMode == 2, "mode set");
 	CHECK(!((uint32_t *)headOf(&h)->fbva)[5], "the new mode shows the old picture");
 	virtioSleep(&h);
@@ -647,6 +658,38 @@ static void bothDown(FBHW &h, FBHW &h2)
 {
 	virtioStop(&h2); virtioFree(&h2); end(h);
 	scanouts = 1; shown[0] = true; shown[1] = false; blobs = false;
+}
+
+// a mode that is taken starts black, all of it, in our memory and on the host's screen from its first picture on; a wake keeps the picture
+static void cleared(bool b)
+{
+	blobs = b; plug();
+	FBHW h;
+	CHECK(beginServed(h) && virtioStart(&h), "start");
+	VHead *v = headOf(&h);
+	const auto black = [&](const char *what) {
+		kit::pass(100000000);                   // (no refresh: it would send what is wrong once more)
+		const Screen s = screen[0];
+		CHECK(s.id == v->res && s.w == v->modeW && s.h == v->modeH, "%s: %ux%u on the screen", what, s.w, s.h);
+		uint32_t mem = 0, host = 0;
+		for (size_t i = 0; i < (size_t)v->stride * v->modeH / 4; i++) mem += ((uint32_t *)v->fbva)[i] != 0;
+		if (!b) for (uint32_t p : kept[s.id].px) host += p != 0;
+		uint32_t sent = 0;                     // (the one thread here lets the host read only after the clearing: what the driver sent)
+		for (size_t i = 0; v->shadow && i < (size_t)v->stride * v->modeH / 4; i++) sent += ((uint32_t *)v->shadow)[i] != 0;
+		CHECK(!mem && !host && !sent, "%s: old pixels: %u in memory, %u on the host, %u sent", what, mem, host, sent);
+	};
+	black("start");
+	for (uint32_t i : {2u, 0u, 1u, 0u}) {
+		memset(v->fbva, 0x5a, v->fbLen); virtioRefresh(&h, nullptr);
+		CHECK(virtioSetMode(&h, i), "mode %u", i);
+		black(i ? "smaller" : "larger");
+	}
+	draw(h, 1); run({&h}, 1); looksRight(h, 1, "before the sleep");
+	virtioSleep(&h); powerUp();
+	CHECK(virtioWake(&h), "wake");
+	run({&h}, 1); looksRight(h, 1, "after the wake");
+	end(h);
+	blobs = false;
 }
 
 // The host takes a mode change, but only after the driver has given up and gone back to the old one. The old picture has to come back:
@@ -1034,7 +1077,7 @@ int main(int argc, char **argv)
 	struct { const char *n; std::function<void()> f; } t[] = {
 		{"works", [] { works(false); works(true); }}, {"gone", goneAfterWake}, {"doorbell", oddDoorbell}, {"region", oddRegion}, {"unfinished", unfinishedWork},
 		{"failedstart", failedStart}, {"silent", [] { silent(false); silent(true); }}, {"lostone", lostOne}, {"flip", flipOutlivesOutput},
-		{"refused", [] { refusedMode(false); refusedMode(true); }}, {"late", late}, {"lateflip", [] { lateFlip(false); lateFlip(true); }}, {"latefull", [] { lateFull(false); lateFull(true); }},
+		{"refused", [] { refusedMode(false); refusedMode(true); }}, {"cleared", [] { cleared(false); cleared(true); }}, {"late", late}, {"lateflip", [] { lateFlip(false); lateFlip(true); }}, {"latefull", [] { lateFull(false); lateFull(true); }},
 		{"hostgone", [] { for (int b = 0; b < 2; b++) { hostGone(b, false); hostGone(b, true); } }}, {"rates", rates}, {"monitors", monitors}, {"oddmonitors", oddMonitors}, {"asleep", asleep}, {"keeps", [] { keeps(true); keeps(false); }}, {"latewake", lateAfterWake}, {"lostawake", [] { lostAwake(1, true); lostAwake(5, false); lostAwake(40, false); lostAwake(5, false, 0); }}, {"nomem", noMemory}};
 	setvbuf(stdout, nullptr, _IOLBF, 0);
 	for (auto &x : t) {
