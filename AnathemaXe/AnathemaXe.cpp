@@ -38,6 +38,7 @@ const uint32_t kMaxTables = 1024;                   // page-table pages per addr
 const uint32_t kMaxSync = 1024, kMaxPending = 256;
 const uint32_t kMaxBo = 4096, kMaxChan = 8, kMaxExecSignals = 4;
 const uint64_t kMaxClientPages = 524288;            // 2 GiB of buffers per connection
+const uint32_t kCtxIds = 2048;                      // 11 bits in the context descriptor; above them comes the engine instance
 const uint32_t kPageFlags = 3;                      // present | writable
 }
 
@@ -399,7 +400,10 @@ public:
     uint64_t ggBitmap[xe::kGgttPages / 64];
     struct EngineState { XeMem *hwsp; uint32_t hwspPage; bool ready; } engs[2];   // global status page of each engine
     bool renderOn;                                  // the render engine may be used (anxerender=0: not)
-    uint32_t nextCtx;
+    uint32_t nextCtx;                               // the id given out last
+    uint64_t ctxUsed[xe::kCtxIds / 64];             // ids that a channel has
+    uint32_t ctxIdNew();                            // 0: none free
+    void ctxIdFree(uint32_t id) { ctxUsed[id / 64] &= ~(1ull << (id % 64)); }
     XeSync syncs[xe::kMaxSync];
     XePending pend[xe::kMaxPending];
     XeChan *lastChan;
@@ -563,6 +567,17 @@ bool AnathemaXe::vmUnbind(XeVM *vm, uint64_t va, uint64_t pages) {
     return true;
 }
 
+// Two contexts with one id are one to the engine, so an id comes back only when its channel is gone, and as late as possible.
+uint32_t AnathemaXe::ctxIdNew() {
+    for (uint32_t k = 1; k < xe::kCtxIds; k++) {
+        const uint32_t id = 1 + (nextCtx + k - 1) % (xe::kCtxIds - 1);      // never 0
+        if (ctxUsed[id / 64] >> (id % 64) & 1) continue;
+        ctxUsed[id / 64] |= 1ull << (id % 64);
+        return nextCtx = id;
+    }
+    return 0;
+}
+
 // ---- channels -------------------------------------------------------------------------------------------------------------------
 XeChan *AnathemaXe::chanNew(XeVM *vm, uint32_t e) {
     if (!vm || e >= 2 || !engineInit(e)) return nullptr;
@@ -575,7 +590,9 @@ XeChan *AnathemaXe::chanNew(XeVM *vm, uint32_t e) {
     ch->pages = 2 + ed.imagePages;
     ch->mem = memAlloc(ch->pages, true);
     uint32_t p = ch->mem ? ggAlloc(ch->pages) : 0;
-    if (!ch->mem || !p) {
+    if (p) ch->ctxId = ctxIdNew();
+    if (!ch->mem || !p || !ch->ctxId) {
+        if (p) ggFree(p, ch->pages);
         if (ch->mem) memFree(ch->mem);
         IODelete(ch, XeChan, 1);
         return nullptr;
@@ -585,7 +602,6 @@ XeChan *AnathemaXe::chanNew(XeVM *vm, uint32_t e) {
     W(m, xe::kGfxFlush, 1);
     (void)R(m, xe::kGfxFlush);
     ch->gg = (uint32_t)xe::kGgttBase + ch->ggPages * 4096;
-    ch->ctxId = ++nextCtx;
 
     uint32_t *pp = (uint32_t *)(ch->mem->va + 0x1000), *regs = (uint32_t *)(ch->mem->va + 0x2000);
     for (int i = 0; i < 1024; i++) pp[i] = 0x5a5a0000u | i;
@@ -602,6 +618,7 @@ XeChan *AnathemaXe::chanNew(XeVM *vm, uint32_t e) {
     if (!ch->tailSlot || !pdpHi || !pdpLo) {        // layout table and slots disagree: refuse rather than run a broken context
         for (uint32_t i = 0; i < ch->pages; i++) ggUnmap(ch->ggPages + i);
         ggFree(ch->ggPages + 1, ch->pages);
+        ctxIdFree(ch->ctxId);
         memFree(ch->mem);
         IODelete(ch, XeChan, 1);
         return nullptr;
@@ -642,6 +659,7 @@ void AnathemaXe::chanFree(XeChan *ch) {
     for (uint32_t i = 0; i < ch->pages; i++) ggUnmap(ch->ggPages + i);
     W(m, xe::kGfxFlush, 1);
     ggFree(ch->ggPages + 1, ch->pages);
+    ctxIdFree(ch->ctxId);
     memFree(ch->mem);
     IODelete(ch, XeChan, 1);
 }

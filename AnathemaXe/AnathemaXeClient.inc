@@ -554,6 +554,7 @@ IOReturn AnathemaXeUserClient::call(uint32_t selector, IOExternalMethodArguments
         bool idle = true;
         for (int us = 0; !dev->chanIdle(chans[c]); us += 100) { if (us > 2000000) { idle = false; break; } IODelay(100); }
         if (!idle) { r = kIOReturnBusy; break; }
+        if (chans[c]->seqno) IODelay(500);            // the job is over, but the engine still writes the context into these pages
         dev->chanFree(chans[c]); chans[c] = nullptr;
         for (uint32_t k = 0; k < xe::kMaxBo; k++) bos[k].after[c] = 0;       // a new channel in this place counts from 0
         sweep();
