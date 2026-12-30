@@ -73,6 +73,7 @@
 #define rtw_sta_numbers_lost k9_rtw_sta_numbers_lost
 #define rtw_sta_poll k9_rtw_sta_poll
 #define rtw_sta_start_anew k9_rtw_sta_start_anew
+#define rtw_sta_still_there k9_rtw_sta_still_there
 #define rtw_want_start k9_rtw_want_start
 #define rtw_sta_numbers_lost k9_rtw_sta_numbers_lost
 #define rtw_sta_probe k9_rtw_sta_probe

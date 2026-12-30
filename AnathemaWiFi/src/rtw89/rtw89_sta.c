@@ -2547,6 +2547,15 @@ static bool silent_twice(void)
 	return now - S.silent_at >= NSEC_PER_SEC / 2;
 }
 
+static void still_there(void)
+{
+	if (S.started && !S.dead && silent_twice()) {
+		rtw_os_log(RTW_LOG_NAME ": the firmware has stopped answering\n");
+		ieee80211_restart_hw(S.hw);
+	}
+}
+void rtw_sta_still_there(void) { ENTER(); still_there(); LEAVE(); }
+
 void rtw_sta_poll(void)
 {
 	ENTER();
@@ -2554,10 +2563,7 @@ void rtw_sta_poll(void)
 	 * only way back for one that stands still for the switch */
 	if (S.registered && (!S.dead || !S.started) && S.hw->ops->rfkill_poll)
 		S.hw->ops->rfkill_poll(S.hw);
-	if (S.started && !S.dead && silent_twice()) {
-		rtw_os_log(RTW_LOG_NAME ": the firmware has stopped answering\n");
-		ieee80211_restart_hw(S.hw);
-	}
+	still_there();
 	if (S.started && !S.dead)
 		look_after();
 	if (S.started && !S.dead) {

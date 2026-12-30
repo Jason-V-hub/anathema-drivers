@@ -1056,6 +1056,21 @@ static void trace_run(const char *file)
 void rtw_firmware_spoke(struct rtw89_dev *d, const struct sk_buff *c2h);	/* rtw89_watch.c */
 static void commands_unanswered(void) { dev->fw.h2c_seq += 20; }
 static void commands_answered(void) { struct sk_buff *s = dev_alloc_skb(16); memset(skb_put(s, 16), 0, 16); for (int i = 0; i < 40; i++) rtw_firmware_spoke(dev, s); dev_kfree_skb(s); }
+/* The card's power is cut while the link is quiet: no interrupt, no command, every read is ones. One look like that is not believed, two
+ * are, and that is said once; also on the RTL8852A and B, whose interrupt mask knows nothing of a dead firmware */
+static void test_power_cut(void)
+{
+	const u32 before = died;
+	rtw_sta_poll(); OK(died == before);
+	for (int i = 0; i < 3; i++) {				/* a single odd answer, again and again */
+		rtw_os_lock(); vanished = true; rtw_os_unlock(); rtw_sta_poll();
+		rtw_os_lock(); vanished = false; rtw_os_delay_us(1000000); rtw_os_unlock(); rtw_sta_poll();
+	}
+	OK(died == before);
+	rtw_os_lock(); vanished = true; rtw_os_unlock(); rtw_sta_poll(); OK(died == before);
+	for (int i = 0; i < 3; i++) { rtw_os_lock(); rtw_os_delay_us(1000000); rtw_os_unlock(); rtw_sta_poll(); OK(died == before + 1); }
+	rtw_os_lock(); vanished = false; rtw_os_unlock();
+}
 /* The firmware goes silent and is given up. Until the card starts anew its rings stay as they are, and once it can write to memory
  * again it hands in what it has received. By then the station, its queues, the keys and the scan are freed: nothing of the driver may
  * still point at them (seen in macOS: a panic in the receive path). STEP 1 with a scan under way */
@@ -1071,7 +1086,7 @@ static void give_up_joined(struct rtw_sta_bss *b, int step)
 	a_beacon();
 	OK(rtw_sta_join(b) == 0); OK(rtw_sta_authenticated() == 0); OK(rtw_sta_associated(1, beacon + 36, 36) == 0); OK(rtw_sta_set_key(1, 0, key, NULL) == 0); OK(rtw_sta_authorize() == 0);
 	test_receive();
-	if (!step) { ENTER(); commands_answered(); LEAVE(); test_stand(commands_unanswered, commands_answered, 33); }
+	if (!step) { ENTER(); commands_answered(); LEAVE(); test_stand(commands_unanswered, commands_answered, 33); test_power_cut(); }
 	scan_ends = 0;
 	if (step) {
 		away = false;

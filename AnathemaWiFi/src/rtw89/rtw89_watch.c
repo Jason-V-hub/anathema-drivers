@@ -15,6 +15,7 @@
 #include "linux/fw.h"
 #include "linux/mac.h"
 #include "linux/ps.h"
+#include "linux/reg.h"
 
 #define SILENT_NS (8 * NSEC_PER_SEC)
 #define WORDS_MIN 16		/* messages heard before anything is concluded */
@@ -119,10 +120,16 @@ bool rtw_firmware_scans(struct ieee80211_hw *hw)
 	return RTW89_CHK_FW_FEATURE(SCAN_OFFLOAD, &dev->fw);
 }
 
-/* every second */
+/* every second. A card that lost its power, or that was pulled, answers every read with ones. On the RTL8852C they look like the interrupt
+ * "the firmware has died"; Realtek's mask for the A and B leaves that one out, and with a quiet link nobody noticed for a minute. This
+ * register lies in the part that is never switched off, so a card that sleeps answers too; the caller believes nothing it hears only once */
 bool rtw_firmware_silent(struct ieee80211_hw *hw)
 {
 	count(hw->priv);
+	if (rtw89_read32((struct rtw89_dev *)hw->priv, R_AX_SYS_CFG1) == ~0u) {
+		rtw_os_log(RTW_LOG_NAME ": it answers nothing but ones: the card is gone or has no power\n");
+		return true;
+	}
 	return W.words >= WORDS_MIN && W.unanswered >= COMMANDS_MIN && rtw_os_now_ns() - W.since >= max_t(u64, SILENT_NS, 4 * W.longest);
 }
 
