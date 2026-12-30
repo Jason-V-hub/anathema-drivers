@@ -19,6 +19,10 @@ while IFS= read -r line; do
     build "$O/wrong.cpp" "$O/w"
     if timeout 60 "$O/w" >/dev/null 2>&1; then echo "NOT NOTICED: $line"; exit 1; fi
 done <<'M'
+queryPeriod = ec_query_period(given, ms) => queryPeriod = given ? ms : 0
+        startQueries(); =>
+if (!queryPeriod) { => if (0) {
+            ec->runQuery(query); =>
         loop = IOWorkLoop::workLoop();\n =>        PMinit();\n        loop = IOWorkLoop::workLoop();\n
         OSSafeReleaseNULL(made); =>
         if (lock) IOLockFree(lock); =>
