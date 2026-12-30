@@ -239,6 +239,19 @@ static void lastRow(const ProbeRecord &record)
     check(last,true,true);
     head.storage.bytes=288;
     check(last,true,false); // unused destination tail
+
+    // The storage covers both selected rows. Compare the original dimensions
+    // before cropping, even for a 5x4 source and a 4x5 destination.
+    head.storage.bytes=256;
+    f.h=4; f.need=(f.h-1)*f.stride+4*f.w;
+    for (unsigned width: {4u,5u,6u}) {
+        for (unsigned height: {3u,4u,5u}) {
+            head.width=width; head.height=height;
+            const bool match=width==f.w && height==f.h;
+            check({0,1},match,match);
+            check({2,1},match,match);
+        }
+    }
 }
 
 // Equal measured lengths need not describe the same copy. Fourteen source
