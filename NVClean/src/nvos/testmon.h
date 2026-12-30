@@ -8,6 +8,7 @@
  * nvc_testmon_again=S pulled and plugged in again within a moment, S seconds after it came: RM is told to send its hot-plug notification
  *                     (NVIDIA's own NV0073_CTRL_CMD_DP_GENERATE_FAKE_INTERRUPT), and NVKMS makes its report of it. nvc_testmon_off does the same.
  * nvc_testmon_storm=S from then on fifty such notifications a second for 10 s
+ * nvc_testhold=S      S seconds after the display start somebody keeps NVKMS's lock for 20 s, and as long the storm goes on
  * No cable moves: what the socket's hardware does then (interrupt, link training) is not tested by any of it. A monitor that comes has no
  * notification, NVKMS would find nobody there; the driver finds it by looking.
  *
@@ -47,6 +48,21 @@ static int testmon_notify(void)
     return st;
 }
 
+static volatile int testmon_holds;
+static void testmon_hold(void *arg)
+{
+    const NvU32 at = (NvU32)mk_boot_arg("nvc_testhold", 0);
+    int i;
+    while (testmon_seconds() < at) mk_sleep_ms(100);
+    kms_take("a test", at, "nvc_testhold");
+    testmon_holds = 1;
+    mk_log("TEST BUILD: the display's lock is kept for 20 s from %u s on", testmon_seconds());
+    for (i = 0; i < 200; i++) nvkms_usleep(100000);
+    testmon_holds = 0;
+    kms_give();
+    mk_log("TEST BUILD: the display's lock is free again at %u s", testmon_seconds());
+}
+
 /* one thread for the whole time; it does nothing while no display is started */
 static void testmon_thread(void *arg)
 {
@@ -57,8 +73,8 @@ static void testmon_thread(void *arg)
         const NvU32 s = testmon_seconds();
         if (testmon && testmon_client && s != last && ((off && s == on + off) || (again && s == on + again)))
             mk_log("TEST BUILD: a hot-plug notification at %u s: status 0x%x", s, testmon_notify());
-        if (testmon && testmon_client && storm && s >= on + storm && s < on + storm + 10) { testmon_notify(); sent++; }
-        if (storm && s != last && s == on + storm + 10) mk_log("TEST BUILD: %u notifications sent in 10 s", sent);
+        if (testmon && testmon_client && storm && s >= on + storm && (s < on + storm + 10 || testmon_holds)) { testmon_notify(); sent++; }
+        if (storm && s != last && s == on + storm + 10) mk_log("TEST BUILD: %u notifications sent up to %u s", sent, s);
         last = s;
         mk_sleep_ms(20);
     }
@@ -80,7 +96,7 @@ static void testmon_choose(const NvKmsKapiDisplay *d, NvU32 n)
             (k || c.type == NVKMS_CONNECTOR_TYPE_HDMI)) testmon = d[i];
         if (!k) mk_log("TEST BUILD: socket %u: display 0x%x, connector %s, heads 0x%x", i, d[i], NvKmsConnectorTypeString(c.type), st.headMask);
     }
-    if (!testmon_run && mk_boot_arg("nvc_testmon", ~0ULL) != ~0ULL) { testmon_run = 1; if (mk_thread_start(testmon_thread, NULL)) testmon_run = 0; }
+    if (!testmon_run && mk_boot_arg("nvc_testmon", ~0ULL) != ~0ULL) { testmon_run = 1; if (mk_thread_start(testmon_thread, NULL)) testmon_run = 0; else if (mk_boot_arg("nvc_testhold", 0)) mk_thread_start(testmon_hold, NULL); }
     mk_console("nvclean: TEST BUILD: the monitor in socket 0x%x is not real, its EDID is handed in", testmon);
 }
 
