@@ -44,6 +44,6 @@ try $S 'what the card could not open is believed' '(!(flag & RX_FLAG_DECRYPTED) 
 try $S 'old packet numbers are taken' '		if (!anx_ccmp_replay_check(&S.rx_ptk, anx_ccmp_replay_counter(f, s->len), anx_ccmp_hdr_pn(f + 24))) {' '		if (false) {'
 try $S 'the management group key is not kept' 'r = anx_pmf_set_igtk(&S.pmf, kid, ipn, key, 16);' 'r = 1;'
 try $S 'its questions are not answered' '		S.sa.reply = true;' ''
-LINK=1 CHIP_=8723b try src/rtw88/rtw88_card.c 'a card pulled out is never noticed' 'W.failed >= COMMANDS_MIN' 'false'
+LINK=1 CHIP_=8723b try src/rtw89/rtw89_sta.c 'a card pulled out is never noticed' 'S.started && !S.dead && silent_twice()' 'false'	# (rtw88_card.c has two ways to notice it, test_card.c tries each)
 wait
 [ "$(ls "$r" | grep -c '\.ok$')" = $n ] && echo "mutants_wpa3: $n of $n caught" || { echo "mutants_wpa3: FAILED"; exit 1; }
