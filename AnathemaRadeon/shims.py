@@ -11,6 +11,8 @@
 #  - sys/systm.h, sys/module.h: ELF data section names (.data.read_mostly, .data) become __DATA,__data.
 #  - sys/pcpu.h: DPCPU variables (a linker set copied per CPU) become arrays indexed by CPU number.
 #  - linux/jiffies.h: jiffies is read from the clock (there is no hardclock to advance a variable).
+#  - linux/interval_tree_generic.h: iter_first walked the whole tree from its first node, so N mappings of one program
+#    cost N * N steps. It goes down the tree instead.
 import os
 
 LSET = '''struct __xkpi_lset { const char *set; const void *item; };
@@ -82,6 +84,27 @@ def write(sysdir, shim):
     # jiffies is a variable hardclock() advances; without a hardclock it is read from the clock
     t = edit(t, 'extern unsigned long jiffies;', 'unsigned long xkpi_jiffies(void);\n#define jiffies (xkpi_jiffies())\n/* */', p)
     files['linux/jiffies.h'] = t
+
+    p = 'compat/linuxkpi/common/include/linux/interval_tree_generic.h'
+    t = open(f'{sysdir}/{p}').read()
+    # only right while no two nodes overlap: then the ends are in the same order as the starts. True for both users in
+    # this driver: amdgpu_vm_bo_map refuses a place that is taken, and drm_mm hands out each place once
+    t = edit(t, '#define	__IT_DEFINE_ITER_FIRST(type, valtype, attr, name)', '#define	__IT_DEFINE_ITER_FIRST(type, field, valtype, START, LAST, attr, name)', p)
+    t = edit(t, '	__IT_DEFINE_ITER_FIRST(type, valtype, attr, name)', '	__IT_DEFINE_ITER_FIRST(type, field, valtype, START, LAST, attr, name)', p)
+    t = edit(t, '	return (name##_iter_from(rb_first_cached(root), start, last));	\\\n', '''	struct rb_node *rb = root->rb_root.rb_node;			\\
+	type *node, *first = NULL;					\\
+									\\
+	while (rb != NULL) {						\\
+		node = rb_entry(rb, type, field);			\\
+		if (LAST(node) >= start) {				\\
+			first = node;					\\
+			rb = rb->rb_left;				\\
+		} else							\\
+			rb = rb->rb_right;				\\
+	}								\\
+	return (first != NULL && START(first) <= last ? first : NULL);	\\
+''', p)
+    files['linux/interval_tree_generic.h'] = t
 
     # machine/: wrap with #include_next and replace the %gs accessors afterwards
     files['machine/pcpu.h'] = '''/* xkpi shim: per-CPU access without %gs (see shims.py) */
