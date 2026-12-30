@@ -5,6 +5,7 @@
 #include <cassert>
 #include <cstdio>
 #include <cstring>
+#include <vector>
 
 using namespace AnaSDMA;
 using Buffer=std::array<uint8_t,XTX_SIZE>;
@@ -17,7 +18,11 @@ extern "C" void exercise_client(uint32_t,int);
 enum Delivery { Both, WrongSource, WrongDestination, Exchange, MissingXtx, MissingApu };
 static Delivery mode;
 
-static Command plan(bool discrete,const char *path)
+constexpr uint32_t height=768, stride=4224, split=32*4096;
+constexpr uint64_t target=va+(4u<<20);
+using Rows=std::array<uint32_t,height*words>;
+
+static Command plan(bool discrete,const char *path,Rows &rows)
 {
     uint8_t bytes[10240];
     auto *file=std::fopen(path,"rb");
@@ -50,14 +55,52 @@ static Command plan(bool discrete,const char *path)
     ++dst.space.generation; reject(); dst.space=active;
     cmd.fill(0); // include the client's trailing NOP
     assert(build()==words && cmd==reference);
+
+    // A separate host-only picture, larger than the client buffers. The
+    // first row crosses two adjacent mappings after its first 12 bytes.
+    f.h=height; f.stride=stride; f.mdOffset=split-12;
+    f.need=(height-1)*stride+4096;
+    const Mapping image[]={{va,split},{va+split,height*stride}};
+    const unsigned pitch=discrete?4352:4224;
+    const Head view{{target,height*pitch},f.w,height,pitch,f.format};
+    assert(planDiscovered(capture,owner,scratch,f,active,src,image,2,dst,view,
+                          rows.data(),rows.size())==rows.size());
     return cmd;
+}
+
+static uint64_t address(const uint32_t *p) { return p[0]|(uint64_t(p[1])<<32); }
+
+static void picture(const Rows &rows,unsigned pitch,uint32_t tag,bool reused=false)
+{
+    const size_t columns=pitch/4;
+    std::vector<uint32_t> src((split+height*stride)/4,0xcccccccc);
+    std::vector<uint32_t> expected(height*columns,0xdeadbeef),dst=expected;
+    for (unsigned y=0;y<height;++y)
+        for (unsigned x=0;x<1024;++x)
+            src[(split-12+y*stride)/4+x]=expected[y*columns+x]=tag+y*1024+x;
+    for (size_t i=0;i<rows.size();i+=words) {
+        const auto *p=rows.data()+i;
+        assert(p[0]==1 && p[1]==4095 && !p[2]);
+        const auto from=address(p+3)-va, to=address(p+5)-target;
+        assert(!((from|to)&3) && from/4<=src.size()-1024 && to/4<=dst.size()-1024);
+        std::memcpy(dst.data()+to/4,src.data()+from/4,4096);
+    }
+    // A peer plan fits the wider backing and gets the first visible row right.
+    assert(!std::memcmp(dst.data(),expected.data(),4096));
+    size_t visible=0,padding=0;
+    for (size_t i=0;i<dst.size();++i) {
+        if (dst[i]==expected[i]) continue;
+        if (i%columns<1024) ++visible;
+        else ++padding;
+    }
+    assert(visible==(reused ? (height-1)*1024 : 0));
+    assert((padding!=0)==reused);
 }
 
 static void replay(const Command &ib,const uint8_t *from,uint8_t *to)
 {
     assert(ib==reference);
-    const auto read=ib[3]|(uint64_t(ib[4])<<32);
-    const auto write=ib[5]|(uint64_t(ib[6])<<32);
+    const auto read=address(ib.data()+3),write=address(ib.data()+5);
     std::memcpy(to+(write-(va+XTX_SIZE)),from+(read-va),ib[1]+1);
 }
 
@@ -87,8 +130,13 @@ extern "C" void deliver(const uint32_t *wordsIn,const uint8_t *src,uint8_t *dst,
 int main(int argc,char **argv)
 {
     assert(argc==3);
-    planned[0]=plan(false,argv[1]);
-    planned[1]=plan(true,argv[2]);
+    Rows apu{},xtx{};
+    planned[0]=plan(false,argv[1],apu);
+    planned[1]=plan(true,argv[2],xtx);
+    picture(apu,4224,0x31000000);
+    picture(xtx,4352,0x79000000);
+    picture(apu,4352,0x79000000,true);
+    std::puts("Host 1024x768 pitch replay passed, peer plan rejected by readback");
     for (auto route:{Both,WrongSource,WrongDestination,Exchange,MissingXtx,MissingApu}) {
         mode=route;
         exercise_client(0x12597631u+route,route==Both || route==MissingApu);
