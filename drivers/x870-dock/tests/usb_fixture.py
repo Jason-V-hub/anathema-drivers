@@ -58,6 +58,13 @@ class Fixture:
     def send(self, kind, body=b'', sequence=0):
         self.sock.sendall(self.hdr.pack(kind, len(body), sequence) + body)
 
+    def endpoint_active(self, ep):
+        if ep in (0, 0x80):
+            return True
+        if ep == 0x83:
+            return self.config != 0
+        return ep in (2, 0x81) and (self.config == 1 or self.alt == 1)
+
     def endpoints(self):
         types = bytearray([255] * 32)
         intervals = bytearray(32)
@@ -65,9 +72,9 @@ class Fixture:
         sizes = [0] * 32
         for ep in (0, 16):
             types[ep], sizes[ep] = 0, 64
-        if self.config:
+        if self.endpoint_active(0x83):
             types[19], sizes[19], intervals[19], interfaces[19] = 3, (16 if self.config == 2 else 2), 8, 0
-        if self.config == 1 or self.alt == 1:
+        if self.endpoint_active(2):
             for ep in (2, 17):
                 types[ep], sizes[ep], interfaces[ep] = 2, 512, self.config - 1
         self.send(5, types + intervals + interfaces + struct.pack('<32H', *sizes) + bytes(128))
@@ -78,22 +85,27 @@ class Fixture:
     def setup(self, data, seq):
         ep, req, flags, _, value, index, length = self.ctrl.unpack_from(data)
         reply, status = b'', 0
-        if flags == 0x80 and req == 6:
+        # Standard requests use the currently selected recipients. In this
+        # fixture configurations 0, 1 and 2 have 0, 1 and 2 interfaces.
+        if flags in (0x02, 0x82) and not self.endpoint_active(index):
+            reply = None
+        elif flags in (0x01, 0x81) and index >= self.config:
+            reply = None
+        elif flags == 0x80 and req == 6:
             reply = descriptor(value)
-        elif flags & 0x80 and req == 0:
+        elif flags in (0x80, 0x81, 0x82) and req == 0:
             reply = bytes(2)
         elif flags == 0x80 and req == 8:
             reply = bytes([self.config])
         elif flags == 0x81 and req == 10:
             # Only the ECM data interface has a nonzero alternate setting.
-            if index == 0 and self.config:
-                reply = bytes([0])
-            elif index == 1 and self.config == 2:
-                reply = bytes([self.alt])
+            reply = bytes([self.alt if index else 0])
+        elif flags == 0x21 and req == 0x43:
+            # The filter belongs to ECM control interface 0 at either data alternate.
+            if self.config == 2 and index == 0 and length == 0:
+                print(f'ECM packet filter 0x{value:04x}')
             else:
                 reply = None
-        elif flags == 0x21 and req == 0x43:
-            print(f'ECM packet filter 0x{value:04x}')
         elif flags & 0x80 or req not in (1, 3, 5):
             reply = None
         if reply is None:
@@ -144,11 +156,17 @@ class Fixture:
                 self.send(11, bytes([0, data[0], self.alt if data[0] else 0]), seq)
             elif kind == 100:
                 self.setup(data, seq)
-            elif kind == 15:
-                print(f'interrupt IN {data[0]:02x}')
-                self.send(17, bytes([0, data[0]]), seq)
-                notification = struct.pack('<BBHHH', 0xa1, 0, 1, 0, 0)
-                self.send(103, struct.pack('<BBH', 0x83, 0, len(notification)) + notification)
+            elif kind in (15, 16):
+                if len(data) != 1:
+                    raise ValueError('expected an interrupt endpoint')
+                ep = data[0]
+                valid = ep == 0x83 and self.endpoint_active(ep)
+                self.send(17, bytes([0 if valid else 2, ep]), seq)
+                # Vendor mode has its own two-byte interrupt endpoint at 0x83.
+                if kind == 15 and valid and self.config == 2:
+                    print(f'interrupt IN {ep:02x}')
+                    notification = struct.pack('<BBHHH', 0xa1, 0, 1, 0, 0)
+                    self.send(103, struct.pack('<BBH', ep, 0, len(notification)) + notification)
             elif kind in (18, 19):
                 mask, = struct.unpack_from('<I', data)
                 self.send(20, struct.pack('<IIB', mask, 0, 2), seq)
@@ -156,9 +174,12 @@ class Fixture:
                 ep, _, low, stream, high = struct.unpack_from('<BBHIH', data)
                 length = low | (high << 16)
                 if ep == 2:
-                    self.send(101, struct.pack('<BBHIH', ep, 0, low, stream, high), seq)
-                print(f'bulk endpoint {ep:02x} bytes {length}')
-            elif kind not in (16, 21, 24):
+                    status = 0 if self.endpoint_active(ep) else 2
+                    if status:
+                        low = high = 0
+                    self.send(101, struct.pack('<BBHIH', ep, status, low, stream, high), seq)
+                print(f'bulk endpoint {ep:02x} requested {length} bytes')
+            elif kind not in (21, 24):
                 print(f'unhandled packet type {kind} length {size}')
 
 
