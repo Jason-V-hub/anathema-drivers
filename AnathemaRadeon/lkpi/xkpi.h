@@ -41,6 +41,7 @@ struct xthread {
 	struct mtx lock;		/* td_lock */
 	/* sleepq */
 	const void *sq_wchan;
+	struct xthread *sq_next;	/* the next sleeper of the chain */
 	int sq_queue;
 	uint64_t sq_deadline;		/* xb_uptime_ns, 0 = none */
 	unsigned long sq_spin;		/* interrupt state of the chain lock this thread holds */

@@ -542,19 +542,14 @@ xkpi_lock_again(struct lock_object *lo, int how)
 		rww_xlock(w, lo, 0);
 }
 
-/* ---- sleepqueue(9): a chain spin lock per hash bucket; the sleepers are on XNU wait queues ---- */
+/* ---- sleepqueue(9): a chain spin lock per hash bucket; the sleepers are on XNU wait queues ----
+ * A chain lists the sleeping threads themselves: there is no table to fill, a program may send any number of threads to sleep. */
 
 #define SQ_CHAINS	128
-#define SQ_SLOTS	16
-
-struct sq_slot {
-	const void *wchan;
-	u_int count[2];
-};
 
 struct sq_chain {
 	void *spin;
-	struct sq_slot slot[SQ_SLOTS];
+	struct xthread *first;
 };
 
 static struct sq_chain chains[SQ_CHAINS];
@@ -584,24 +579,17 @@ sq_event(const void *w, int queue)
 	return ((const void *)((uintptr_t)w ^ ((uintptr_t)(queue + 1) << 62)));
 }
 
-static struct sq_slot *
-sq_slot(struct sq_chain *c, const void *w, int create)
+/* the sleepers on w: of one queue, or of both (queue -1). With the chain locked */
+static u_int
+sq_count(struct sq_chain *c, const void *w, int queue)
 {
-	struct sq_slot *free = NULL;
-	int i;
+	struct xthread *x;
+	u_int n = 0;
 
-	for (i = 0; i < SQ_SLOTS; i++) {
-		if (c->slot[i].wchan == w)
-			return (&c->slot[i]);
-		if (free == NULL && c->slot[i].wchan == NULL)
-			free = &c->slot[i];
-	}
-	if (!create)
-		return (NULL);
-	if (free == NULL)
-		xb_panic("xkpi: sleepqueue chain full");
-	free->wchan = w;
-	return (free);
+	for (x = c->first; x != NULL; x = x->sq_next)
+		if (x->sq_wchan == w && (queue < 0 || x->sq_queue == queue))
+			n++;
+	return (n);
 }
 
 void
@@ -623,11 +611,13 @@ sleepq_add(const void *wchan, struct lock_object *lock, const char *wmesg, int f
 {
 	struct thread *td = curthread;
 	struct xthread *x = xthread(td);
+	struct sq_chain *c = chain_of(wchan);
 
 	x->sq_wchan = wchan;
 	x->sq_queue = queue;
 	x->sq_deadline = 0;
-	sq_slot(chain_of(wchan), wchan, 1)->count[queue]++;
+	x->sq_next = c->first;
+	c->first = x;
 	td->td_wchan = wchan;
 	td->td_wmesg = wmesg;
 }
@@ -649,7 +639,7 @@ sq_block(const void *wchan)
 	struct thread *td = curthread;
 	struct xthread *x = xthread(td);
 	struct sq_chain *c = chain_of(wchan);
-	struct sq_slot *s;
+	struct xthread **p;
 	unsigned long st;
 	int r;
 
@@ -657,11 +647,13 @@ sq_block(const void *wchan)
 	xb_spin_unlock(c->spin, x->sq_spin);
 	r = xb_wait_block();
 	st = xb_spin_lock(c->spin);
-	s = sq_slot(c, wchan, 0);
-	if (s != NULL && --s->count[x->sq_queue] == 0 && s->count[!x->sq_queue] == 0)
-		s->wchan = NULL;
+	for (p = &c->first; *p != NULL; p = &(*p)->sq_next)
+		if (*p == x) {
+			*p = x->sq_next;
+			break;
+		}
+	x->sq_wchan = NULL;	/* sleepq_remove looks at it under this lock */
 	xb_spin_unlock(c->spin, st);
-	x->sq_wchan = NULL;
 	x->sq_deadline = 0;
 	td->td_wchan = NULL;
 	td->td_wmesg = NULL;
@@ -708,15 +700,13 @@ sleepq_broadcast(const void *wchan, int flags, int pri, int queue)
 u_int
 sleepq_sleepcnt(const void *wchan, int queue)
 {
-	struct sq_slot *s = sq_slot(chain_of(wchan), wchan, 0);
-
-	return (s != NULL ? s->count[queue] : 0);
+	return (sq_count(chain_of(wchan), wchan, queue));
 }
 
 int
 sleepq_type(const void *wchan)
 {
-	return (sq_slot(chain_of(wchan), wchan, 0) != NULL ? SLEEPQ_SLEEP : -1);
+	return (sq_count(chain_of(wchan), wchan, -1) != 0 ? SLEEPQ_SLEEP : -1);
 }
 
 void
