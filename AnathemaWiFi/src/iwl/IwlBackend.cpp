@@ -655,7 +655,7 @@ public:
 	void dumpFwError();
 	int sendEapol(const uint8_t *eapol, size_t len, bool protect);
 	void setLink(uint32_t state, int reason);
-	const Bss *findBss(const WiFiJoinParams &p);
+	const Bss *findBss(const WiFiJoinParams &p, uint64_t since = UINT64_MAX);
 	virtual void configureTlc();
 	void forgetBss(const uint8_t *bssid)
 	{
@@ -3562,7 +3562,8 @@ int IwlBackend::sendAssoc(const WiFiJoinParams &p)
 	return sendFrame(hdr, 24, body, o, false, true);
 }
 
-const Bss *IwlBackend::findBss(const WiFiJoinParams &p)
+/* What was heard from SINCE on counts, however long ago that is: a search over all channels can last longer than kBssMaxAgeMs */
+const Bss *IwlBackend::findBss(const WiFiJoinParams &p, uint64_t since)
 {
 	static const uint8_t zero[6] = {};
 	const Bss *best = nullptr;
@@ -3571,7 +3572,7 @@ const Bss *IwlBackend::findBss(const WiFiJoinParams &p)
 		if (!b.valid || b.r.ssidLen != p.ssidLen || memcmp(b.r.ssid, p.ssid, p.ssidLen))
 			continue;
 		/* an old entry may be an AP that has gone: join() rescans instead of authenticating into the void */
-		if (nowMs() - b.seenAt > kBssMaxAgeMs)
+		if (nowMs() - b.seenAt > kBssMaxAgeMs && b.seenAt < since)
 			continue;
 		if (memcmp(p.bssid, zero, 6) && memcmp(p.bssid, b.r.bssid, 6))
 			continue;
@@ -3765,9 +3766,10 @@ int IwlBackend::joinOnce(const WiFiJoinParams &p, bool psk)
 		memcpy(q.ssid, p.ssid, p.ssidLen);
 		q.ssidLen = p.ssidLen;
 		if (p.channel) { q.nChannels = 1; q.channels[0] = p.channel; }
+		const uint64_t t0 = nowMs();
 		doScan(q);
 		client->wifiScanDone(0);
-		b = findBss(p);
+		b = findBss(p, t0);
 	}
 	if (!b) {
 		LOG("join: the network (a name of %u bytes) was not found", p.ssidLen);

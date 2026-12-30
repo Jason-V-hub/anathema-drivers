@@ -508,7 +508,7 @@ public:
 	bool holdTx() { return txStop(kGateHeld, [] { IOSleep(1); }) && txDrained(2500, false); }
 	int changePairwise(const uint8_t *key, uint32_t len);
 	void groupRekey();
-	const Bss *findBss(const WiFiJoinParams &p);
+	const Bss *findBss(const WiFiJoinParams &p, uint64_t since = UINT64_MAX);
 	void forgetBss(const uint8_t *bssid);
 	uint16_t apRates(bool basicOnly) const
 	{
@@ -3308,14 +3308,15 @@ void Mt76Backend::setLink(uint32_t state, int reason)
 		client->wifiLinkChanged(state, reason);
 }
 
-const Bss *Mt76Backend::findBss(const WiFiJoinParams &p)
+/* What was heard from SINCE on counts, however long ago that is: a search over all channels can last longer than kBssMaxAgeMs */
+const Bss *Mt76Backend::findBss(const WiFiJoinParams &p, uint64_t since)
 {
 	static const uint8_t zero[6] = {};
 	const Bss *best = nullptr;
 	for (const auto &b : bss) {
 		if (!b.valid || b.r.ssidLen != p.ssidLen || memcmp(b.r.ssid, p.ssid, p.ssidLen))
 			continue;
-		if (nowMs() - b.seenAt > kBssMaxAgeMs || b.moving)
+		if ((nowMs() - b.seenAt > kBssMaxAgeMs && b.seenAt < since) || b.moving)
 			continue;
 		if (memcmp(p.bssid, zero, 6) && memcmp(p.bssid, b.r.bssid, 6))
 			continue;
@@ -3383,9 +3384,10 @@ int Mt76Backend::joinOnce(const WiFiJoinParams &p)
 		memcpy(q.ssid, p.ssid, p.ssidLen);
 		q.ssidLen = p.ssidLen;
 		if (p.channel) { q.nChannels = 1; q.channels[0] = p.channel; }
+		const uint64_t t0 = nowMs();
 		doScan(q);
 		client->wifiScanDone(0);
-		b = findBss(p);
+		b = findBss(p, t0);
 	}
 	if (!b) {
 		LOG("join: the network (a name of %u bytes) was not found", p.ssidLen);

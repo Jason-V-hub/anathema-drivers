@@ -43,6 +43,8 @@ for x in iwl/IwlBackend:INTEL mt76/Mt76Backend:MEDIATEK qwx/QwxBackend:QUALCOMM 
 	mut $c $f 'another join waits' 'req == REQ_JOIN || req == REQ_DISCONNECT' 'req == REQ_DISCONNECT'
 	mut $c $f 'a scan ends it' 'req == REQ_JOIN || req == REQ_DISCONNECT' 'req != REQ_NONE'
 	mut $c $f 'switching off waits' 'return r || !up' 'return r || false'
+	mut $c $f 'what the join itself heard is too old' ' && b.seenAt < since' ''
+	mut $c $f 'an old answer is joined after a search that did not hear it' 'b = findBss(p, t0)' 'b = findBss(p, 0)'
 	mut $c $f 'a called off join forgets the network' 'if (!ok && joinCancelled())' 'if (false)'
 done
 mut REALTEK rtw89/Rtw89Backend.cpp 'a WPA3 network is asked' 'if (!psk)' 'if (false)'
@@ -51,7 +53,5 @@ mut REALTEK wpa/wpa3_join.h 'a WPA3 network is asked all the same' 'if (r < 0) {
 mut REALTEK rtw89/Rtw89Backend.cpp 'the stronger one though it wants WPA3' '|| less > 0 ||' '||'
 mut REALTEK rtw89/Rtw89Backend.cpp 'WPA2 beside WPA3 is refused too' '(sec & kWiFiSecWPA3SAE) && !(sec & kWiFiSecWPA2PSK)' '(sec & kWiFiSecWPA3SAE)'
 mut REALTEK rtw89/Rtw89Backend.cpp 'WPA3 alone is the last choice for WPA3 too' '!best || p.security == kWiFiSecWPA3SAE ? 0' '!best ? 0'
-mut REALTEK rtw89/Rtw89Backend.cpp 'what the join itself heard is too old' ' && b.seenAt < since' ''
-mut REALTEK rtw89/Rtw89Backend.cpp 'an old answer is joined after a search that did not hear it' 'b = findBss(p, t0)' 'b = findBss(p, 0)'
 [ $bad = 0 ] && echo "join_tries: $n of $n mutants caught"
 exit $bad
