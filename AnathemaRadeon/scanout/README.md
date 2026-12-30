@@ -36,6 +36,15 @@ residency management and a real display backend remain separate work.
 Adapted from the [MIT scanout tests](https://github.com/Jason-V-hub/anathema-drivers/tree/63aea5006b4290a74c416c1a866bffb6582a45a4/tests/gpu)
 and their original packet format references. The repository MIT license applies.
 
+When discovery and mapping come from separate snapshots, use
+`planDiscovered` in `discovered_copy.h`. Stamp the bytes with the boot,
+adapter cookie, reset epoch and PCI IDs at capture. Supply the current
+provider independently. Its cookie must also match the active VM, even
+when the other card has the same PCI IDs. Keep cookies unique, advance
+the epoch on reset and invalidate old mappings before reuse. The caller
+must serialize changes throughout planning and use. This checks consistency
+of supplied records only. It cannot prove who captured the bytes.
+
 The display guard checks all eight memory-hub addresses before sampling
 them. A missing register read, an invalid location pair or a changed BAR5
 owner stops setup. The mapping remains single-owner. This does not enable

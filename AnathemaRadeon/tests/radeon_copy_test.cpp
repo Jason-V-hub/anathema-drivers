@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "../scanout/mapped_copy.h"
+#include "../scanout/discovered_copy.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -45,13 +45,18 @@ static void run(bool discrete, bool emit=false)
     AnaScanoutFrame f{};
     f.w=3840; f.h=2160; f.stride=f.w*4; f.format=0x42475241;
     f.mdOffset=4096; f.need=uint64_t(f.stride)*f.h;
-    Space space{uint64_t(id),1,2,1ULL<<48};
+    const ProbeOwner owner{19,discrete ? 41u : 73u,5,0x1002,id};
+    Space space{owner.adapter,1,2,1ULL<<48};
     Binding a{space,1,true,true,false}, b{space,2,true,false,true};
     Mapping spans[]={{0x100000000ULL,4096+limit},{0x300000000ULL,f.need-limit}};
     Head head{{0x500000000ULL,f.need},f.w,f.h,f.stride,f.format};
     uint32_t packets[56]={};
     auto plan=[&] {return planMapped(identify(0x1002,id,table),f,space,a,spans,2,b,head,packets,56);};
-    assert(plan()==56);
+    const ProbeRecord record{owner,buf,sizeof buf};
+    auto bound=[&](ProbeRecord saved, ProbeOwner now) {
+        return planDiscovered(saved,now,table,f,space,a,spans,2,b,head,packets,56);
+    };
+    assert(bound(record,owner)==56);
     uint64_t total=0;
     for (unsigned i=0;i<56;i+=7) {
         uint64_t from=packets[i+3]|(uint64_t(packets[i+4])<<32);
@@ -62,6 +67,36 @@ static void run(bool discrete, bool emit=false)
     }
     assert(total==f.need);
     memset(packets,0xff,sizeof(packets));
+    // A consistent VM and two current bindings alone do not establish which
+    // adapter supplied the discovery table. Rejections leave output untouched.
+    auto reject=[&](ProbeOwner old, ProbeOwner now) {
+        table.count=2;
+        assert(!bound({old,buf,sizeof buf},now) && !table.count);
+    };
+    ProbeOwner other=owner;
+    other.boot++; reject(owner,other);
+    other=owner; other.resetEpoch++; reject(owner,other);
+    other=owner; other.vendor=0x10de; reject(other,owner);
+    other=owner; other.device=discrete ? 0x13c0 : 0x744c; reject(other,owner);
+    assert(!bound({other,buf,sizeof buf},other)); // correct owner stamps, wrong IP pair
+    other=owner; other.adapter++; reject(other,owner); // second card of same model
+    reject(other,other); // matching provider stamps, wrong VM
+    other=owner; other.boot=0; reject(other,other);
+    other=owner; other.resetEpoch=0; reject(other,other);
+    other=owner; other.adapter=0;
+    space.adapter=a.space.adapter=b.space.adapter=0;
+    reject(other,other);
+    space.adapter=a.space.adapter=b.space.adapter=owner.adapter;
+    assert(!bound({owner,nullptr,sizeof buf},owner) && !table.count);
+    assert(!bound({owner,buf,sizeof buf-1},owner) && !table.count);
+    a.space.generation++;
+    assert(!bound(record,owner));
+    a.space.generation--;
+    b.space.adapter++;
+    assert(!bound(record,owner));
+    b.space.adapter--;
+    for (auto word:packets) assert(word==UINT32_MAX);
+
     // Include the P0 harvest table in a full-sized synthetic discovery window.
     // GC and SDMA instance 0 are required, other instances are independent.
     uint8_t window[RP_DISCOVERY_TMR_SIZE]={};
