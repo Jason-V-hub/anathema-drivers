@@ -37,6 +37,8 @@ int nvc_work_queue_destroy(struct os_work_queue *q);    /* -1: an item never end
 
 /* check.c */
 void nvc_rmapi_op(void *ops);                       /* the RM API for kernel clients, traced op by op */
+const char *nvc_rmapi_name(void *ops, NvU32 *what); /* what such an op is: a constant word, and the class, command or object */
+NvU32 nvc_rmapi_status(void *ops);
 void nvc_note_map(NvU64 phys, NvU64 size, void *va); /* os_map_kernel_space: RM mapped part of BAR1/BAR3 */
 void nvc_note_unmap(void *va);
 void nvc_check_before_start(nvc_dev *d);            /* BAR1 binding and fault registers; clears an old fault */
