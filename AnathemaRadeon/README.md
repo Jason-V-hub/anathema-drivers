@@ -196,7 +196,8 @@ Use the default fetch to add it to the same source directory.
 
 ## Firmware
 
-No AMD firmware is in the repo, and the kext embeds none unless asked. Without firmware every amdgpu stage on the
+No AMD firmware is in the repo. `build.sh`, which makes the kext installers carry, embeds the files for the chips in `Info.plist` (Cezanne
+8, the 860M 12; the 860M's add 2.3 MB) and puts AMD's `LICENSE.amdgpu` into the kext; `build.py` embeds none unless asked. Without firmware every amdgpu stage on the
 hardware stops at PSP's first `request_firmware`; QEMU needs none. For the hardware:
 
     python3 -I fetch_firmware.py FW [krackan,strix]   # 12 files per chip from linux-firmware 20261019, SHA-256 pinned
@@ -205,5 +206,5 @@ hardware stops at PSP's first `request_firmware`; QEMU needs none. For the hardw
 On Strix Point the `discovery` stage has not run yet; the first run should be `radeon=discovery`.
 
 `OUT/firmware.txt` lists what was embedded (sha256, size, name). DCN's DMCUB is never embedded (no display core), and
-the layer refuses every `amdgpu/dcn*` request. A kext built with firmware carries AMD's binaries: do not commit or
+the layer refuses every `amdgpu/dcn*` request. A kext built with firmware carries AMD's binaries: do not commit it, and do not
 redistribute it without `LICENSE.amdgpu`.

@@ -78,6 +78,7 @@ jobs:
           if [[ -f tests/test_xtx_c8_pins.py ]]; then
             python3 -IB tests/test_xtx_c8_pins.py
           fi
+          python3 -IB tests/test_shipped_firmware.py
       - name: XTX boot and BAR32 fixtures
         working-directory: AnathemaRadeon
         run: |

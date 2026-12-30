@@ -22,7 +22,7 @@ fetch() { # FOLDER URL COMMIT [ONLY THIS SUBFOLDER]
 }
 [ -n "${DRMKMOD:-}" ] || { fetch drm-kmod https://github.com/freebsd/drm-kmod a6dd136bda189c218af82fb446a7f3f7b1ae32ab; export DRMKMOD=$W/drm-kmod; }
 [ -n "${FBSD_SYS:-}" ] || { fetch freebsd-src https://github.com/freebsd/freebsd-src be7ed462ef97d6dc30c842169a634bacd1972f58 sys; export FBSD_SYS=$W/freebsd-src/sys; }
-export RADEON_CHIPS=green_sardine REQUIRE_FIRMWARE=1 FIRMWARE=$W/firmware
+export RADEON_CHIPS=green_sardine,krackan REQUIRE_FIRMWARE=1 FIRMWARE=$W/firmware
 python3 -I fetch_firmware.py "$FIRMWARE" "$RADEON_CHIPS"
 export SDK=${ANATHEMA_SDK:-${SDK:-}} KEXTLD=${ANATHEMA_KEXTLD:-${KEXTLD:-}}
 python3 -I build.py "$W/out"
