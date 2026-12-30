@@ -151,7 +151,9 @@ Bluetooth USB class. It is no Bluetooth driver.
   with the real files too, `test/oracle` runs FreeBSD's own programs on the same model, `test/mutate.py` breaks the code in
   100 places and wants every one found, `test/qemu/dev-btfw.c` is the model as a USB device of QEMU.
 - `ids.py` writes the USB ids into Info.plist, one entry a vendor and maker: Realtek's and MediaTek's own by class, all others by id.
-- `anx_btmore=1` (boot argument) takes adapters nobody has tried: Qualcomm's QCA6174 and QCA9377 and the ids beside them in `ids.py`, and any
+- Qualcomm's WCN6855 and WCN785x (tried on a model only) have a patch and settings for each board; `btfw_links.h` says which board has another's.
+  A board linux-firmware has no file for is left alone, with the file's name in the log. The three files of its `qca/QCA2066` are named `qca2066-...` here.
+- `anx_btmore=1` (boot argument) takes adapters nobody has tried: Qualcomm's QCA6174, QCA9377, WCN6855 and WCN785x and the ids beside them in `ids.py`, and any
   controller of the Bluetooth USB class. That one is asked what it is by commands of the Bluetooth standard: Realtek's and (by the name in the
   device) MediaTek's get their firmware, all others run from their ROM and are only shown under a number Apple's service takes. Without the
   argument they are left alone. Not for controllers with a vendor's own USB class (ff), as many of Broadcom's have: not tried, the service wants a Bluetooth class.
