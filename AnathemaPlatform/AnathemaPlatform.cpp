@@ -8,8 +8,8 @@
 //                              chipset's registers always, those that are devices (PNP0C0C, PNP0C0E) if Notify()s arrive
 //   AnathemaBacklight          the panel's _BCL/_BCM/_BQC as its display's brightness parameter, and its keys
 // They follow the firmware's Notify()s. Without ACPI events (boot-arg anacpi_events) they poll, and on a machine with an
-// embedded controller they do both: its firmware sends most Notify()s from the controller's query methods (_Qxx), which
-// AnathemaEC runs only with boot-arg anec_query=<ms>.
+// embedded controller they do both. AnathemaEC runs the controller's query methods (_Qxx) either way: they send most Notify()s,
+// and much firmware updates only there what _PSR, _BST or _LID return (boot-arg anec_query=0: not).
 #include <IOKit/IOService.h>
 // RootDomain.h in this SDK uses these without declaring them
 typedef uint64_t IOPMDriverAssertionID;
@@ -271,10 +271,10 @@ private:
     void startQueries() {
         uint32_t ms = 0;
         bool given = PE_parse_boot_argn("anec_query", &ms, sizeof(ms));
-        queryPeriod = ec_query_period(given, ms, 0);
+        queryPeriod = ec_query_period(given, ms);
         PE_parse_boot_argn("anec_trace", &trace, sizeof(trace));
         PE_parse_boot_argn("anec_skip", &skip, sizeof(skip));
-        if (!queryPeriod) { IOLog("AnathemaEC: events not queried (anec_query=<ms> turns it on)\n"); return; }
+        if (!queryPeriod) { IOLog("AnathemaEC: events not queried (anec_query=0)\n"); return; }
         queryLoop = IOWorkLoop::workLoop();
         queryTimer = queryLoop ? IOTimerEventSource::timerEventSource(this, queryFired) : nullptr;
         if (!queryTimer || queryLoop->addEventSource(queryTimer) != kIOReturnSuccess) {

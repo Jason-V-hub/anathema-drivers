@@ -120,7 +120,7 @@ struct IOACPIPlatformDevice : IOService {
     const char *kind() const override { return "IOACPIPlatformDevice"; }
     bool compareName(OSString *s, OSString **) { return s->s == id; }
     IOReturn validateObject(const char *n) { return says.count(n) ? kIOReturnSuccess : kIOReturnNotFound; }
-    IOReturn evaluateObject(const char *n, OSObject **r = nullptr, OSObject **a = nullptr, int c = 0, int = 0) { if (c == 1 && a && *a && !strcmp(n, "_BCM")) { level = (int)((OSNumber *)*a)->v; if (told_) told_(level); } if (!says.count(n)) return kIOReturnNotFound; if (refused(n)) return kIOReturnNoMemory; if (r) *r = says[n](); return 0; }
+    IOReturn evaluateObject(const char *n, OSObject **r = nullptr, OSObject **a = nullptr, int c = 0, int = 0) { if (c == 1 && a && *a && !strcmp(n, "_BCM")) { level = (int)((OSNumber *)*a)->v; if (told_) told_(level); } if (!says.count(n)) return kIOReturnNotFound; if (refused(n)) return kIOReturnNoMemory; OSObject *made = says[n](); if (r) *r = made; else OSSafeReleaseNULL(made); return 0; }
     static inline int level = -1;       // what _BCM was last told
     static inline std::function<void(int)> told_;     // and what that does to the panel
     template <class H> IOReturn registerAddressSpaceHandler(int, H, void *who, int) { if (refused("handler")) return kIOReturnNoMemory; handler = who; return 0; }
@@ -169,14 +169,15 @@ static void IODelay(unsigned) {} static void IOSleep(unsigned) {} static uint64_
 static uint64_t seconds; static void clock_get_system_nanotime(clock_sec_t *s, clock_nsec_t *n) { *s = seconds; *n = 0; }
 static void clock_get_calendar_microtime(clock_sec_t *s, clock_usec_t *u) { *s = 0; *u = 0; }
 static int muteArg = -1;
-static bool queries; static bool PE_parse_boot_argn(const char *n, void *v, int) { if (!strcmp(n, "anec_mute") && muteArg >= 0) { *(uint32_t *)v = (uint32_t)muteArg; return true; } if (!queries || strcmp(n, "anec_query")) return false; *(uint32_t *)v = 100; return true; }
+static int queryArg = -1; static bool PE_parse_boot_argn(const char *n, void *v, int) { if (!strcmp(n, "anec_mute") && muteArg >= 0) { *(uint32_t *)v = (uint32_t)muteArg; return true; } if (queryArg < 0 || strcmp(n, "anec_query")) return false; *(uint32_t *)v = (uint32_t)queryArg; return true; }
 
 // the embedded controller's ports; without a model the status reads 0: takes everything, answers nothing
-static struct { bool on, silent, keeps; uint8_t ram[256], status, out, command, at; int step, writes, touched; } ecm;
-static uint8_t ecIn(uint16_t p) { ecm.touched++; if (p == 0x62) { ecm.status = 0; return ecm.out; } return ecm.status; }
+static struct { bool on, silent, keeps; uint8_t ram[256], status, out, command, at, event; int step, writes, touched; } ecm;
+static uint8_t ecIn(uint16_t p) { ecm.touched++; if (p == 0x62) { ecm.status = 0; return ecm.out; } return ecm.status | (ecm.event ? 0x20 : 0); }
 static void ecOut(uint16_t p, uint8_t v) {
     ecm.touched++; if (!ecm.on || ecm.silent) return;
-    if (p == 0x66) { ecm.command = v; ecm.step = 1; }
+    if (p == 0x66 && v == 0x84) { ecm.out = ecm.event; ecm.event = 0; ecm.status = 1; ecm.step = 0; }
+    else if (p == 0x66) { ecm.command = v; ecm.step = 1; }
     else if (ecm.step == 1) { ecm.at = v; ecm.step = 2; if (ecm.command == 0x80) { ecm.out = ecm.ram[v]; ecm.status = 1; ecm.step = 0; } }
     else if (ecm.step == 2) { if (!ecm.keeps) ecm.ram[ecm.at] = v; ecm.writes++; ecm.step = 0; }
 }
@@ -235,7 +236,20 @@ int main()
     panel->says["_BCL"] = []() -> OSObject * { auto *a = new OSArray; for (int v : {100, 50, 10, 50, 100}) { auto *n = new OSNumber; n->v = v; a->a.push_back(n); } return a; };
     plane = {ec, lid, battery, panel};
     every<AnathemaEC>("embedded controller", ec);
-    queries = true; every<AnathemaEC>("embedded controller with queries", ec); queries = false;
+    queryArg = 0; every<AnathemaEC>("embedded controller, anec_query=0", ec); queryArg = -1;
+    {   // firmware that keeps the charger in a variable which only its query method writes (MacBookAir7,2: PWRS, _Q21)
+        auto check = [&](bool ok, const char *what) { if (!ok) { printf("  FAILED: stored charger: %s\n", what); bad++; } };
+        for (int arg : {-1, 50, 0}) {
+            auto *e = new IOACPIPlatformDevice; int stored = 1, ran = 0; e->says["_REG"] = number(0);
+            e->says["_Q21"] = [&]() -> OSObject * { UInt64 b = 0; IOACPIAddress a; a.addr64 = 0x20; AnathemaEC::handle(0, a, &b, 8, 0, e->handler); stored = (int)b; ran++; return number(0)(); };
+            ecm.on = true; ecm.ram[0x20] = 1; queryArg = arg; clockNow += 3600000000000ull; auto *d = new AnathemaEC; check(d->start(e), "no start");
+            ecm.ram[0x20] = 0; ecm.event = 0x21;                    // pulled: the controller has an event
+            if (d->queryTimer) AnathemaEC::queryFired(d, nullptr);
+            if (arg) check(d->queryPeriod == (arg < 0 ? 100u : 50u) && ran == 1 && !stored && !ecm.event, "still there after it was pulled");
+            else check(!d->queryTimer && !ran && ecm.event == 0x21, "anec_query=0 is not off");
+            queryArg = -1; ecm.event = 0; ecm.on = false; ecm.status = 0; AnathemaEC::withLatch = nullptr;
+        }
+    }
     {   // the mute key of a ThinkPad: the latch in the controller, named by the firmware
         auto check = [&](bool ok, const char *what) { if (!ok) { printf("  FAILED: mute latch: %s\n", what); bad++; } };
         auto *hkey = new IOACPIPlatformDevice; hkey->id = "LEN0268";
