@@ -1320,23 +1320,29 @@ static bool stored(unsigned i)          /* only whether it is there; nothing her
 	return is;
 }
 
+static void nameBack(IORegistryEntry *n, unsigned i, OSObject *own)
+{
+	OSObject *is = n->copyProperty(kNames[i]);
+	OSString *t = OSDynamicCast(OSString, is);
+	enum btname_undo u = btname_undo(own != nullptr, t && t->isEqualTo(BTNAME_SHOWN));
+	OSSafeReleaseNULL(is);
+	if (u == BTNAME_RESTORE)
+		n->setProperty(kNames[i], own);
+	else if (u == BTNAME_REMOVE)
+		n->removeProperty(kNames[i]);
+}
+
 static void namesBack(IOUSBHostDevice *d)
 {
 	OSObject *own[2] = { d->copyProperty(kOwn[0]), d->copyProperty(kOwn[1]) };      /* they stay readable there */
 	for (unsigned i = 0; i < 2; i++)
-		if (own[i])
-			d->setProperty(kNames[i], own[i]);
+		nameBack(d, i, own[i]);
 	OSIterator *it = d->getChildIterator(gIOServicePlane);
 	/* interfaces made meanwhile took the name over from the device. After the device: one made just now has the right one */
 	while (OSObject *o = it ? it->getNextObject() : nullptr) {
 		auto *n = OSDynamicCast(IOUSBHostInterface, o);
-		for (unsigned i = 0; n && i < 2; i++) {
-			OSObject *is = n->copyProperty(kNames[i]);
-			OSString *t = OSDynamicCast(OSString, is);
-			if (own[i] && t && t->isEqualTo(BTNAME_SHOWN))
-				n->setProperty(kNames[i], own[i]);
-			OSSafeReleaseNULL(is);
-		}
+		for (unsigned i = 0; n && i < 2; i++)
+			nameBack(n, i, own[i]);
 	}
 	OSSafeReleaseNULL(it);
 	OSSafeReleaseNULL(own[0]);
@@ -1391,13 +1397,14 @@ void AnathemaBTFirmware::nameAs()
 		return;
 	}
 	dev->retain();
-	for (unsigned i = 0; i < 2; i++)
-		if (OSObject *own = dev->copyProperty(kNames[i])) {
-			if (dev->setProperty(kOwn[i], own))             /* else it could not be put back */
-				dev->setProperty(kNames[i], BTNAME_SHOWN);
-			own->release();
-		}
-	LOG("test machine without the service's stored values: named \"%s\" until it has written them", BTNAME_SHOWN);
+	unsigned named = 0;
+	for (unsigned i = 0; i < 2; i++) {
+		OSObject *own = dev->copyProperty(kNames[i]);
+		if (btname_put(own != nullptr, own && dev->setProperty(kOwn[i], own)))  /* else it could not be put back */
+			named += dev->setProperty(kNames[i], BTNAME_SHOWN);
+		OSSafeReleaseNULL(own);
+	}
+	LOG("test machine without the service's stored values: %s \"%s\" until it has written them", named == 2 ? "named" : "could not be named", BTNAME_SHOWN);
 	thread_t t;
 	if (kernel_thread_start(nameWatch, k, &t) == KERN_SUCCESS) {
 		thread_deallocate(t);

@@ -35,6 +35,13 @@ int main(void)
 	for (; btname_next(false, false, false, ran) == BTNAME_WAIT && looks < 1000; looks++)
 		ran = btname_ran(ran, true, 500);
 	IS(looks, 238);
+	IS(btname_put(false, false), true);     /* an adapter without a name, as Intel's: named all the same */
+	IS(btname_put(true, true), true);
+	IS(btname_put(true, false), false);
+	IS(btname_undo(false, true), BTNAME_REMOVE);
+	IS(btname_undo(true, true), BTNAME_RESTORE);
+	IS(btname_undo(false, false), BTNAME_KEEP);
+	IS(btname_undo(true, false), BTNAME_KEEP);
 	printf("name: %u checks, %u failed\n", n, bad);
 	return bad != 0;
 }

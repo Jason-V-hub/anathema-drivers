@@ -36,3 +36,8 @@ static inline enum btname_next btname_next(bool gone, bool first, bool second, u
 {
 	return gone ? BTNAME_LEFT : first && second ? BTNAME_BACK_WRITTEN : ms >= BTNAME_MS ? BTNAME_BACK_LATE : BTNAME_WAIT;
 }
+
+/* Many adapters have no name of their own (Intel's: iProduct 0): `own` = there was one, `kept` = and it was put aside. */
+enum btname_undo { BTNAME_KEEP, BTNAME_RESTORE, BTNAME_REMOVE };
+static inline bool btname_put(bool own, bool kept) { return !own || kept; }
+static inline enum btname_undo btname_undo(bool own, bool ours) { return !ours ? BTNAME_KEEP : own ? BTNAME_RESTORE : BTNAME_REMOVE; }
