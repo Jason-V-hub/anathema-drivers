@@ -13,12 +13,13 @@ struct Start {
 		if (s == kDeskGone || s == kDeskPlain) accelServerThere(r, false, false);
 		if (s == kDeskGoneAfterSome) accelServerThere(r, false, true);
 		if (s == kDeskGood) accelGood(r);
-		if (s == kDeskStuck) { accelFailed(r); off = true; }
+		if (s == kDeskStuck || s == kDeskLoops) { accelFailed(r); off = true; }
 		if (s == kDeskTooSlow) { accelSlow(r); off = true; }
 		return s;
 	}
 	void run(uint64_t sec, bool pictures) { for (uint64_t i = 0; i < sec * 5 && !off; i++) { t += S / 5; if (pictures) now.frames++; look(); } }
 	void open(bool pipe) { now.serverAt = t; now.pipe = pipe; look(); }
+	HswDeskSays other(int pid) { now.serverAt = t; now.pipe = true; now.pid = pid; return look(); }
 	void close() { now.serverAt = 0; now.pipe = 0; look(); }
 };
 // up to three screens on one chip, and one WindowServer (pid 7 unless said) that has them all
@@ -36,6 +37,37 @@ struct Screens {
 	void close(uint32_t i) { one[i].serverAt = 0; one[i].pipe = 0; }
 	void run(uint64_t sec, uint32_t drawn) { for (uint64_t i = 0; i < sec * 5 && !s.off; i++) { s.t += S / 5; for (uint32_t k = 0; k < n; k++) one[k].frames += drawn >> k & 1; look(); } }
 };
+static void loops()
+{
+	{	// each one ends after 5 s without a picture: the third is not let through, and the record says so
+		AccelRecord r; Start s(r);
+		assert(s.other(1) == kDeskThere); s.run(5, false); s.close(); s.run(2, false);
+		assert(s.other(2) == kDeskThere); s.run(5, false); s.close(); s.run(2, false);
+		assert(s.other(3) == kDeskLoops && s.off && r.state == kAccelFailed && r.bad == 1);
+	}
+	{	// the same with pictures, and with the next one there before anybody has seen the last one go
+		AccelRecord r; Start s(r);
+		for (int pid = 1; pid < 3; pid++) { assert(s.other(pid) != kDeskLoops); s.run(20, true); }
+		assert(s.other(3) == kDeskLoops);
+	}
+	{	// one that has lived for long between two short ones; and one that closes and opens again itself
+		AccelRecord r; Start s(r);
+		s.other(1); s.run(5, true); s.close(); s.run(1, false);
+		s.other(2); s.run(100, true); s.close(); s.run(1, false);
+		assert(s.other(3) != kDeskLoops); s.run(5, true); s.close(); s.run(1, false);
+		for (int i = 0; i < 5; i++) { assert(s.other(4) != kDeskLoops); s.run(2, true); s.close(); s.run(1, false); }
+		assert(!s.off);
+	}
+	{	// after half an hour of good work, too: a black screen is a black screen
+		AccelRecord r; Start s(r);
+		s.other(1); s.run(1900, true); assert(r.state == kAccelGood); s.close(); s.run(1, false);
+		s.other(2); s.run(5, true); s.close(); s.run(1, false);
+		s.other(3); s.run(5, true); s.close(); s.run(1, false);
+		assert(s.other(4) == kDeskLoops);
+	}
+	puts("desk: a WindowServer that ends again and again gets a plain display");
+}
+
 static void screens()
 {
 	AccelRecord r;
@@ -78,6 +110,7 @@ static void screens()
 }
 int main()
 {
+	loops();
 	screens();
 	AccelRecord r;
 	{ Start s(r); assert(s.use); s.open(true); s.run(60, true); }                                                   // power cut a minute after the first picture

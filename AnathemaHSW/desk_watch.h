@@ -5,12 +5,15 @@
 #include "../shared/intel_desk.h"
 #include "../NVClean/src/kext/accelstate.h"
 
-enum HswDeskSays { kDeskNothing, kDeskThere, kDeskGone, kDeskGoneAfterSome, kDeskGood, kDeskPlain, kDeskStuck, kDeskTooSlow };
+enum HswDeskSays { kDeskNothing, kDeskThere, kDeskGone, kDeskGoneAfterSome, kDeskGood, kDeskPlain, kDeskStuck, kDeskTooSlow, kDeskLoops };
 struct HswDesk {
 	uint64_t seen, base, first, firstOpen;
 	uint64_t from;                  // the wait for the first picture counts from here: the open, or when a monitor came
 	bool here, good, plain, dark;
 	int pid;
+	uint64_t openAt, goneAt;        // the last WindowServer's own time, with a monitor or without
+	int openPid;
+	uint32_t shortLives;
 };
 // The first picture needs the Metal layer's shaders translated and compiled once, which takes this chip's compiler up to 88 s. A PC that is
 // slow to the first WindowServer gets longer (accelPictureLimitNs)
@@ -50,10 +53,27 @@ template <class F> static inline int hswDeskMarkAll(uint32_t n, bool start, int 
 	return r;
 }
 
+// WindowServer that ends again and again within seconds never comes to the limit for its first picture, as each one's wait begins anew: the
+// person would see a black screen for good. The rule is NVClean's (accelServerGone). It is asked when another one opens: the same one may
+// close and open, and the last one of a shutdown has no next. One that draws in software doesn't end because of the chip
+static inline bool hswDeskAgain(HswDesk *d, const IntelDesk &now, uint64_t t)
+{
+	if (!now.serverAt) {
+		if (d->openAt && !d->goneAt) d->goneAt = t;
+		return false;
+	}
+	if (d->openAt && now.pid == d->openPid) { d->goneAt = 0; return false; }
+	const uint64_t end = d->goneAt ? d->goneAt : now.serverAt;
+	const bool loops = d->openAt && !d->plain && accelServerGone(d->shortLives, end - d->openAt);
+	d->openAt = now.serverAt, d->openPid = now.pid, d->goneAt = 0;
+	return loops;
+}
+
 static inline HswDeskSays hswDeskLook(HswDesk *d, const IntelDesk &now, uint64_t t, const AccelJobs &jobs, uint32_t jobLimitMs)
 {
 	// Without a monitor WindowServer draws nothing: as good as not there. Else a PC whose monitor is switched on after some minutes, or
 	// that is switched off at its button because the screen is black, would lose the chip for that
+	if (hswDeskAgain(d, now, t)) return kDeskLoops;
 	const bool dark = now.serverAt && now.dark;
 	if (!now.serverAt || dark) {
 		const bool was = (d->here || (dark && !d->dark)) && !d->good && !d->plain;

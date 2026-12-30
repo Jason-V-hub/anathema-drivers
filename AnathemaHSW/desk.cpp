@@ -169,9 +169,10 @@ static void watch(void *)
 		if (!first && d.first) mk_log("desktop: first picture %llu ms after WindowServer's open", (d.first - d.seen) / 1000000);
 		if (s == kDeskPlain) mk_log("desktop: WindowServer draws in software (the shared cache or com.apple.CoreDisplay.plist)");
 		if (s == kDeskGood) mk_log("desktop: good");
-		if (s == kDeskStuck || s == kDeskTooSlow) {
-			accel_no_picture_log(s == kDeskStuck ? kAccelStuck : kAccelTooSlow, t - d.from, accelPictureLimitNs(d.firstOpen, kDeskFirstPictureNs), d.firstOpen, jobs);
-			if (s == kDeskStuck) failed("no picture came from the chip");
+		if (s == kDeskStuck || s == kDeskTooSlow || s == kDeskLoops) {
+			if (s != kDeskLoops) accel_no_picture_log(s == kDeskStuck ? kAccelStuck : kAccelTooSlow, t - d.from, accelPictureLimitNs(d.firstOpen, kDeskFirstPictureNs), d.firstOpen, jobs);
+			if (s == kDeskLoops) failed("WindowServer ended twice within seconds");
+			else if (s == kDeskStuck) failed("no picture came from the chip");
 			else failed("no picture came in time, the PC is slow", true);
 			proc_t p = proc_find(now.pid);
 			if (!p) break;
