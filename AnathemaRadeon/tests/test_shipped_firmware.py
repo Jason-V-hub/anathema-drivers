@@ -35,6 +35,13 @@ class ShippedFirmware(unittest.TestCase):
             for name in files[chip]:
                 self.assertRegex(fetch_firmware.SETS[chip][name], r"^[0-9a-f]{64}$", name)
 
+    def test_barcelo_goes_by_cezannes_rules(self):
+        """A wrong list of power messages need not show in a run: Raven's holds one more than Cezanne's, which this driver never sends."""
+        table = re.search(r"chips\[\] = \{\n(.*?)\n\};", (RADEON / "xkpi_amdgpu.c").read_text(), re.S).group(1)
+        rows = {int(i, 16): (gen, rest) for i, gen, rest in re.findall(r'\{ (0x\w+), (\w+), "[^"]*", ([^}]*?) \}', table)}
+        self.assertEqual(rows[0x1638], ("XKPI_GC9", "&xkpi_regs_dcn21, xkpi_smu12_rules"))
+        self.assertEqual(rows[0x15E7], rows[0x1638])
+
 
 if __name__ == "__main__":
     unittest.main()
