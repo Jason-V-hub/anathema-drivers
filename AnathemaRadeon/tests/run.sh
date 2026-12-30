@@ -25,6 +25,9 @@ for t in test_edp_aux test_radeon_bl; do
   $CXX -std=gnu++17 -Wall -Werror $SAN -o "$out/$t" $t.cpp
   "$out/$t"
 done
+sed -n '/^AnathemaRadeon::probe/,/^}/p' "$R/AnathemaRadeon.cpp" >"$out/probe.inc"
+$CXX -std=gnu++17 -Wall -Werror $SAN -I"$out" -o "$out/probe_test" probe_test.cpp
+"$out/probe_test"
 $CC -Wall -Werror $SAN -I"$R/user" -pthread -o "$out/andrm_test" andrm_test.c "$R/user/andrm.c"
 "$out/andrm_test"
 
@@ -60,6 +63,7 @@ for t in prog spaces compute register stray again reggfx regcomp straygfx strayc
 done
 start brimbeside CEZ_DESK=1 "$P" sdma brim; start brimkept CEZ_DESK=200 "$P" sdma brim; start brimswap CEZ_DESK=1 CEZ_SWAP=1 "$P" sdma brim	# a desktop makes buffers meanwhile; the second and third must fail: below
 start noreport radeonprivint=0 "$P" sdma reggfx
+start barcelo CEZ_DEVICE=15e7 "$P" sdma prog; start biosother CEZ_DEVICE=15e7 CEZ_VFCT=1638 "$P" sdma prog	# the sister chip; its BIOS tables for another chip: must fail
 for t in fuzz work; do start $t CEZ_SEED=1 CEZ_CALLS=2000 "$P" sdma $t; done
 wait
 # the log tells work a closed program left behind (stopped on purpose) from a job that hung; amdgpu's own line calls both "timeout"
@@ -69,11 +73,16 @@ says() { # LOG with|without TEXT
 says exit with "work left behind by process"
 says exit without "a job that hung"
 says endless with "a job that hung, of process"
-for n in "brimkept FAILED.*i < 100" "brimswap FAILED.*round for ever"; do
+for n in "brimkept FAILED.*i < 100" "brimswap FAILED.*round for ever" "biosother Unable to locate a BIOS ROM"; do
   t=${n#* } n=${n%% *}
   if [ -e "$out/$n.failed" ] && grep -q "$t" "$out/$n.log"; then rm "$out/$n.failed"; echo "ok      $n fails, as it must"
   else echo "$n.log: this run must fail at '$t'" >>"$out/$n.log"; touch "$out/$n.failed"; fi
 done
+# amdgpu does with Barcelo what it does with Cezanne: the same firmware, guard, power messages and register counts, line by line
+same() { sed -E 's/15e7|1638/ID/gI; s/Barcelo|Cezanne/CHIP/g; s/0x[0-9a-f]{9,}/ADDR/g' "$out/$1.log"; }
+if ! grep -q 1002:15e7 "$out/barcelo.log" || ! diff <(same prog) <(same barcelo) >"$out/barcelo.diff"; then
+  { echo "barcelo.log differs from prog.log by more than the chip's id and name:"; head -20 "$out/barcelo.diff"; } >>"$out/barcelo.log"; touch "$out/barcelo.failed"
+fi
 bad=0
 for n in "${runs[@]}"; do
   [ -e "$out/$n.failed" ] || continue

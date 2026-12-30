@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* The smallest BIOS image amdgpu accepts, in an ACPI VFCT table for 1002:1638 at 08:00.0: written here from the layout atom.c and
+/* The smallest BIOS image amdgpu accepts, in an ACPI VFCT table for 1002:1638 (or its sister 15e7) at 08:00.0: written here from the layout atom.c and
  * amdgpu_atomfirmware.c read (atombios.h, atomfirmware.h), not taken from any machine. Most tables are absent. */
 #include <stdint.h>
 #include <string.h>
@@ -12,7 +12,7 @@ static void p16(unsigned at, unsigned v) { t[at] = (uint8_t)v; t[at + 1] = (uint
 static void p32(unsigned at, uint32_t v) { p16(at, v & 0xffff); p16(at + 2, v >> 16); }
 
 const void *
-cez_vfct(uint32_t *len)
+cez_vfct(uint16_t device, uint32_t *len)
 {
 	uint8_t *b = t + IMAGE;
 	unsigned int k = IMAGE;
@@ -24,7 +24,7 @@ cez_vfct(uint32_t *len)
 	p32(36 + 16, TABLE);		/* where the image's header is */
 	p32(TABLE, 8);			/* bus 8, device 0, function 0 */
 	p16(TABLE + 12, 0x1002);
-	p16(TABLE + 14, 0x1638);
+	p16(TABLE + 14, device);
 	p32(TABLE + 24, SIZE);
 	b[0] = 0x55, b[1] = 0xaa, b[2] = SIZE / 512;
 	memcpy(b + 0x30, " 761295520", 10);
