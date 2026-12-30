@@ -364,29 +364,173 @@ int main(void)
 	memsize_mb = ~0u; slept = 0;
 	assert(rp_read_discovery(&m, got, sizeof(got), &mb, &msg, err, sizeof(err)) == -5 && slept == 0);
 
+	// Invalid discovery arguments fail before sampling status or waiting.
+	struct rp_mmio missing = m;
+	missing.rd = NULL;
+	assert(rp_read_discovery(&missing, got, sizeof(got), &mb, &msg, err, sizeof(err)) == -22);
+	missing = m;
+	missing.sleep_ms = NULL;
+	assert(rp_read_discovery(&missing, got, sizeof(got), &mb, &msg, err, sizeof(err)) == -22);
+	assert(rp_read_discovery(NULL, got, sizeof(got), &mb, &msg, err, sizeof(err)) == -22);
+	assert(rp_read_discovery(&m, NULL, sizeof(got), &mb, &msg, err, sizeof(err)) == -22);
+	assert(rp_read_discovery(&m, got, sizeof(got), NULL, &msg, err, sizeof(err)) == -22);
+	assert(rp_read_discovery(&m, got, sizeof(got), &mb, NULL, err, sizeof(err)) == -22);
+
 	// 5. VFCT with two images; the second matches 0000:c4:00.0 1002:1114
-	static uint8_t v[0x200]; memset(v, 0, sizeof(v));
+	static uint8_t v[0x300]; memset(v, 0, sizeof(v));
 	memcpy(v, "VFCT", 4); v[4] = sizeof(v) & 0xff; v[5] = sizeof(v) >> 8; v[0x34] = 0x4c;
 	size_t o = 0x4c;
 	uint32_t hdr1[] = { 3, 0, 0, 0x73ff1002, 0, 0, 0x10 };   // bus 3 dev 0 fn 0, 1002:73ff, rev, length 16
 	memcpy(v + o, hdr1, 0x1c); o += 0x1c + 0x10;
 	uint32_t hdr2[] = { 0xc4, 0, 0, 0x11141002, 0, 0, 0x80 };
 	memcpy(v + o, hdr2, 0x1c); o += 0x1c;
-	uint8_t *img2 = v + o; img2[0] = 0x55; img2[1] = 0xaa; img2[0x48] = 0x40; memcpy(img2 + 0x44, "ATOM", 4);
-	v[4] = (o + 0x80) & 0xff; v[5] = (o + 0x80) >> 8;  // table ends after the second image
-	const uint8_t *img; uint32_t il;
+	uint8_t *img2 = v + o; img2[0] = 0x55; img2[1] = 0xaa; img2[0x48] = 0x50; img2[0x50] = 0x22; memcpy(img2 + 0x54, "ATOM", 4);
+	size_t tlen = o + 0x80;
+	v[4] = tlen & 0xff; v[5] = tlen >> 8;  // table ends after the second image
+	const uint8_t *img = (const uint8_t *)1; uint32_t il = 99;
+	assert(rp_vfct_find(NULL, tlen, 0xc4, 0, 0, 0x1002, 0x1114, &img, &il) == -22 && !img && !il);
+	assert(rp_vfct_find(v, tlen, 0xc4, 0, 0, 0x1002, 0x1114, NULL, &il) == -22 && !il);
+	assert(rp_vfct_find(v, tlen, 0xc4, 0, 0, 0x1002, 0x1114, &img, NULL) == -22 && !img);
+	// Short buffers (< 0x4c) and bad signatures return -22 (invalid table), distinct from -2 (no matching image).
+	img = (const uint8_t *)1; il = 99;
+	assert(rp_vfct_find(v, 0, 0xc4, 0, 0, 0x1002, 0x1114, &img, &il) == -22 && !img && !il);
+	img = (const uint8_t *)1; il = 99;
+	assert(rp_vfct_find(v, 0x4b, 0xc4, 0, 0, 0x1002, 0x1114, &img, &il) == -22 && !img && !il);
+	{
+		uint8_t badsig[0x4c];
+		memcpy(badsig, v, sizeof(badsig));
+		memcpy(badsig, "VFCX", 4);
+		badsig[4] = 0x4c; badsig[5] = 0; badsig[0x34] = 0x4c;
+		img = (const uint8_t *)1; il = 99;
+		assert(rp_vfct_find(badsig, sizeof(badsig), 0xc4, 0, 0, 0x1002, 0x1114, &img, &il) == -22 && !img && !il);
+
+		// Valid empty VFCT (off == acpi_len == 0x4c) -> -2 (no matching image).
+		uint8_t empty[0x4c];
+		memset(empty, 0, sizeof(empty));
+		memcpy(empty, "VFCT", 4);
+		empty[4] = 0x4c; empty[0x34] = 0x4c;
+		img = (const uint8_t *)1; il = 99;
+		assert(rp_vfct_find(empty, sizeof(empty), 3, 0, 0, 0x1002, 0x744c, &img, &il) == -2 && !img && !il);
+
+		// Valid VFCT containing only other devices (610M 75:00.0 + RTX 5070 07:00.0) -> -2 for XTX 03:00.0.
+		uint8_t other[0x100];
+		memset(other, 0, sizeof(other));
+		memcpy(other, "VFCT", 4);
+		other[0x34] = 0x4c;
+		uint32_t h_610m[] = { 0x75, 0, 0, 0x13c01002, 0, 0, 0x10 };
+		uint32_t h_5070[] = { 0x07, 0, 0, 0x2f0410de, 0, 0, 0x10 };
+		memcpy(other + 0x4c, h_610m, sizeof(h_610m));
+		memcpy(other + 0x4c + 0x2c, h_5070, sizeof(h_5070));
+		size_t olen = 0x4c + 2 * 0x2c;
+		other[4] = (uint8_t)olen; other[5] = (uint8_t)(olen >> 8);
+		img = (const uint8_t *)1; il = 99;
+		assert(rp_vfct_find(other, sizeof(other), 3, 0, 0, 0x1002, 0x744c, &img, &il) == -2 && !img && !il);
+		assert(rp_vfct_find(other, sizeof(other), 0x75, 0, 0, 0x1002, 0x13c0, &img, &il) == 0 && il == 0x10);
+		assert(rp_vfct_find(other, sizeof(other), 0x07, 0, 0, 0x10de, 0x2f04, &img, &il) == 0 && il == 0x10);
+	}
 	assert(rp_vfct_find(v, sizeof(v), 0xc4, 0, 0, 0x1002, 0x1114, &img, &il) == 0 && img == img2 && il == 0x80);
 	assert(rp_atom_valid(img, il));
-	assert(rp_vfct_find(v, sizeof(v), 0xc5, 0, 0, 0x1002, 0x1114, &img, &il) == -2);
-	assert(rp_vfct_find(v, o + 0x40, 0xc4, 0, 0, 0x1002, 0x1114, &img, &il) == -22);  // image cut off
-	// Separate desktop display functions in one VFCT. Never select by vendor alone.
+	assert(rp_vfct_find(v, sizeof(v), 0xc5, 0, 0, 0x1002, 0x1114, &img, &il) == -2 && !img && !il);
+	assert(rp_vfct_find(v, o + 0x40, 0xc4, 0, 0, 0x1002, 0x1114, &img, &il) == -22 && !img && !il);  // image cut off
+	// Truncated ACPI buffer must reject even when the queried match precedes the truncation.
+	assert(rp_vfct_find(v, o + 0x40, 3, 0, 0, 0x1002, 0x73ff, &img, &il) == -22 && !img && !il);
+	// Invalid acpi_len (< 0x4c) and invalid VBIOSImageOffset (< 0x4c or > acpi_len).
+	{
+		uint8_t bad[0x300];
+		memcpy(bad, v, sizeof(v));
+		bad[4] = 0x4b; bad[5] = 0;
+		assert(rp_vfct_find(bad, sizeof(bad), 0xc4, 0, 0, 0x1002, 0x1114, &img, &il) == -22);
+		memcpy(bad, v, sizeof(v));
+		bad[0x34] = 0x34;
+		assert(rp_vfct_find(bad, sizeof(bad), 0xc4, 0, 0, 0x1002, 0x1114, &img, &il) == -22);
+		bad[0x34] = 0x4b;
+		assert(rp_vfct_find(bad, sizeof(bad), 0xc4, 0, 0, 0x1002, 0x1114, &img, &il) == -22);
+		bad[0x34] = (uint8_t)(tlen + 1); bad[0x35] = (uint8_t)((tlen + 1) >> 8);
+		assert(rp_vfct_find(bad, sizeof(bad), 0xc4, 0, 0, 0x1002, 0x1114, &img, &il) == -22);
+	}
+	// Separate desktop display functions in one VFCT (XTX 03:00.0 + 610M 75:00.0). Never select by vendor alone.
 	hdr1[3] = 0x744c1002; hdr2[0] = 117; hdr2[3] = 0x13c01002;
 	memcpy(v + 0x4c, hdr1, sizeof(hdr1));
 	memcpy(v + o - sizeof(hdr2), hdr2, sizeof(hdr2));
 	assert(rp_vfct_find(v, sizeof(v), 3, 0, 0, 0x1002, 0x744c, &img, &il) == 0 && img == v + 0x68 && il == 16);
 	assert(rp_vfct_find(v, sizeof(v), 117, 0, 0, 0x1002, 0x13c0, &img, &il) == 0 && img == img2 && il == 128);
-	assert(rp_vfct_find(v, sizeof(v), 3, 0, 0, 0x1002, 0x13c0, &img, &il) == -2);
-	img2[0x45] = 'X'; assert(!rp_atom_valid(img2, 0x80));
+	assert(rp_vfct_find(v, sizeof(v), 3, 0, 0, 0x1002, 0x13c0, &img, &il) == -2 && !img && !il);
+	// Valid XTX match followed by duplicate XTX match, conflicting PCI ID at same BDF (both orders),
+	// or truncated trailing record (header or payload) must all be rejected with -22.
+	{
+		uint8_t dup[0x300];
+		// Duplicate XTX match after valid XTX match.
+		memcpy(dup, v, sizeof(v));
+		uint32_t hdr3[] = { 3, 0, 0, 0x744c1002, 0, 0, 0x10 };
+		memcpy(dup + tlen, hdr3, sizeof(hdr3));
+		size_t dlen = tlen + 0x1c + 0x10;
+		dup[4] = dlen & 0xff; dup[5] = dlen >> 8;
+		assert(rp_vfct_find(dup, sizeof(dup), 3, 0, 0, 0x1002, 0x744c, &img, &il) == -22 && !img && !il);
+		// Non-duplicated 610M in the same table still resolves cleanly.
+		assert(rp_vfct_find(dup, sizeof(dup), 117, 0, 0, 0x1002, 0x13c0, &img, &il) == 0 && il == 128);
+
+		// Conflicting vendor/device at 03:00.0 after valid XTX match.
+		hdr3[3] = 0x13c01002;
+		memcpy(dup + tlen, hdr3, sizeof(hdr3));
+		assert(rp_vfct_find(dup, sizeof(dup), 3, 0, 0, 0x1002, 0x744c, &img, &il) == -22 && !img && !il);
+		// Conflicting vendor/device at 03:00.0 BEFORE valid XTX match.
+		memset(dup, 0, sizeof(dup));
+		memcpy(dup, "VFCT", 4); dup[0x34] = 0x4c;
+		uint32_t h_bad[] = { 3, 0, 0, 0x13c01002, 0, 0, 0x10 };
+		uint32_t h_xtx[] = { 3, 0, 0, 0x744c1002, 0, 0, 0x10 };
+		memcpy(dup + 0x4c, h_bad, sizeof(h_bad));
+		memcpy(dup + 0x4c + 0x2c, h_xtx, sizeof(h_xtx));
+		size_t clen = 0x4c + 2 * 0x2c;
+		dup[4] = clen & 0xff; dup[5] = clen >> 8;
+		assert(rp_vfct_find(dup, sizeof(dup), 3, 0, 0, 0x1002, 0x744c, &img, &il) == -22 && !img && !il);
+
+		// Valid XTX match followed by truncated trailing record header (12 bytes) or truncated payload.
+		memcpy(dup, v, sizeof(v));
+		size_t cut_hdr = tlen + 12;
+		dup[4] = cut_hdr & 0xff; dup[5] = cut_hdr >> 8;
+		assert(rp_vfct_find(dup, sizeof(dup), 3, 0, 0, 0x1002, 0x744c, &img, &il) == -22 && !img && !il);
+		uint32_t h_trunc[] = { 9, 0, 0, 0x13c01002, 0, 0, 0x40 };
+		memcpy(dup + tlen, h_trunc, sizeof(h_trunc));
+		size_t cut_pay = tlen + 0x1c + 0x20;
+		dup[4] = cut_pay & 0xff; dup[5] = cut_pay >> 8;
+		assert(rp_vfct_find(dup, sizeof(dup), 3, 0, 0, 0x1002, 0x744c, &img, &il) == -22 && !img && !il);
+
+		// ImageLength overflow (0xffffffff).
+		h_trunc[6] = 0xffffffffu;
+		memcpy(dup + tlen, h_trunc, sizeof(h_trunc));
+		dup[4] = (tlen + 0x20) & 0xff; dup[5] = (tlen + 0x20) >> 8;
+		assert(rp_vfct_find(dup, sizeof(dup), 3, 0, 0, 0x1002, 0x744c, &img, &il) == -22 && !img && !il);
+
+		// Even a zero-length duplicate makes the identity ambiguous.
+		memset(dup, 0, sizeof(dup));
+		memcpy(dup, "VFCT", 4); dup[0x34] = 0x4c;
+		uint32_t h_zero[] = { 3, 5, 2, 0x744c1002, 0, 0, 0 };
+		uint32_t h_real[] = { 3, 5, 2, 0x744c1002, 0, 0, 0x10 };
+		memcpy(dup + 0x4c, h_zero, sizeof(h_zero));
+		memcpy(dup + 0x4c + 0x1c, h_real, sizeof(h_real));
+		size_t zlen = 0x4c + 0x1c + 0x2c;
+		dup[4] = zlen & 0xff; dup[5] = zlen >> 8;
+		assert(rp_vfct_find(dup, sizeof(dup), 3, 5, 2, 0x1002, 0x744c, &img, &il) == -22 && !img && !il);
+		h_zero[1] = 6;
+		memcpy(dup + 0x4c, h_zero, sizeof(h_zero));
+		assert(rp_vfct_find(dup, sizeof(dup), 3, 5, 2, 0x1002, 0x744c, &img, &il) == 0 && il == 0x10);
+		assert(rp_vfct_find(dup, sizeof(dup), 3, 5, 2, 0x11002, 0x744c, &img, &il) == -22 && !img && !il);
+		assert(rp_vfct_find(dup, sizeof(dup), 3, 5, 2, 0x1002, 0x1744c, &img, &il) == -22 && !img && !il);
+		assert(rp_vfct_find(dup, sizeof(dup), 3, 2, 5, 0x1002, 0x744c, &img, &il) == -2);
+	}
+	// rp_atom_valid: NULL, overlap (< 0x4a), structuresize bounds, ATOM/MOTA parity.
+	assert(!rp_atom_valid(NULL, 0x80));
+	assert(!rp_atom_valid(img2, 0x49));
+	memcpy(img2 + 0x54, "MOTA", 4); assert(rp_atom_valid(img2, 0x80));
+	memcpy(img2 + 0x54, "ATOM", 4); assert(rp_atom_valid(img2, 0x80));
+	img2[0x50] = 0x21; assert(!rp_atom_valid(img2, 0x80)); // structuresize < 0x22
+	img2[0x50] = 0x31; assert(!rp_atom_valid(img2, 0x80)); // h + structuresize > len
+	img2[0x50] = 0x22;
+	img2[0x48] = 0x40; memcpy(img2 + 0x44, "ATOM", 4); assert(!rp_atom_valid(img2, 0x80)); // overlaps 0x48
+	img2[0x48] = 0x4a; img2[0x4a] = 0x22; memcpy(img2 + 0x4e, "ATOM", 4);
+	assert(rp_atom_valid(img2, 0x6c));  // exact boundary 0x4a + 0x22
+	assert(!rp_atom_valid(img2, 0x6b));
+	img2[0x4f] = 'X'; assert(!rp_atom_valid(img2, 0x80));
 	assert(rp_fnv1a((const uint8_t *)"a", 1) == 0xe40c292c);
 
 	printf("ok\n");

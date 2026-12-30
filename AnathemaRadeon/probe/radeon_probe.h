@@ -44,7 +44,8 @@ int rp_ucode_prefix(const struct rp_result *r, unsigned hw_id, char *buf, size_t
 // calls fn for each firmware file (without "amdgpu/" and ".bin") amdgpu lists for this ASIC; returns the count
 typedef void (*rp_fw_fn)(void *ctx, const char *block, const char *file);
 int rp_firmware(const struct rp_result *r, rp_fw_fn fn, void *ctx);
-// ACPI VFCT: finds the image for bus/dev/fn/vendor/device; 0 and *img/*imglen, or a negative code
+// ACPI VFCT finds one image for bus/dev/fn/vendor/device. A miss returns -2.
+// Invalid or ambiguous data returns -22. On failure both outputs are cleared.
 int rp_vfct_find(const uint8_t *tbl, size_t len, unsigned bus, unsigned dev, unsigned fn, unsigned vendor, unsigned device,
                  const uint8_t **img, uint32_t *imglen);
 // register access for rp_read_discovery; rd/wr take dword indices, out-of-range reads return ~0
