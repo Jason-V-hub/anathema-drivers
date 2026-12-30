@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-// Read-only parsing for AnathemaRadeonP0: AMD's IP discovery binary, the ACPI VFCT table and the firmware names
-// amdgpu would request. No hardware access in here, so the same file runs in the kext and in host-tests/.
+// Read-only parsing for AnathemaRadeonP0: AMD's IP discovery binary, the ACPI VFCT table and candidate firmware
+// names. No hardware access in here, so the same file runs in the kext and in host-tests/.
 // The checks follow drm-kmod's amdgpu_discovery.c (amdgpu_discovery_init, amdgpu_discovery_reg_base_init),
 // amdgpu_ucode.c (amdgpu_ucode_ip_version_decode) and amdgpu_bios.c (amdgpu_acpi_vfct_bios, check_atom_bios).
 #ifndef RADEON_PROBE_H
@@ -43,7 +43,7 @@ const char *rp_hw_name(unsigned hw_id);
 int rp_version(const struct rp_result *r, unsigned hw_id);
 // amdgpu's ucode prefix ("gc_11_5_2"); 0 if the block is absent or uses a legacy chip name (asic_type, not derived here)
 int rp_ucode_prefix(const struct rp_result *r, unsigned hw_id, char *buf, size_t len);
-// calls fn for each firmware file (without "amdgpu/" and ".bin") amdgpu lists for this ASIC; returns the count
+// Calls fn for each matching name (without "amdgpu/" and ".bin"), including alternatives. Returns the name count.
 typedef void (*rp_fw_fn)(void *ctx, const char *block, const char *file);
 int rp_firmware(const struct rp_result *r, rp_fw_fn fn, void *ctx);
 // ACPI VFCT finds one image for bus/dev/fn/vendor/device. A miss returns -2.
