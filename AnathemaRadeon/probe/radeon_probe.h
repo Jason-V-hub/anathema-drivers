@@ -34,7 +34,8 @@ struct rp_result {
 	struct rp_block block[RP_MAX_BLOCKS];
 };
 
-// 0 or a negative errno-style code; err gets a one-line reason
+// 0 publishes all retained blocks. Excess blocks are an error. A negative
+// result leaves count zero and other fields unspecified. err gets a reason.
 int rp_parse_discovery(const uint8_t *bin, size_t len, struct rp_result *out, char *err, size_t errlen);
 const char *rp_hw_name(unsigned hw_id);
 // version of the first instance of hw_id, -1 if absent; VCN's revision drops the en/decode bits [7:6] as amdgpu does

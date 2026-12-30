@@ -22,7 +22,7 @@ inline Discovery identify(uint16_t vendor, uint16_t device, const rp_result &tab
     if (vendor != 0x1002 || (device != 0x744c && device != 0x13c0) ||
         table.ip_version < 3 || table.ip_version > 4 || !table.num_dies ||
         table.num_dies > 16 || table.count < 2 || table.count >= RP_MAX_BLOCKS)
-        return {}; // a full P0 array may have truncated later entries
+        return {}; // older P0 producers may have truncated a full array
     Discovery ip{};
     for (int i=0; i<table.count; ++i) {
         const rp_block &b=table.block[i];

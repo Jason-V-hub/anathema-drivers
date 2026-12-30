@@ -73,24 +73,30 @@ int rp_parse_discovery(const uint8_t *bin, size_t len, struct rp_result *out, ch
 	uint16_t ioff = bh->table_list[IP_DISCOVERY].offset;
 	if (!ioff || (size_t)ioff + sizeof(ip_discovery_header) > len) { say(err, errlen, "no ip discovery table"); return -22; }
 	const ip_discovery_header *ih = (const ip_discovery_header *)(bin + ioff);
+	// check_table verified this range. Die offsets are binary-relative,
+	// but only bytes inside the IP table describe blocks.
+	if (ih->size < sizeof(*ih)) { say(err, errlen, "short ip discovery header"); return -22; }
+	const size_t ip_end = (size_t)ioff + ih->size;
 	out->ip_version = ih->version;
 	out->num_dies = ih->num_dies;
 	int wide = ih->version >= 4 && ih->base_addr_64_bit;
 	if (ih->num_dies > 16) { say(err, errlen, "num_dies"); return -22; }
+	int count = 0;
 	for (unsigned d = 0; d < ih->num_dies; d++) {
 		size_t at = ih->die_info[d].die_offset;
-		if (at + sizeof(die_header) > len) { say(err, errlen, "die offset"); return -22; }
+		if (at < ioff + sizeof(*ih) || at + sizeof(die_header) > ip_end) { say(err, errlen, "die offset"); return -22; }
 		const die_header *dh = (const die_header *)(bin + at);
 		if (dh->die_id != d) { say(err, errlen, "die id"); return -22; }
 		at += sizeof(*dh);
 		for (unsigned j = 0; j < dh->num_ips; j++) {
-			if (at + 8 > len) { say(err, errlen, "ip entry outside the binary"); return -22; }
+			if (at + 8 > ip_end) { say(err, errlen, "ip entry outside the ip table"); return -22; }
 			const ip_v4 *e = (const ip_v4 *)(bin + at);
 			size_t next = at + 8 + (size_t)e->num_base_address * (wide ? 8 : 4);
-			if (next > len) { say(err, errlen, "ip base addresses outside the binary"); return -22; }
+			if (next > ip_end) { say(err, errlen, "ip base addresses outside the ip table"); return -22; }
 			// amdgpu_discovery_validate_ip: skip, do not fail
-			if (e->instance_number < HWIP_MAX_INSTANCE && e->hw_id < HW_ID_MAX && out->count < RP_MAX_BLOCKS) {
-				struct rp_block *b = &out->block[out->count++];
+			if (e->instance_number < HWIP_MAX_INSTANCE && e->hw_id < HW_ID_MAX) {
+				if (count == RP_MAX_BLOCKS) { say(err, errlen, "too many ip blocks"); return -22; }
+				struct rp_block *b = &out->block[count++];
 				b->hw_id = e->hw_id; b->die = (uint8_t)d; b->instance = e->instance_number;
 				b->major = e->major; b->minor = e->minor; b->revision = e->revision;
 				b->variant = ih->version >= 3 ? e->variant : 0;
@@ -112,13 +118,14 @@ int rp_parse_discovery(const uint8_t *bin, size_t len, struct rp_result *out, ch
 		for (size_t j = 0; j < sizeof(ht->list) / sizeof(ht->list[0]); ++j) {
 			const struct harvest_info *entry = &ht->list[j];
 			if (!entry->hw_id) continue;
-			for (int k = 0; k < out->count; ++k) {
+			for (int k = 0; k < count; ++k) {
 				struct rp_block *b = &out->block[k];
 				if (b->hw_id == entry->hw_id && b->instance == entry->number_instance)
 					b->harvest = 1;
 			}
 		}
 	}
+	out->count = count;
 	return 0;
 }
 

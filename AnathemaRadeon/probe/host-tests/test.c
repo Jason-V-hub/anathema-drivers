@@ -238,8 +238,54 @@ static void test_mp0(void)
 #undef SAMPLE
 }
 
+static void test_inventory(void)
+{
+	struct rp_result r;
+	char err[80];
+	struct ipdef list[RP_MAX_BLOCKS + 2];
+	for (int i = 0; i < RP_MAX_BLOCKS; ++i)
+		list[i] = (struct ipdef){ 34 + i / 32, i % 32, 1, 0, 0, 0, 0, 1 };
+	list[0] = krackan[0];
+	list[RP_MAX_BLOCKS] = (struct ipdef){ 300, 0, 1, 0, 0, 0, 0, 1 };
+	list[RP_MAX_BLOCKS + 1] = krackan[4];
+	// Skipped IDs take no space. A further valid block must not disappear.
+	build(list, RP_MAX_BLOCKS + 1, 3, 0);
+	assert(!rp_parse_discovery(bin, sizeof(bin), &r, err, sizeof(err)));
+	assert(r.count == RP_MAX_BLOCKS && rp_version(&r, 11) == RP_IP_VERSION(11, 5, 2));
+	build(list, RP_MAX_BLOCKS + 2, 3, 0);
+	assert(rp_parse_discovery(bin, sizeof(bin), &r, err, sizeof(err)) == -22);
+	assert(!r.count && rp_version(&r, 11) == -1 && strstr(err, "too many ip blocks"));
+
+	// A second die may start exactly where the first one ends. Keep both
+	// in the binary but shorten the IP table by one byte of its last base.
+	const size_t ih = 0x60, die = ih + 0x50;
+	size_t second = build(krackan, 1, 4, 1);
+	size_t die_size = second - die;
+	w16(ih + 12, 2); w16(ih + 18, 1); w16(ih + 20, second);
+	memcpy(bin + second, bin + die, die_size);
+	w16(second, 1);
+	size_t end = second + die_size;
+	w16(10, end);
+	for (unsigned cut = 0; cut <= 1; ++cut) {
+		size_t size = end - ih - cut;
+		w16(ih + 6, size); w16(16, size);
+		w16(14, sum(ih, size)); w16(8, sum(10, end - 10));
+		int rc = rp_parse_discovery(bin, sizeof(bin), &r, err, sizeof(err));
+		if (!cut) assert(!rc && r.count == 2 && r.block[1].die == 1 && r.block[1].base0 == 0x1000);
+		else assert(rc == -22 && !r.count && rp_version(&r, 11) == -1);
+	}
+
+	// A complete record in the gap before the table does not belong to it.
+	end = build(krackan, 1, 4, 1);
+	memcpy(bin + 0x40, bin + die, die_size);
+	w16(ih + 16, 0x40);
+	w16(14, sum(ih, end - ih)); w16(8, sum(10, end - 10));
+	assert(rp_parse_discovery(bin, sizeof(bin), &r, err, sizeof(err)) == -22 && !r.count);
+}
+
 int main(void)
 {
+	test_inventory();
 	test_mp0();
 	test_display();
 	struct rp_result r; char err[128];
@@ -297,6 +343,7 @@ int main(void)
 		w16(14, sum(ih, (size_t)bin[ih + 6] | bin[ih + 7] << 8)); w16(8, sum(10, sz - 10));
 		uint8_t *copy = malloc(sz); memcpy(copy, bin, sz);
 		assert(rp_parse_discovery(copy, sz, &r, err, sizeof(err)) == -22); printf("truncated: %s\n", err);
+		assert(!r.count && rp_version(&r, 11) == -1);
 		free(copy);
 	}
 	build(krackan, n, 4, 0); w16(10, 0xffff); w16(8, sum(10, sizeof(bin) - 10));  // binary_size beyond the buffer
