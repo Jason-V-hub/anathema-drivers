@@ -32,8 +32,9 @@ build() { # build TREE CARD: OUT/t
 	add "" test/host/unset.c
 	xargs -P "${J:-6}" -I% sh -c '% || exit 255' < "$O/list" && nice -n 39 clang $M "$O"/*.o $L -lpthread -o "$O/t"; }
 one() { # one CARD VARIANT; exit code 0: every byte written, the card content
-	MSAN_OPTIONS=halt_on_error=0:exitcode=0 RTW89_FW=$RTW89_FW RTW88_FW=$RTW88_FW ATH10K_FW=$t/fw CHIP=$2 CARD=$2 timeout 1200 nice -n ${NICE:-39} "$t/$1/t" > "$t/out" 2>/dev/null; local r=$?
-	grep -a "UNSET\|unset:\|^FAIL\|checks" "$t/out"; return $r; }
+	local out=$t/out-$2; [ $1 != ath9k ] || export CARDS=$(($2 + 1))
+	MSAN_OPTIONS=halt_on_error=0:exitcode=0 RTW89_FW=$RTW89_FW RTW88_FW=$RTW88_FW ATH10K_FW=$t/fw CHIP=$2 CARD=$2 timeout 1200 nice -n ${NICE:-39} "$t/$1/t" > "$out" 2>/dev/null; local r=$?
+	grep -a "UNSET\|unset:\|^FAIL\|checks" "$out"; [ $r != 124 ] || echo "unset_c.sh: $1 $2: not done in 20 minutes"; return $r; }
 mkdir -p "$t/fw" "$t/m/AnathemaWiFi"
 [ -z "$ATH10K_FW" ] || for f in "$ATH10K_FW"/*.bin; do n=$(basename "$f" | tr '[:upper:]_' '[:lower:]-'); ln -sf "$(realpath "$f")" "$t/fw/$n"; done
 mutant() { # mutant CARD VARIANT FILE SED
@@ -43,10 +44,14 @@ mutant() { # mutant CARD VARIANT FILE SED
 	(build "$t/m/AnathemaWiFi" $1) && one $1 $2 > "$t/said"; r=$?; cp "$3" "$t/m/AnathemaWiFi/$3"
 	[ $r != 0 ] && grep -q ^UNSET "$t/said" && echo "caught: $3: $4" || { echo "unset_c.sh: NOT caught ($r): $3: $4"; bad=1; }; }
 for c in ${ONLY:-ath9k ath10k rtw88 rtw89C rtw89A}; do
-	case $c in rtw89?) fw=$RTW89_FW v=-;; rtw88) fw=$RTW88_FW v="8821c 8822b 8822c 8723d 8723b";; ath10k) fw=$ATH10K_FW v="6174 6174old 6164 9377";; *) fw=none v=-;; esac
+	case $c in rtw89?) fw=$RTW89_FW v=-;; rtw88) fw=$RTW88_FW v="8821c 8822b 8822c 8723d 8723b";; ath10k) fw=$ATH10K_FW v="6174 6174old 6164 9377";; ath9k) fw=none v="0 1 2 3 4 5";; *) fw=none v=-;; esac
 	[ -n "$fw" ] || { echo "unset_c.sh: $c NOT TESTED, no firmware given"; continue; }
 	(build . $c) || { echo "unset_c.sh: $c does not build"; bad=1; continue; }
-	for x in $v; do one $c $x || bad=1; done
+	if [ $c = ath9k ]; then			# each chip by itself, as in its run.sh: one after the other they need more than the 20 minutes
+		p=; for x in $v; do (one $c $x) & p="$p $!"; done; for x in $p; do wait $x || bad=1; done
+	else
+		for x in $v; do one $c $x || bad=1; done
+	fi
 	case $c in
 	ath10k)	mutant ath10k 6174 src/ath10k/athk/ath10k/htc.c '/memset(skb->data, 0, size);/d'
 		mutant ath10k 6174old src/ath10k/athk/ath10k/htt_tx.c '/^	ath10k_htt_tx_clear_tail(/d' ;;

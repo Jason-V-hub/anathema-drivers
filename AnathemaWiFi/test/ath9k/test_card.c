@@ -942,7 +942,8 @@ int main(void)			/* CARDS=n: only the first n cards. CARD=n: from the one with n
 	host_on_master = on_master; host_clock = card_clock; host_sleeps = card_time;
 	rtw_lnx_start(); host_threads();
 	pthread_create(&t, NULL, irq_thread, NULL);
-	for (unsigned c = getenv("CARD") ? (unsigned)(*getenv("CARD") - '0') : 0; c < (few ? (unsigned)(*few - '0') : ARRAY_SIZE(cards_known)); c++) {
+	const char *from = getenv("CARD"), *more = getenv("MORE"); if (from && (*from < '0' || *from > '9')) from = NULL;	/* (unset_c.sh says "-") */
+	for (unsigned c = from ? (unsigned)(*from - '0') : 0; c < (few ? (unsigned)(*few - '0') : ARRAY_SIZE(cards_known)); c++) {
 		signal(14, late); alarm(300);
 		if (getenv("MORE")) { if (found(c)) more_tests(c, *getenv("MORE") - '0'); continue; }
 		if (getenv("SILENT")) { if (found(c)) silence_tests(c, *getenv("SILENT")); continue; }
@@ -995,5 +996,5 @@ int main(void)			/* CARDS=n: only the first n cards. CARD=n: from the one with n
 	}
 	OK(!outside); OK(!faults);
 	printf("ath9k: %d checks, %d failed\n", checks, bad);
-	exit(sentEnd("ath9k unset", 500) || bad);
+	exit(sentEnd("ath9k unset", more && *more == '2' ? 0 : 500) || bad);	/* (part 2: nothing may be sent) */
 }

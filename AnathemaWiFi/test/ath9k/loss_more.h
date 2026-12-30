@@ -39,6 +39,7 @@ static void more_tests(unsigned c, int only)
 		key_hidden = true; host_quiet = 1; test_join(true); set_up = 0;
 		u32 ok = 0; for (int i = 0; i < 5000 && !died; i++) { ok += !send_one(0); card_time(1000); if (i % 100 == 0) rtw_sta_poll(); }
 		printf("  the key's entry reads as nought: %s, set up anew %u times, %u frames out\n", died ? "given up" : "kept", set_up, went_out(&clear));
+		OK(ok > 0); OK(died == 1); OK(set_up > 0); OK(!went_out(&clear) && !clear);
 		key_hidden = false; end(); rtw_sta_remove(); gone(__LINE__); host_quiet = 0;
 		if (!found(c)) return;
 	}
