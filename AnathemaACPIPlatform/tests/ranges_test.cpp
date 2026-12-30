@@ -78,6 +78,20 @@ static void assignedStays() {
     is(usable(w, {}, 1, {{0x2000, 0x2fff}}), {w});
 }
 
+static void largeDisplayWindow() {
+    const uint64_t GB = 1024 * MB, base = 64 * GB;
+    const uint64_t mask = 0xfffffff80000000cULL;
+    const uint64_t size = anBarSize(base, mask, false, true);
+    assert(size == 32 * GB);
+    assert(!anBarSize(base + 4 * GB, mask, false, true));    // 4 GiB alignment is insufficient
+    // The list covers this whole window. Keep the assigned 32 GiB and its adjacent
+    // 2 MiB together, but leave the gap before the other card's 256 MiB alone.
+    const AnRange window = {base, base + 40 * GB - 1};
+    const AnRange large = {base, base + size - 1}, adjacent = {base + size, base + size + 2 * MB - 1};
+    const AnRange other = {base + 36 * GB, base + 36 * GB + 256 * MB - 1};
+    is(usable(window, {window}, 16 * MB, {other, adjacent, large}), {{base, adjacent.end}, other});
+}
+
 static void moreThanFits() {
     const AnRange w = {0x1000, 0xfffff};
     Ranges taken, assigned;
@@ -120,6 +134,7 @@ static void sizes() {
 int main() {
     freeRanges();
     assignedStays();
+    largeDisplayWindow();
     moreThanFits();
     listThatSaysNothing();
     sizes();
