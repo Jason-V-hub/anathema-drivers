@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 mkdir "$tmp/IOKit" "$tmp/sys" "$tmp/linux"
 echo '#include <stdint.h>' > "$tmp/linux/types.h"
-trap 'rm -f "$tmp/apu" "$tmp/linux/types.h" "$tmp/present_source.inc" "$tmp/read_pipes.inc" "$tmp/replay" "$tmp/test" "$tmp/probe.o" "$tmp/IOKit/IOReturn.h" "$tmp/sys/param.h" "$tmp/sys/systm.h"; rmdir "$tmp/linux" "$tmp/IOKit" "$tmp/sys" "$tmp"' EXIT
+trap 'rm -f "$tmp/boot_console.inc" "$tmp/fbguard.o" "$tmp/apu" "$tmp/linux/types.h" "$tmp/present_source.inc" "$tmp/read_pipes.inc" "$tmp/replay" "$tmp/test" "$tmp/probe.o" "$tmp/IOKit/IOReturn.h" "$tmp/sys/param.h" "$tmp/sys/systm.h"; rmdir "$tmp/linux" "$tmp/IOKit" "$tmp/sys" "$tmp"' EXIT
 echo 'typedef int IOReturn;' > "$tmp/IOKit/IOReturn.h"
 flags=(-Wall -Wextra -Werror -I"$tmp")
 "${CC:-cc}" -std=gnu11 "${flags[@]}" -c probe/radeon_probe.c -o "$tmp/probe.o"
@@ -35,7 +35,11 @@ cat > "$tmp/sys/param.h" <<'STUB'
 #define roundup2(v, a) (((v) + (a) - 1) & ~((a) - 1))
 STUB
 printf '%s\n' '// SPDX-License-Identifier: MIT' '#include <stdio.h>' '#include <string.h>' > "$tmp/sys/systm.h"
-"${CC:-cc}" -std=gnu11 "${flags[@]}" tests/desktop_guard.c lkpi/fbguard.c -o "$tmp/test"
+"${CC:-cc}" -std=gnu11 "${flags[@]}" -c lkpi/fbguard.c -o "$tmp/fbguard.o"
+"${CC:-cc}" -std=gnu11 "${flags[@]}" tests/desktop_guard.c "$tmp/fbguard.o" -o "$tmp/test"
+"$tmp/test"
+sed -n '/^xb_boot_fb(/,/^}/p' xb/xb_xnu.cpp | sed 's/^xb_boot_fb(/int xb_boot_fb(/' > "$tmp/boot_console.inc"
+"${CXX:-c++}" -std=gnu++17 "${flags[@]}" tests/boot_console.cpp "$tmp/fbguard.o" -o "$tmp/test"
 "$tmp/test"
 "${CC:-cc}" -std=gnu11 "${flags[@]}" tests/guard_read.c -o "$tmp/test"
 "$tmp/test"

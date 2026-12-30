@@ -432,7 +432,7 @@ int
 xb_boot_fb(uint64_t *phys, uint64_t *size, uint32_t *width, uint32_t *height, uint32_t *rowbytes, uint32_t *depth)
 {
 	PE_Video v;
-	uint64_t a;
+	uint64_t a, picture, span;
 
 	bzero(&v, sizeof(v));
 	if (PE_current_console(&v) != 0 || v.v_baseAddr == 0 || v.v_rowBytes == 0 || v.v_height == 0)
@@ -444,9 +444,13 @@ xb_boot_fb(uint64_t *phys, uint64_t *size, uint32_t *width, uint32_t *height, ui
 		a = xb_vtophys((const void *)a);
 	if (a == 0)
 		return -1;
+	// Keep the full pitched picture even if the console length still describes a smaller mode.
+	// The offset precedes the picture. A larger explicit reservation still counts in full.
+	if (__builtin_mul_overflow(v.v_rowBytes, v.v_height, &picture) ||
+	    __builtin_add_overflow(v.v_offset, v.v_length > picture ? v.v_length : picture, &span))
+		return XB_BOOT_FB_INVALID;
 	*phys = a;
-	// the picture starts v_offset into the memory: the whole span from the base has to stay put
-	*size = v.v_offset + (v.v_length ? v.v_length : (uint64_t)v.v_rowBytes * v.v_height);
+	*size = span;
 	*width = (uint32_t)v.v_width;
 	*height = (uint32_t)v.v_height;
 	*rowbytes = (uint32_t)v.v_rowBytes;
