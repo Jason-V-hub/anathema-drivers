@@ -4,6 +4,7 @@
 #include "../hgt_parse.h"
 #include <memory>
 #include "marksjob.h"
+#include "../hgt_turns.h"
 #ifdef HGT_MARKS_TEST_NEVER_SHIP
 #include "../hgt_marks.h"
 #endif
@@ -368,7 +369,8 @@ static void driversMarks(void (*plant)(Sim &), int want, std::vector<const char 
 	const int got = hgtMarksRun(&r.h, HgtOwner{~0u, 0, {}}, [] { keeps++; }, &ending);
 	const std::string said = r.s.said.substr(from);
 	if (getenv("V") || got != want) printf("%s", said.c_str());
-	OK(got == want); if (want == MARKS_GOOD) OK(r.s.violations == 2);          // both by the second client, while the clearing is out OK(!hgtMarksKept); OK(keeps >= (want == MARKS_STOPPED ? 3 : 9));
+	OK(got == want); if (want == MARKS_GOOD) OK(r.s.violations == 2);          // both by the second client, while the clearing is out
+	OK(!hgtMarksKept); OK(keeps >= (want == MARKS_STOPPED ? 3 : 9));
 	for (const char *l : says) { OK(said.find(l) != std::string::npos); if (said.find(l) == std::string::npos) printf("  not said: %s\n", l); }
 	r.stop();
 }
@@ -382,8 +384,23 @@ static void marksBuild()
 	driversMarks([](Sim &s) { s.hangs = true; }, MARKS_STOPPED, {"marks 1 of 4: NO ANSWER (dead 1", "marks: STOPPED"});       // a job that never ends: the test does, and sends nothing more
 }
 #endif
-// The stages of a first start: each writes only what it is there for, and a start that ends early leaves an engine nobody touched (1 to 3) or one that is off (4)
 static uint32_t stageMax, stageNow; static std::map<uint32_t, uint32_t> stageWrote; static void (*stageWr)(void *, uint32_t, uint32_t);
+// The kext's two clients in turn (selfTest), through the real parser: each finds its own word of the round before
+[[maybe_unused]] static void turns()
+{
+	part = "two clients in turn";
+	Rig r; OK(!r.e); if (r.e) return;
+	OK(r.open(0) && r.open(1));
+	uint32_t before[2] = {};
+	for (uint32_t round = 1; round < 40; round++) {
+		for (uint32_t k = 0; k < 2; k++) { const HgtBatch b{0x40000000 + 4 * 4096, hgtTurnJob(r.word((int)k, 4096), 0x40000000, 0x40001000, round * 2 + k)}; uint64_t q; OK(!hgtSubmit(&r.h, r.c[k], &b, 1, &q)); }
+		OK(r.settle());
+		for (uint32_t k = 0; k < 2; k++) { OK(*r.word((int)k, 0) == round * 2 + k); OK(*r.word((int)k, 1024) == before[k]); before[k] = round * 2 + k; }
+	}
+	OK(!r.h.st.hangs && !r.s.violations && r.h.st.clears >= 78);
+	r.stop();
+}
+// The stages of a first start: each writes only what it is there for, and a start that ends early leaves an engine nobody touched (1 to 3) or one that is off (4)
 [[maybe_unused]] static void stages()
 {
 	part = "stages";
@@ -413,7 +430,7 @@ int main(int argc, char **argv)
 #ifdef HGT_MARKS_TEST_NEVER_SHIP
 	marksBuild();
 #elif defined(REAL_CHECKER)
-	real(); marks(true); marks(false, true); marks(false);
+	real(); turns(); marks(true); marks(false, true); marks(false);
 #elif !HGT_CLEAR_PROVEN
 	places(); alone(); readOnly(); stages();
 #else

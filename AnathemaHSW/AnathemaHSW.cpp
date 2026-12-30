@@ -35,6 +35,7 @@
 #include "../NVClean/src/kext/kext.h"
 #define HGT_TESTS                       // the self test copies with the execution units
 #include "tests/copyjob.h"
+#include "hgt_turns.h"
 #ifdef HGT_MARKS_TEST_NEVER_SHIP
 #include "hgt_marks.h"
 #endif
@@ -540,12 +541,18 @@ bool AnathemaHSW::selfTest(uint32_t seconds)
 	if (ok) logLine(nullptr, "two clients of the driver's own begin, %u s", seconds), keep();
 	uint64_t end = nowNs(nullptr) + seconds * 1000000000ull, rounds = 0, wrong = 0, seq;
 	uint32_t before[2] = {};
+	const uint64_t hangs = h->st.hangs, resets = h->st.resets;          // those of the stages before are no fault of the two
 	while (ok && !ending && !wrong && !h->lost && nowNs(nullptr) < end) {
 		rounds++;
 		for (uint32_t k = 0; k < 2; k++) {              // the word from last time to the second page, then a new one
-			uint32_t *b = (uint32_t *)code[k].cpu, *p = copyPages(b, 0x20000, 0, 1);
+			uint32_t *b = (uint32_t *)code[k].cpu;
+#if HGT_GEN == 8
+			HgtBatch batch{0x10000, hgtTurnJob(b, 0x400000, 0x401000, (uint32_t)rounds * 2 + k)};
+#else
+			uint32_t *p = copyPages(b, 0x20000, 0, 1);
 			p = putStore(p, 0, 0x400000, (uint32_t)rounds * 2 + k); p[0] = MI(OP_BATCH_END, 0); p[1] = 0;
 			HgtBatch batch{0x10000, (uint32_t)((char *)(p + 2) - (char *)b)};
+#endif
 			if (hgtSubmit(h, s[k], &batch, 1, &seq)) wrong++;
 		}
 		while (!hgtIdle(h)) hgtPump(h);
@@ -557,7 +564,7 @@ bool AnathemaHSW::selfTest(uint32_t seconds)
 		if (!(rounds & 63)) { IOLockUnlock(lock); IOSleep(1); IOLockLock(lock); }
 	}
 	if (seconds) logLine(nullptr, "two clients in turn: %llu rounds, %llu switches, worst %llu us, wrong %llu, wrong directory %llu, hangs %llu, resets %llu%s", rounds, h->st.switches, h->st.switchNsMax / 1000, wrong, h->st.badDir,
-	                  h->st.hangs, h->st.resets, ok ? "" : " (not set up)"), keep();
+	                  h->st.hangs - hangs, h->st.resets - resets, ok ? "" : " (not set up)"), keep();
 	for (int k = 0; k < 2; k++) { if (s[k]) hgtClose(h, s[k]); if (code[k].cpu) dmaFree(nullptr, &code[k]); if (data[k].cpu) dmaFree(nullptr, &data[k]); if (tool[k].cpu) dmaFree(nullptr, &tool[k]); }
 	const bool good = stored && !wrong && !h->lost;
 #ifdef HGT_MARKS_TEST_NEVER_SHIP

@@ -292,6 +292,7 @@ struct Sim {
 			case OP_SPIN: hung = true; return;
 			case OP_WORK: busyUntil = (busyUntil > t ? busyUntil : t) + c[1] * 1000ull; break;
 			case OP_STORE_DW: if (c[0] & MI_GLOBAL_GTT) break; if (uint32_t *q = walk((uint64_t)c[2] << 32 | c[1], true)) *q = c[3]; break;
+			case 0x2e: if (len(c[0]) != 5 || c[0] & 3 << 21 || c[2] || c[4]) bad("a copy of an odd form", c[0]); else if (const uint32_t *f = walk(c[3], false)) if (uint32_t *q = walk(c[1], true)) *q = *f; break;
 			case OP_SRM: if (c[0] & MI_GLOBAL_GTT) break; if (uint32_t *q = walk(c[2], true)) *q = c[1] == GPR ? gpr : reg[c[1]]; break;
 			case OP_LRI: lri(c, false); break;
 			case OP_LOOK: if (uint32_t *q = walk(c[1], false)) gpr = *q; break;
