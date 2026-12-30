@@ -93,15 +93,20 @@ static struct ath9k *A;				/* one card per kext, as the station has it */
 /* ---- what the hardware layer asks of us ---- */
 static void silent(void);
 /* Nothing but ones: is that this register, or a card that doesn't answer just now? Then what was written is lost too, also when it comes in the
- * middle of a reset and is over before anybody else looks */
+ * middle of a reset and is over before anybody else looks. It may be over with this very read: so the register is asked again, and must say the
+ * same once more; and the number of the chip, which the hardware layer asks for several times, is never ones */
 uint32_t a9k_os_read32(void *os, unsigned off)
 {
 	uint32_t v = readl((u8 *)rtw_os_bar(os) + off);
-	if (v == ~0u && A && A->up && !A->lost && !A->asking) {
-		A->asking = true;
-		if (!a9k_hal_there(A->hal))
+	if (v == ~0u && A && A->up && !A->lost) {
+		if (A->asking) {
 			silent();
-		A->asking = false;
+		} else {
+			A->asking = true;
+			if (!a9k_hal_there(A->hal) || readl((u8 *)rtw_os_bar(os) + off) != ~0u)
+				silent();
+			A->asking = false;
+		}
 	}
 	return v;
 }

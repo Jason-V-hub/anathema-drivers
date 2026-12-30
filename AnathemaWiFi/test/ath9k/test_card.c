@@ -42,6 +42,7 @@ static u32 sum_of(const u32 *d)
 	return h;
 }
 static void lend(u32 at) { const u32 *d; for (u32 n = 0; at && n < 65 && (d = host_dma(at, 96)); at = d[1], n++) { lent[at / 32 % 8192].at = at; lent[at / 32 % 8192].sum = sum_of(d); } }
+static bool wants_key(u32 at) { const u32 *d; for (u32 n = 0; at && n < 65 && (d = host_dma(at, 96)); at = d[1], n++) if (d[11] >> 30 & 1) return true; return false; }	/* (block ack requests and null frames go out as they are, before a new key too) */
 static bool as_lent(u32 at, const u32 *d) { return lent[at / 32 % 8192].at != at || lent[at / 32 % 8192].sum == sum_of(d); }
 static void give(u32 *q, u32 *n, u32 max, u32 v, const char *what)
 {
@@ -302,7 +303,7 @@ void host_mmio_write(volatile void *p, int size, u32 v)
 	u32 off = (u32)((char *)p - host_bar);
 	if (size != 4 || off & 3 || off >= sizeof host_bar) { outside++; return; }
 	if (dead || (dead_reads && !dead_skip)) return;
-	given += off >= 0x800 && off < 0x828 && cut && (R(0x8800 + 32 * 4 + 20) & 7) != 6;
+	given += off >= 0x800 && off < 0x828 && cut && (R(0x8800 + 32 * 4 + 20) & 7) != 6 && wants_key(v);
 	if (off >= 0x800 && off < 0x828) { lend(v); give(txq[(off - 0x800) / 4], &txn[(off - 0x800) / 4], 8, v, "transmit queue"); return; }
 	if (off >= 0xa00 && off < 0xa28) return;
 	switch (off) {

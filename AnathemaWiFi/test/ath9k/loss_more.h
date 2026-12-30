@@ -9,6 +9,7 @@ static void more_tests(unsigned c, int only)
 	if (!only || only == 1) for (int wiped = 0; wiped < 2; wiped++) for (int us = 200; us <= 50000; us *= 4) {
 		int lives = 0; const int n = 6; u32 bare = 0, told = 0;
 		for (int k = 0; k < n; k++) {
+			alarm(300);
 			if (!begin()) return;
 			test_join(true); if (!joined) { end(); return; }
 			OK(send_many(200, 5)); OK(drained(3000)); fresh();
@@ -47,6 +48,7 @@ static void more_tests(unsigned c, int only)
 		test_join(true); if (!joined) { end(); return; }
 		u32 bad_out = 0, late = 0;
 		for (int k = 0; k < 24 && !died; k++) {
+			alarm(300);			/* 12 s of the card's time each: with other work on the PC that takes long */
 			OK(send_many(60, 5)); OK(drained(3000)); fresh(); card_time(12000000); rtw_sta_poll();
 			for (int i = 0; i < 40; i++) send_one(0);
 			host_quiet = 1;

@@ -409,6 +409,11 @@ static bool kept(struct a9k_hal *h, int slot)
 	const uint32_t e = KEYS + 32 * (uint32_t)slot;
 	if (a9k_os_read32(h->os, 0x8000) != h->own)
 		return false;
-	return slot < 0 || ((a9k_os_read32(h->os, e + 20) & 7) == 6 && a9k_os_read32(h->os, e + 28) & 0x8000);
+	if (slot < 0)
+		return true;
+	if ((a9k_os_read32(h->os, e + 20) & 7) != 6)
+		return false;
+	const uint32_t mac = a9k_os_read32(h->os, e + 28);
+	return mac & 0x8000 && mac != ~0u;		/* (only ones: it fell silent since the word before) */
 }
 bool a9k_hal_kept(struct a9k_hal *h, int slot) { return kept(h, slot) || kept(h, slot); }	/* one odd answer is no loss */

@@ -81,6 +81,7 @@ static bool silences(unsigned c, int doing, u32 us, int as, u32 times)
 		if (doing == DO_SCAN) { for (int i = 0; i < 12000 && !scan_ends; i++) card_time(1000); scans += scan_ends == 1 && !scan_error; }
 		const u32 ms = goes_on(1500);
 		rtw_sta_poll();
+		if (us < 600000 && (ms >= 1500 || died)) printf("  time %u: %s, last word: %s\n", k, died ? "given up" : "stands still", host_last);
 		lives += ms < 1500 && !died; slowest = ms > slowest ? ms : slowest;
 		rtw_os_lock(); bare += naked + given + net.clear; cut = false; rtw_os_unlock();
 		end(); rtw_sta_remove(); gone(__LINE__); host_quiet = 0;
@@ -176,7 +177,7 @@ static bool own_bits(unsigned c)
 static bool taken_back(unsigned c)
 {
 	if (!begin()) return false;
-	host_quiet = 1; test_join(true); u32 held = 0;
+	host_quiet = 1; test_join(true); u32 held = 0, others = 0;
 	for (int k = 0; k < 20 && !died; k++) {
 		rtw_os_lock(); stuck = true; rtw_os_unlock();
 		for (int i = 0; i < 40; i++) send_one(i % 3 ? 0 : 5);
@@ -185,13 +186,15 @@ static bool taken_back(unsigned c)
 		card_time(1000 + rnd(150) * 1000);
 		rtw_os_lock(); card_drop(); rtw_os_unlock();
 		for (int i = 0; i < 700; i++) send_one(i % 3 ? 5 : 0);
+		static const u8 word[90] = { 127, 9, 9 };			/* (only what doesn't wait in the station's queues is filled in now) */
+		for (int i = 0; i < 60; i++) others += !rtw_sta_tx_mgmt(0x00d0, word, sizeof word);
 		card_time(500);
 		rtw_os_lock(); stuck = false; comes_back(BACK_KEPT); rtw_os_unlock();
 		OK(goes_on(1500) < 1500);
 		rtw_os_lock(); rtw_os_delay_us(41000000); rtw_os_unlock(); card_time(20000); rtw_sta_poll();
 	}
-	printf("  taken back in a silence: %u chains were with the card, %s\n", held, died ? "given up" : "kept");
-	OK(held && !died);
+	printf("  taken back in a silence: %u chains were with the card, %u others filled in meanwhile, %s\n", held, others, died ? "given up" : "kept");
+	OK(held && others && !died);
 	end(); rtw_sta_remove(); gone(__LINE__); host_quiet = 0;
 	return found(c);
 }
