@@ -36,6 +36,7 @@ try src/rtw88/linux/mac.c 'the fuse voltage goes off at the first start only' 'r
 try $P 'the look during a start eats the news of a frame' 'if (!rtwpci->running) {' 'if (false) {'
 try $P 'a full ring is not looked at' '(IMR_ROK | IMR_RDU)' 'IMR_ROK'
 try $P 'a card that is gone has frames without end' 'cur_wp >= ring->r.len' 'false'
+try src/rtw88/linux/rtw8821c.c 'a calibration waits for a card that is gone' 'if (rtw88_gone(rtwdev))' 'if (false)'
 try $C 'a card that is gone keeps the station' 'rtw88_given_up(hw);' ''
 try src/rtw88/rtw88_sta.c 'a card given up keeps the station' 'rtw88_given_up(S.hw);' ''
 try $C 'a card without power is not looked for' 'REG_SYS_CFG1) == ~0u' 'REG_SYS_CFG1) == 1'

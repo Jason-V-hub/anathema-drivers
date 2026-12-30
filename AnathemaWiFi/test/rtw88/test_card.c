@@ -355,6 +355,7 @@ static void card_tx(int q)
 /* the PCI Express side with the rings has power without the rest: the driver writes the addresses before it switches the card on */
 static bool pcie(u32 a) { return a < 0x100 || (a >= 0x300 && a < 0x400) || (a >= 0x1320 && a < 0x1334); }
 #define FUSE_OTHER 0x05a40000u
+#define WARM 0x1a		/* what the thermometer says, now and when the card was made */
 #define LDO25 R(C->id == 0xc822 ? 0x28 : 0x34)
 #define LDO25_ON (C->id == 0xc822 ? 1u << 8 : 1u << 31)
 static void reset_card(void)
@@ -362,6 +363,7 @@ static void reset_card(void)
 	running = false; nrep = repout = 0; fws.on = false; old_at = 0; memset(page_known, 0, sizeof page_known);
 	for (u32 a = 0; a < sizeof card; a += 4) if (!pcie(a)) R(a) = 0;
 	R16(0x80) = 0;
+	if (C->sipi[0] == 0xc90) R(C->rf[0] + 4 * 0x42) = WARM << 10;
 }
 static void card_wrote(u32 a, u32 old)
 {
@@ -607,6 +609,8 @@ static void make_efuse(void)
 	if (C->linked) efuse_put(&o, 0, (const u8[]){ 0x29, 0x81 }, 2);
 	efuse_put(&o, C->rfe_at, &C->rfe, 1);
 	efuse_put(&o, C->mac_at, mymac, 6);
+	/* a thermometer, or the driver never follows the temperature and never calibrates anew (test_no_power_hot) */
+	if (C->sipi[0] == 0xc90) { efuse_put(&o, 0xba, (const u8[]){ WARM }, 1); efuse_put(&o, 0xc8, (const u8[]){ 0 }, 1); }
 }
 struct ieee80211_sta *rtw88_station(void);
 static int probe(void)
@@ -1068,6 +1072,23 @@ static void test_no_power(void)
 	OK(died == 1 && seconds <= 3);
 	rtw_os_lock(); absent = false; rtw_os_unlock(); host_quiet = 0;
 }
+/* Without power the thermometer says ones too, so Realtek's work every two seconds takes the card for hot and calibrates it anew. On the
+ * RTL8821C and 8822B that waited six seconds for an answer, with the mutex that a new start needs too */
+static void test_no_power_hot(void)
+{
+	u64 at, spent = 0;
+	OK(!died); host_quiet = 1; host_settle();
+	rtw_os_lock(); absent = true; rtw_os_unlock();
+	for (int i = 0; i < 3; i++) {	/* (longer, and the 8822C has failed four commands) */
+		rtw_os_lock(); rtw_os_delay_us(2100000); at = rtw_os_now_ns(); rtw_os_unlock();
+		host_settle();
+		rtw_os_lock(); at = rtw_os_now_ns() - at; rtw_os_unlock();
+		if (at > spent) spent = at;
+	}
+	printf("  without power: the driver's own work takes %u ms at most\n", (u32)(spent / 1000000));
+	OK(!died && spent < 1000000000);
+	rtw_os_lock(); absent = false; rtw_os_unlock(); host_quiet = 0;
+}
 /* the firmware answers, the rings stand still: the station code gives up by itself, without asking the driver */
 static void test_stuck(void)
 {
@@ -1142,7 +1163,7 @@ int main(void)
 			for (int i = 0; i < 256; i += 8) found |= !memcmp(&cam[i + 2], key, 16) && (cam[i] >> 16 | cam[i + 1] << 16) == get_unaligned_le32(ap);
 			OK(n.cam > before && found);
 			if (round == 2) { test_transmit(); test_scan(true); test_receive(); { u8 f[1640] = { 0x88, 0x42, 0, 0, 0x00, 0xe0, 0x4c, 0x12, 0x34, 0x56, 2, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 9 }; memcpy(f + 34, "\xaa\xaa\x03\0\0\0\x08\0", 8); old_frames_again(f); } test_interrupts_lost(); test_places_lost(); test_ap_silent(); test_hang(); }
-			else if (round == 3) { test_session(); test_no_power(); }
+			else if (round == 3) { test_session(); test_no_power_hot(); test_no_power(); }
 			else if (round == 4) test_stuck();
 			else stuck = true;
 			lose = true;					/* and out of the middle of it all */

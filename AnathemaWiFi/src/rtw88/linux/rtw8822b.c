@@ -16,6 +16,7 @@
 #include "debug.h"
 #include "bf.h"
 #include "regd.h"
+#include "../rtw88_card.h"	/* ANX */
 
 static void rtw8822b_config_trx_mode(struct rtw_dev *rtwdev, u8 tx_path,
 				     u8 rx_path, bool is_tx2_path);
@@ -1084,6 +1085,8 @@ static void rtw8822b_do_iqk(struct rtw_dev *rtwdev)
 	for (counter = 0; counter < 300; counter++) {
 		rf_reg = rtw_read_rf(rtwdev, RF_PATH_A, RF_DTXLOK, RFREG_MASK);
 		if (rf_reg == 0xabcde)
+			break;
+		if (rtw88_gone(rtwdev))	/* ANX: six seconds with the mutex held, and nobody can start the card anew */
 			break;
 		msleep(20);
 	}

@@ -15,6 +15,7 @@
 #include "debug.h"
 #include "bf.h"
 #include "regd.h"
+#include "../rtw88_card.h"	/* ANX */
 
 static const s8 lna_gain_table_0[8] = {22, 8, -6, -22, -31, -40, -46, -52};
 static const s8 lna_gain_table_1[16] = {10, 6, 2, -2, -6, -10, -14, -17,
@@ -789,6 +790,8 @@ static void rtw8821c_do_iqk(struct rtw_dev *rtwdev)
 	for (counter = 0; counter < 300; counter++) {
 		rf_reg = rtw_read_rf(rtwdev, RF_PATH_A, RF_DTXLOK, RFREG_MASK);
 		if (rf_reg == 0xabcde)
+			break;
+		if (rtw88_gone(rtwdev))	/* ANX: six seconds with the mutex held, and nobody can start the card anew */
 			break;
 		msleep(20);
 	}
