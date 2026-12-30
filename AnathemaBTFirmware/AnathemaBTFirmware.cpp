@@ -1591,7 +1591,11 @@ bool AnathemaBTFirmware::start(IOService *provider)
 		why = p.loads ? "runs with its new firmware" : "needs nothing from us";
 		break;
 	case BTFW_FAILED:
-		why = "does not answer";
+		/* an AR3012 that lost its power for a moment may need some seconds (2026-12-29), and is nothing without us */
+		if (bootloader && devOpen && p.loads + p.failures < kTries)
+			st = BTFW_NEEDS;
+		else
+			why = "does not answer";
 		break;
 	case BTFW_REFUSED:
 		setProperty("AnathemaBTState", "no firmware for it");
@@ -1627,7 +1631,10 @@ bool AnathemaBTFirmware::start(IOService *provider)
 		return true;
 	setProperty("AnathemaBTState", "waiting for its firmware");
 	setProperty("AnathemaBTFirmware", core.files[0]);
-	LOG("%04x:%04x wants %s%s%s", vendor, product, core.files[0], core.nfiles > 1 ? " and " : "", core.nfiles > 1 ? core.files[1] : "");
+	if (core.nfiles)
+		LOG("%04x:%04x wants %s%s%s", vendor, product, core.files[0], core.nfiles > 1 ? " and " : "", core.nfiles > 1 ? core.files[1] : "");
+	else
+		LOG("%04x:%04x does not answer yet", vendor, product);
 	char files[2][sizeof core.files[0]];                    /* the thread asks the chip again and writes core's */
 	memcpy(files, core.files, sizeof files);
 	const char *names[2] = { files[0], files[1] };
@@ -1645,7 +1652,7 @@ bool AnathemaBTFirmware::start(IOService *provider)
 	}
 	thread_deallocate(t);
 	/* last: the thread that waits for the files holds this object until stop(), which a start() that failed doesn't get */
-	if (anx_fw_need(names, count) || anxFwAwait(this, "AnathemaBTFirmware"))
+	if (!count || anx_fw_need(names, count) || anxFwAwait(this, "AnathemaBTFirmware"))
 		return true;
 	/* no memory for that thread: nobody would ever bring the files. Unless they have just come for another adapter */
 	IOLockLock(lock);
@@ -1766,7 +1773,7 @@ void AnathemaBTFirmware::work()
 		LOG("%s loaded in %llu ms, the device starts anew", core.files[0], nowMs() - t);
 	} else if (st != BTFW_RUNNING) {
 		p.failures++;
-		LOG("%s could not be loaded (try %u), the device starts anew", core.files[0], p.failures);
+		LOG("%s could not be loaded (try %u), the device starts anew", core.files[0][0] ? core.files[0] : "its firmware", p.failures);
 	}
 	p.at = nowMs();
 	remember(p);
