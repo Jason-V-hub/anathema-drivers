@@ -40,6 +40,11 @@ a nonzero harvest mark. They cannot tell you which row was marked or
 how many engines work. Older probes omit the property. Keep it with
 `Versions` from the same observation.
 
+`Firmware` lists candidate names from the version tables. For example,
+DCN 2.1.0 matches both `renoir_dmcub` and `green_sardine_dmcub`. The
+count includes both alternatives. P0 does not check which files a driver
+needs, whether they are present or whether any were loaded.
+
 Build: `XNU=... IOKIT_HEADERS=... probe/build.sh`. Tests: `host-tests/run.sh` (ASan/UBSan, hand-built tables, no device
 data). Linux comparison on the same machine: `sudo linux-ref.sh` (do not commit its output).
 `amd/discovery.h` and `amd/soc15_hw_ip.h` are AMD's, unchanged (MIT); `hwnames.h` and `fwtable.h` carry names from

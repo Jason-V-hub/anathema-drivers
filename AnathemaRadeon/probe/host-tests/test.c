@@ -366,6 +366,16 @@ int main(void)
 		assert(fws == 13 && !strstr(seen, "SMU:"));
 	}
 
+	// One DCN version can list alternatives. Count both names even without a GC version.
+	{
+		const struct ipdef dmu = {271, 0, 2, 1, 0, 0, 0, 3};
+		size_t len = build(&dmu, 1, 4, 0);
+		assert(rp_parse_discovery(bin, len, &r, err, sizeof(err)) == 0);
+		seen[0] = 0;
+		assert(rp_firmware(&r, collect, NULL) == 2);
+		assert(!strcmp(seen, "DCN:renoir_dmcub DCN:green_sardine_dmcub "));
+	}
+
 	// 2. version 3 and 64-bit bases (version 4 flag): base truncated to 30 bits like amdgpu
 	build(krackan, n, 4, 1);
 	assert(rp_parse_discovery(bin, sizeof(bin), &r, err, sizeof(err)) == 0 && r.count == n && r.block[1].base0 == 0x2000 && r.block[1].base2 == 0x2002);

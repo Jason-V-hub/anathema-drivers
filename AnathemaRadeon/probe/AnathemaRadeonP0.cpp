@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // AnathemaRadeonP0: first step towards an AMD Radeon driver (P0). Matches every AMD display-class
 // PCI function, reads what amdgpu reads before it initialises anything, logs it and publishes it as properties:
-// PCI ids, BARs, VRAM size, the IP discovery table (block versions), the firmware files amdgpu would request and the
+// PCI ids, BARs, VRAM size, the IP discovery table (block versions), candidate firmware names and the
 // VBIOS from ACPI VFCT. It never initialises the GPU and keeps no mapping after start().
 //
 // Writes: none by default. BAR5 is mapped read-only and the table is read through the BAR0 aperture when it lies inside.
@@ -228,7 +228,7 @@ bool AnathemaRadeonP0::start(IOService *provider)
 		FwCtx f = { OSArray::withCapacity(16), "", 0 };
 		int n = rp_firmware(res, fwOne, &f);
 		if (f.at) LOG("  fw%s", f.line);
-		LOG("firmware: %d files amdgpu would request (gc/psp/smu/sdma/vcn/vpe by IP version, dcn by DMUB table)", n);
+		LOG("firmware: %d candidate names (IP version and DCN/DMUB table matches)", n);
 		if (f.list) { setProperty("Firmware", f.list); f.list->release(); }
 	}
 
