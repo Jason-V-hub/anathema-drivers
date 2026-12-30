@@ -98,6 +98,26 @@ DCN revisions and two MMHUB layouts. These are layout comparisons only.
 They cannot select the correct revision or establish a safe live display
 route. No register headers are redistributed here.
 
+## APU console and plane comparison
+
+A successful VRAM reservation can cover two different pictures. For a
+single linear 32-bit ARGB8888 plane, `matchApuConsole` in `apu_console.h`
+compares the CPU console and the decoded pipe in VRAM-relative bytes.
+The host test includes a synthetic 1024 × 768 integrated display with
+padded rows and a separate prefix before the first pixel.
+
+Supply the original console offset alongside the width, height, row bytes
+and depth from the same observation. `xb_boot_fb` returns a span that
+includes this offset, but does not return the offset separately. Never
+infer it by subtracting the picture length from the span. The helper
+requires separate nonzero CPU ranges for the APU carve-out and BAR0.
+Exactly one pipe must be enabled and unblanked. All others must be
+disabled and blanked. A refusal clears the result.
+
+This checks geometry only. Verify the adapter, timing selection, complete
+display route, uncompressed layout, viewport origin and in-use surface
+independently. The helper performs no device access, allocation or copy.
+
 ## XTX boot framebuffer handoff
 
 Use `planBootCopy` only after discovery and independent confirmation of the
