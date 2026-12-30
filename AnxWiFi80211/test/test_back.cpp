@@ -15,6 +15,7 @@
 #include "anx_scan_plan.h"
 #include "anx_back_to_strong.h"
 #include "anx_join_trace.h"
+#include "anx_set_aside.h"
 #include "anx_station_mac.h"
 #include "fatal.inc"
 using namespace anxwifi;
@@ -88,8 +89,9 @@ struct AnxWiFiController {
 	uint8_t joinBssid[6] = {}, joinName[32] = {}, joinNameLen = 0, curChannel = 0, lastChannel = 6;
 	enum JoinPhase { kIdle, kJoining, kAssociated, kConnected } phase = kIdle;
 	AnxScanPlan scanPlan{}; WiFiScanRequest scanReq{}; AnxBackToStrong back;
+	AnxSetAside aside; bool passing = false; void setAside(bool, int);
 	AnxJoinTrace trace; std::vector<std::string> said; void say(const char *line) { if (line) { said.push_back(line); ALOG("%s", line); } }
-	struct Bss { bool valid; WiFiScanResult r; } bss[1] = {}; static const int kMaxBss = 1; void keepJoined(const WiFiJoinParams &, const uint8_t *, size_t) {}
+	struct Bss { bool valid; uint64_t heardMs; WiFiScanResult r; } bss[1] = {}; static const int kMaxBss = 1; void keepJoined(const WiFiJoinParams &, const uint8_t *, size_t) {}
 	void stopScan(); void onScanDone(int); void backLook(); void backMove(); void postJoinFailure(uint16_t, int); void onLink(uint32_t, int);
 	void lqmStart(); void lqmTick(IOTimerEventSource *);
 	AnxStationMac stationMac; bool mockBackend = false; IOReturn setStationMac(const uint8_t *); int giveStationMac();

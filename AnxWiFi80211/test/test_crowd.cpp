@@ -8,6 +8,7 @@
 #include "apple80211_types.h"
 #include "anx_beacon.h"
 #include "anx_join_trace.h"
+#include "anx_set_aside.h"
 
 static int bad;
 #define CHECK(c, ...) do { if (!(c)) { printf("crowd: line %d: ", __LINE__); printf(__VA_ARGS__); puts(""); bad++; } } while (0)
@@ -23,7 +24,7 @@ struct Back { void heard(const WiFiScanResult &, uint64_t) {} };
 struct Plan { void result(const uint8_t *, uint8_t) {} };
 struct AnxWiFiController {
 	enum JoinPhase { kIdle, kJoining, kAssociated, kConnected } phase = kIdle;
-	Backend card, *be = &card; Interface *iface = nullptr; Back back; Plan scanPlan; bool scanActive = false; AnxBeacon beacon{}; AnxJoinTrace trace; uint8_t joinBssid[6] = {};
+	Backend card, *be = &card; Interface *iface = nullptr; Back back; Plan scanPlan; bool scanActive = false; AnxBeacon beacon{}; AnxJoinTrace trace; AnxSetAside aside; uint8_t joinBssid[6] = {};
 #include "crowd_list.inc"
 	std::vector<Bss> places = std::vector<Bss>(kMaxBss); Bss *bss = places.data();
 	Bss *findBss(const uint8_t *bssid); Bss *placeForBss(); void keepJoined(const WiFiJoinParams &p, const uint8_t *rsn, size_t rsnLen);

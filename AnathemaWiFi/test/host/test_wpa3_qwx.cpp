@@ -296,7 +296,7 @@ static void keyWaits(bool wpa3)
 	CASE("WPA%d, message 4 lost for good", v); AP.loseM4 = 4;
 	T(go() == kWiFiOK && AP.threw == 1 && !CL.downs, "%s, thrown out %u times, told of %u", kitLastLog, AP.threw, CL.downs);
 	KEYS(1, 1, "%u pairwise, %u group", keysIn[1], keysIn[0]); run(20); sameKey(); leave();
-	/* it falls silent after message 2: four seconds are enough, the whole time for a handshake (five) would be too long for a second try */
+	/* it falls silent after message 2: four seconds are enough, the whole time for a handshake (ten) would be too long for a second try */
 	CASE("WPA%d, no message 3", v); AP.silent3 = 1;
 	T(go() == kWiFiOK && took() < 4500 && !CL.downs, "%s, %llu ms, told of %u ends", kitLastLog, took(), CL.downs);
 	T(AP.count(0x00) == 2, "%u associations", AP.count(0x00)); run(20); sameKey(); leave();

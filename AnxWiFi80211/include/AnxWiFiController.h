@@ -16,6 +16,7 @@
 #include "anx_station_mac.h"
 #include "anx_back_to_strong.h"
 #include "anx_join_trace.h"
+#include "anx_set_aside.h"
 #include "anx_beacon.h"
 #include "anx_restart.h"
 #include "../../shared/start_again.h"
@@ -142,6 +143,7 @@ private:
 	void onLink(uint32_t state, int reason);
 	void channelNow();
 	void joinBegins();
+	void setAside(bool byCard, int reason);
 	void backLook();
 	void backMove();
 	void joinTimeout(IOTimerEventSource *);
@@ -218,6 +220,8 @@ private:
 	/* back to the stronger access point (anx_back_to_strong.h): our own scan runs; the link is being given up for it */
 	AnxBackToStrong back;
 	AnxJoinTrace trace;
+	AnxSetAside aside;                   /* access points that did not finish the handshake (anx_set_aside.h) */
+	bool passing = false;                /* the join macOS waits for is one the card was never asked for */
 	void say(const char *line);
 	bool looking = false, moving = false;
 	uint64_t lookingMs = 0, movingMs = 0;
@@ -236,6 +240,7 @@ private:
 		anxwifi::WiFiScanResult r;
 		uint16_t iesLen;
 		uint32_t seen;
+		uint64_t heardMs;	/* 0: never, see thin */
 		bool thin;	/* made of the join alone, not heard since */
 		uint8_t ies[0x800];
 	};
