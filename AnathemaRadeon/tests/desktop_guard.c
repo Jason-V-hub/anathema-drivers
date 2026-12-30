@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 #include "../lkpi/xkpi_fbguard.h"
 
 #define MIB (1ULL << 20)
@@ -67,6 +68,23 @@ int main(void)
 	in.pipe[0].height = UINT32_MAX;
 	in.pipe[0].pitch = UINT32_MAX;
 	assert(!xkpi_fbguard_plan(&in, &out));
+	/* The check after amdgpu's start: any one thing the panel is read by, changed in any pipe, is not "as before". */
+	struct xkpi_pipe was[XKPI_FBGUARD_PIPES] = {0}, now[XKPI_FBGUARD_PIPES];
+	for (int i = 0; i < XKPI_FBGUARD_PIPES; i++)
+		for (int field = 0; field < 7; field++) {
+			memcpy(now, was, sizeof(now));
+			assert(xkpi_fbguard_same(was, now));
+			switch (field) {
+			case 0: now[i].otg_enabled++; break;
+			case 1: now[i].hubp_blank++; break;
+			case 2: now[i].addr++; break;
+			case 3: now[i].pitch++; break;
+			case 4: now[i].width++; break;
+			case 5: now[i].height++; break;
+			default: now[i].format++; break;
+			}
+			assert(!xkpi_fbguard_same(was, now));
+		}
 	puts("Radeon desktop display guard passed");
 	return 0;
 }
