@@ -12,7 +12,10 @@
 struct RadeonScreens { uint64_t off, room; uint32_t n, version; };       // offsets from the start of the card's memory
 static const uint32_t kRadeonScreensVersion = 1;
 static inline bool radeonPanelChip(uint16_t vendor, uint16_t device) { return vendor == 0x1002 && device == 0x1638; }     // Cezanne: DCN 2.1
-static inline bool radeonDeskAsked(uint16_t vendor, uint16_t device, uint32_t apps) { return radeonPanelChip(vendor, device) && (apps == 1 || apps == 2); }
+// The 860M: its screen stays the firmware's, programs get the 3D side with radeon= and radeonapps=
+static inline bool radeonAppsOnlyChip(uint16_t vendor, uint16_t device) { return vendor == 0x1002 && device == 0x1114; }
+// An accelerator may come: AnathemaAccel keeps its software Metal off the card until that is decided (metal_policy.h)
+static inline bool radeonDeskAsked(uint16_t vendor, uint16_t device, uint32_t apps) { return (radeonPanelChip(vendor, device) || radeonAppsOnlyChip(vendor, device)) && (apps == 1 || apps == 2); }
 // The chips whose panel is ours without a word on the command line; what turns it off: radeon=off or anfb=0. Both leave
 // the screen to IONDRV; anfb=1 with radeon=off: the panel without the 3D side
 static inline bool radeonDeskDefault(uint16_t vendor, uint16_t device) { return radeonPanelChip(vendor, device); }
