@@ -248,9 +248,14 @@ typedef uint8_t u8;
 static int gXeBusy = 1, gXeNap = 200;
 SYSCTL_INT(_debug, OID_AUTO, anathema_xebusy, CTLFLAG_RW | CTLFLAG_LOCKED, &gXeBusy, 0, "scheduled at submission");
 SYSCTL_INT(_debug, OID_AUTO, anathema_xenap, CTLFLAG_RW | CTLFLAG_LOCKED, &gXeNap, 0, "us between looks at the gpu");
-static void xeSysctls() {
-    static volatile UInt32 once;
-    if (!OSCompareAndSwap(0, 1, &once)) return;
+static void xeSysctls(bool on) {
+    static volatile UInt32 there;
+    if (!OSCompareAndSwap(!on, on, &there)) return;
+    if (!on) {                                      // their memory goes with the kext
+        sysctl_unregister_oid(&sysctl__debug_anathema_xebusy);
+        sysctl_unregister_oid(&sysctl__debug_anathema_xenap);
+        return;
+    }
     PE_parse_boot_argn("anxebusy", &gXeBusy, sizeof gXeBusy);
     PE_parse_boot_argn("anxenap", &gXeNap, sizeof gXeNap);
     sysctl_register_oid(&sysctl__debug_anathema_xebusy);
@@ -349,6 +354,7 @@ public:
     void refuse(const char *why, uint32_t a, uint32_t b);      // kept in the registry: the kernel log is lost on this machine
     bool start(IOService *provider) override;
     void stop(IOService *provider) override;
+    void free() override;
 
     // in-kernel interface (the user client calls these)
     XeVM *vmNew();
@@ -390,7 +396,7 @@ public:
     uint64_t clkSum, clkAt, clkShown;
     uint64_t jobN, jobSum, jobMax, jobShown;      // submit to seen finished, mach units
     bool engineInit(uint32_t e);
-    void engineReset(uint32_t e);                  // after a hung job
+    bool engineReset(uint32_t e);                  // after a hung job; false: the engine may still run it
     void note(const char *key, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
 
     IOPCIDevice *pci;
@@ -400,7 +406,8 @@ public:
     uint32_t fwCount;
     bool fwHeld;
     uint64_t ggBitmap[xe::kGgttPages / 64];
-    struct EngineState { XeMem *hwsp; uint32_t hwspPage; bool ready; } engs[2];   // global status page of each engine
+    struct EngineState { XeMem *hwsp; uint32_t hwspPage; bool ready, lost; } engs[2];   // global status page of each engine; lost: a reset did not end what it runs
+    void hwspFree(EngineState &es);
     bool renderOn;                                  // the render engine may be used (anxerender=0: not)
     uint32_t imports;                               // buffers over programs' own memory
     uint32_t nextCtx;                               // the id given out last
@@ -483,10 +490,22 @@ void AnathemaXe::ggUnmap(uint32_t page) {
 }
 
 // ---- engine start-up -------------------------------------------------------------------------------------------------------------
+// The register keeps the address: an engine that wrote there after all finds an empty entry, not the display's surface.
+void AnathemaXe::hwspFree(EngineState &es) {
+    if (!es.hwsp) return;
+    ggUnmap(es.hwspPage);
+    W(m, xe::kGfxFlush, 1);
+    (void)R(m, xe::kGfxFlush);
+    ggFree(es.hwspPage + 1, 1);
+    memFree(es.hwsp);
+    es.hwsp = nullptr;
+    es.ready = false;
+}
+
 // The global status page must be set before anything is submitted: its default is GGTT address 0, the display's surface.
 bool AnathemaXe::engineInit(uint32_t e) {
     EngineState &es = engs[e];
-    if (es.ready) return true;
+    if (es.ready || es.lost) return es.ready;
     const uint32_t base = kEngines[e].base;
     es.hwsp = memAlloc(1, true);
     if (!es.hwsp) return false;
@@ -496,34 +515,38 @@ bool AnathemaXe::engineInit(uint32_t e) {
     ggMap(es.hwspPage, es.hwsp->phys[0]);
     W(m, xe::kGfxFlush, 1);
     (void)R(m, xe::kGfxFlush);
-    if (!fwGet()) { fwPut(); return false; }
+    const bool awake = fwGet();
     W(m, base + 0x29c, (8u << 16) | 8u);            // GFX_MODE: legacy ring mode off, execlists on (masked bit 3)
     uint32_t gfx = R(m, base + 0x29c);
     uint32_t gg = (uint32_t)xe::kGgttBase + es.hwspPage * 4096;
     W(m, base + 0x80, gg);                          // HWS_PGA
     uint32_t hws = R(m, base + 0x80);
     fwPut();
-    if (!(gfx & 8) || hws != gg) return false;
-    es.ready = true;
-    return true;
+    es.ready = awake && (gfx & 8) && hws == gg;
+    if (!es.ready) hwspFree(es);
+    return es.ready;
 }
 
 // A job that never ends stops the engine for everybody: reset just that engine and set its two registers again. The hung
 // channel's context is not usable any more; its program gets a lost device and starts over on a new channel.
-void AnathemaXe::engineReset(uint32_t e) {
+// If the engine does not come back, or does not answer at all, nothing more is given to it, and what the job could reach stays allocated.
+bool AnathemaXe::engineReset(uint32_t e) {
     const uint32_t base = kEngines[e].base, domain = kEngines[e].render ? (1u << 1) : (1u << 2);    // GDRST: render, copy
-    if (!fwGet()) { fwPut(); return; }
-    W(m, base + 0xd0, (1u << 16) | 1u);             // RING_RESET_CTL: ask the engine to get ready
-    for (int us = 0; us < 10000 && !(R(m, base + 0xd0) & 2); us += 10) IODelay(10);
-    W(m, 0x941c, domain);                           // GDRST
-    for (int us = 0; us < 10000 && (R(m, 0x941c) & domain); us += 10) IODelay(10);
-    const uint32_t left = R(m, 0x941c) & domain;
-    W(m, base + 0xd0, 1u << 16);
-    const uint32_t gg = (uint32_t)xe::kGgttBase + engs[e].hwspPage * 4096;
-    W(m, base + 0x29c, (8u << 16) | 8u);
-    W(m, base + 0x80, gg);
-    (void)R(m, base + 0x80);
+    bool ok = fwGet();
+    if (ok) {
+        W(m, base + 0xd0, (1u << 16) | 1u);         // RING_RESET_CTL: ask the engine to get ready
+        for (int us = 0; us < 10000 && !(R(m, base + 0xd0) & 2); us += 10) IODelay(10);
+        W(m, 0x941c, domain);                       // GDRST
+        for (int us = 0; us < 10000 && (R(m, 0x941c) & domain); us += 10) IODelay(10);
+        ok = !(R(m, 0x941c) & domain);
+        W(m, base + 0xd0, 1u << 16);
+        const uint32_t gg = (uint32_t)xe::kGgttBase + engs[e].hwspPage * 4096;
+        W(m, base + 0x29c, (8u << 16) | 8u);
+        W(m, base + 0x80, gg);
+        ok = ok && R(m, base + 0x80) == gg;
+    }
     fwPut();
+    if (!ok) { engs[e].ready = false; engs[e].lost = true; }
     lastChan = nullptr;
     // every job that was in flight on this engine went with it: count them as over and retire their channels
     for (uint32_t i = 0; i < xe::kMaxPending; i++) {
@@ -534,7 +557,8 @@ void AnathemaXe::engineReset(uint32_t e) {
     }
     retire();
     programCaches(false);                           // a render reset loses some of them
-    refuse(left ? "engine reset did not finish" : "engine reset done", e, ++resets);
+    refuse(ok ? "engine reset done" : "engine reset did not finish", e, ++resets);
+    return ok;
 }
 
 // ---- address spaces and buffers --------------------------------------------------------------------------------------------------
@@ -668,6 +692,10 @@ void AnathemaXe::chanFree(XeChan *ch) {
     }
     if (lastChan == ch) lastChan = nullptr;
     for (int i = 0; i < 2; i++) { if (onEngine[i] == ch) onEngine[i] = nullptr; if (spLast[i] == ch) spLast[i] = nullptr; }
+    if (engs[ch->engine].lost) {                    // it may still run in these pages: they stay, and so does their id
+        IODelete(ch, XeChan, 1);
+        return;
+    }
     for (uint32_t i = 0; i < ch->pages; i++) ggUnmap(ch->ggPages + i);
     W(m, xe::kGfxFlush, 1);
     ggFree(ch->ggPages + 1, ch->pages);
@@ -1042,15 +1070,27 @@ bool AnathemaXe::start(IOService *provider) {
         PE_parse_boot_argn("anxefreq", &fr, sizeof fr);
         if (fr) freqBoost();
     }
-    xeSysctls();
+    xeSysctls(true);
     registerService();
     return true;
 }
 
+// The user clients have stopped before, so no channel is left. Bus mastering stays on: the display reads its picture through it.
 void AnathemaXe::stop(IOService *provider) {
+    xeSysctls(false);
+    if (lock) {
+        IOLockLock(lock);
+        for (EngineState &es : engs) if (!es.lost) hwspFree(es);
+        m = nullptr;
+        IOLockUnlock(lock);
+    }
     OSSafeReleaseNULL(map);
-    if (lock) { IOLockFree(lock); lock = nullptr; }
     IOService::stop(provider);
+}
+
+void AnathemaXe::free() {                           // a call that was waiting still needed the lock after stop()
+    if (lock) { IOLockFree(lock); lock = nullptr; }
+    IOService::free();
 }
 
 // ---- self-test -------------------------------------------------------------------------------------------------------------------

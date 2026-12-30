@@ -42,7 +42,10 @@ public:
                             void *reference) override;
     IOReturn clientMemoryForType(UInt32 type, IOOptionBits *options, IOMemoryDescriptor **memory) override;
 
+    void stop(IOService *provider) override;
     void teardown();
+    void lostEngines();
+    bool keep;                                      // an engine that did not stop may still reach this program's buffers: they stay
     void sweep();
     uint32_t nClosing;                              // closed buffers whose pages are still held
     IOReturn call(uint32_t selector, IOExternalMethodArguments *a);
@@ -102,8 +105,16 @@ bool AnathemaXeUserClient::initWithTask(task_t owningTask, void *securityToken, 
 }
 
 bool AnathemaXeUserClient::start(IOService *provider) {
-    dev = OSDynamicCast(AnathemaXe, provider);
-    return dev && IOUserClient::start(provider);
+    AnathemaXe *d = OSDynamicCast(AnathemaXe, provider);
+    if (!d || !IOUserClient::start(provider)) return false;
+    d->retain();                                    // this object can outlive the driver's stop()
+    dev = d;
+    return true;
+}
+
+void AnathemaXeUserClient::stop(IOService *provider) {      // the driver goes first (unloaded): its registers are gone after this
+    teardown();
+    IOUserClient::stop(provider);
 }
 
 IOReturn AnathemaXeUserClient::clientClose() {
@@ -115,6 +126,7 @@ IOReturn AnathemaXeUserClient::clientDied() { return clientClose(); }
 void AnathemaXeUserClient::free() {
     teardown();
     if (bos) { IOFree(bos, sizeof(Bo) * xe::kMaxBo); bos = nullptr; }
+    OSSafeReleaseNULL(dev);
     IOUserClient::free();
 }
 
@@ -123,18 +135,17 @@ void AnathemaXeUserClient::teardown() {
     IOLockLock(dev->lock);
     if (torn) { IOLockUnlock(dev->lock); return; }
     torn = true;                                    // calls that are waiting without the lock see it when they have it again
-    bool idle = true;
     for (uint32_t i = 0; i < xe::kMaxChan; i++) {
         if (!chans[i]) continue;
         for (int us = 0; !dev->chanIdle(chans[i]); us += 100) {
-            if (us > 2000000) { idle = false; break; }
+            if (us > 2000000) { dev->hung(chans[i]); break; }       // else its memory would be gone for good
             IODelay(100);
         }
     }
-    // a context that did not stop keeps its pages: the GPU may still write them
-    if (idle) {
-        IODelay(500);
-        for (uint32_t i = 0; i < xe::kMaxChan; i++) if (chans[i]) { dev->chanFree(chans[i]); chans[i] = nullptr; }
+    IODelay(500);                                   // the engine saves the context after the job
+    lostEngines();
+    for (uint32_t i = 0; i < xe::kMaxChan; i++) if (chans[i]) { dev->chanFree(chans[i]); chans[i] = nullptr; }
+    if (!keep) {
         if (vm) { dev->vmFree(vm); vm = nullptr; }
         for (uint32_t i = 0; i < xe::kMaxBo; i++) if (bos[i].mem) { dev->boFree(bos[i].mem); bos[i].mem = nullptr; }
     }
@@ -142,9 +153,15 @@ void AnathemaXeUserClient::teardown() {
     IOLockUnlock(dev->lock);
 }
 
+void AnathemaXeUserClient::lostEngines() {
+    for (XeChan *ch : chans) if (ch && ch->seqno && dev->engs[ch->engine].lost) keep = true;
+}
+
 // Free the closed buffers that nothing reaches any more: no page table entry points at them, and every job that was submitted
 // before the last entry went is over (each job starts by dropping the GPU's cached page table entries).
 void AnathemaXeUserClient::sweep() {
+    lostEngines();
+    if (keep) return;
     for (uint32_t h = 0, left = nClosing; h < xe::kMaxBo && left; h++) {
         Bo &b = bos[h];
         if (!b.mem || b.open) continue;
@@ -408,7 +425,7 @@ bool AnathemaXeUserClient::waitSyncs(const struct agpu_sync *w, uint32_t n, uint
             IODelay(20);
             IOLockLock(dev->lock);
         } else us += xeNap(dev->lock) - 20;
-        dev->sampleClock();
+        if (!torn) dev->sampleClock();              // the driver may be stopping, too
     }
 }
 
@@ -530,13 +547,13 @@ IOReturn AnathemaXeUserClient::syncCall(uint32_t selector, IOExternalMethodArgum
             IODelay(20);
             IOLockLock(dev->lock);
         } else us += xeNap(dev->lock) - 20;
-        dev->sampleClock();
+        if (!torn) dev->sampleClock();              // the driver may be stopping, too
     }
 }
 
 IOReturn AnathemaXeUserClient::call(uint32_t selector, IOExternalMethodArguments *a) {
     IOLockLock(dev->lock);
-    if (torn) { IOLockUnlock(dev->lock); return kIOReturnNotReady; }
+    if (torn || !dev->m) { IOLockUnlock(dev->lock); return kIOReturnNotReady; }
     IOReturn r = kIOReturnUnsupported;
     switch (selector) {
     case AGPU_GETPARAM:
@@ -554,6 +571,7 @@ IOReturn AnathemaXeUserClient::call(uint32_t selector, IOExternalMethodArguments
         bool idle = true;
         for (int us = 0; !dev->chanIdle(chans[c]); us += 100) { if (us > 2000000) { idle = false; break; } IODelay(100); }
         if (!idle) { r = kIOReturnBusy; break; }
+        lostEngines();
         if (chans[c]->seqno) IODelay(500);            // the job is over, but the engine still writes the context into these pages
         dev->chanFree(chans[c]); chans[c] = nullptr;
         for (uint32_t k = 0; k < xe::kMaxBo; k++) bos[k].after[c] = 0;       // a new channel in this place counts from 0
@@ -628,7 +646,7 @@ void AnathemaXe::userClientSelfTest() {
     note("anathema-xe-uctest-stage", "starting");
     AnathemaXeUserClient *uc = OSTypeAlloc(AnathemaXeUserClient);
     if (!uc || !uc->initWithTask(kernel_task, nullptr, AGPU_CLIENT_TYPE)) { note("anathema-xe-uctest", "FAILED: could not create the client"); return; }
-    uc->dev = this;
+    retain(); uc->dev = this;                       // as start() does it
     int step = 0;
     IOReturn rc = kIOReturnSuccess;
     uint64_t out[2] = {0, 0};
@@ -746,10 +764,12 @@ void AnathemaXe::userClientSelfTest() {
         if (v[0] != 100) { rc = 7; goto fail; }
     }
     XPREP(); a.scalarInput = in; a.scalarInputCount = 1; in[0] = chan; XCALL(AGPU_CHANNEL_FREE);
-    uc->clientClose();
+    uc->teardown();
+    uc->release();
     note("anathema-xe-uctest", "PASSED: %u jobs through the user client, rebinding checked, %d steps", okJobs, step);
     return;
 fail:
     note("anathema-xe-uctest", "FAILED at step %d: rc 0x%x (jobs ok %u)", step, rc, okJobs);
-    // the context may still be loaded: nothing is freed
+    uc->teardown();                                 // resets an engine that is still busy
+    uc->release();
 }
