@@ -53,6 +53,14 @@ Capacity is in 32-bit words. The return value is in **bytes**, including
 any trailing zero SDMA NOPs. Zero means no plan and leaves the output
 unchanged. Keep all three mappings pinned through completion.
 
+Before choosing command storage, `measureDiscoveredIB` accepts the same
+discovery, VM, source and target plus the required size alignment. It
+counts exact padded **bytes** without an output buffer. Zero indicates
+invalid input or an oversized command. For a padded 4K target, changing
+source runs from 15 to 16 pages can increase the size from 60,480 to
+73,728 bytes because more breaks fall inside rows. Rerun the full planner
+with the actual IB binding and current inputs before using any result.
+
 The host tests compare both profiles with the raw plans, including
 short buffers and padding. No allocation, queue or device is opened.
 

@@ -4,6 +4,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+#include <vector>
 using namespace AnaSDMA;
 
 static void put(uint8_t *p, unsigned n) { p[0]=uint8_t(n); p[1]=uint8_t(n>>8); }
@@ -47,6 +48,7 @@ static void indirect(const ProbeRecord &capture)
         const size_t used=planDiscovered(capture,capture.owner,scratch,f,vm,src,spans,2,dst,head,raw,56);
         assert(used==words*n);
         const size_t padded=(used+7)/8*8;
+        assert(measureDiscoveredIB(capture,capture.owner,scratch,f,vm,src,spans,2,dst,head,32)==padded*4);
         check(padded,padded);
         check(padded-1,0);
         ib.storage.bytes=padded*4-4; check(64,0);
@@ -69,6 +71,56 @@ static void indirect(const ProbeRecord &capture)
     ib.sizeAlignment=12; reject();
     ib.sizeAlignment=0; reject();
     check(64,56);
+}
+
+// A 4K source with gaps every 15 pages splits exactly between rows. Larger
+// runs can need MORE command space when their breaks land inside rows.
+static void commandSize(const ProbeRecord &record)
+{
+    rp_result scratch{};
+    const Space vm{record.owner.adapter,1,2,1ULL<<48};
+    const Binding src{vm,1,true,true,false}, dst{vm,2,true,false,true};
+    AnaScanoutFrame f{};
+    f.w=3840; f.h=2160; f.stride=f.w*4; f.format=0x42475241; f.need=uint64_t(f.stride)*f.h;
+    const uint32_t pitch=f.stride+128;
+    const Head head{{3ULL<<32,uint64_t(pitch)*f.h},f.w,f.h,pitch,f.format};
+    auto check=[&](unsigned pages, uint32_t offset, uint32_t expected) {
+        f.mdOffset=offset;
+        std::vector<Mapping> spans;
+        const uint64_t run=4096*pages;
+        for (uint64_t i=0;i<f.need+offset;i+=run)
+            spans.push_back({(1ULL<<32)+i+4096*spans.size(),run});
+        auto measure=[&](uint32_t alignment) {
+            return measureDiscoveredIB(record,record.owner,scratch,f,vm,src,spans.data(),spans.size(),
+                                       dst,head,alignment);
+        };
+        assert(!measure(0) && !measure(12) && !measure(1u<<22));
+        assert(measure(32)==expected);
+        const IndirectBuffer ib{{vm,3,true,true,false},{4ULL<<32,expected},256,32};
+        std::vector<uint32_t> out(expected/4,UINT32_MAX);
+        auto plan=[&](size_t room) {
+            return planDiscoveredIB(record,record.owner,scratch,f,vm,src,spans.data(),spans.size(),
+                                    dst,head,ib,out.data(),room);
+        };
+        assert(!plan(out.size()-1));
+        for (auto word:out) assert(word==UINT32_MAX);
+        assert(plan(out.size())==expected);
+    };
+    check(15,0,60480);
+    check(16,0,73728);
+    check(15,12,75616);
+
+    // The last seven-word packet fits, but rounding up to 32 bytes exceeds the IB limit.
+    f.w=1; f.stride=8; f.h=ibWordLimit/words; f.mdOffset=0; f.need=uint64_t(f.h)*8-4;
+    const Mapping single{1ULL<<32,f.need};
+    const Head slim{{3ULL<<32,uint64_t(f.h)*4},1,f.h,4,f.format};
+    auto size=[&](const Binding &binding, uint32_t align) {
+        return measureDiscoveredIB(record,record.owner,scratch,f,vm,binding,&single,1,dst,slim,align);
+    };
+    assert(size(src,16)==4194288 && !size(src,32));
+    Binding stale=src;
+    ++stale.space.generation;
+    assert(!size(stale,16));
 }
 
 // Two synthetic P0 records followed through to the actual display frame ABI.
@@ -115,6 +167,9 @@ static void run(bool discrete, bool emit=false)
         return planDiscovered(saved,now,table,f,space,a,spans,2,b,head,packets,56);
     };
     indirect(record);
+    commandSize(record);
+    assert(!planMapped(ip,f,space,a,spans,2,b,head,nullptr,56));
+    assert(measureDiscoveredIB(record,owner,table,f,space,a,spans,2,b,head,32)==224);
     assert(bound(record,owner)==56);
     uint64_t total=0;
     for (unsigned i=0;i<56;i+=7) {
@@ -131,6 +186,7 @@ static void run(bool discrete, bool emit=false)
     auto reject=[&](ProbeOwner old, ProbeOwner now) {
         table.count=2;
         assert(!bound({old,buf,sizeof buf},now) && !table.count);
+        assert(!measureDiscoveredIB({old,buf,sizeof buf},now,table,f,space,a,spans,2,b,head,32));
     };
     ProbeOwner other=owner;
     other.boot++; reject(owner,other);

@@ -15,6 +15,18 @@ struct ProbeRecord {
     size_t length;
 };
 
+inline Discovery currentDiscovery(const ProbeRecord &record, const ProbeOwner &now,
+                                   const Space &active, rp_result &scratch)
+{
+    scratch.count=0;
+    const ProbeOwner &old=record.owner;
+    if (!old.boot || !old.adapter || !old.resetEpoch ||
+        old.boot!=now.boot || old.adapter!=now.adapter || old.resetEpoch!=now.resetEpoch ||
+        old.vendor!=now.vendor || old.device!=now.device || now.adapter!=active.adapter)
+        return {};
+    return discover(now.vendor,now.device,record.bytes,record.length,scratch);
+}
+
 // Capture the owner with the bytes and obtain the active owner independently.
 // The caller guarantees stable, disjoint inputs and serializes reset and VM
 // changes. Scratch is temporary. Only the return value describes a usable plan.
@@ -25,13 +37,7 @@ inline size_t planDiscovered(const ProbeRecord &record, const ProbeOwner &now,
                              const Binding &dst, const Head &head,
                              uint32_t *out, size_t capacity)
 {
-    scratch.count=0;
-    const ProbeOwner &old=record.owner;
-    if (!old.boot || !old.adapter || !old.resetEpoch ||
-        old.boot!=now.boot || old.adapter!=now.adapter || old.resetEpoch!=now.resetEpoch ||
-        old.vendor!=now.vendor || old.device!=now.device || now.adapter!=active.adapter)
-        return 0;
-    const auto ip=discover(now.vendor,now.device,record.bytes,record.length,scratch);
+    const auto ip=currentDiscovery(record,now,active,scratch);
     return planMapped(ip,frame,active,src,spans,count,dst,head,out,capacity);
 }
 }
