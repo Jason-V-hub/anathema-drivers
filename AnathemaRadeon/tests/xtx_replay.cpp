@@ -3,6 +3,7 @@
 // buffer and transfer below is simulated, with no submission to hardware.
 #include "../scanout/mapped_copy.h"
 #include <cstdio>
+#include <cstring>
 using namespace AnaSDMA;
 
 static bool simulate(const Discovery &ip, unsigned width, unsigned height)
@@ -33,19 +34,21 @@ static bool simulate(const Discovery &ip, unsigned width, unsigned height)
     return true;
 }
 
-int main()
+int main(int argc, char **argv)
 {
+    const bool apu=argc==2 && !std::strcmp(argv[1],"--610m");
+    if (argc!=1 && !apu) return 2;
     uint8_t data[RP_DISCOVERY_TMR_SIZE+1]{};
     size_t n=std::fread(data,1,sizeof data,stdin);
     if (!n || n==sizeof data || std::ferror(stdin)) return 2;
     rp_result scratch{};
-    auto ip=discover(0x1002,0x744c,data,n,scratch);
-    if (ip.engine!=Engine::V60) {
-        std::fputs("No supported XTX discovery record\n",stderr);
+    auto ip=discover(0x1002,apu ? 0x13c0 : 0x744c,data,n,scratch);
+    if (ip.engine!=(apu ? Engine::V52 : Engine::V60)) {
+        std::fputs("Discovery record does not match the selected GPU\n",stderr);
         return 1;
     }
     std::printf("IP table v%u, %d records, GC %u.%u.%u, SDMA %u.%u.%u\n",
                 scratch.ip_version,scratch.count,ip.graphics.major,ip.graphics.minor,
                 ip.graphics.revision,ip.sdma.major,ip.sdma.minor,ip.sdma.revision);
-    return simulate(ip,1280,800) && simulate(ip,3840,2160) ? 0 : 1;
+    return simulate(ip,1024,768) && simulate(ip,1280,800) && simulate(ip,3840,2160) ? 0 : 1;
 }

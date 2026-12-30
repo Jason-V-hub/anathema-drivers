@@ -9,7 +9,7 @@ trap 'rm -f "$tmp/apu" "$tmp/linux/types.h" "$tmp/present_source.inc" "$tmp/read
 echo 'typedef int IOReturn;' > "$tmp/IOKit/IOReturn.h"
 flags=(-Wall -Wextra -Werror -I"$tmp")
 "${CC:-cc}" -std=gnu11 "${flags[@]}" -c probe/radeon_probe.c -o "$tmp/probe.o"
-for test in sdma scanout mapped radeon_copy present_pages; do
+for test in sdma scanout mapped dual_radeon radeon_copy present_pages; do
     "${CXX:-c++}" -std=gnu++17 -fno-rtti -fno-exceptions "${flags[@]}" "tests/${test}_test.cpp" "$tmp/probe.o" -o "$tmp/test"
     "$tmp/test"
     if [[ $test == radeon_copy ]]; then
@@ -19,6 +19,11 @@ for test in sdma scanout mapped radeon_copy present_pages; do
         "$tmp/test" --emit-apu > "$tmp/apu"
         "$tmp/replay" < "$tmp/apu" || status=$?
         [[ $status == 1 ]] || { echo "unexpected APU replay status $status" >&2; exit 1; }
+        "$tmp/replay" --610m < "$tmp/apu"
+        status=0
+        "$tmp/test" --emit-xtx | "$tmp/replay" --610m || status=$?
+        [[ $status == 1 ]] || { echo "unexpected XTX replay status $status" >&2; exit 1; }
+        if [[ ${1:-} == --610m-stdin ]]; then "$tmp/replay" --610m; fi
         if [[ ${1:-} == --xtx-stdin ]]; then "$tmp/replay"; fi
     fi
 done
