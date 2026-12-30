@@ -23,7 +23,7 @@ struct a9k_hal {
 	void *os;
 	struct ieee80211_channel chan[CHANNELS_MAX], *cur;
 	int nchan, queue_of[A9K_QUEUES];
-	uint32_t ints;
+	uint32_t ints, own;			/* own: what AR_STA_ID0 has since the last reset */
 	HAL_NODE_STATS stats;
 };
 
@@ -171,6 +171,7 @@ int a9k_hal_reset(struct a9k_hal *h, uint16_t freq, bool ht, int ht40, bool only
 		return st ? -(int)st - 1000 : -1000;
 	}
 	h->cur = c;
+	h->own = LE_READ_4(AH9300(h->ah)->ah_macaddr);
 	return 0;
 }
 void a9k_hal_mac(struct a9k_hal *h, const uint8_t *mac) { h->ah->ah_setMacAddress(h->ah, mac); }
@@ -395,3 +396,18 @@ int a9k_hal_noise(struct a9k_hal *h)
 	return -95 + (over > 0 ? over : 0);
 }
 bool a9k_hal_there(struct a9k_hal *h) { return h->ah->ah_detectCardPresent(h->ah) != AH_FALSE; }
+
+/* A card without power for a moment answers again, and has its number (that is all the above looks at), but its registers are as after switching on.
+ * Our address is never nought while it runs. The key has a memory of its own, so it is looked at by itself: with an empty entry the chip may
+ * send what it should encrypt as it is */
+#define KEYS 0x8800				/* 32 bytes each: five words of key, the cipher, the address without its lowest bit */
+static bool kept(struct a9k_hal *h, int slot, const uint8_t *mac)
+{
+	const uint32_t e = KEYS + 32 * (uint32_t)slot;
+	if (a9k_os_read32(h->os, 0x8000) != h->own)
+		return false;
+	return slot < 0 || ((a9k_os_read32(h->os, e + 20) & 7) == 6 &&
+		a9k_os_read32(h->os, e + 24) == (LE_READ_4(mac) >> 1 | (uint32_t)(mac[4] & 1) << 31) &&
+		(a9k_os_read32(h->os, e + 28) & 0xffff) == ((uint32_t)(mac[4] | mac[5] << 8) >> 1 | 0x8000));
+}
+bool a9k_hal_kept(struct a9k_hal *h, int slot, const uint8_t *mac) { return kept(h, slot, mac) || kept(h, slot, mac); }	/* one odd answer is no loss */

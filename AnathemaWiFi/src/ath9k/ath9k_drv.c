@@ -72,7 +72,7 @@ struct ath9k {
 	struct { u8 key[16], mac[6]; bool on; } keys[PAIR_SLOT + 1];
 	u8 bssid[6];
 	u16 aid, own_sn;
-	bool up, muted, gone, mastered, irq, assoc, all_beacons, short_slot, cal_done, restarting, fatal, look_far, napi_on;
+	bool up, muted, gone, mastered, irq, assoc, all_beacons, short_slot, cal_done, restarting, fatal, lost, look_far, napi_on;
 	u8 pumping, again, futile;		/* futile: restarts since a frame was last reported sent */
 	u8 faults;				/* faults the chip reported, one restart each; one is forgotten every FAULT_MS */
 	u64 fault_ns;
@@ -214,6 +214,13 @@ static struct a9k_rate plain_rate(void)
 	return A->rates.basic;
 }
 
+/* does the card still have what we wrote into it, our key too */
+static bool kept(void)
+{
+	bool key = A->keys[PAIR_SLOT].on;
+	return a9k_hal_kept(A->hal, key ? PAIR_SLOT : -1, key ? A->keys[PAIR_SLOT].mac : NULL);
+}
+
 /* N frames from FIRST on, as one: into the descriptors and to the card. DELIMS only for aggregates */
 static void send_ppdu(u8 ac, struct buf *first, u8 n, const struct a9k_choice *c, const u8 *delims, u32 aggr_len)
 {
@@ -247,7 +254,13 @@ static void send_ppdu(u8 ac, struct buf *first, u8 n, const struct a9k_choice *c
 	}
 	q->n++;
 	q->aggrs += n > 1;
-	a9k_hal_tx_put(A->hal, q->hw, first->desc_bus);
+	/* the card encrypts, not we: without its key the frame would go out readable. It stays with us, and the tick sets the card up anew */
+	if (!A->lost && !kept()) {
+		A->lost = true;
+		mod_delayed_work(NULL, &A->tick, 0);
+	}
+	if (!A->lost)
+		a9k_hal_tx_put(A->hal, q->hw, first->desc_bus);
 }
 
 static bool own_frame(struct sk_buff *skb, u8 kind, u8 ac)
@@ -408,17 +421,17 @@ static void pump(void)
 	A->pumping = 1;
 	do {
 		A->again = 0;
-		for (int ac = A9K_QUEUES - 1; ac >= 0 && A->up && !A->muted && !A->restarting; ac--) {
+		for (int ac = A9K_QUEUES - 1; ac >= 0 && A->up && !A->muted && !A->restarting && !A->lost; ac--) {
 			struct queue *q = &A->q[ac];
 			int idle = 0;
-			while (q->n < A9K_FIFO && q->pending.first) {
+			while (q->n < A9K_FIFO && !A->lost && q->pending.first) {
 				struct buf *b = take_first(&q->pending);
 				struct a9k_choice c;
 				b->next = NULL;
 				basic_code(&c);
 				send_ppdu((u8)ac, b, 1, &c, NULL, 0);
 			}
-			while (q->n < A9K_FIFO && idle < TIDS && !A->scan.req) {
+			while (q->n < A9K_FIFO && !A->lost && idle < TIDS && !A->scan.req) {
 				u8 tid = q->turn;
 				q->turn = (u8)((q->turn + 1) % TIDS);
 				idle = A->t[tid].ac == ac && send_tid(tid) ? 0 : idle + 1;
@@ -690,6 +703,7 @@ static int go(bool only_channel)
 	}
 	hw_queues();
 	hw_keys();
+	A->lost = false;
 	a9k_hal_bss(A->hal, A->bssid, A->aid);
 	a9k_hal_slot(A->hal, A->short_slot || A->now.freq > 5000);
 	a9k_hal_rx_filter(A->hal, A->all_beacons || A->scan.req);
@@ -834,6 +848,8 @@ static void tick(struct work_struct *w)
 		A->fatal = false;
 		return faulty("the chip reports a fatal fault");
 	}
+	if (A->lost || !kept())
+		return faulty("the card lost its registers");
 	/* a lost interrupt costs a tenth of a second, not the connection */
 	A->look_far = true;
 	napi_schedule(&A->napi);
