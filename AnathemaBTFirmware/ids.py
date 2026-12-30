@@ -69,7 +69,7 @@ def plist():
     # everybody else's controllers, UNTESTED, only with anx_btmore=1. After all the rows above: a chip that is on a list is that row's
     p['any Bluetooth controller, untested'] = {**row(bDeviceClass=0xe0, bDeviceSubClass=1, bDeviceProtocol=1, AnathemaAsk=True, AnathemaUntested=True), 'IOProbeScore': 190000}
     lib = {'com.apple.iokit.IOUSBHostFamily': '1.0.1'}
-    lib.update({'com.apple.kpi.' + k: '9.0' for k in ('bsd', 'iokit', 'libkern', 'mach', 'unsupported')})
+    lib.update({'com.apple.kpi.' + k: '9.0' for k in ('bsd', 'iokit', 'libkern', 'mach', 'private', 'unsupported')})
     return {'CFBundleDevelopmentRegion': 'en', 'CFBundleExecutable': 'AnathemaBTFirmware', 'CFBundleIdentifier': ID, 'CFBundleInfoDictionaryVersion': '6.0',
             'CFBundleName': 'AnathemaBTFirmware', 'CFBundlePackageType': 'KEXT', 'CFBundleShortVersionString': '1.6.5', 'CFBundleVersion': '1.6.5',
             'IOKitPersonalities': p, 'OSBundleLibraries': lib, 'OSBundleRequired': 'Root'}

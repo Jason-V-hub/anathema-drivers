@@ -891,6 +891,8 @@
 		<string>9.0</string>
 		<key>com.apple.kpi.mach</key>
 		<string>9.0</string>
+		<key>com.apple.kpi.private</key>
+		<string>9.0</string>
 		<key>com.apple.kpi.unsupported</key>
 		<string>9.0</string>
 	</dict>
