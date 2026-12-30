@@ -104,7 +104,27 @@ int model_interleaved, model_limit_ms = 4295;   /* the policy; RM's own limit */
 int model_late_error;   /* so many ms after the time limit has ended a job the channel's error is written: the others' jobs run meanwhile */
 static int stuckChan = -1, firstChan;
 static NvU64 stuckSince;
-static NvU64 modelMs(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (NvU64)t.tv_sec * 1000 + (NvU64)t.tv_nsec / 1000000; }
+/* What the card, the driver and the test go by. The card is a thread here: a busy computer leaves it out for 300 ms now and then, and a job of 5 ms has
+ * the card for all of that. So with model_fair the time goes on for 1 ms at most after the card's last look and then stands until the next one. Only for
+ * tests of whose job it was; without it the computer's time */
+int model_fair;
+int sched_yield(void);          /* no pthread.h: gputestcheck.c declares its own */
+static char fairLock;
+static NvU64 fairAt, fairReal;          /* the time at the card's last look, and the computer's then */
+static NvU64 realNs(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (NvU64)t.tv_sec * 1000000000ull + (NvU64)t.tv_nsec; }
+static NvU64 fairNs(int look)
+{
+    NvU64 real, t;
+    while (__atomic_test_and_set(&fairLock, __ATOMIC_ACQUIRE)) sched_yield();
+    real = realNs();
+    if (!fairReal) fairAt = fairReal = real;
+    t = fairAt + (real - fairReal < 1000000 ? real - fairReal : 1000000);
+    if (look) { fairAt = t; fairReal = real; }
+    __atomic_clear(&fairLock, __ATOMIC_RELEASE);
+    return t;
+}
+NvU64 model_ns(void) { return model_fair ? fairNs(0) : realNs(); }
+static NvU64 modelMs(void) { return model_ns() / 1000000; }
 int model_refuse;       /* the method that starts an engine: the card refuses it and RM kills the channel (Xid 13) */
 #define CHECK(c) do { if (!(c)) model_failed(#c, __LINE__); } while (0)
 
@@ -600,6 +620,7 @@ int model_gpu(void)
 {
     NvU32 token = __atomic_exchange_n(&doorbellReg, 0, __ATOMIC_ACQ_REL);
     int waiting = 0, rung = 0;
+    if (model_fair) fairNs(1);
     for (int i = 0; i < NCHAN; i++) waiting |= __atomic_load_n(&chans[i].waiting, __ATOMIC_RELAXED);
     if (model_late_error) {
         model_enter();
