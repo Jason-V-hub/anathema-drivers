@@ -33,3 +33,30 @@ profile against live discovery, review the manifest independently and
 enforce path ownership and link checks on every open. Keep downloads and
 firmware embedding out of the driver build. A verified set alone cannot
 authorize a GPU reset, firmware upload or SDMA submission.
+
+## Optional offline comparison with linux-firmware
+
+From `AnathemaRadeon`, use a local linux-firmware 20261224 tree at the
+revision above. Pass the directory containing `amdgpu/`. The checker
+expects regular, uncompressed `.bin` files and refuses symlinks for
+`amdgpu` and the files inside it. Recompile after changing the pins.
+
+```sh
+(
+    set -eu
+    tmp=$(mktemp -d)
+    trap 'rm -f "$tmp/check"; rmdir "$tmp"' EXIT
+    cc -std=c11 -Wall -Wextra -Werror tests/check_xtx_c8_pins.c ../shared/fw_check.c -o "$tmp/check"
+    "$tmp/check" /path/to/linux-firmware
+)
+```
+
+The host program reads the 11 entries compiled from `probe/xtx_c8_pins.h`
+and reports every missing file, size mismatch or SHA-256 mismatch. Exit
+status 0 means all 11 matched, 1 means a file failed and 2 indicates an
+invalid invocation, folder or manifest. This checks agreement with the
+supplied files only. It does not authenticate the source, download files
+or access the GPU.
+
+To test the checker with temporary synthetic files and Python 3, run
+`python3 -IB tests/test_xtx_c8_pins.py`. This test needs no firmware.
