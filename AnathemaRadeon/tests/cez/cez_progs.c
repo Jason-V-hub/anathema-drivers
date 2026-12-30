@@ -1461,6 +1461,8 @@ t_sleepdoor(void)
 	xkpi_gate_close(b.cl);
 }
 
+#endif
+
 /* a buffer in the machine's memory whose pages lie scattered is entered in the page tables by copies out of the command buffer. Such a buffer at
  * every place in its first 2 MiB: the entries before the border fill that command buffer to every degree, the ones behind it need the next one.
  * In amdgpu of Linux 6.14 the driver reckons with the rest of the old one there; a rest of 14 or 15 words makes a copy of nothing, which the copy
@@ -1532,8 +1534,6 @@ t_changes(void)
 	printf("changes: %u programs, %u pieces of memory written to after they were given back\n", k, n);
 	CHECK(n == 0);
 }
-
-#endif
 
 static const struct { const char *name; void (*fn)(void); } tests[] = {
 	{ "scatter", t_scatter },
