@@ -62,6 +62,33 @@ int main()
         assert(!bootHead(b,a,space,d,h));
         assert(h.storage.va==123);
     };
+    // X870 desktop geometry. Only dimensions and byte counts were observed.
+    // Model a relocated BAR above 4 GiB, with the image at its final valid offset.
+    // The offsets, owner, pitch, pixel format and VM mappings are synthetic.
+    {
+        constexpr uint64_t bytes=3*mib, off=256*mib-bytes;
+        Aperture live{77,0x900000000ULL,256*mib};
+        BootSurface image{{77,base,live.bytes},base+off,bytes,1024,768,4096,bgrx};
+        PinnedSurface pinned{{space,2,true,false,true},off,{0x700000000ULL,bytes}};
+        Head result{};
+        assert(bootHead(image,live,space,pinned,result));
+        assert(result.storage.va==pinned.gpu.va && result.storage.bytes==bytes);
+        assert(result.width==1024 && result.height==768 && result.pitch==4096);
+        auto padded=image;
+        padded.pitch+=4;
+        reject(padded,live,pinned);
+        auto shortPin=pinned;
+        shortPin.gpu.bytes-=4;
+        reject(image,live,shortPin);
+        auto resized=live;
+        resized.bytes=32ULL*1024*mib;
+        resized.base=0x1000000000ULL;
+        reject(image,resized,pinned);
+        // Same size and a valid address do not establish ownership on a multi-GPU PC.
+        auto integrated=live;
+        integrated.adapter=78;
+        reject(image,integrated,pinned);
+    }
     auto other=boot;
     auto moved=bar;
     other.before.adapter=moved.adapter=78; // the aperture agrees, active VM does not
@@ -105,5 +132,48 @@ int main()
     dst=goodDst; dst.offset+=20; assert(!plan());
     dst=goodDst; dst.offset=0; assert(!plan());
     for (auto word:packets) assert(word==UINT32_MAX);
+    // EFI and OS placements from X870. The 610M actually owned the display.
+    // Use a synthetic XTX surface here to test the bounds with a valid owner.
+    constexpr uint64_t wide=32768*mib, imageBytes=3*mib;
+    const Aperture efi{77,0xe800000000ULL,wide}, os{77,0x1000000000ULL,wide};
+    const Mapping linear{0x400000000ULL,imageBytes};
+    AnaScanoutFrame frame{};
+    frame.w=1024; frame.h=768; frame.format=bgrx; frame.stride=4096; frame.need=imageBytes;
+    auto checkRange=[&](uint64_t vram, uint64_t off, uint64_t pinned, bool valid) {
+        const BootSurface image{efi,efi.base+off,imageBytes,1024,768,4096,bgrx};
+        const PinnedSurface pin{{space,2,true,false,true},off,{0x700000000ULL,pinned}};
+        Head head{};
+        head.storage.va=123;
+        memset(packets,0xff,sizeof packets);
+        assert(!bootHead(image,os,space,pin,head));
+        assert(!planBootCopy(ip,frame,image,os,space,src,&linear,1,pin,packets,words));
+        for (auto word:packets) assert(word==UINT32_MAX);
+        assert(bootHead(image,os,vram,space,pin,head)==valid);
+        size_t n=planBootCopy(ip,frame,image,os,vram,space,src,&linear,1,pin,packets,words);
+        if (!valid) {
+            assert(!n && head.storage.va==123);
+            for (auto word:packets) assert(word==UINT32_MAX);
+            return;
+        }
+        assert(head.storage.va==pin.gpu.va && head.storage.bytes==imageBytes);
+        assert(n==words && packets[1]+1==imageBytes);
+        assert((packets[5]|(uint64_t(packets[6])<<32))==pin.gpu.va);
+    };
+    const uint64_t limits[]={24560*mib,24576*mib};
+    for (auto vram:limits) {
+        const uint64_t top=vram-imageBytes;
+        checkRange(vram,0,imageBytes,true);
+        checkRange(vram,top,imageBytes,true);
+        checkRange(vram,top+4,imageBytes,false);
+        checkRange(vram,top,imageBytes+4,false);
+        checkRange(vram,vram,imageBytes,false);
+        checkRange(vram,wide,imageBytes,false); // adjacent BAR2
+        checkRange(vram-1,0,imageBytes,false);
+        checkRange(vram+1,0,imageBytes,false);
+    }
+    checkRange(0,0,imageBytes,false);
+    // A larger VRAM value cannot extend the CPU aperture.
+    checkRange(2*wide,wide-imageBytes,imageBytes,true);
+    checkRange(2*wide,wide-imageBytes+4,imageBytes,false);
     puts("Radeon boot surface relocation and simulated copy readback passed");
 }

@@ -20,17 +20,16 @@ inline bool current(const Space &s, const Binding &b)
            s.generation == b.space.generation && s.end == b.space.end;
 }
 
-// Source spans describe consecutive descriptor bytes in logical order.
-// GPU VAs can be disjoint. The head has one contiguous writable mapping.
-// Never derive a GPU address from an IOSurface physical address or PCI BAR.
-// Inputs must be stable and disjoint from out. No allocation or submission.
-inline size_t planMapped(const Discovery &ip, const AnaScanoutFrame &f,
-                         const Space &active, const Binding &src,
-                         const Mapping *spans, size_t count,
-                         const Binding &dst, const Head &head,
-                         uint32_t *out, size_t capacity)
+namespace detail {
+// A null command buffer runs the counting pass only. The public planner still
+// requires an output buffer, even when a caller has already measured it.
+inline size_t mappedWords(const Discovery &ip, const AnaScanoutFrame &f,
+                          const Space &active, const Binding &src,
+                          const Mapping *spans, size_t count,
+                          const Binding &dst, const Head &head,
+                          uint32_t *out, size_t capacity)
 {
-    if (!out || !spans || !count || !compatible(ip,f,head) ||
+    if (!spans || !count || !compatible(ip,f,head) ||
         !current(active,src) || !current(active,dst) || !src.readable ||
         !dst.writable || src.backing == dst.backing ||
         (f.mdOffset & 3) || (f.stride & 3)) return 0;
@@ -38,35 +37,44 @@ inline size_t planMapped(const Discovery &ip, const AnaScanoutFrame &f,
     const Mapping d = head.storage;
     if (!valid({d.va,d.bytes,head.pitch},row,f.h) || d.va+d.bytes > active.end) return 0;
     uint64_t bytes = 0;
+    bool contiguous = true;
     for (size_t i=0; i<count; ++i) {
         const Mapping m = spans[i];
         if (!m.va || !m.bytes || ((m.va | m.bytes) & 3) ||
             m.va >= active.end || m.bytes > active.end-m.va ||
             (m.va < d.va+d.bytes && d.va < m.va+m.bytes) ||
             m.bytes > UINT64_MAX-bytes) return 0;
+        if (i && spans[i-1].va+spans[i-1].bytes != m.va) contiguous=false;
         bytes += m.bytes;
     }
     if (f.mdOffset > bytes || f.need > bytes-f.mdOffset) return 0;
-    if (count == 1) return planScanout(ip,f,spans[0],head,out,capacity);
+    // A GPU VM can map disjoint physical pages consecutively. After validating
+    // every span, a continuous VA range can use the existing flat-copy path.
+    if (contiguous && out) return planScanout(ip,f,{spans[0].va,bytes},head,out,capacity);
 
     // Count first so even a short final packet buffer leaves out untouched.
+    // A measurement also uses this pass for a single continuous VA range.
     const bool flat = f.stride == row && head.pitch == row;
     const uint32_t lines = flat ? 1 : f.h;
     if (lines > capacity / words) return 0;
     size_t used = 0;
-    for (unsigned pass=0; pass<2; ++pass) {
+    for (unsigned pass=0; pass<(out ? 2u : 1u); ++pass) {
         used = 0;
         size_t i = 0;
+        Mapping m = spans[0];
         uint64_t offset = f.mdOffset;
         for (uint32_t y=0; y<lines; ++y) {
             uint64_t left = flat ? f.need : row;
             uint64_t target = d.va + uint64_t(y)*head.pitch;
             while (left) {
-                while (offset >= spans[i].bytes) {
-                    offset -= spans[i].bytes;
-                    ++i; // descriptor coverage proved above
+                while (offset >= m.bytes) {
+                    offset -= m.bytes;
+                    m = spans[++i]; // descriptor coverage proved above
                 }
-                const Mapping m = spans[i];
+                // Stop at every VA gap. Keep this run across packet and row
+                // boundaries so each span is visited at most once per pass.
+                while (i+1<count && m.va+m.bytes==spans[i+1].va)
+                    m.bytes += spans[++i].bytes;
                 const uint64_t room = m.bytes-offset;
                 const uint64_t n = left < room ? left : room;
                 const uint32_t chunk = uint32_t(n < limit ? n : limit);
@@ -84,5 +92,20 @@ inline size_t planMapped(const Discovery &ip, const AnaScanoutFrame &f,
         }
     }
     return used;
+}
+}
+
+// Source spans describe consecutive descriptor bytes in logical order.
+// GPU VAs can be disjoint. The head has one contiguous writable mapping.
+// Never derive a GPU address from an IOSurface physical address or PCI BAR.
+// Inputs must be stable and disjoint from out. No allocation or submission.
+inline size_t planMapped(const Discovery &ip, const AnaScanoutFrame &f,
+                         const Space &active, const Binding &src,
+                         const Mapping *spans, size_t count,
+                         const Binding &dst, const Head &head,
+                         uint32_t *out, size_t capacity)
+{
+    if (!out) return 0;
+    return detail::mappedWords(ip,f,active,src,spans,count,dst,head,out,capacity);
 }
 }

@@ -394,12 +394,20 @@ bool AnathemaFBColourScreen::look(bool all, uint32_t limitUS)
 	cut = false;
 	for (uint32_t n = 0; n < bands; n++) {
 		const uint32_t y0 = band * kBand, rows = h - y0 < kBand ? h - y0 : kBand;
-		SvgaRect r;
-		bool hit = svgaChanged(from + (size_t)y0 * stride, stride, sent + (size_t)y0 * w, w, rows, &r, 1) != 0;
-		if (due) { due--; r = { 0, 0, w, rows }; hit = true; }
-		for (uint32_t y = r.y; hit && y < r.y + r.h; y++) {
-			use.row(line, sent + (size_t)(y0 + y) * w + r.x, r.w);
-			memcpy(to + (size_t)(y0 + y) * stride + (size_t)r.x * 4, line, (size_t)r.w * 4);
+		const bool repaint = due != 0;
+		if (repaint) due--;
+		bool hit = false;
+		for (uint32_t y = y0; y < y0 + rows; y++) {
+			const uint8_t *src = from + (size_t)y * stride;
+			uint32_t *saved = sent + (size_t)y * w;
+			SvgaRect r = { 0, 0, w, 1 };
+			// A new mode may have a fresh, uninitialized shadow. A full repaint
+			// needs the whole row anyway. Otherwise only update this row's span.
+			if (repaint) memcpy(saved, src, (size_t)w * 4);
+			else if (!svgaChanged(src, stride, saved, w, 1, &r, 1)) continue;
+			use.row(line, saved + r.x, r.w);
+			memcpy(to + (size_t)y * stride + (size_t)r.x * 4, line, (size_t)r.w * 4);
+			hit = true;
 		}
 		changed |= hit;
 		band = band + 1 < bands ? band + 1 : 0;

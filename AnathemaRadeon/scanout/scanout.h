@@ -12,9 +12,9 @@ struct Head { Mapping storage; uint32_t width, height, pitch, format; };
 
 inline bool compatible(const Discovery &ip, const AnaScanoutFrame &frame, const Head &dst)
 {
-    if (!ip.graphics.major ||
-        !((ip.engine == Engine::V52 && ip.sdma.matches(5,2)) ||
-          (ip.engine == Engine::V60 && ip.sdma.matches(6,0)))) return false;
+    // Keep direct planner calls consistent with the supported discovery pairs.
+    if (!((ip.engine == Engine::V52 && ip.graphics.matches(10,3) && ip.sdma.matches(5,2)) ||
+          (ip.engine == Engine::V60 && ip.graphics.matches(11,0) && ip.sdma.matches(6,0)))) return false;
     // Raw copies cannot scale, decompress, detile or convert pixel formats.
     if (frame.addressFormat || frame.compression || !frame.w || !frame.h ||
         frame.w != dst.width || frame.h != dst.height || frame.format != dst.format ||
@@ -30,8 +30,13 @@ inline size_t planScanout(const Discovery &ip, const AnaScanoutFrame &frame,
     if (!compatible(ip,frame,dst)) return 0;
     if (!source.va || source.bytes > UINT64_MAX-source.va ||
         frame.mdOffset > source.bytes || frame.need > source.bytes-frame.mdOffset) return 0;
+    // Check the complete source mapping before narrowing it to the pixels.
+    // Match planMapped even if the destination only touches unused bytes.
+    const Mapping d=dst.storage;
+    if (d.bytes > UINT64_MAX-d.va ||
+        (source.va < d.va+d.bytes && d.va < source.va+source.bytes)) return 0;
     Surface src{source.va+frame.mdOffset,frame.need,frame.stride};
-    Surface target{dst.storage.va,dst.storage.bytes,dst.pitch};
+    Surface target{d.va,d.bytes,dst.pitch};
     return copy32(ip.engine,src,target,frame.w,frame.h,out,capacity);
 }
 }

@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: MIT
-#include "../scanout/mapped_copy.h"
+#include "../scanout/discovered_ib.h"
+#include "../xkpi_gate.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+#include <algorithm>
+#include <utility>
+#include <vector>
 using namespace AnaSDMA;
 
 static void put(uint8_t *p, unsigned n) { p[0]=uint8_t(n); p[1]=uint8_t(n>>8); }
@@ -11,6 +15,212 @@ static uint16_t sum(const uint8_t *p, size_t n)
     uint16_t v=0;
     while (n--) v=uint16_t(v+*p++);
     return v;
+}
+
+// Both discovery profiles. A different destination pitch requires one
+// packet per row. One to eight rows cover all residues modulo 32 bytes.
+static void indirect(const ProbeRecord &capture)
+{
+    rp_result scratch{};
+    const Space vm{capture.owner.adapter,1,2,1ULL<<48};
+    const Binding src{vm,1,true,true,false}, dst{vm,2,true,false,true};
+    const Mapping spans[]={{1ULL<<32,65536},{2ULL<<32,4096}};
+    const IndirectBuffer good{{vm,3,true,true,false},{vm.end-4096,4096},256,32};
+    IndirectBuffer ib=good;
+    AnaScanoutFrame f{};
+    f.w=1024; f.stride=4224; f.format=0x42475241; f.mdOffset=4096;
+    Head head{{3ULL<<32,65536},f.w,0,4352,f.format};
+    uint32_t raw[56], out[64];
+    auto check=[&](size_t capacity, size_t length) {
+        for (auto &word:out) word=UINT32_MAX;
+        const uint32_t bytes=planDiscoveredIB(capture,capture.owner,scratch,f,vm,src,spans,2,
+                                              dst,head,ib,out,capacity);
+        assert(bytes==4*length);
+        if (bytes) assert(xkg_ib_ok(ib.storage.va,bytes));
+        for (size_t i=0;i<64;++i) {
+            if (i>=length) assert(out[i]==UINT32_MAX);
+            else assert(out[i]==(i<f.h*words ? raw[i] : 0));
+        }
+    };
+    assert(xkg_ib_ok(good.storage.va,ibWordLimit*4));
+    assert(!xkg_ib_ok(good.storage.va,(ibWordLimit+1)*4));
+    for (unsigned n=1;n<=8;++n) {
+        f.h=head.height=n;
+        f.need=uint64_t(n-1)*f.stride+4096;
+        const size_t used=planDiscovered(capture,capture.owner,scratch,f,vm,src,spans,2,dst,head,raw,56);
+        assert(used==words*n);
+        const size_t padded=(used+7)/8*8;
+        assert(measureDiscoveredIB(capture,capture.owner,scratch,f,vm,src,spans,2,dst,head,32)==padded*4);
+        check(padded,padded);
+        check(padded-1,0);
+        ib.storage.bytes=padded*4-4; check(64,0);
+        ib.storage.bytes=padded*4; check(64,padded);
+        ib=good;
+    }
+    auto reject=[&] { check(64,0); ib=good; };
+    ib.binding.space.adapter++; reject();
+    ib.binding.space.generation++; reject();
+    ib.binding.readable=false; reject();
+    ib.binding.resident=false; reject();
+    ib.binding.backing=src.backing; reject();
+    ib.binding.backing=dst.backing; reject();
+    ib.storage.va=spans[0].va; reject();  // before the pixels
+    ib.storage.va=spans[1].va; reject();  // unused second mapping
+    ib.storage.va=head.storage.va+65536-256; reject();
+    ib.storage.va+=256; reject();         // crosses the VM ceiling
+    ib.storage.va-=4; reject();           // dword aligned but not IB aligned
+    ib.startAlignment=0; reject();
+    ib.sizeAlignment=12; reject();
+    ib.sizeAlignment=0; reject();
+    check(64,56);
+}
+
+// A 4K source with gaps every 15 pages splits exactly between rows. Larger
+// runs can need MORE command space when their breaks land inside rows.
+static void commandSize(const ProbeRecord &record)
+{
+    rp_result scratch{};
+    const Space vm{record.owner.adapter,1,2,1ULL<<48};
+    const Binding src{vm,1,true,true,false}, dst{vm,2,true,false,true};
+    AnaScanoutFrame f{};
+    f.w=3840; f.h=2160; f.stride=f.w*4; f.format=0x42475241; f.need=uint64_t(f.stride)*f.h;
+    const uint32_t pitch=f.stride+128;
+    const Head head{{3ULL<<32,uint64_t(pitch)*f.h},f.w,f.h,pitch,f.format};
+    auto check=[&](unsigned pages, uint32_t offset, uint32_t expected) {
+        f.mdOffset=offset;
+        std::vector<Mapping> spans;
+        const uint64_t run=4096*pages;
+        for (uint64_t i=0;i<f.need+offset;i+=run)
+            spans.push_back({(1ULL<<32)+i+4096*spans.size(),run});
+        auto measure=[&](uint32_t alignment) {
+            return measureDiscoveredIB(record,record.owner,scratch,f,vm,src,spans.data(),spans.size(),
+                                       dst,head,alignment);
+        };
+        assert(!measure(0) && !measure(12) && !measure(1u<<22));
+        assert(measure(32)==expected);
+        const IndirectBuffer ib{{vm,3,true,true,false},{4ULL<<32,expected},256,32};
+        std::vector<uint32_t> out(expected/4,UINT32_MAX);
+        auto plan=[&](size_t room) {
+            return planDiscoveredIB(record,record.owner,scratch,f,vm,src,spans.data(),spans.size(),
+                                    dst,head,ib,out.data(),room);
+        };
+        assert(!plan(out.size()-1));
+        for (auto word:out) assert(word==UINT32_MAX);
+        assert(plan(out.size())==expected);
+
+        // With breaks every 16 pages, 1,920 rows use all 64 KiB. The next
+        // rows must resume at different offsets for source and destination.
+        if (pages!=16 || offset) return;
+        auto small=ib;
+        small.storage.bytes=65536;
+        std::vector<uint32_t> part(65568/4,UINT32_MAX); // room for one row too many on the host
+        auto band=[&](unsigned y, unsigned rows, size_t first, size_t packets, uint32_t bytes) {
+            auto frame=f;
+            auto target=head;
+            frame.mdOffset+=uint64_t(y)*frame.stride;
+            frame.h=target.height=rows;
+            frame.need=uint64_t(rows)*frame.stride; // tight source
+            target.storage.va+=uint64_t(y)*pitch;
+            target.storage.bytes-=uint64_t(y)*pitch;
+            assert(measureDiscoveredIB(record,record.owner,scratch,frame,vm,src,spans.data(),spans.size(),
+                                       dst,target,32)==bytes);
+            const auto before=part;
+            const auto made=planDiscoveredIB(record,record.owner,scratch,frame,vm,src,spans.data(),spans.size(),
+                                             dst,target,small,part.data(),part.size());
+            if (bytes>small.storage.bytes) {
+                assert(!made && part==before);
+                return;
+            }
+            assert(made==bytes && xkg_ib_ok(small.storage.va,made));
+            assert(std::equal(part.begin(),part.begin()+packets*words,out.begin()+first*words));
+            for (size_t i=packets*words;i<made/4;++i) assert(!part[i]);
+            assert(std::equal(part.begin()+made/4,part.end(),before.begin()+made/4));
+        };
+        band(0,1921,0,2341,65568);
+        band(0,1920,0,2340,65536);
+        band(1920,240,2340,293,8224);
+    };
+    check(15,0,60480);
+    check(16,0,73728);
+    check(15,12,75616);
+
+    // The last seven-word packet fits, but rounding up to 32 bytes exceeds the IB limit.
+    f.w=1; f.stride=8; f.h=ibWordLimit/words; f.mdOffset=0; f.need=uint64_t(f.h)*8-4;
+    const Mapping single{1ULL<<32,f.need};
+    const Head slim{{3ULL<<32,uint64_t(f.h)*4},1,f.h,4,f.format};
+    auto size=[&](const Binding &binding, uint32_t align) {
+        return measureDiscoveredIB(record,record.owner,scratch,f,vm,binding,&single,1,dst,slim,align);
+    };
+    assert(size(src,16)==4194288 && !size(src,32));
+    Binding stale=src;
+    ++stale.space.generation;
+    assert(!size(stale,16));
+}
+
+// Equal measured lengths need not describe the same copy. Fourteen source
+// pages form seven pairs. Reversing the first pair adds a packet in place of NOPs.
+static void remappedRows(const ProbeRecord &record)
+{
+    constexpr unsigned rows=14, page=4096;
+    constexpr uint64_t base=1ULL<<32;
+    rp_result scratch{};
+    Space vm{record.owner.adapter,1,2,1ULL<<48};
+    Binding src{vm,1,true,true,false}, dst{vm,2,true,false,true};
+    AnaScanoutFrame f{};
+    f.w=page/4; f.h=rows; f.stride=page; f.format=0x42475241; f.need=rows*page;
+    const Head head{{2*base,f.need},f.w,f.h,page,f.format};
+    Mapping spans[rows];
+    for (unsigned y=0;y<rows;++y) spans[y]={base+y*page,page};
+    auto measure=[&] {
+        return measureDiscoveredIB(record,record.owner,scratch,f,vm,src,spans,rows,dst,head,32);
+    };
+    IndirectBuffer ib{{vm,3,true,true,false},{3*base,measure()},256,32};
+    std::vector<uint32_t> out(ib.storage.bytes/4,UINT32_MAX);
+    auto plan=[&] {
+        return planDiscoveredIB(record,record.owner,scratch,f,vm,src,spans,rows,dst,head,ib,out.data(),out.size());
+    };
+    assert(ib.storage.bytes==32 && plan()==32);
+    const auto compact=out;
+    for (unsigned y=0;y<rows;++y) spans[y].va+=y/2*page;
+    ++vm.generation; src.space=dst.space=ib.binding.space=vm;
+    assert(!plan() && out==compact);
+    ib.storage.bytes=measure();
+    out.assign(ib.storage.bytes/4,UINT32_MAX);
+    assert(ib.storage.bytes==224 && plan()==224);
+    const auto seven=out;
+    std::swap(spans[0],spans[1]);
+    ++vm.generation; src.space=dst.space=vm;
+    assert(measure()==224 && !plan() && out==seven); // command binding still old
+    ib.binding.space=vm;
+    assert(plan()==224);
+
+    // Read both commands against the new map. All old addresses still exist.
+    std::vector<uint8_t> memory(21*page), expected(f.need);
+    for (unsigned i=0;i<f.need;++i)
+        memory[spans[i/page].va-base+i%page]=expected[i]=uint8_t(i/page+i);
+    auto replay=[&](const std::vector<uint32_t> &cmd,unsigned packets) {
+        std::vector<uint8_t> picture(f.need);
+        for (unsigned i=0;i<packets;++i) {
+            const auto *p=cmd.data()+i*words;
+            const uint64_t n=uint64_t(p[1])+1;
+            assert(p[0]==1 && !p[2] && p[4]==1 && p[6]==2);
+            assert(p[3]+n<=memory.size() && p[5]+n<=picture.size());
+            memcpy(picture.data()+p[5],memory.data()+p[3],n);
+        }
+        for (size_t i=packets*words;i<cmd.size();++i) assert(!cmd[i]);
+        return picture;
+    };
+    assert(replay(out,8)==expected);
+    std::swap_ranges(expected.begin(),expected.begin()+page,expected.begin()+page);
+    assert(replay(seven,7)==expected);
+
+    // Shrinking the command need not clear the remaining bytes of the IB.
+    const auto eight=out;
+    for (unsigned y=0;y<rows;++y) spans[y].va=base+y*page;
+    ++vm.generation; src.space=dst.space=ib.binding.space=vm;
+    assert(measure()==32 && plan()==32);
+    assert(std::equal(compact.begin(),compact.end(),out.begin()));
+    assert(std::equal(eight.begin()+compact.size(),eight.end(),out.begin()+compact.size()));
 }
 
 // Two synthetic P0 records followed through to the actual display frame ABI.
@@ -45,13 +255,23 @@ static void run(bool discrete, bool emit=false)
     AnaScanoutFrame f{};
     f.w=3840; f.h=2160; f.stride=f.w*4; f.format=0x42475241;
     f.mdOffset=4096; f.need=uint64_t(f.stride)*f.h;
-    Space space{uint64_t(id),1,2,1ULL<<48};
+    const ProbeOwner owner{19,discrete ? 41u : 73u,5,0x1002,id};
+    Space space{owner.adapter,1,2,1ULL<<48};
     Binding a{space,1,true,true,false}, b{space,2,true,false,true};
     Mapping spans[]={{0x100000000ULL,4096+limit},{0x300000000ULL,f.need-limit}};
     Head head{{0x500000000ULL,f.need},f.w,f.h,f.stride,f.format};
     uint32_t packets[56]={};
     auto plan=[&] {return planMapped(identify(0x1002,id,table),f,space,a,spans,2,b,head,packets,56);};
-    assert(plan()==56);
+    const ProbeRecord record{owner,buf,sizeof buf};
+    auto bound=[&](ProbeRecord saved, ProbeOwner now) {
+        return planDiscovered(saved,now,table,f,space,a,spans,2,b,head,packets,56);
+    };
+    indirect(record);
+    commandSize(record);
+    remappedRows(record);
+    assert(!planMapped(ip,f,space,a,spans,2,b,head,nullptr,56));
+    assert(measureDiscoveredIB(record,owner,table,f,space,a,spans,2,b,head,32)==224);
+    assert(bound(record,owner)==56);
     uint64_t total=0;
     for (unsigned i=0;i<56;i+=7) {
         uint64_t from=packets[i+3]|(uint64_t(packets[i+4])<<32);
@@ -62,6 +282,46 @@ static void run(bool discrete, bool emit=false)
     }
     assert(total==f.need);
     memset(packets,0xff,sizeof(packets));
+    // A consistent VM and two current bindings alone do not establish which
+    // adapter supplied the discovery table. Rejections leave output untouched.
+    auto reject=[&](ProbeOwner old, ProbeOwner now) {
+        table.count=2;
+        assert(!bound({old,buf,sizeof buf},now) && !table.count);
+        assert(!measureDiscoveredIB({old,buf,sizeof buf},now,table,f,space,a,spans,2,b,head,32));
+    };
+    ProbeOwner other=owner;
+    other.boot++; reject(owner,other);
+    other=owner; other.resetEpoch++; reject(owner,other);
+    other=owner; other.vendor=0x10de; reject(other,owner);
+    other=owner; other.device=discrete ? 0x13c0 : 0x744c; reject(other,owner);
+    assert(!bound({other,buf,sizeof buf},other)); // correct owner stamps, wrong IP pair
+    other=owner; other.adapter++; reject(other,owner); // second card of same model
+    reject(other,other); // matching provider stamps, wrong VM
+    other=owner; other.boot=0; reject(other,other);
+    other=owner; other.resetEpoch=0; reject(other,other);
+    other=owner; other.adapter=0;
+    space.adapter=a.space.adapter=b.space.adapter=0;
+    reject(other,other);
+    space.adapter=a.space.adapter=b.space.adapter=owner.adapter;
+    assert(!bound({owner,nullptr,sizeof buf},owner) && !table.count);
+    assert(!bound({owner,buf,sizeof buf-1},owner) && !table.count);
+    // Keep the complete binary and both checksums valid. Shorten only the
+    // IP table through its header, die, GC, SDMA and final register base.
+    for (size_t length=8;length<sizeof(buf)-96;++length) {
+        put(t+6,length); put(buf+16,length);
+        put(buf+14,sum(t,length)); put(buf+8,sum(buf+10,sizeof(buf)-10));
+        assert(!bound(record,owner) && !table.count);
+    }
+    put(t+6,sizeof(buf)-96); put(buf+16,sizeof(buf)-96);
+    put(buf+14,sum(t,sizeof(buf)-96)); put(buf+8,sum(buf+10,sizeof(buf)-10));
+    a.space.generation++;
+    assert(!bound(record,owner));
+    a.space.generation--;
+    b.space.adapter++;
+    assert(!bound(record,owner));
+    b.space.adapter--;
+    for (auto word:packets) assert(word==UINT32_MAX);
+
     // Include the P0 harvest table in a full-sized synthetic discovery window.
     // GC and SDMA instance 0 are required, other instances are independent.
     uint8_t window[RP_DISCOVERY_TMR_SIZE]={};

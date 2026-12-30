@@ -23,7 +23,7 @@ static void answer()
 	if (!asks->cmdWaiting) return;
 	alignas(4) static uint8_t pkt[4 + sizeof(iwl_nvm_access_resp) + 896];
 	uint32_t slot = (asks->cmdWrite - 1) & (kCmdQueueSize - 1);
-	auto *c = (const iwl_nvm_access_cmd *)(asks->cmdBuf.va + (size_t)slot * kCmdBufSize + sizeof(iwl_cmd_header_wide));
+	auto *c = (const iwl_nvm_access_cmd *)(asks->cmdBuf.va(slot) + sizeof(iwl_cmd_header_wide));
 	auto *a = (iwl_nvm_access_resp *)(pkt + 4);
 	pkt[0] = NVM_ACCESS_CMD; pkt[1] = 0;
 	memcpy(pkt + 2, &asks->cmdWaitSeq, 2);
@@ -50,7 +50,6 @@ static void pieces(IwlBackend *b)
 static void fromMemory(IwlBackend *b)
 {
 	const uint32_t N = kRxQueueSize, before = b->rxWrite;
-	uint8_t *rb = b->rxBufs.va;
 
 	b->wl->gate++;
 	/* buffer numbers and a fill level that the card may not give, over packets of every bad length */
@@ -63,7 +62,7 @@ static void fromMemory(IwlBackend *b)
 		}
 		((iwl_rb_status *)b->rxStatus.va)->closed_rb_num = (uint16_t)fill;
 		for (uint32_t i = 0; i < 16; i++) {
-			uint8_t *p = rb + (rand() % N) * (size_t)kRbSize;
+			uint8_t *p = b->rxBufs.va(rand() % N);
 			for (uint32_t j = 0; j < 256; j++) p[j] = (uint8_t)rand();
 			uint32_t len = k & 1 ? rand() % 300 : rand() % 5000;
 			memcpy(p, &len, 4);

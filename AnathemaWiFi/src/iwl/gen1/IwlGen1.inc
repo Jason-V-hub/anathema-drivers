@@ -132,7 +132,7 @@ private:
 	enum {
 		kDataQueueId = IWL_MVM_DQA_MIN_MGMT_QUEUE, /* management and (non-QoS) data, as iwm(4) */
 		kQueueSize = TFD_QUEUE_SIZE_MAX,
-		kFwBounce = FH_MEM_TB_MAX_LENGTH,
+		kFwBounce = DmaPool::kPiece,     /* at most FH_MEM_TB_MAX_LENGTH, 128 KiB: more than can always be had in one piece */
 		kMaxInitSec = 24,
 		kMaxPhyDb = 64,
 		kNvmChunk = 896,                        /* a response fits IwlBackend's cmdResp */
@@ -246,7 +246,7 @@ bool IwlGen1Backend::allocRings()
 	return allocRx() && allocDma(cmdRing, kQueueSize * sizeof(iwl_tfd)) &&
 	    allocDma(dataRing, kQueueSize * sizeof(iwl_tfd)) && allocDma(idleRing, kQueueSize * sizeof(iwl_tfd)) &&
 	    allocDma(kwPage, 4096) && allocDma(scdBc, IWL_GEN1_NUM_QUEUES * TFD_QUEUE_BC_SIZE * 2) &&
-	    allocDma(cmdBuf, kCmdQueueSize * kCmdBufSize) && allocDma(dataBuf, (size_t)kDataQueueSize * kTxBufSize) &&
+	    allocBufs(cmdBuf, kCmdQueueSize, kCmdBufSize) && allocBufs(dataBuf, kDataQueueSize, kTxBufSize) &&
 	    allocDma(fwBuf, kFwBounce);
 }
 
@@ -722,12 +722,12 @@ int IwlGen1Backend::sendCmd(uint16_t id, uint8_t, const void *data, uint32_t len
 	uint32_t idx = cmdWrite & (kQueueSize - 1);
 	uint32_t slot = idx & (kCmdQueueSize - 1);      /* one command at a time: a slot is free again after 32 */
 	uint16_t seq = QUEUE_TO_SEQ(IWL_MVM_DQA_CMD_QUEUE) | INDEX_TO_SEQ(idx);
-	uint8_t *buf = cmdBuf.va + (size_t)slot * kCmdBufSize;
+	uint8_t *buf = cmdBuf.va(slot);
 	iwl_cmd_header_wide *h = (iwl_cmd_header_wide *)buf;
 	h->cmd = cmd; h->group_id = group; h->sequence = seq; h->length = (uint16_t)len; h->reserved = 0; h->version = 0;
 	if (len)
 		memcpy(buf + hdr, data, len);
-	putTfd(cmdRing, idx, cmdBuf.pa + (uint64_t)slot * kCmdBufSize, hdr + len);
+	putTfd(cmdRing, idx, cmdBuf.pa(slot), hdr + len);
 	bcEntry(IWL_MVM_DQA_CMD_QUEUE, idx, 0, 0);
 
 	/* iwm_send_cmd, apmg_wake_up_wa: the 7000 family may sleep over a command unless it is held awake until it answered */
@@ -912,8 +912,8 @@ int IwlGen1Backend::sendFrame(const uint8_t *hdr, uint32_t hdrLen, const uint8_t
 		return kWiFiErrBusy;
 	}
 	uint32_t idx = dataWrite & (kQueueSize - 1);
-	uint8_t *b = dataBuf.va + (size_t)idx * kTxBufSize;
-	uint64_t pa = dataBuf.pa + (uint64_t)idx * kTxBufSize;
+	uint8_t *b = dataBuf.va(idx);
+	uint64_t pa = dataBuf.pa(idx);
 	iwl_cmd_header *h = (iwl_cmd_header *)b;
 	h->cmd = TX_CMD;
 	h->group_id = 0;

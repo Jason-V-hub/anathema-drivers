@@ -119,3 +119,37 @@ Only the observed sizes and versions are accepted. Layout checks cannot
 authenticate firmware, prove residency or establish PSP readiness. The
 helper does no staging, register access, submission or waiting. Run
 `bash probe/host-tests/run.sh` from AnathemaRadeon for the synthetic test.
+
+## Offline XTX firmware checks
+
+Run `bash AnathemaRadeon/probe/host-tests/run.sh` from the repository root
+with Clang, Clang++ and their address and undefined behavior sanitizers.
+The fixtures construct the tables in memory. They need no card, privileged
+access or firmware files.
+
+The default P0 probe and the host tests share the VFCT image lookup in
+`xtx_vbios.h`. It checks the entire declared table before returning an
+image. A duplicate PCI identity, a conflicting device at the same bus,
+device and function, or a truncated trailing record invalidates a match.
+If 1 to 27 bytes remain in the declared table after a complete record,
+P0 logs the count as `trailing bytes` and returns no image. Those bytes
+could be part of another 28-byte record header.
+The tests include the XTX and 610M in the same table. The aperture-only
+probe continues to skip ACPI lookup.
+
+The deeper ATOM decoder runs in the host tests only. It covers ROM 2.2 and
+2.3, master data 2.1 and FirmwareInfo 3.1 through 3.4. It checks table
+bounds and overlaps, reports the boot memory clock in 10 kHz units and
+kHz, and distinguishes a clear two-stage training bit (`0x400`) from an
+unknown result. Unsupported layouts, including FirmwareInfo 3.5, leave
+the capability unknown. A zero clock stays unavailable. Some VFCT records
+omit the subsystem IDs. Strict matching rejects such records. For diagnostic
+lookups without strict matching, compare the ROM subsystem IDs independently
+with the PCI device before attributing the result to a board.
+
+The thermal tests model shutdown and fan failure limits in degrees Celsius
+against a hotspot limit in thousandths of a degree. They catch missing
+limits, thresholds below the hotspot limit and offsets that push the
+alert outside the modeled 1–254 range. No board-specific safe temperature
+has been established. These checks do not arm a thermal alert, authorize
+memory training, load firmware or start a graphics queue.

@@ -26,7 +26,7 @@ int main()
 			hdr[0] = kind ? 0x08 : 0xb0;
 			uint32_t idx = b->dataWrite & 0xff;
 			int r = b->sendFrame(hdr, sizeof hdr, (const uint8_t *)body, sizeof body, false, !kind, false);
-			const uint8_t *f = b->dataBuf.va + (size_t)idx * kTxBufSize, *at = nullptr;
+			const uint8_t *f = b->dataBuf.va(idx), *at = nullptr;
 			for (uint32_t i = 4; i < 200 && !at; i++)       /* behind the command, whose length differs */
 				if (!memcmp(f + i, hdr, 22))
 					at = f + i;

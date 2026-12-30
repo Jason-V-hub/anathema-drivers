@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // Host test of what AnathemaAccel does when something below or above it fails:
 //   clang++ -std=gnu++17 -Wall -Wextra -Werror -fsanitize=address,undefined -pthread faulttest.cpp -o /path/faulttest && /path/faulttest
 // run from this folder (it reads the Info.plists)
@@ -47,10 +48,16 @@ struct Env {
 	std::atomic<int> &showing;
 	bool may;
 	int shown = 0;
+	uint64_t submission = 0, arrival = 0;
 	void lock() { m.lock(); }
 	bool tryLock() { return m.try_lock(); }
 	void unlock() { m.unlock(); }
-	bool ready(Surface *s) { return may && s->pixels == 7; }        // (reads it: the sanitizer sees a freed one)
+	bool ready(Surface *s, uint64_t mark, uint64_t at)
+	{
+		submission = mark;
+		arrival = at;
+		return may && s->pixels == 7;
+	}
 	void show(Surface *s)
 	{
 		assert(!showing++);     // two at a time would release the mapping the other one copies into
@@ -68,24 +75,31 @@ static void heldFrames()
 	Env no{m, showing, false}, yes{m, showing, true};
 	// held, and the family drops its transaction (mode change) before the poll comes
 	Surface *s = new Surface;
-	anaFrameComes(h, no, s, true);
+	anaFrameComes(h, no, s, 7, 100);
+	assert(!anaFrameTry(h, no) && !no.shown && no.submission == 7 && no.arrival == 100);
+	// The same surface comes back with more work. The old submission and time must both be replaced.
+	anaFrameComes(h, no, s, 9, 150);
+	assert(s->refs == 2);
 	s->release();
-	assert(!anaFrameTry(h, no) && !no.shown);
-	assert(anaFrameTry(h, yes) && yes.shown == 1);
+	assert(anaFrameTry(h, yes) && yes.shown == 1 && yes.submission == 9 && yes.arrival == 150);
 	assert(anaFrameTry(h, yes) && yes.shown == 1);  // once
 	// held, and the framebuffer goes: never shown
 	s = new Surface;
-	anaFrameComes(h, no, s, true);
+	anaFrameComes(h, no, s, 7, 100);
 	s->release();
 	anaFrameDrop(h, no);
 	assert(anaFrameTry(h, yes) && yes.shown == 1);
 	// while one thread shows, the other must hear neither "shown" nor get at the frame
 	s = new Surface;
-	anaFrameComes(h, no, s, true);
-	m.lock();
-	assert(!anaFrameTry(h, yes));
-	m.unlock();
+	anaFrameComes(h, no, s, 7, 100);
+	auto duringShow = [&] {
+		std::lock_guard<std::mutex> lock(m);
+		std::thread other([&] { assert(!anaFrameTry(h, yes)); });
+		other.join();
+	};
+	duringShow();
 	anaFrameDrop(h, no);
+	duringShow();       // an immediate frame has no held surface while it is shown
 	s->release();
 	std::atomic<bool> end{false};
 	std::thread poll([&] {
@@ -95,7 +109,7 @@ static void heldFrames()
 	Env e{m, showing, true};
 	for (int i = 0; i < 20000; i++) {
 		Surface *f = new Surface;
-		anaFrameComes(h, e, f, i % 4 != 0);
+		anaFrameComes(h, e, f, i % 4, i);
 		if (i % 3) anaFrameTry(h, e);
 		f->release();
 		if (i % 16 == 0) anaFrameDrop(h, e);
@@ -103,6 +117,35 @@ static void heldFrames()
 	end = true;
 	poll.join();
 	anaFrameDrop(h, e);
+}
+
+static void replacedFlip()
+{
+	AnaFlip flip{};
+	assert(!flip.live());
+	flip.sent(51, 100);
+	flip.waiting();
+	const uint64_t old = flip.ticket();
+	assert(flip.live() == 51 && flip.since() == 100 && flip.didWait(old));
+	// A reply to the old poll arrives after another frame was handed over.
+	flip.sent(52, 100 + kAnaFlipMaxNs);
+	assert(!flip.retire(old));
+	assert(flip.live() == 52 && !flip.didWait(flip.ticket()));
+	assert(!anaFlipOver(false, 101 + kAnaFlipMaxNs, flip.since()));
+	// Another flip can even have the same provider number and timestamp.
+	const uint64_t replaced = flip.ticket();
+	flip.sent(52, 100 + kAnaFlipMaxNs);
+	assert(!flip.retire(replaced) && flip.live() == 52);
+	const uint64_t current = flip.ticket();
+	// Only one of the two callers can retire it.
+	std::atomic<int> finished{0};
+	auto finish = [&] { if (flip.retire(current)) finished++; };
+	std::thread poll(finish);
+	finish();
+	poll.join();
+	assert(finished == 1 && !flip.live());
+	flip.sent(0, 200 + kAnaFlipMaxNs);
+	assert(!flip.live() && !flip.ticket());
 }
 
 static void frameNeverDone()
@@ -117,6 +160,17 @@ static void frameNeverDone()
 
 static void sizes()
 {
+	// A 64-byte row can hold eight padded BGRX pixels or thirteen shorter pixels.
+	assert(anaCopyFormat(0x42475258u, 8, 64) == kAnaCopyBGR8);  // BGRX
+	assert(anaCopyFormat(0x42475241u, 8, 64) == kAnaCopyBGR8);  // BGRA
+	assert(anaCopyFormat(0, 8, 64) == kAnaCopyBGR8);           // unnamed
+	assert(anaCopyFormat(0x6c313072u, 8, 64) == kAnaCopyBGR10); // l10r
+	assert(anaCopyFormat(0x77333072u, 8, 64) == kAnaCopyBGR10); // w30r
+	assert(anaCopyFormat(0x52474241u, 13, 64) == kAnaCopySkip); // RGBA
+	assert(anaCopyFormat(0x4c303136u, 13, 64) == kAnaCopySkip); // L016
+	assert(anaCopyFormat(0, 17, 64) == kAnaCopySkip);
+	assert(anaCopyFormat(0, 0x40000001, 4) == kAnaCopySkip);
+	assert(anaCopyFormat(0, 0, 64) == kAnaCopySkip);
 	assert(anaRowsInside(1080, 1920 * 4, 7680, 7680 * 1080) == 1080);
 	// the mode is already 3840x2160, the memory still that of 1920x1080
 	const uint64_t size = 7680 * 1080;
@@ -128,6 +182,18 @@ static void sizes()
 	assert(!anaSurfaceInside(0, 1920, 1081, 7680, size) && !anaSurfaceInside(size + 1, 1, 1, 4, size));
 	assert(!anaSurfaceInside(0, 0x40000001, 1, 4, size));   // width * 4 is 4 in 32 bits
 	assert(!anaSurfaceInside(0, 0, 1, 4, size) && !anaSurfaceInside(0, 1, 0, 4, size));
+	// A 6 x 5 screen with eight padding bytes per row. Sweep the mapping end through every byte.
+	// A failed first mapping must leave even a partially visible previous picture alone.
+	for (uint32_t mem = 0; mem <= 160; mem++) for (uint32_t px = 0; px <= 7; px++) for (uint32_t rows = 0; rows <= 6; rows++) {
+		uint8_t b[200];
+		memset(b, 7, sizeof b);
+		anaBlackRest(b, 6, 5, 32, mem, px, rows);
+		for (uint32_t i = 0; i < sizeof b; i++) {
+			const uint32_t y = i / 32, x = i % 32;
+			const bool screen = x < 24 && y < 5 && y * 32 + 24 <= mem, copied = x < px * 4 && y < rows;
+			assert(b[i] == (px && rows && screen && !copied ? 0 : 7));
+		}
+	}
 }
 
 // A pipe that ends while its framebuffer, both timers and the family are busy: nothing reaches it afterwards.
@@ -192,6 +258,7 @@ int main()
 	unloadRefused();
 	failedInit();
 	heldFrames();
+	replacedFlip();
 	frameNeverDone();
 	sizes();
 	pipeEnds();

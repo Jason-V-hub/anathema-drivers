@@ -67,6 +67,7 @@ try $S 'a card that keeps its frames goes on' 'S.look.still == STUCK + 3' 'false
 try $S 'the queue gets as long as it likes' 'S.in_flight >= S.meter.limit' 'false'
 try $S 'nobody goes on once there is room' 'if (S.capped && S.in_flight < S.meter.limit && !S.stopped)' 'if (false)'
 try $S 'what waits goes out under the old key' 'S.changing = S.joined;' ''
+try $B 'nobody looks for the card while it scans' 'rtw_sta_still_there();' ';'
 try $B 'a new start waits for the end of a scan' 'if (!got && rightAgain())' 'if (false)' radio
 try $B 'a new start whenever the driver wants one' '|| !deaf.restartRight(nowMs())' '' radio
 try $B 'the handshake goes on after a leave' 'if (joinCancelled()) {          /* ctlLoop()' 'if (false) {          /* ctlLoop()'

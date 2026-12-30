@@ -21,7 +21,7 @@ static void tick()
 	if (keyAt && nowMs() >= keyAt) { keyAt = 0; b->events |= EV_EAPOL; }
 	if (scanEnds && nowMs() >= scanEnds) { scanEnds = 0; b->events |= EV_SCAN_DONE; }
 	if (b->cmdWaiting && !b->fwDead) {
-		const uint8_t *c = b->cmdBuf.va + (size_t)((b->cmdWrite - 1) & (b->cmdQueueSize - 1)) * kCmdBufSize;
+		const uint8_t *c = b->cmdBuf.va((b->cmdWrite - 1) & (b->cmdQueueSize - 1));
 		uint8_t a[16] = { c[0], c[1], c[2], c[3] };
 		if (WIDE_ID(c[1], c[0]) == WIDE_ID(LONG_GROUP, SCAN_ABORT_UMAC)) { aborted = true; scanEnds = nowMs(); }
 		b->wl->closeGate(); b->handlePacket(a, 8); b->wl->openGate();

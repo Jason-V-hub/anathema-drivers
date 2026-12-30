@@ -159,7 +159,7 @@ static void ring(IOPCIDevice *pci, const iwl_pci_dev *d)
 	const uint32_t N = kRxQueueSize;
 	uint32_t at = 0, sent = 0;
 	auto fill = [&](uint32_t vid) {
-		uint8_t *p = b->rxBufs.va + (size_t)(vid - 1) * kRbSize; uint32_t len = 32;
+		uint8_t *p = b->rxBufs.va(vid - 1); uint32_t len = 32;
 		memset(p, 0, 64); memcpy(p, &len, 4); p[4] = TX_CMD; p[7] = 1; ++sent; memcpy(p + 8, &sent, 4);
 	};
 	auto say = [&](uint32_t pos, uint32_t vid) { if (b->gen3) ((iwl_rx_completion_desc *)b->rxUsed.va)[pos].rbid = (uint16_t)vid; else ((uint32_t *)b->rxUsed.va)[pos] = vid; };

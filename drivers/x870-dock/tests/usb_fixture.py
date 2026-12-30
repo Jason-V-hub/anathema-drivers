@@ -85,7 +85,13 @@ class Fixture:
         elif flags == 0x80 and req == 8:
             reply = bytes([self.config])
         elif flags == 0x81 and req == 10:
-            reply = bytes([self.alt])
+            # Only the ECM data interface has a nonzero alternate setting.
+            if index == 0 and self.config:
+                reply = bytes([0])
+            elif index == 1 and self.config == 2:
+                reply = bytes([self.alt])
+            else:
+                reply = None
         elif flags == 0x21 and req == 0x43:
             print(f'ECM packet filter 0x{value:04x}')
         elif flags & 0x80 or req not in (1, 3, 5):

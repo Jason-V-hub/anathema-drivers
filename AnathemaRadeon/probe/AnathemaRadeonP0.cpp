@@ -88,13 +88,23 @@ int aper(void *c, uint64_t pos, uint8_t *buf, size_t len)
 	return 0;
 }
 
-IODeviceMemory *barMemory(IOService *pci, UInt8 reg)
+// Select both descriptors before mapping either. A missing BAR0 is allowed,
+// but a repeated tag must never select an aperture by list order.
+UInt8 discoveryBars(IOService *pci, UInt8 reg, IODeviceMemory *&bar0, IODeviceMemory *&mmio)
 {
+	IODeviceMemory *a = nullptr, *r = nullptr;
 	for (UInt32 i = 0; i < pci->getDeviceMemoryCount(); i++) {
 		IODeviceMemory *m = pci->getDeviceMemoryWithIndex(i);
-		if (m && (m->getTag() & 0xff) == reg) return m;  // tag = Open Firmware phys.hi, low byte = BAR register
+		if (!m) continue;
+		const UInt8 tag = m->getTag() & 0xff;  // low byte of Open Firmware phys.hi
+		if (tag != 0x10 && tag != reg) continue;
+		IODeviceMemory *&slot = tag == 0x10 ? a : r;
+		if (slot) return tag;
+		slot = m;
 	}
-	return nullptr;
+	bar0 = a;
+	mmio = r;
+	return 0;
 }
 
 struct FwCtx { OSArray *list; char line[160]; size_t at; };
@@ -151,7 +161,12 @@ bool AnathemaRadeonP0::start(IOService *provider)
 	setProperty("PCIDevice", s);
 
 	// amdgpu: registers in BAR5 from Bonaire (GFX7) on, BAR2 before; P0 only reads GFX9+ discovery, so BAR5 or nothing
-	IODeviceMemory *m5 = barMemory(provider, bar2 ? 0x18 : 0x24);
+	IODeviceMemory *m0 = nullptr, *m5 = nullptr;
+	UInt8 duplicate = discoveryBars(provider, bar2 ? 0x18 : 0x24, m0, m5);
+	if (duplicate) {
+		LOG("multiple descriptors for BAR 0x%02x, detaching", unsigned(duplicate));
+		return false;
+	}
 	if (!m5) {
 		LOG("no BAR5 (register BAR of GFX7+): not a GPU this probe reads, detaching");
 		return false;
@@ -161,7 +176,7 @@ bool AnathemaRadeonP0::start(IOService *provider)
 		LOG("BAR5 map failed, detaching");
 		return false;
 	}
-	Regs regs = { (volatile UInt32 *)mmio->getVirtualAddress(), (UInt32)(mmio->getLength() / 4), barMemory(provider, 0x10) };
+	Regs regs = { (volatile UInt32 *)mmio->getVirtualAddress(), (UInt32)(mmio->getLength() / 4), m0 };
 	if (!regs.base || !regs.dwords) { mmio->release(); return false; }
 	rp_mmio ops = { &regs, rd, writeReg, aper, sleepms, allowIndex };
 
@@ -233,9 +248,11 @@ bool AnathemaRadeonP0::start(IOService *provider)
 	if (st || !vfct) LOG("VFCT: no table (ACPI status 0x%x)", st);
 	else {
 		uint32_t tlen; memcpy(&tlen, (uint8_t *)vfct + 4, 4);
-		const uint8_t *img; uint32_t len;
-		int v = rp_vfct_find((const uint8_t *)vfct, tlen, bus, dev, fn, vendor, device, &img, &len);
-		if (v) LOG("VFCT: %u bytes, no image for this function (%d)", tlen, v);
+		const uint8_t *img = nullptr; uint32_t len = 0;
+		uint32_t trailing = 0;
+		int v = rp_vfct_find_diag((const uint8_t *)vfct, tlen, bus, dev, fn, vendor, device, &img, &len, &trailing);
+		if (trailing) LOG("VFCT: %u bytes, trailing bytes: %u (incomplete record header, %d)", tlen, trailing, v);
+		else if (v) LOG("VFCT: %u bytes, %s (%d)", tlen, v == -2 ? "no image for this function" : "invalid or ambiguous table", v);
 		else {
 			snprintf(s, sizeof(s), "VFCT %u bytes, ATOM %s, fnv1a 0x%08x", len, rp_atom_valid(img, len) ? "ok" : "INVALID", rp_fnv1a(img, len));
 			LOG("VBIOS: %s", s);

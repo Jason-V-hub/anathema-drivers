@@ -70,7 +70,7 @@ static void tick()
 	sleeps++;
 	if (busy || !b || !b->cmdWaiting || b->fwDead) return;
 	busy = true;
-	const uint8_t *c = b->cmdBuf.va + (size_t)((b->cmdWrite - 1) & (b->cmdQueueSize - 1)) * kCmdBufSize;
+	const uint8_t *c = b->cmdBuf.va((b->cmdWrite - 1) & (b->cmdQueueSize - 1));
 	uint8_t a[16] = { c[0], c[1], c[2], c[3] };
 	bool key = c[0] == ADD_STA_KEY && c[1] != DATA_PATH_GROUP, sec = WIDE_ID(c[1], c[0]) == WIDE_ID(DATA_PATH_GROUP, SEC_KEY_CMD);
 	uint32_t act = 0;

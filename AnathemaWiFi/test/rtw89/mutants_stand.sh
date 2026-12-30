@@ -1,5 +1,5 @@
 #!/bin/bash
-# mutants_stand.sh: each rule about a PC that stood still (stand.h) taken out once; test_pci must notice every time. Called by run.sh:
+# mutants_stand.sh: each rule about a PC that stood still (stand.h) or a card without power taken out once; test_pci must notice every time. Called by run.sh:
 # O and OBJ, its objects, CARD, RTW89_FW. They wait most of the time, so all of them run at once
 cd "$(dirname "$0")/../.." || exit 1
 r=$(mktemp -d); trap 'rm -rf "$r"' EXIT; n=0
@@ -19,7 +19,7 @@ try() {         # FILE, WHAT, the text, what it becomes
 	{ mkdir "$r/$i"; one "$r/$i" "$1" "$3" "$4"; e=$?
 	  if [ $e = 99 ]; then echo "does not build: $2"
 	  elif [ "$i" = 1 ]; then [ $e = 0 ] && touch "$r/ok$i" || { echo "mutants_stand: the unchanged driver fails too ($e)"; grep -a FAIL "$r/$i/log" | head -3; }
-	  elif grep -aqE '^FAIL (test_stand|silent)' "$r/$i/log"; then touch "$r/ok$i"; [ -z "${WHY:-}" ] || echo "$2: $(grep -a -m 1 ^FAIL "$r/$i/log")"
+	  elif grep -aqE '^FAIL (test_stand|test_power_cut|silent)' "$r/$i/log"; then touch "$r/ok$i"; [ -z "${WHY:-}" ] || echo "$2: $(grep -a -m 1 ^FAIL "$r/$i/log")"
 	  else echo "NOT caught: $2 ($e)"; fi; } &
 }
 S=src/rtw89/rtw89_sta.c L=src/rtw89/rtw89_lnx.c H=src/rtw89/rtw89_watch.c
@@ -29,5 +29,7 @@ try $L 'every wait is made twice' 'if (now - end < STOOD_NS)' 'if (false)'
 try $S 'one look is enough for a silent firmware' 'now - S.silent_at >= NSEC_PER_SEC / 2' 'true'
 try $S 'a silent firmware is never given up' 'now - S.silent_at >= NSEC_PER_SEC / 2' 'false'
 try $H 'the stand counts as how long this firmware takes' 'W.longest = min_t(u64, max(W.longest, rtw_os_now_ns() - W.since), SILENT_NS)' 'W.longest = max(W.longest, rtw_os_now_ns() - W.since)'
+try $H 'nobody asks whether the card answers' 'R_AX_SYS_CFG1) == ~0u' 'R_AX_SYS_CFG1) == ~0u && false'
+try $H 'every answer passes for ones' 'R_AX_SYS_CFG1) == ~0u' 'R_AX_SYS_CFG1) != 0x12345678'
 wait; ok=$(ls "$r" | grep -c '^ok')
 echo "rtw89 mutants_stand, RTL${CARD}E: $((ok - 1)) of $((n - 1)) caught"; [ "$ok" = "$n" ]

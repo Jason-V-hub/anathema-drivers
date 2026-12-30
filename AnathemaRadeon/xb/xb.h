@@ -87,7 +87,8 @@ int xb_boot_arg(const char *name, char *buffer, size_t len);	/* length, -1 when 
 void xb_backtrace(void);
 
 /* the boot framebuffer XNU's console started on (PE_current_console): CPU physical address and size; -1 when
- * there is none */
+ * there is none, XB_BOOT_FB_INVALID when the reported span overflows */
+enum { XB_BOOT_FB_INVALID = -2 };
 int xb_boot_fb(uint64_t *phys, uint64_t *size, uint32_t *width, uint32_t *height, uint32_t *rowbytes,
     uint32_t *depth);
 

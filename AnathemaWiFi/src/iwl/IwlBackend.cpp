@@ -96,7 +96,7 @@ enum {
 	kCmdBufSize = 4096,       /* per command slot: header + payload */
 	kDataQueueSize = 256,     /* TFDs in the data queue */
 	kEmptyIrqs = 64,          /* so many interrupts in a row that brought nothing, then they are slowed down
-	                             (a firmware image comes in about 20 pieces, each with one) */
+	                             (a firmware image comes in up to 37 pieces, each with one) */
 	kWritePtrMod = 256,       /* where the device's TX write pointers wrap (22000 family) */
 	kTxBufSize = 2048,        /* per data slot: command header, TX command, MAC header, payload */
 	kMaxScan = 128,           /* scan results kept; a flat among neighbours has more than 50 access points */
@@ -123,6 +123,18 @@ struct DmaBlock {
 	uint8_t *va;
 	uint64_t pa;
 	size_t len;
+};
+
+/* Buffers of one size, cut from pieces of 32 KiB. The card gets the address of every buffer by itself, so nothing asks for
+ * them to lie side by side (iwm, iwx and iwlwifi map each one alone), and minutes after the machine's start macOS may have no
+ * megabyte in one piece below 4 GiB any more: a driver loaded then, or a card put back, had no receive buffers and stayed off.
+ * 32 KiB is what the firmware wants in one piece anyway, for its sections and its paging. */
+struct DmaPool {
+	enum { kPiece = 32768, kPieces = 32 };
+	DmaBlock piece[kPieces];
+	uint32_t size;            /* of one buffer; kPiece is a multiple of it. 0: not all pieces are there */
+	uint8_t *va(uint32_t i) const { return piece[i / (kPiece / size)].va + i % (kPiece / size) * size; }
+	uint64_t pa(uint32_t i) const { return piece[i / (kPiece / size)].pa + i % (kPiece / size) * size; }
 };
 
 struct Bss {
@@ -242,9 +254,10 @@ public:
 	/* DMA */
 	DmaBlock ctxt{}, fwSec[IWL_FW_MAX_SECTIONS]{};
 	unsigned nFwSec = 0;
-	DmaBlock rxFree{}, rxUsed{}, rxStatus{}, rxBufs{};
-	DmaBlock cmdTfd{}, cmdBuf{};
-	DmaBlock dataTfd{}, dataBc{}, dataBuf{};
+	DmaBlock rxFree{}, rxUsed{}, rxStatus{};
+	DmaPool rxBufs{}, cmdBuf{}, dataBuf{};
+	DmaBlock cmdTfd{};
+	DmaBlock dataTfd{}, dataBc{};
 	uint32_t rxRead = 0;      /* ring position of the next filled RB */
 	uint32_t rxWrite = 0;     /* free RBDs handed to the device */
 	uint16_t rxGiven[kRxQueueSize] = {};    /* which buffer it was handed at each ring position */
@@ -521,6 +534,7 @@ public:
 	void stopRxDma();
 	void stopMaster();
 	bool allocDma(DmaBlock &b, size_t len); /* true at once when b is there already */
+	bool allocBufs(DmaPool &p, uint32_t n, uint32_t size);
 	bool allocRx();
 	virtual bool allocRings();
 	bool noFiles = false;                 /* this start ends for want of the firmware files: another one follows */
@@ -690,7 +704,7 @@ public:
 	virtual void rxPut(uint32_t slot, uint32_t vid);
 	void rxFill();
 	virtual uint32_t rxVid(uint32_t slot) const;
-	bool rxFilled(uint32_t vid) const { return le32(rxBufs.va + (size_t)(vid - 1) * kRbSize) != FH_RSCSR_FRAME_INVALID; }
+	bool rxFilled(uint32_t vid) const { return le32(rxBufs.va(vid - 1)) != FH_RSCSR_FRAME_INVALID; }
 	uint32_t rxTake(uint32_t slot);
 	bool gen3RxSkip(uint32_t slot, uint32_t off);
 	bool rxJoined = false;                /* the last buffer's packet goes on in the next one */
@@ -938,8 +952,8 @@ void IwlBackend::setLtr()
 
 /* The firmware can come from files that are read a minute or more into macOS. The start before that fails and leaves its
  * large pieces here for the one after it, which may not get any below 4 GiB any more. */
-static IOBufferMemoryDescriptor *volatile keptMem[8];
-enum { kKeepFrom = 65536 };
+static IOBufferMemoryDescriptor *volatile keptMem[80];
+enum { kKeepFrom = DmaPool::kPiece };
 
 static bool keepMem(IOBufferMemoryDescriptor *m)
 {
@@ -1007,22 +1021,34 @@ void IwlBackend::freeDma(DmaBlock &b)
 	b.va = nullptr;
 }
 
-/* The rings and their buffers, up to 1 MB in one piece: taken at attach, soon after the machine's start, and kept. Later
+bool IwlBackend::allocBufs(DmaPool &p, uint32_t n, uint32_t size)
+{
+	const uint32_t pieces = (n * size + DmaPool::kPiece - 1) / DmaPool::kPiece;
+	if (DmaPool::kPiece % size || pieces > DmaPool::kPieces)
+		return false;
+	for (uint32_t i = 0; i < pieces; i++)
+		if (!allocDma(p.piece[i], DmaPool::kPiece))
+			return false;
+	p.size = size;
+	return true;
+}
+
+/* The rings and their buffers, up to 64 KiB in one piece: taken at attach, soon after the machine's start, and kept. Later
  * the memory below 4 GiB may have no such piece left, and the first join would fail for want of one. Every block is asked
  * for by itself, so a start after a partial failure takes what is still missing. */
 bool IwlBackend::allocRx()
 {
 	return allocDma(rxFree, kRxQueueSize * (gen3 ? sizeof(iwl_rx_transfer_desc) : 8)) &&
 	    allocDma(rxUsed, kRxQueueSize * (gen3 ? sizeof(iwl_rx_completion_desc) : 4)) &&
-	    allocDma(rxStatus, 64) && allocDma(rxBufs, (size_t)kRxQueueSize * kRbSize);
+	    allocDma(rxStatus, 64) && allocBufs(rxBufs, kRxQueueSize, kRbSize);
 }
 
 bool IwlBackend::allocRings()
 {
 	return allocRx() && allocDma(cmdTfd, cmdQueueSize * sizeof(iwl_tfh_tfd)) &&
-	    allocDma(cmdBuf, (size_t)cmdQueueSize * kCmdBufSize) &&
+	    allocBufs(cmdBuf, cmdQueueSize, kCmdBufSize) &&
 	    allocDma(dataTfd, kDataQueueSize * sizeof(iwl_tfh_tfd)) && allocDma(dataBc, bz ? 4096 * 2 : 4096) &&
-	    allocDma(dataBuf, (size_t)kDataQueueSize * kTxBufSize);
+	    allocBufs(dataBuf, kDataQueueSize, kTxBufSize);
 }
 
 /* ---- attach: map, interrupts, threads ------------------------------------------------------------------- */
@@ -1220,11 +1246,15 @@ IwlBackend::~IwlBackend()
 	OSSafeReleaseNULL(wl);
 	OSSafeReleaseNULL(target);
 	OSSafeReleaseNULL(map);
-	DmaBlock *const blocks[] = { &ctxt, &rxFree, &rxUsed, &rxStatus, &rxBufs, &cmdTfd, &cmdBuf, &dataTfd, &dataBc, &dataBuf };
+	DmaBlock *const blocks[] = { &ctxt, &rxFree, &rxUsed, &rxStatus, &cmdTfd, &dataTfd, &dataBc };
 	for (DmaBlock *b : blocks)
 		freeDma(*b);
 	for (auto &b : fwSec)
 		freeDma(b);
+	DmaPool *const pools[] = { &rxBufs, &cmdBuf, &dataBuf };
+	for (DmaPool *p : pools)
+		for (auto &b : p->piece)
+			freeDma(b);
 	DmaBlock *const blocks3[] = { &prphScratch, &prphInfo, &iml, &pnvmBuf, &pnvmDesc };
 	for (DmaBlock *b : blocks3)
 		freeDma(*b);
@@ -1463,7 +1493,7 @@ void IwlBackend::rxHandle()
 	while (rxRead != closed && n < kRxQueueSize) {
 		uint32_t slot = rxRead & (kRxQueueSize - 1);
 		uint32_t vid = rxTake(slot);
-		const uint8_t *rb = rxBufs.va + (size_t)(vid - 1) * kRbSize;
+		const uint8_t *rb = rxBufs.va(vid - 1);
 		uint32_t off = 0;
 		while (off + 8 <= kRbSize && !(gen3 && gen3RxSkip(slot, off))) {
 			uint32_t lnf = le32(rb + off);
@@ -1643,7 +1673,7 @@ int IwlBackend::sendCmd(uint16_t id, uint8_t version, const void *data, uint32_t
 	IOLockLock(cmdLock);
 	uint32_t idx = cmdWrite & (cmdQueueSize - 1);
 	uint16_t seq = QUEUE_TO_SEQ(0) | INDEX_TO_SEQ(idx);
-	uint8_t *buf = cmdBuf.va + (size_t)idx * kCmdBufSize;
+	uint8_t *buf = cmdBuf.va(idx);
 	if (group) {
 		iwl_cmd_header_wide *h = (iwl_cmd_header_wide *)buf;
 		h->cmd = cmd; h->group_id = group; h->sequence = seq; h->length = (uint16_t)len; h->reserved = 0;
@@ -1658,7 +1688,7 @@ int IwlBackend::sendCmd(uint16_t id, uint8_t version, const void *data, uint32_t
 	bzero(tfd, sizeof *tfd);
 	tfd->num_tbs = 1;
 	tfd->tbs[0].tb_len = (uint16_t)(hdr + len);
-	tfd->tbs[0].addr = cmdBuf.pa + (uint64_t)idx * kCmdBufSize;
+	tfd->tbs[0].addr = cmdBuf.pa(idx);
 
 	IOLockLock(evLock);
 	events &= ~EV_CMD_DONE;
@@ -2376,7 +2406,7 @@ int IwlBackend::sendFrame(const uint8_t *hdr, uint32_t hdrLen, const uint8_t *bo
 		return kWiFiErrBusy;
 	}
 	uint32_t idx = dataWrite & (kDataQueueSize - 1);
-	uint8_t *b = dataBuf.va + (size_t)idx * kTxBufSize;
+	uint8_t *b = dataBuf.va(idx);
 	iwl_cmd_header *h = (iwl_cmd_header *)b;
 	h->cmd = TX_CMD;
 	h->group_id = 0;
@@ -2406,7 +2436,7 @@ int IwlBackend::sendFrame(const uint8_t *hdr, uint32_t hdrLen, const uint8_t *bo
 	bzero(tfd, sizeof *tfd);
 	tfd->num_tbs = 1;
 	tfd->tbs[0].tb_len = (uint16_t)total;
-	tfd->tbs[0].addr = dataBuf.pa + (uint64_t)idx * kTxBufSize;
+	tfd->tbs[0].addr = dataBuf.pa(idx);
 	/* byte count table entry: the scheduler sizes the transmission from it, so a wrong one shows only on a card (or
 	 * on a model that checks it) */
 	((uint16_t *)dataBc.va)[idx] = gen3 ? iwl_gen3_bc_entry(hdrLen + bodyLen, tfd->num_tbs) :

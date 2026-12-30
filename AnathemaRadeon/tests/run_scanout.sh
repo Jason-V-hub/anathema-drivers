@@ -5,11 +5,11 @@ cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 mkdir "$tmp/IOKit" "$tmp/sys" "$tmp/linux"
 echo '#include <stdint.h>' > "$tmp/linux/types.h"
-trap 'rm -f "$tmp/apu" "$tmp/linux/types.h" "$tmp/present_source.inc" "$tmp/read_pipes.inc" "$tmp/replay" "$tmp/test" "$tmp/probe.o" "$tmp/IOKit/IOReturn.h" "$tmp/sys/param.h" "$tmp/sys/systm.h"; rmdir "$tmp/linux" "$tmp/IOKit" "$tmp/sys" "$tmp"' EXIT
+trap 'rm -f "$tmp/boot_console.inc" "$tmp/fbguard.o" "$tmp/apu" "$tmp/linux/types.h" "$tmp/present_source.inc" "$tmp/read_pipes.inc" "$tmp/replay" "$tmp/test" "$tmp/probe.o" "$tmp/IOKit/IOReturn.h" "$tmp/sys/param.h" "$tmp/sys/systm.h"; rmdir "$tmp/linux" "$tmp/IOKit" "$tmp/sys" "$tmp"' EXIT
 echo 'typedef int IOReturn;' > "$tmp/IOKit/IOReturn.h"
 flags=(-Wall -Wextra -Werror -I"$tmp")
 "${CC:-cc}" -std=gnu11 "${flags[@]}" -c probe/radeon_probe.c -o "$tmp/probe.o"
-for test in sdma scanout mapped radeon_copy present_pages; do
+for test in sdma scanout mapped dual_radeon radeon_copy present_pages; do
     "${CXX:-c++}" -std=gnu++17 -fno-rtti -fno-exceptions "${flags[@]}" "tests/${test}_test.cpp" "$tmp/probe.o" -o "$tmp/test"
     "$tmp/test"
     if [[ $test == radeon_copy ]]; then
@@ -19,6 +19,11 @@ for test in sdma scanout mapped radeon_copy present_pages; do
         "$tmp/test" --emit-apu > "$tmp/apu"
         "$tmp/replay" < "$tmp/apu" || status=$?
         [[ $status == 1 ]] || { echo "unexpected APU replay status $status" >&2; exit 1; }
+        "$tmp/replay" --610m < "$tmp/apu"
+        status=0
+        "$tmp/test" --emit-xtx | "$tmp/replay" --610m || status=$?
+        [[ $status == 1 ]] || { echo "unexpected XTX replay status $status" >&2; exit 1; }
+        if [[ ${1:-} == --610m-stdin ]]; then "$tmp/replay" --610m; fi
         if [[ ${1:-} == --xtx-stdin ]]; then "$tmp/replay"; fi
     fi
 done
@@ -30,7 +35,11 @@ cat > "$tmp/sys/param.h" <<'STUB'
 #define roundup2(v, a) (((v) + (a) - 1) & ~((a) - 1))
 STUB
 printf '%s\n' '// SPDX-License-Identifier: MIT' '#include <stdio.h>' '#include <string.h>' > "$tmp/sys/systm.h"
-"${CC:-cc}" -std=gnu11 "${flags[@]}" tests/desktop_guard.c lkpi/fbguard.c -o "$tmp/test"
+"${CC:-cc}" -std=gnu11 "${flags[@]}" -c lkpi/fbguard.c -o "$tmp/fbguard.o"
+"${CC:-cc}" -std=gnu11 "${flags[@]}" tests/desktop_guard.c "$tmp/fbguard.o" -o "$tmp/test"
+"$tmp/test"
+sed -n '/^xb_boot_fb(/,/^}/p' xb/xb_xnu.cpp | sed 's/^xb_boot_fb(/int xb_boot_fb(/' > "$tmp/boot_console.inc"
+"${CXX:-c++}" -std=gnu++17 "${flags[@]}" tests/boot_console.cpp "$tmp/fbguard.o" -o "$tmp/test"
 "$tmp/test"
 "${CC:-cc}" -std=gnu11 "${flags[@]}" tests/guard_read.c -o "$tmp/test"
 "$tmp/test"
@@ -45,3 +54,8 @@ sed -n '/^read_pipe_reg(/,/^}/p; /^read_pipes(/,/^}/p' xkpi_guard.c | sed 's/^re
 "$tmp/test"
 "${CC:-cc}" -std=gnu11 "${flags[@]}" tests/read_pipes.c lkpi/fbguard.c -o "$tmp/test"
 "$tmp/test"
+
+# Run the XTX transport and identity checks with both P0 build configurations.
+bash tests/run_xtx_aperture.sh
+bash tests/run_xtx_identity.sh
+bash tests/run_xtx_guard.sh

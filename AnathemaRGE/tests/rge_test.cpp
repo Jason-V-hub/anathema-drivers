@@ -224,6 +224,25 @@ int main() {
 		CHECK((mac[0][0xeb58 >> 1] & 3) == (c.txv2 ? 2 : 1));
 		CHECK(!!(R[RGE_RXCFG + 3] & (RGE_RXCFG_ENBDESCV1 >> 24)) == !c.rxv2);
 
+		/* The two RTL8125D revisions share a name but need different PHY patches. */
+		if (c.rev == 0x68800000 || c.rev == 0x68900000) {
+			bool first = c.rev == 0x68800000;
+			CHECK(sc.rge_type == (first ? MAC_R25D_1 : MAC_R25D_2));
+			CHECK(sc.rge_rcodewant == (first ? RGE_MAC_R25D_1_RCODE_VER : RGE_MAC_R25D_2_RCODE_VER));
+			CHECK(phy[0xa5d4 >> 1] & RGE_ADV_2500TFDX);
+
+			/* A stale speed bit without carrier must not report a link. */
+			int fdx = 0;
+			fake_write(RGE_PHYSTAT, RGE_PHYSTAT_LINK | RGE_PHYSTAT_2500MBPS, 2);
+			CHECK(rge_link_speed(&sc, &fdx) == 2500 && fdx);
+			fake_write(RGE_PHYSTAT, RGE_PHYSTAT_2500MBPS, 2);
+			CHECK(rge_link_speed(&sc, &fdx) == 0);
+			fdx = 0;
+			fake_write(RGE_PHYSTAT, RGE_PHYSTAT_LINK | RGE_PHYSTAT_1000MBPS, 2);
+			CHECK(rge_link_speed(&sc, &fdx) == 1000 && fdx);
+			fake_write(RGE_PHYSTAT, 0, 2);
+		}
+
 		/* receive: good, bad checksum, a frame in two pieces, one after it, and the ring's wrap */
 		inputs = errors = 0;
 		deliver(0, 64 + 4, 1, 3); rge_rxeof(&sc);

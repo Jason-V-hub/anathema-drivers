@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // host test of colour_screen.cpp: what is on the card while tables come and go, macOS draws, starts WindowServer anew, sleeps,
 // changes the mode or lets go of the driver; without memory, and when xnu does not exchange. The kit ends the test at a hang.
 #include "hosttest/colour/colour_kit.h"
@@ -192,6 +193,27 @@ int main()
 	}
 	CHECK(!kit::live);
 	{ Screen s(Screen::H, true); s.draw(s.ws, 3, 3, 0x102030); s.table(true); s.run(1000); CHECK(s.owner->shown && s.card(3, 3) == 0xefdfcf); s.table(false); s.run(1000); CHECK(!s.owner->shown && s.card(3, 3) == 0x102030); }
+	{   // A software table on the boot picture. Two distant edits share a four-row timer slice.
+		Screen s(9, true);
+		s.table(true); s.run(1000); CHECK(s.owner->shown);
+		// Mark the high byte of each output word, including row padding, to detect rewrites.
+		auto *card = s.vram->data();
+		for (size_t i = 3; i < s.vram->size(); i += 4) card[i] = 0xa5;
+		s.draw(s.ws, 0, 0, 0x123456);
+		s.draw(s.cursor, Screen::W - 1, 3, 0x654321);
+		s.draw(s.ws, 4, 8, 0x102030);
+		s.run(100);
+		CHECK(s.card(0, 0) == 0xedcba9 && s.card(Screen::W - 1, 3) == 0x9abcde && s.card(4, 8) == 0xefdfcf);
+		for (uint32_t y = 0; y < 9; y++) for (uint32_t x = 0; x < Screen::S / 4; x++) {
+			const bool wrote = (!x && !y) || (x == Screen::W - 1 && y == 3) || (x == 4 && y == 8);
+			CHECK(card[y * Screen::S + x * 4 + 3] == (wrote ? 0 : 0xa5));
+		}
+		// A new table must repaint every visible pixel, even on unchanged rows.
+		s.table(false); s.run(1000);
+		CHECK(s.still() && !s.owner->shown);
+		for (uint32_t y = 0; y < 9; y++) for (uint32_t x = 0; x < Screen::S / 4; x++)
+			CHECK(card[y * Screen::S + x * 4 + 3] == (x < Screen::W ? 0 : 0xa5));
+	}
 	{   // drawn at the last moment before the memory is exchanged, both ways
 		Screen s; drawn = &s;
 		kit::drawing = [] { drawn->draw(drawn->ws, 1, 1, drawn->owner->shown ? 0x445566 : 0x102030); };

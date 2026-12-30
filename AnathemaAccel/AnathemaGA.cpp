@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // AnathemaGA: a software IOGraphicsAccelerator2 for an unaccelerated framebuffer (QEMU -vga std), so that
 // 27's IOPresentment can create a display pipe. Built with runtime vtables (RuntimeVT.h): only the vendor
 // hooks below are ours. Slot numbers and hook names come from the family vtables in KDK 26B131 and Tahoe's
@@ -139,13 +140,10 @@ struct DPState {
 	const AnaScanoutOps *ops;       // the framebuffer's contract (AnaScanout.h), or legacyOps for one without it
 	bool contract;                  // ops came from the framebuffer
 	AnaScanout sc;                  // CPU mapping of the scan-out memory, for frames the framebuffer does not take
-	uint64_t flipSeq;               // the live transaction's frame, until the framebuffer says it is shown (0: none)
-	uint64_t flipAt;                // when that frame was handed over
-	bool flipWaited;                // it was not done yet when the family first asked
+	AnaFlip flip;                   // the live frame until the framebuffer says it is shown
 	uint64_t perfAt;                // performTransaction of the live transaction
 	AnaHeld<OSObject> held;         // the live transaction's surface, held back while the GPU still draws it (dp_showHeld)
 	IOLock *showLock;               // one thread at a time shows a frame here (null, no memory: no frame is held)
-	uint64_t heldMark, heldAt;      // the newest submission into its surface when it came, and when
 	IOWorkLoop *loop;               // the accelerator's, with a reference: the poll is taken off it at the end
 	IOTimerEventSource *txPoll;     // asks done() until the frame is shown (on the accelerator's loop)
 	thread_call_t announce;
@@ -1323,9 +1321,7 @@ static bool dp_flip(DPState &p, void *sfc, IOMemoryDescriptor *md, uint32_t off,
 	// the transaction completes once the framebuffer says the frame is shown (virtio: the host has taken the flip, its
 	// fenced flush answered; NVIDIA: the display engine latched it): until then the buffer it replaces may still be
 	// read, and CoreDisplay would draw into it again (isTransactionComplete)
-	p.flipAt = mach_absolute_time();
-	p.flipWaited = false;
-	p.flipSeq = f.seq;
+	p.flip.sent(f.seq, mach_absolute_time());
 	gFlips++;
 	uint64_t t1 = mach_absolute_time();
 	gFlipNs += t1 - t0;
@@ -1429,15 +1425,14 @@ static void dp_show(void *self, void *sfc)         // the pipe's surface for pla
 	// the surface's pixels as the framebuffer's 32-bit xRGB: 8-bit BGRA copies as it is; 10-bit ARGB2101010
 	// ('l10r', 'w30r': CoreDisplay's BGR10A2 surfaces) keeps the top 8 bits of each channel; anything else (half
 	// float 'RGhA', 8- or 16-bit formats) is not shown rather than shown wrong
-	const uint32_t fmt = sfc_getPixelFormat(sfc), spp = w ? bpr / w : 0;
-	const bool ten = fmt == 'l10r' || fmt == 'w30r';
-	const bool ok = sc->depthBytes == 4 && spp >= 4 && (ten || fmt == 'BGRA' || fmt == 0 || spp == 4);
-	if (!ok) {
+	const uint32_t fmt = sfc_getPixelFormat(sfc);
+	const AnaCopyFormat format = anaCopyFormat(fmt, w, bpr);
+	if (sc->depthBytes != 4 || format == kAnaCopySkip) {
 		static uint32_t lastBad, changes;
 		if (fmt != lastBad && anaLogNow(changes++)) {
 			lastBad = fmt;
-			IOLog("anathema-dp: surface format %08x (%u bytes/pixel) is not shown on this %u-byte framebuffer\n",
-			      fmt, spp, sc->depthBytes);
+			IOLog("anathema-dp: surface format %08x (%u pixels, %u bytes/row) is not shown on this %u-byte framebuffer\n",
+			      fmt, w, bpr, sc->depthBytes);
 		}
 		return;
 	}
@@ -1449,9 +1444,9 @@ static void dp_show(void *self, void *sfc)         // the pipe's surface for pla
 	// exhaustion"; at least 2000 entries, a 4K frame has 8100 pages).
 	const bool wired = md->prepare() == kIOReturnSuccess;
 	uint64_t mapping = 0;
-	// (AnathemaFB's own writes check must not take this copy for somebody else's)
-	if (p.ops->copyBegin) p.ops->copyBegin(fb);
-	for (uint32_t y = 0; y < rows;) {
+	uint32_t y = 0;
+	bool unmapped = false;
+	while (y < rows) {
 		const uint64_t at = off + (uint64_t)y * bpr;
 		uint64_t start, len;
 		const uint32_t n = anaCopyWindow(at, (uint64_t)px * 4, bpr, rows - y, srcLen, dpCopyWindow, &start, &len);
@@ -1460,13 +1455,15 @@ static void dp_show(void *self, void *sfc)         // the pipe's surface for pla
 		const IOOptionBits opt = kIOMapAnywhere | kIOMapReadOnly;
 		IOMemoryMap *map = wired ? md->createMappingInTask(kernel_task, 0, opt | kIOMapPrefault, start, len) : nullptr;
 		if (!map) map = md->createMappingInTask(kernel_task, 0, opt, start, len);
-		if (!map) break;
+		if (!map) { unmapped = true; break; }
+		// Announce only when the first window is ready. Pair every copyBegin with a flush.
+		if (!y && p.ops->copyBegin) p.ops->copyBegin(fb);
 		const uint64_t m1 = mach_absolute_time();
 		const uint8_t *src = (const uint8_t *)map->getVirtualAddress() + (at - start);
 		for (uint32_t k = 0; k < n; k++, y++) {
 			uint8_t *dst = sc->base + (size_t)y * sc->rowBytes;
 			const uint8_t *line = src + (size_t)k * bpr;
-			if (!ten) {
+			if (format == kAnaCopyBGR8) {
 				memcpy(dst, line, (size_t)px * 4);
 				continue;
 			}
@@ -1482,6 +1479,8 @@ static void dp_show(void *self, void *sfc)         // the pipe's surface for pla
 		mapping += m1 - m0 + (mach_absolute_time() - m2);
 	}
 	if (wired) md->complete();
+	if (!y) return;       // no source row was mapped: keep the current picture
+	anaBlackRest(sc->base, sc->width, sc->height, sc->rowBytes, sc->size, px, unmapped ? rows : y);      // rows that could not be mapped keep the picture before
 	const uint64_t t2 = mach_absolute_time(), t1 = t0 + mapping;
 	dp_noteSurface(sfc_getSurfaceID(sfc), px, rows, fmt, sc->base, sc->rowBytes, sc->size);
 	if (track) dp_logAfter(sc, sfc, false);
@@ -1530,10 +1529,9 @@ struct DPEnv {
 	bool tryLock() { return !p.showLock || IOLockTryLock(p.showLock); }
 	void unlock() { if (p.showLock) IOLockUnlock(p.showLock); }
 	void show(OSObject *sfc) { dp_show(pipe, sfc); }
-	bool ready(OSObject *sfc)
+	bool ready(OSObject *sfc, uint64_t mark, uint64_t at)
 	{
-		absolutetime_to_nanoseconds(mach_absolute_time() - p.heldAt, &ns);
-		uint64_t mark = p.heldMark;
+		absolutetime_to_nanoseconds(mach_absolute_time() - at, &ns);
 		still = mark && dp_surfaceBusy(fam_pipe_getFramebuffer(pipe), sfc, &mark);
 		return !still || ns >= kHoldMaxNs;
 	}
@@ -1547,12 +1545,7 @@ static uintptr_t dp_performTransaction(void *self, uintptr_t tx, uintptr_t, uint
 	uint64_t mark = 0;      // (only work submitted before this frame holds it, not the next frames' into the same surface)
 	DPEnv env{self, p};
 	const bool hold = p.ops && p.showLock && dp_surfaceBusy(fam_pipe_getFramebuffer(self), sfc, &mark) && mark;
-	if (hold) {
-		p.heldAt = p.perfAt;
-		p.heldMark = mark;
-		__sync_synchronize();
-	}
-	anaFrameComes(p.held, env, sfc, hold);
+	anaFrameComes(p.held, env, sfc, hold ? mark : 0, p.perfAt);
 	if (hold && p.txPoll) p.txPoll->setTimeoutUS(500);
 	return kIOReturnSuccess;
 }
@@ -1562,9 +1555,9 @@ static bool dp_showHeld(void *pipe)
 {
 	DPState &p = dps(pipe);
 	DPEnv env{pipe, p};
-	const bool held = p.held.surface != nullptr;
+	if (!p.showLock) return true;           // without a lock this pipe never holds a frame
 	if (!anaFrameTry(p.held, env)) return false;
-	if (!held || !env.ns) return true;      // (nothing was held, or the other thread has shown it)
+	if (!env.ns) return true;      // (nothing was held, or the other thread has shown it)
 	gHeld++;
 	gHeldNs += env.ns;
 	if (env.ns > 100000000ull) gHeldLong++;
@@ -1577,22 +1570,30 @@ static bool dp_showHeld(void *pipe)
 // gives once the answer is there
 static bool dp_flipDone(DPState &p)
 {
-	uint64_t seq = p.flipSeq;
-	if (!seq || !p.fb) return true;
+	const uint64_t ticket = p.flip.ticket();
+	if (!ticket || !p.fb) return true;
+	const uint64_t seq = p.flip.sequence(), start = p.flip.since();
+	const uint64_t current = p.flip.ticket();
+	if (!seq || current != ticket) return !current;
 	// (AnathemaFB says done as well when the host leaves the flip unanswered for 400 ms: vgPipeDone; AnathemaNouveau
 	// when the display engine has not latched it in 500 ms)
-	if (p.ops->done && !p.ops->done(p.fb, seq)) {
+	const bool pending = p.ops->done && !p.ops->done(p.fb, seq);
+	if (pending) {
 		uint64_t now, at;
 		absolutetime_to_nanoseconds(mach_absolute_time(), &now);
-		absolutetime_to_nanoseconds(p.flipAt, &at);
+		absolutetime_to_nanoseconds(start, &at);
 		if (!anaFlipOver(false, now, at)) return false;
-		static int never;
-		if (never++ < 8) IOLog("anathema-dp: %s never said that frame %llu is shown: given up\n", p.fb->getName(), seq);
 	}
 	// the family and the poll ask on different threads: only this flip is cleared, not one sent meanwhile
-	if (OSCompareAndSwap64(seq, 0, &p.flipSeq) && p.flipWaited) {
+	if (!p.flip.retire(ticket)) return !p.flip.ticket();    // ask again if another frame replaced this one during done()
+	if (pending) {
+		static uint32_t never;
+		if (__atomic_fetch_add(&never, 1, __ATOMIC_RELAXED) < 8)
+			IOLog("anathema-dp: %s never said that frame %llu is shown: given up\n", p.fb->getName(), seq);
+	}
+	if (p.flip.didWait(ticket)) {
 		uint64_t ns = 0;
-		absolutetime_to_nanoseconds(mach_absolute_time() - p.flipAt, &ns);
+		absolutetime_to_nanoseconds(mach_absolute_time() - start, &ns);
 		gFlipWaits++;
 		gFlipWaitNs += ns;
 	}
@@ -1614,7 +1615,7 @@ static uintptr_t dp_isTransactionComplete(void *self, uintptr_t, uintptr_t, uint
 		}
 		return 1;
 	}
-	p.flipWaited = true;
+	p.flip.waiting();
 	if (p.txPoll) p.txPoll->setTimeoutUS(500);
 	return 0;
 }
@@ -1631,7 +1632,7 @@ static void dp_txPoll(OSObject *pipe, IOTimerEventSource *t)
 static void dp_frameEvent(void *pipe, uint32_t event, uint64_t seq)
 {
 	if (event != kAnaScanoutEventFrameDone || !pipe) return;
-	uint64_t live = dps(pipe).flipSeq;
+	uint64_t live = dps(pipe).flip.live();
 	if (live && seq >= live) fam_pipe_signalTransactionInterrupt(pipe, pipe);
 }
 typedef uintptr_t (*dp_tx_fn)(void *, uintptr_t);

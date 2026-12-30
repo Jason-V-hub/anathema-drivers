@@ -1038,6 +1038,8 @@ uint32_t Rtw89Backend::waitScan(uint32_t mask, uint32_t ms)
 		got = waitEvents(mask | (keys ? EV_EAPOL : 0), 1000);
 		if (!got && rightAgain())
 			got = mask & EV_FW_ERROR;
+		if (!got)
+			rtw_sta_still_there();  /* (a card without power would go through all its channels first; dead is an EV_FW_ERROR) */
 	}
 	if (!(got & EV_EAPOL))
 		return got;

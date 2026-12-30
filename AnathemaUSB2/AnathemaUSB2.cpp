@@ -84,18 +84,12 @@ IOBufferMemoryDescriptor *IOBufferMemoryDescriptorLow::inTaskWithPhysicalMask(ta
 	return checked(md, capacity, "mask");
 }
 
-// The class is Apple's; only the public initialiser of its superclass is used on a fresh object. It is all that is left
-// of it without an IOMMU.
-class AppleUSBHostDMABufferMemoryDescriptor : public IOBufferMemoryDescriptor {
+// The metaclass allocates the actual buffer. Use the public initialiser on the checked base pointer.
+class AppleUSBHostDMABufferMemoryDescriptor {
 public:
 	static IOBufferMemoryDescriptor *inTaskWithOptionsLo(task_t task, IOOptionBits options, vm_size_t capacity,
 	    vm_offset_t alignment, unsigned int spec, IOMapper *mapper)
 	    __asm__("_AnathemaUSB2_buffer_inTaskWithOptions");
-	static bool initLow(IOBufferMemoryDescriptor *md, task_t task, IOOptionBits options, vm_size_t bytes, vm_offset_t alignment)
-	{
-		return static_cast<AppleUSBHostDMABufferMemoryDescriptor *>(md)->initWithPhysicalMask(task, options, bytes, alignment,
-		    0xFFFFFFFFULL & ~(uint64_t)PAGE_MASK);
-	}
 };
 IOBufferMemoryDescriptor *AppleUSBHostDMABufferMemoryDescriptor::inTaskWithOptionsLo(task_t task, IOOptionBits options,
     vm_size_t capacity, vm_offset_t alignment, unsigned int spec, IOMapper *mapper)
@@ -108,7 +102,8 @@ IOBufferMemoryDescriptor *AppleUSBHostDMABufferMemoryDescriptor::inTaskWithOptio
 		return NULL;
 	}
 	vm_size_t bytes = capacity < 2 * PAGE_SIZE ? 2 * PAGE_SIZE : capacity;
-	if (!initLow(md, task, options | kIOMemoryPhysicallyContiguous, bytes, alignment)) {
+	if (!md->initWithPhysicalMask(task, options | kIOMemoryPhysicallyContiguous, bytes, alignment,
+	    0xFFFFFFFFULL & ~(uint64_t)PAGE_MASK)) {
 		md->release();
 		return checked(NULL, capacity, "options");
 	}
@@ -201,20 +196,22 @@ public:
 	static bool copies(IODMACommand *c) { return c->getIOMemoryDescriptor() != c->getMemoryDescriptor(); }
 	static IOReturn limit(IODMACommand *c, UInt64 offset, UInt64 length, const char **step)
 	{
-		IODMACommandLow *l = static_cast<IODMACommandLow *>(c);
+		// The caller's command need not derive from this helper. Form pointers to the protected
+		// base members here and read them through the IODMACommand that owns them.
+		auto read = [c](auto member) { return c->*member; };
 		SegmentOptions o = {};
 		o.fStructSize = sizeof(o);
 		o.fNumAddressBits = 32;
-		o.fMaxSegmentSize = l->fMaxSegmentSize;
-		o.fMaxTransferSize = l->fMaxTransferSize;
-		o.fAlignment = l->fAlignMask + 1;
-		o.fAlignmentLength = l->fAlignMaskLength + 1;
-		o.fAlignmentInternalSegments = l->fAlignMaskInternalSegments + 1;
+		o.fMaxSegmentSize = read(&IODMACommandLow::fMaxSegmentSize);
+		o.fMaxTransferSize = read(&IODMACommandLow::fMaxTransferSize);
+		o.fAlignment = read(&IODMACommandLow::fAlignMask) + 1;
+		o.fAlignmentLength = read(&IODMACommandLow::fAlignMaskLength) + 1;
+		o.fAlignmentInternalSegments = read(&IODMACommandLow::fAlignMaskInternalSegments) + 1;
 		IOMemoryDescriptor *md = const_cast<IOMemoryDescriptor *>(c->getMemoryDescriptor());
 		md->retain();
 		// the public way to a new specification; what it prepares is given up at once
-		IOReturn ret = c->IODMACommand::prepareWithSpecification(l->fOutSeg, &o, l->fMappingOptions & ~kIterateOnly, NULL,
-		    offset, length, false, false);
+		IOReturn ret = c->IODMACommand::prepareWithSpecification(read(&IODMACommandLow::fOutSeg), &o,
+		    read(&IODMACommandLow::fMappingOptions) & ~kIterateOnly, NULL, offset, length, false, false);
 		if (ret == kIOReturnSuccess) *step = "limit complete", ret = c->IODMACommand::complete(false, false);
 		if (ret == kIOReturnSuccess) *step = "limit clear", ret = c->IODMACommand::clearMemoryDescriptor(false);
 		if (ret == kIOReturnSuccess) *step = "limit set", ret = c->IODMACommand::setMemoryDescriptor(md, false);

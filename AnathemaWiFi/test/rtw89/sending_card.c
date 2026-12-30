@@ -145,6 +145,17 @@ void card_on_sleep(void (*f)(void)) { host_on_sleep = f; }
 void card_second(void) { rtw_sta_poll(); }
 bool card_given_up(void) { return S.dead; }
 unsigned card_limit(unsigned set) { return set ? S.meter.limit = set : S.meter.limit; }
+/* off the bus or without power: the register every look reads is ones. FATAL: who hears that the card is given up; NULL: it is back */
+static void (*on_fatal)(void);
+static void says_fatal(void *c) { on_fatal(); }
+void card_ones(void (*fatal)(void))
+{
+	static u32 was; u32 *r = &regs[R_AX_SYS_CFG1 / 4];
+	rtw_os_lock();
+	if (fatal) on_fatal = fatal, was = *r;
+	*r = fatal ? ~0u : was; S.ev.fatal = fatal ? says_fatal : NULL;
+	rtw_os_unlock();
+}
 /* power off and on */
 void card_anew(void) { rtw_os_lock(); out(~0u, false); back(); card_stuck = card_lose = card_dumb = 0; card_lazy = 0; regs[TXEN / 4] = ~0u; S.dead = false; rtw_os_unlock(); }
 

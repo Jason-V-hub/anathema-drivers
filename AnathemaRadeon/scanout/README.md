@@ -20,11 +20,61 @@ and an independent destination. The owner must handle alias tracking,
 cache coherency and synchronization until completion. Never derive GPU VAs
 from a CPU pointer or the PCI aperture.
 
+After validating all mappings, the planner combines adjacent GPU virtual
+addresses into runs before splitting at the 4 MiB packet limit. A gap ends
+a run. Physical adjacency is irrelevant. Row padding stays untouched.
+
+The host suite replays synthetic 610M and 7900 XTX discovery records on
+separate address spaces. It checks packet addresses, pixel bytes, sentinels
+and rejection of stale or cross-adapter bindings. For a tightly packed
+1024 × 768 frame backed by 768 consecutive 4 KiB mappings, one packet now
+covers all 3 MiB. A caller already passing a single span sees no change.
+
 This code registers no framebuffer and submits no packets. Firmware, queues,
 residency management and a real display backend remain separate work.
 
 Adapted from the [MIT scanout tests](https://github.com/Jason-V-hub/anathema-drivers/tree/63aea5006b4290a74c416c1a866bffb6582a45a4/tests/gpu)
 and their original packet format references. The repository MIT license applies.
+
+When discovery and mapping come from separate snapshots, use
+`planDiscovered` in `discovered_copy.h`. Stamp the bytes with the boot,
+adapter cookie, reset epoch and PCI IDs at capture. Supply the current
+provider independently. Its cookie must also match the active VM, even
+when the other card has the same PCI IDs. Keep cookies unique, advance
+the epoch on reset and invalidate old mappings before reuse. The caller
+must serialize changes throughout planning and use. This checks consistency
+of supplied records only. It cannot prove who captured the bytes.
+
+For an offline indirect buffer, `planDiscoveredIB` in `discovered_ib.h`
+uses the same inputs plus a separate GPU-readable binding in the current
+VM. Supply the GPU mapping and start and length alignments in bytes.
+This helper accepts power-of-two alignments of at least four bytes.
+Capacity is in 32-bit words. The return value is in **bytes**, including
+any trailing zero SDMA NOPs. Zero means no plan and leaves the output
+unchanged. Keep all three mappings pinned through completion.
+
+Before choosing command storage, `measureDiscoveredIB` accepts the same
+discovery, VM, source and target plus the required size alignment. It
+counts exact padded **bytes** without an output buffer. Zero indicates
+invalid input or an oversized command. For a padded 4K target, changing
+source runs from 15 to 16 pages can increase the size from 60,480 to
+73,728 bytes because more breaks fall inside rows. Rerun the full planner
+with the actual IB binding and current inputs before using any result.
+After a remap, different commands can have the same padded size. Use only
+the nonzero byte count from the fresh plan. A shorter plan can leave old
+commands beyond that length.
+
+The same 16-page example fits a 64 KiB command buffer in two parts.
+The first 1,920 rows take 65,536 bytes and the last 240 take 8,224 bytes
+including their own padding. Advance the input by its stride and the
+output by its pitch for each row skipped. Keep the entire destination
+reserved across parts, including rows outside the current view. A view
+alone cannot detect overlaps with a prefix it no longer describes.
+Keep one source snapshot throughout and discard a partial picture
+if any part fails or its mappings change.
+
+The host tests compare both profiles with the raw plans, including
+short buffers and padding. No allocation, queue or device is opened.
 
 The display guard checks all eight memory-hub addresses before sampling
 them. A missing register read, an invalid location pair or a changed BAR5
@@ -47,6 +97,12 @@ reconfiguration. Resolve the firmware display path to a unique adapter
 cookie and keep the cookie stable through relocation. An absent GOP,
 ambiguous path, modeset or reset invalidates the snapshot. Never substitute
 the virtual VGA framebuffer or infer the owner from an address alone.
+
+Pass the independently verified, page-aligned VRAM size in bytes after the
+current aperture in `bootHead` and `planBootCopy`. The surface and its entire
+pinned reservation must fit both the aperture and VRAM. A 32 GiB BAR alone
+does not make 32 GiB accessible. The original overloads reject windows larger
+than 256 MiB. Use the explicit limit even for smaller windows when known.
 
 `BootSurface` uses byte counts, including pitch. `PinnedSurface.offset` is the
 start of an exclusive VRAM reservation relative to VRAM zero. Its GPU mapping

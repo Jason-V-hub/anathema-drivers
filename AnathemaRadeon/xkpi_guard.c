@@ -322,9 +322,16 @@ xkpi_guard_setup(struct amdgpu_device *adev, struct pci_dev *pdev)
 	/* FB_OFFSET, in 16 MiB: what get_mc_fb_offset of MMHUB 3.3 and of GC 9's hub (MMHUB 1.0 has none) work out */
 	in.aper_base = (uint64_t)(mmhub_before[2] & 0xffffff) << 24;
 	in.vram_size = (uint64_t)adev->nbio.funcs->get_memsize(adev) << 20;
-	if (xb_boot_fb(&gop_addr, &gop_size, &gw, &gh, &grow, &gdepth) == 0) {
+	switch (xb_boot_fb(&gop_addr, &gop_size, &gw, &gh, &grow, &gdepth)) {
+	case 0:
 		in.gop_addr = gop_addr;
 		in.gop_size = gop_size;
+		break;
+	case -1:	/* no console */
+		break;
+	default:
+		printf("AnathemaRadeon: guard: boot framebuffer size overflow, refusing\n");
+		return (0);
 	}
 	memcpy(in.pipe, before, sizeof(before));
 	in.bar0_base = pci_resource_start(pdev, 0);

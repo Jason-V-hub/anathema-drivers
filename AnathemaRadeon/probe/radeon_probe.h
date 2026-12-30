@@ -34,7 +34,8 @@ struct rp_result {
 	struct rp_block block[RP_MAX_BLOCKS];
 };
 
-// 0 or a negative errno-style code; err gets a one-line reason
+// 0 publishes all retained blocks. Excess blocks are an error. A negative
+// result leaves count zero and other fields unspecified. err gets a reason.
 int rp_parse_discovery(const uint8_t *bin, size_t len, struct rp_result *out, char *err, size_t errlen);
 const char *rp_hw_name(unsigned hw_id);
 // version of the first instance of hw_id, -1 if absent; VCN's revision drops the en/decode bits [7:6] as amdgpu does
@@ -44,9 +45,14 @@ int rp_ucode_prefix(const struct rp_result *r, unsigned hw_id, char *buf, size_t
 // calls fn for each firmware file (without "amdgpu/" and ".bin") amdgpu lists for this ASIC; returns the count
 typedef void (*rp_fw_fn)(void *ctx, const char *block, const char *file);
 int rp_firmware(const struct rp_result *r, rp_fw_fn fn, void *ctx);
-// ACPI VFCT: finds the image for bus/dev/fn/vendor/device; 0 and *img/*imglen, or a negative code
+// ACPI VFCT finds one image for bus/dev/fn/vendor/device. A miss returns -2.
+// Invalid or ambiguous data returns -22. On failure both outputs are cleared.
 int rp_vfct_find(const uint8_t *tbl, size_t len, unsigned bus, unsigned dev, unsigned fn, unsigned vendor, unsigned device,
                  const uint8_t **img, uint32_t *imglen);
+// Same result, optionally reporting bytes left inside the declared table after
+// a complete record but too few for another header. Zero in all other cases.
+int rp_vfct_find_diag(const uint8_t *tbl, size_t len, unsigned bus, unsigned dev, unsigned fn, unsigned vendor, unsigned device,
+                      const uint8_t **img, uint32_t *imglen, uint32_t *trailing_bytes);
 // register access for rp_read_discovery; rd/wr take dword indices, out-of-range reads return ~0
 struct rp_mmio {
 	void *ctx;
