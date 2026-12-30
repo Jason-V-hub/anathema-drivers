@@ -20,7 +20,7 @@ bool anx_fw_need(const char *const *, unsigned) { return true; }
 }
 void rtw_xnu_reserve() {} void rtw_xnu_detach() {} void rtw_xnu_kick() {}
 void rtw_xnu_run(bool on) { if (!on) rtw_os_bus_master(nullptr, false); }
-bool rtw_xnu_attach(IOPCIDevice *, void (*)(void *), void *) { return true; }
+bool rtw_xnu_attach(IOPCIDevice *, void (*)(void *), void *, IOUSBHostInterface *) { return true; }
 void rtw_xnu_counts(struct rtw_xnu_counts *c) { memset(c, 0, sizeof *c); }
 
 struct Client : WiFiBackendClient {
@@ -150,7 +150,7 @@ static bool removed(int n)
 	c = new AnxWiFiController; i = new AnxStaInterface;
 	c->iface = i; i->ctl = c; c->loop.queues = AnxStaInterface::kNumTx + 2; c->be = new front::Backend{b};
 	baseStops = letGo = 0;
-	auto go = [] { front::IOService p; i->stop(c); c->teardown(&p); };
+	auto go = [] { front::IOService p; i->stop(c); c->teardown(&p, false); };
 	twoBegin(n, go);
 	b->powerOn();
 	bool came = twoEnd();

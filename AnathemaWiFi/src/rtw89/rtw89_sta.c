@@ -2745,6 +2745,10 @@ int rtw_sta_set_key(int pairwise, unsigned idx, const uint8_t key[16], const uin
 		if (rtw_address_speaks() || S.dead)
 			ret = -ETIMEDOUT;
 	}
+	/* a group key: the access point uses it once it has our answer, which waits for this. The link lives without it, so no error; and
+	 * from a firmware that has never said such a thing nothing is waited for */
+	if (!ret && !pairwise && rtw_address_speaks() && !card_done(since))
+		rtw_os_log(RTW_LOG_NAME ": no answer to a new group key\n");
 	if (pairwise) {
 		if (!ret)
 			anx_pmf_keyed(&S.pmf);

@@ -9,6 +9,7 @@
 #include <IOKit/IOTimerEventSource.h>
 #include <IOKit/IOWorkLoop.h>
 #include <IOKit/IOLib.h>
+#include <IOKit/IOPlatformExpert.h>
 #include <pexpert/pexpert.h>
 #include "colour.h"
 #include "colour_policy.h"
@@ -27,6 +28,18 @@ class AnathemaFBAperture : public IOMemoryDescriptor
 	IOMemoryDescriptor *gave[kGave];
 	uint32_t gaves;
 	IOLock *lock;                   // no mapping is made during an exchange
+	// The kernel's text console paints through one of the kernel's mappings, holding a spin lock: it cannot take a page fault. Before
+	// an exchange, and as long as the memory is exchanged, it gets the card's memory in a mapping of ours that never changes.
+	IOMemoryMap *card;              // that mapping, with every page entered
+	struct { IOMemoryMap *map; IOByteCount offset; } kernel[kGave];         // what the kernel mapped, held so that an address stays theirs
+	uint32_t kernels;
+	bool unknown;                   // the kernel has a mapping that found no place in the list: no exchange
+	bool painted;                   // the console was sent to `card`: it stays for ever
+	uint64_t clearAt;               // a character begun at the old address is painted by then
+	static const uint32_t kPaintMS = 500;
+	bool consoleAside();            // true: the console had to be moved just now
+	bool ready();                   // makes `card`
+	void enter();                   // the kernel's mappings: every page is there again
 	friend class AnathemaFBColourScreen;
 	friend struct Screen;           // colour_screen_test.cpp
 	IOMemoryDescriptor *now() { return mine->getMemoryDescriptor(); }
@@ -73,7 +86,7 @@ class AnathemaFBColourScreen : public OSObject
 	uint32_t *sent;                 // what the screen shows, before the table
 	uint32_t *line;
 	IOBufferMemoryDescriptor *ram;
-	IOMemoryMap *screen;            // the card's memory, whatever macOS's mappings point to
+	IOMemoryMap *screen;            // aper->card: the card's memory, whatever macOS's mappings point to
 
 	static void tick(OSObject *owner, IOTimerEventSource *t);
 	static IOReturn setOnLoop(OSObject *me, void *range, void *mode, void *out, void *);

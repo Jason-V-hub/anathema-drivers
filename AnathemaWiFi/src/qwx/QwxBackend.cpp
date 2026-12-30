@@ -47,6 +47,7 @@ typedef uint64_t IOPMDriverAssertionID;
 #include "qwx_fw.h"
 #include "../wpa/rx_rules.h"
 #include "../wpa/wpa.h"
+#include "../wpa/btm_link.h"
 #include "../wpa/ccmp_replay.h"
 #include "../wpa/replay_row.h"
 #include "../iwl/bss_params.h"
@@ -66,7 +67,6 @@ enum {
 	kMaxScan = 128,           /* scan results kept */
 	kMaxIes = 2048,           /* elements kept of each: a whole frame's */
 	kBssMaxAgeMs = 6000,      /* scan results older than this are not joined without a fresh scan */
-	kKeyingMs = 10000,        /* time for the 4-way handshake */
 	kSilentMs = 4000,         /* our message 2 is out and the access point says nothing more: it repeats its own for about three seconds */
 	kFourthMs = 1500,         /* message 4 has no acknowledgement: it asks again within a second, or it has the message all the same */
 	kExtKeyingMs = 10000,     /* external supplicant: time from association to setKey(pairwise) */
@@ -97,6 +97,7 @@ enum : uint32_t {
 	EV_NUMBERS = 1u << 16,    /* the packet numbers are lost (replay_row.h) */
 	EV_SA = 1u << 17,         /* protected management frames: something to ask the AP, or to answer (saWork()) */
 	EV_FOURTH = 1u << 18,     /* our key message was reported, or its key is there (keyDue) */
+	EV_ACTION = 1u << 19,     /* actionOut has something to send */
 	EV_QUIT = 1u << 31,
 };
 
@@ -192,6 +193,7 @@ public:
 	int join(const WiFiJoinParams &p) override;
 	int setMacAddress(const uint8_t m[6]) override;
 	int disconnect(uint16_t reason) override;
+	int sendAction(const uint8_t *body, size_t len) override;
 	int setKey(const WiFiKey &k) override;
 	int setCountry(const char cc[2]) override;
 	int tx(const void *frame, size_t len) override;
@@ -288,6 +290,8 @@ public:
 	struct anx_pmf pmf{};
 	uint64_t mgmtTxPn = 0, mgmtRxPn = 0;                    /* the last one used, and the last one taken */
 	struct { bool reply, ask; uint8_t replyBody[4], askBody[4]; } sa{};
+	AnxActionOut actionOut = {};            /* evLock: for actionWork() */
+	void actionWork();
 	uint16_t deauthReason = 0;
 	uint64_t keyingSince = 0;
 	volatile uint64_t apLife = 0;   /* when a frame last came that only our AP can have sent (../mlme/ap_life.h) */
@@ -375,7 +379,7 @@ public:
 	int sendData(const uint8_t *da, const uint8_t *typeAndPayload, size_t len, bool protect);
 	int sendEapol(const uint8_t *eapol, size_t len, bool protect);
 	void setLink(uint32_t state, int reason);
-	const Bss *findBss(const WiFiJoinParams &p);
+	const Bss *findBss(const WiFiJoinParams &p, uint64_t since = UINT64_MAX);
 	void forgetBss(const uint8_t *bssid)
 	{
 		for (auto &b : bss)
@@ -528,7 +532,7 @@ static DmaMem *takeKept(size_t size, size_t align, bool any)
 		return nullptr;
 	IOSimpleLockLock(poolLock);
 	for (DmaMem **pp = &keptDma; *pp; pp = &(*pp)->next)
-		if (any || ((*pp)->size == size && (*pp)->align == align)) {
+		if (any || ((*pp)->size == size && !((*pp)->pa & (align - 1)))) {
 			d = *pp;
 			*pp = d->next;
 			break;
@@ -598,9 +602,12 @@ static DmaMem *newDma(size_t size, size_t align)
  * and the next load takes it from there. Not when the card stays and didn't confirm
  * that it is off the bus: that piece may be written to. A card that macOS is taking out of its slot never confirms (its
  * configuration space reads as ones from then on), but the next card there comes after a reset, and only a card uses this memory.
+ * Without a reserve (a card that came later) the same goes for the pieces of more than 64 KiB the card was started with: given
+ * back, they are soon in use elsewhere, and the 512 KiB the card's boot loader needs in one piece were not to be had again after
+ * one or two unloads (seen with 4 GB of memory). At most as much as the largest reserve; what was used last comes first.
  */
 static DmaMem *reserve;
-static const char kReserveKey[] = "AnathemaWiFi card memory";
+static const char kReserveKey[] = "AnathemaWiFi card memory", kPiecesKey[] = "AnathemaWiFi card pieces";
 static struct { uint32_t at, len; } reserveUsed[64];       /* sorted by place */
 static uint32_t reserveN;
 
@@ -615,11 +622,9 @@ static void leaveReserve(bool forNext)
 		p->removeProperty(kReserveKey);
 }
 
-/* what an earlier load of this kext left */
-static DmaMem *leftReserve()
+/* the memory of an IODMACommand an earlier load of this kext left. Takes over the count O came with */
+static DmaMem *leftDma(OSObject *o, size_t align)
 {
-	IOService *p = IOService::getPlatform();
-	OSObject *o = p ? p->copyProperty(kReserveKey) : nullptr;
 	IODMACommand *cmd = OSDynamicCast(IODMACommand, o);
 	IOBufferMemoryDescriptor *md = cmd ? OSDynamicCast(IOBufferMemoryDescriptor, cmd->getIOMemoryDescriptor()) : nullptr;
 	IODMACommand::Segment64 seg = {};
@@ -627,19 +632,57 @@ static DmaMem *leftReserve()
 	UInt32 n = 1;
 	DmaMem *d = nullptr;
 	if (md && cmd->gen64IOVMSegments(&off, &seg, &n) == kIOReturnSuccess && n == 1 && seg.fLength >= md->getLength() &&
-	    !(seg.fIOVMAddr & ((8u << 20) - 1)) && (d = (DmaMem *)IOMalloc(sizeof *d))) {
+	    !(seg.fIOVMAddr & (align - 1)) && (d = (DmaMem *)IOMalloc(sizeof *d))) {
 		bzero(d, sizeof *d);
 		md->retain();
 		d->md = md;
-		d->cmd = cmd;                   /* with the count copyProperty() took */
+		d->cmd = cmd;
 		d->size = (size_t)md->getLength();
-		d->align = 8u << 20;
+		d->align = align;
 		d->pa = seg.fIOVMAddr;
-		LOG("the card's memory of the last load is used again");
 		return d;
 	}
 	OSSafeReleaseNULL(o);
 	return nullptr;
+}
+
+static void leavePieces()
+{
+	IOService *p = IOService::getPlatform();
+	OSArray *a = reserve || !p ? nullptr : OSArray::withCapacity(32);
+	size_t sum = 0;
+	while (DmaMem *d = takeKept(0, 0, true)) {
+		if (a && d->size > 65536 && sum + d->size <= 32u << 20 && a->setObject(d->cmd)) {
+			sum += d->size;
+			d->md->release();       /* (the command holds it, prepared as it is) */
+			IOFree(d, sizeof *d);
+		} else {
+			dropDma(d);
+		}
+	}
+	if (a && a->getCount())
+		p->setProperty(kPiecesKey, a);
+	OSSafeReleaseNULL(a);
+}
+
+static uint32_t leftPieces()
+{
+	IOService *p = IOService::getPlatform();
+	OSObject *o = p ? p->copyProperty(kPiecesKey) : nullptr;
+	OSArray *a = OSDynamicCast(OSArray, o);
+	uint32_t n = 0;
+	for (unsigned i = a ? a->getCount() : 0; i-- > 0;) {    /* (from the back: the first is the first to be taken again) */
+		OSObject *c = a->getObject(i);
+		c->retain();
+		if (DmaMem *d = leftDma(c, 4096)) {
+			n++;
+			qwx_os_dma_free(d);
+		}
+	}
+	if (o)
+		p->removeProperty(kPiecesKey);
+	OSSafeReleaseNULL(o);
+	return n;
 }
 
 static void takeReserve()
@@ -651,8 +694,15 @@ static void takeReserve()
 	}
 	if (reserve || !poolLock)
 		return;
-	if ((reserve = leftReserve()))
+	IOService *p = IOService::getPlatform();
+	if ((reserve = leftDma(p ? p->copyProperty(kReserveKey) : nullptr, 8u << 20))) {
+		LOG("the card's memory of the last load is used again");
 		return;
+	}
+	if (uint32_t n = leftPieces()) {
+		LOG("%u pieces of the card's memory of the last load are used again", n);
+		return;
+	}
 	/* (aligned to 8 MiB: the firmware wants its memory aligned to its size) */
 	for (uint32_t mb = 32; mb >= 16 && !reserve; mb -= 8)
 		reserve = newDma((size_t)mb << 20, 8u << 20);
@@ -736,6 +786,16 @@ void *qwx_os_dma_alloc(size_t size, size_t align, uint64_t *paddr, void **handle
 	*paddr = d->pa;
 	*handle = d;
 	return va;
+}
+
+/* Is there so much in one piece in the reserve? (for what is good to have, and must not take the last large pieces of macOS) */
+bool qwx_os_dma_room(size_t size)
+{
+	DmaMem *d = cutReserve((size + 4095) & ~(size_t)4095, 4096);
+	if (!d)
+		return false;
+	giveBack(d);
+	return true;
 }
 
 void qwx_os_dma_free(void *handle)
@@ -1096,8 +1156,7 @@ QwxBackend::~QwxBackend()
 	/* A card that doesn't confirm it is off the bus may still write there: what it was told about stays where it is, until a card
 	 * does confirm it, else until the restart. The reserve and the frames always do */
 	if (!loose)
-		while (DmaMem *d = takeKept(0, 0, true))
-			dropDma(d);
+		leavePieces();
 	else if (uint32_t kept = keptKB())
 		LOG("the card doesn't confirm that it is off the bus: %u KB it could write to are not given back", kept);
 	while (rxHead) {
@@ -1467,6 +1526,8 @@ void QwxBackend::handleMgmt(uint8_t *f, uint32_t len, int rssi, uint32_t channel
 		} else if (f[24] == 4 && f[25] == 4 && len >= 30) {
 			uint8_t e[6] = { 60, 4, f[26], f[27], f[28], f[29] };
 			apSays(e, sizeof e, cur.r.capability);
+		} else if (linkState == kLinkUp && anxBtmFrame(f, len, mac, cur.r.bssid)) {
+			client->wifiMoveAsked(f + 24, len - 24, pmf.on);
 		}
 	}
 }
@@ -1682,6 +1743,17 @@ int QwxBackend::sendMgmt(uint16_t fc, const uint8_t *body, uint32_t len)
 	return wifiErr(r);
 }
 
+/* the control thread's: what sendAction() left. Before a disconnect() asked for after it */
+void QwxBackend::actionWork()
+{
+	uint8_t body[sizeof actionOut.body];
+	IOLockLock(evLock);
+	const uint32_t n = actionOut.take(body);
+	IOLockUnlock(evLock);
+	if (n && linkState == kLinkUp && sendMgmt(0x00d0, body, n) != kWiFiOK)
+		LOG("no room for the answer to the access point's request to move");      /* it asks again, or puts us out */
+}
+
 int QwxBackend::sendAssoc(const WiFiJoinParams &p)
 {
 	uint8_t body[400];
@@ -1702,6 +1774,8 @@ int QwxBackend::sendAssoc(const WiFiJoinParams &p)
 	if (!openNet && !externalSupplicant) {
 		memcpy(body + o, wpa.ie, (size_t)wpa.ie_len); o += (uint32_t)wpa.ie_len;
 	}
+	if (p.flags & kJoinMoves)
+		o += (uint32_t)anx_btm_cap(body + o, sizeof body - o, 1, cur.ies, cur.r.iesLen);
 	if (p.extraIEs && p.extraIEsLen && o + p.extraIEsLen <= sizeof body) {
 		memcpy(body + o, p.extraIEs, p.extraIEsLen); o += p.extraIEsLen;
 	}
@@ -1978,13 +2052,14 @@ int QwxBackend::scanBand(const WiFiScanRequest &q, const uint8_t *chans, int n)
 	return got & EV_SCAN_DONE ? kWiFiOK : got ? kWiFiErrIO : kWiFiErrTimeout;
 }
 
-const Bss *QwxBackend::findBss(const WiFiJoinParams &p)
+/* What was heard from SINCE on counts, however long ago that is: a search over all channels can last longer than kBssMaxAgeMs */
+const Bss *QwxBackend::findBss(const WiFiJoinParams &p, uint64_t since)
 {
 	const Bss *best = nullptr;
 	for (const Bss &b : bss) {
 		if (!b.valid || b.r.ssidLen != p.ssidLen || memcmp(b.r.ssid, p.ssid, p.ssidLen))
 			continue;
-		if (nowMs() - b.seenAt > kBssMaxAgeMs)
+		if (nowMs() - b.seenAt > kBssMaxAgeMs && b.seenAt < since)
 			continue;
 		if (memcmp(p.bssid, zeroMac, 6) && memcmp(p.bssid, b.r.bssid, 6))
 			continue;
@@ -2226,8 +2301,9 @@ int QwxBackend::joinOnce(const WiFiJoinParams &p)
 		memcpy(q.ssid, p.ssid, p.ssidLen);
 		q.ssidLen = p.ssidLen;
 		if (p.channel) { q.nChannels = 1; q.channels[0] = p.channel; }
+		const uint64_t t0 = nowMs();
 		client->wifiScanDone(doScan(q));
-		b = findBss(p);
+		b = findBss(p, t0);
 	}
 	if (!b) {
 		LOG("join: the network was not found");     /* (no names or addresses in the log: it goes into bug reports) */
@@ -2274,7 +2350,8 @@ int QwxBackend::joinOnce(const WiFiJoinParams &p)
 	joinEpoch++;
 	bzero(inUse, sizeof inUse);
 	IOLockLock(evLock);
-	events &= ~(EV_AUTH | EV_ASSOC | EV_EAPOL | EV_DEAUTH | EV_BEACON_MISS | EV_NUMBERS | EV_SA);
+	events &= ~(EV_AUTH | EV_ASSOC | EV_EAPOL | EV_DEAUTH | EV_BEACON_MISS | EV_NUMBERS | EV_SA | EV_ACTION);
+	actionOut.drop();
 	earlyEapolLen = 0;
 	w3.listen(w3.wpa3);
 	anx_pmf_start(&pmf, mac, cur.r.bssid, w3.protect);
@@ -2439,8 +2516,7 @@ int QwxBackend::joinOnce(const WiFiJoinParams &p)
 	}
 
 	/* the 4-way handshake */
-	/* (as long as wpa_supplicant gives it: an AP says each of its messages again for three seconds or more) */
-	uint64_t deadline = nowMs() + kKeyingMs, heardAt = nowMs();
+	uint64_t deadline = nowMs() + kWiFiHandshakeMs, heardAt = nowMs();
 	int news = 0, ones = 0;
 	clearEvents(EV_FOURTH);
 	while (!joinCancelled()) {              /* (sleep too: it waits for this join) */
@@ -2810,7 +2886,7 @@ void QwxBackend::ctlLoop()
 		if (apAskAt && up)
 			most = apWait(apAskAt, t, most);
 		uint32_t got = waitEvents(EV_REQUEST | EV_DEAUTH | EV_NUMBERS | EV_FW_ERROR | EV_QUIT | EV_EAPOL | EV_BEACON_MISS | EV_REG |
-		    EV_BSS | EV_WOKE | EV_SA | EV_FOURTH, !sw || sw > t + most ? most : sw > t ? (uint32_t)(sw - t) : 1);
+		    EV_BSS | EV_WOKE | EV_SA | EV_FOURTH | EV_ACTION, !sw || sw > t + most ? most : sw > t ? (uint32_t)(sw - t) : 1);
 		showNotes(pci);
 		if (quitting || (got & EV_QUIT))
 			break;
@@ -2846,6 +2922,8 @@ void QwxBackend::ctlLoop()
 		if ((got & EV_DEAUTH) && linkState != kLinkDown)
 			doDisconnect(deauthReason, false);
 		saWork(false);
+		if (got & EV_ACTION)
+			actionWork();
 		sayCounts();
 		if ((got & EV_NUMBERS) && linkState == kLinkUp) {
 			LOG("every frame from the access point counts as sent before: the link is made anew");
@@ -3015,6 +3093,19 @@ int QwxBackend::join(const WiFiJoinParams &p)
 	IOLockWakeup(evLock, &events, false);
 	IOLockUnlock(evLock);
 	return kWiFiOK;
+}
+
+int QwxBackend::sendAction(const uint8_t *body, size_t len)
+{
+	if (!up || linkState != kLinkUp) return kWiFiErrNotUp;
+	IOLockLock(evLock);
+	const bool ok = actionOut.put(body, len);
+	if (ok) {
+		events |= EV_ACTION;
+		IOLockWakeup(evLock, &events, false);
+	}
+	IOLockUnlock(evLock);
+	return ok ? kWiFiOK : kWiFiErrInval;
 }
 
 int QwxBackend::disconnect(uint16_t reason)

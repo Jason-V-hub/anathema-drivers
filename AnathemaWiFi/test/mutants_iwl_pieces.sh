@@ -28,5 +28,6 @@ try 'the pieces are never given back' $B 'for (auto &b : p->piece)' 'for (auto &
 try 'every start asks for new memory' $B $'\tif (b.va)' $'\tif (b.va && len != DmaPool::kPiece)'
 try 'the third generation is told the next buffer' $N 'rxBufs.pa(vid - 1)' 'rxBufs.pa(vid % kRxQueueSize)'
 try 'the older cards load firmware through 128 KB' $G 'kFwBounce = DmaPool::kPiece' 'kFwBounce = FH_MEM_TB_MAX_LENGTH'
+try 'a refused piece without its size' $B 'LOG("no contiguous memory for %u bytes", (uint32_t)len);' ';'
 [ $bad = 0 ] && echo "mutants_iwl_pieces: $n of $n caught"
 exit $bad

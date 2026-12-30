@@ -9252,38 +9252,41 @@ qwx_dp_link_desc_bank_free(struct qwx_softc *sc,
 	}
 }
 
+/* Each bank has its own size: large ones as long as there are any, smaller ones for the rest. */
 int
 qwx_dp_link_desc_bank_alloc(struct qwx_softc *sc,
-    struct dp_link_desc_bank *desc_bank, int n_link_desc_bank,
-    int last_bank_sz)
+    struct dp_link_desc_bank *desc_bank, uint32_t total,
+    uint32_t *n_link_desc_bank)
 {
-	struct qwx_dp *dp = &sc->dp;
+	uint32_t desc_sz, most = DP_LINK_DESC_ALLOC_SIZE_THRESH;
 	int i;
-	int ret = 0;
-	int desc_sz = DP_LINK_DESC_ALLOC_SIZE_THRESH;
 
-	for (i = 0; i < n_link_desc_bank; i++) {
-		if (i == (n_link_desc_bank - 1) && last_bank_sz)
-			desc_sz = last_bank_sz;
-
-		desc_bank[i].mem = qwx_dmamem_alloc(sc->sc_dmat, desc_sz,
-		    PAGE_SIZE);
-		if (!desc_bank[i].mem) {
-			ret = ENOMEM;
+	for (i = 0; total > 0; i++) {
+		if (i >= DP_LINK_DESC_BANKS_MAX)
 			goto err;
+		while ((desc_bank[i].mem = qwx_dmamem_alloc(sc->sc_dmat,
+		    desc_sz = MIN(total, most), PAGE_SIZE)) == NULL) {
+			if (most <= DP_LINK_DESC_BANK_MIN)
+				goto err;
+			most /= 2;
 		}
 
 		desc_bank[i].vaddr = QWX_DMA_KVA(desc_bank[i].mem);
 		desc_bank[i].paddr = QWX_DMA_DVA(desc_bank[i].mem);
 		desc_bank[i].size = desc_sz;
+		total -= desc_sz;
 	}
+	if (most < DP_LINK_DESC_ALLOC_SIZE_THRESH)
+		printf("%s: link descriptors in %d pieces, the smallest %u KB\n",
+		    sc->sc_dev.dv_xname, i, most >> 10);
 
+	*n_link_desc_bank = i;
 	return 0;
 
 err:
-	qwx_dp_link_desc_bank_free(sc, dp->link_desc_banks);
+	qwx_dp_link_desc_bank_free(sc, desc_bank);
 
-	return ret;
+	return ENOMEM;
 }
 
 void
@@ -9394,7 +9397,7 @@ qwx_dp_scatter_idle_link_desc_cleanup(struct qwx_softc *sc)
 
 int
 qwx_dp_scatter_idle_link_desc_setup(struct qwx_softc *sc, int size,
-    uint32_t n_link_desc_bank, uint32_t n_link_desc, uint32_t last_bank_sz)
+    uint32_t n_link_desc_bank, uint32_t n_link_desc)
 {
 	struct qwx_dp *dp = &sc->dp;
 	struct dp_link_desc_bank *link_desc_banks = dp->link_desc_banks;
@@ -9433,7 +9436,7 @@ qwx_dp_scatter_idle_link_desc_setup(struct qwx_softc *sc, int size,
 	rem_entries = n_entries_per_buf;
 
 	for (i = 0; i < n_link_desc_bank; i++) {
-		n_entries = DP_LINK_DESC_ALLOC_SIZE_THRESH / HAL_LINK_DESC_SIZE;
+		n_entries = link_desc_banks[i].size / HAL_LINK_DESC_SIZE;
 		paddr = link_desc_banks[i].paddr;
 		while (n_entries) {
 			qwx_hal_set_link_desc_addr(scatter_buf, i, paddr);
@@ -9524,33 +9527,16 @@ qwx_dp_link_desc_setup(struct qwx_softc *sc,
     struct hal_srng *srng, uint32_t n_link_desc)
 {
 	uint32_t tot_mem_sz;
-	uint32_t n_link_desc_bank, last_bank_sz;
+	uint32_t n_link_desc_bank;
 	uint32_t entry_sz, n_entries;
 	uint64_t paddr;
 	uint32_t *desc;
 	int i, ret;
 
+	/* (every bank begins at a page, and all but the last are whole pages) */
 	tot_mem_sz = n_link_desc * HAL_LINK_DESC_SIZE;
-	tot_mem_sz += HAL_LINK_DESC_ALIGN;
-
-	if (tot_mem_sz <= DP_LINK_DESC_ALLOC_SIZE_THRESH) {
-		n_link_desc_bank = 1;
-		last_bank_sz = tot_mem_sz;
-	} else {
-		n_link_desc_bank = tot_mem_sz /
-		    (DP_LINK_DESC_ALLOC_SIZE_THRESH - HAL_LINK_DESC_ALIGN);
-		last_bank_sz = tot_mem_sz % (DP_LINK_DESC_ALLOC_SIZE_THRESH -
-		    HAL_LINK_DESC_ALIGN);
-
-		if (last_bank_sz)
-			n_link_desc_bank += 1;
-	}
-
-	if (n_link_desc_bank > DP_LINK_DESC_BANKS_MAX)
-		return EINVAL;
-
-	ret = qwx_dp_link_desc_bank_alloc(sc, link_desc_banks,
-	    n_link_desc_bank, last_bank_sz);
+	ret = qwx_dp_link_desc_bank_alloc(sc, link_desc_banks, tot_mem_sz,
+	    &n_link_desc_bank);
 	if (ret)
 		return ret;
 
@@ -9562,7 +9548,7 @@ qwx_dp_link_desc_setup(struct qwx_softc *sc,
 	if (tot_mem_sz > DP_LINK_DESC_ALLOC_SIZE_THRESH &&
 	    ring_type != HAL_RXDMA_MONITOR_DESC) {
 		ret = qwx_dp_scatter_idle_link_desc_setup(sc, tot_mem_sz,
-		    n_link_desc_bank, n_link_desc, last_bank_sz);
+		    n_link_desc_bank, n_link_desc);
 		if (ret) {
 			printf("%s: failed to setup scatting idle list "
 			    "descriptor :%d\n",
@@ -10126,6 +10112,7 @@ qwx_dp_srng_common_setup(struct qwx_softc *sc)
 	struct qwx_dp *dp = &sc->dp;
 	struct hal_srng *srng;
 	int i, ret;
+	uint32_t n;
 	uint8_t tcl_num, wbm_num;
 
 	ret = qwx_dp_srng_setup(sc, &dp->wbm_desc_rel_ring, HAL_SW2WBM_RELEASE,
@@ -10167,8 +10154,16 @@ qwx_dp_srng_common_setup(struct qwx_softc *sc)
 			goto err;
 		}
 
-		ret = qwx_dp_srng_setup(sc, &dp->tx_ring[i].tcl_comp_ring,
-		    HAL_WBM2SW_RELEASE, wbm_num, 0, DP_TX_COMP_RING_SIZE);
+		/*
+		 * 1 MB in one piece; there are never more reports than
+		 * frames under way (tx_ring_size), so a smaller ring does
+		 * where macOS has no such piece.
+		 */
+		n = DP_TX_COMP_RING_SIZE;
+		while ((ret = qwx_dp_srng_setup(sc,
+		    &dp->tx_ring[i].tcl_comp_ring, HAL_WBM2SW_RELEASE, wbm_num,
+		    0, n)) == ENOMEM && n / 2 >= 4 * sc->hw_params.tx_ring_size)
+			n /= 2;
 		if (ret) {
 			printf("%s: failed to set up tcl_comp ring (%d) :%d\n",
 			    sc->sc_dev.dv_xname, i, ret);

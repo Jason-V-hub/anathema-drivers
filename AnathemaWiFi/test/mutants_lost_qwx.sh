@@ -28,5 +28,13 @@ try 'not left again when the card has gone' 'leaveReserve(!loose || pci->isInact
 try 'left though a card may write to it' 'leaveReserve(!loose || pci->isInactive());' ';'
 try 'a card that is gone counts as one that may write' ' || pci->isInactive()' ''
 try 'anything under that name is taken' 'OSSafeReleaseNULL(o);' ';'
+try 'a late card'"'"'s pieces go with the kext' 'p->setProperty(kPiecesKey, a);' ';'
+try 'pieces of any size are left' 'd->size > 65536 && sum' 'sum'
+try 'no end to what is left' 'sum + d->size <= 32u << 20' 'true'
+try 'the pieces are left although a card may write to them' '	if (!loose)' '	if (true)'
+try 'the pieces stay under their name' 'p->removeProperty(kPiecesKey);' ';'
+try 'the last piece used is not the first' 'for (unsigned i = a ? a->getCount() : 0; i-- > 0;) {' 'for (unsigned i = 0; a && i < a->getCount(); i++) {'
+try 'the pieces of the last load are not looked for' 'if (uint32_t n = leftPieces())' 'if (uint32_t n = 0)'
+try 'a piece is given out whatever its place' ' && !((*pp)->pa & (align - 1))' ''
 [ $bad = 0 ] && echo "mutants_lost_qwx: $n of $n caught"
 exit $bad

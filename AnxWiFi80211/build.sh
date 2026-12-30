@@ -62,7 +62,8 @@ cc1 $B/fw_pins.c fw_pins; cc1 $INTEL/../shared/fw_check.c fw_check; cxx1 $INTEL/
 # RTW89_FW_DIR=dir with fetch_firmware_rtw89.py's files: Realtek RTL8852CE, RTL8852AE
 [ -z "${RTW89_FW_DIR:-}" ] || { . $SRC/rtw89/build.inc; HAVE="$HAVE -DANX_HAVE_RTW89"; }
 # RTW88_FW_DIR=dir with linux-firmware's rtw88/*_fw.bin, unpacked: RTL8821CE, 8822BE, 8822CE, 8723DE
-[ -z "${RTW88_FW_DIR:-}" ] || { . $SRC/rtw88/build.inc; HAVE="$HAVE -DANX_HAVE_RTW88"; }
+# (and as USB sticks: 8822BU, 8821CU, 8822CU)
+[ -z "${RTW88_FW_DIR:-}" ] || { WIFI_USB=1; . $SRC/rtw88/build.inc; HAVE="$HAVE -DANX_HAVE_RTW88 -DANX_HAVE_USB"; }
 # Atheros AR9380, 9485, 9580, 9462, QCA9565, AR1111: no firmware, always in
 [ -n "${NO_INTEL:-}" ] || { . $SRC/ath9k/build.inc; HAVE="$HAVE -DANX_HAVE_ATH9K"; }
 # Qualcomm QCA6164, 6174, 9377: their firmware always from the disk

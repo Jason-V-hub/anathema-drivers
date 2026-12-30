@@ -1101,7 +1101,8 @@ struct dp_link_desc_bank {
 
 /* Size to enforce scatter idle list mode */
 #define DP_LINK_DESC_ALLOC_SIZE_THRESH 0x200000
-#define DP_LINK_DESC_BANKS_MAX 8
+#define DP_LINK_DESC_BANK_MIN 0x10000	/* where macOS has no larger piece left */
+#define DP_LINK_DESC_BANKS_MAX 80
 
 struct hal_wbm_idle_scatter_list {
 	struct qwx_dmamem *mem;

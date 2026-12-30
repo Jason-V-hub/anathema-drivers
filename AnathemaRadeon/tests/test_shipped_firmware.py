@@ -14,7 +14,7 @@ sys.path.insert(0, str(RADEON))
 import fetch_firmware
 
 # PCI device: the set of firmware files amdgpu asks for on it
-FIRMWARE = {0x1638: "green_sardine", 0x1114: "krackan"}
+FIRMWARE = {0x1638: "green_sardine", 0x15E7: "green_sardine", 0x1114: "krackan"}
 
 
 class ShippedFirmware(unittest.TestCase):
@@ -24,7 +24,7 @@ class ShippedFirmware(unittest.TestCase):
     def test_every_chip_of_the_plist_has_its_firmware(self):
         plist = plistlib.loads((RADEON / "Info.plist").read_bytes())
         ids = {int(i, 16) for p in plist["IOKitPersonalities"].values() for i in p.get("IOPCIMatch", "").split()}
-        self.assertTrue(ids)
+        self.assertEqual({i >> 16 for i in ids}, set(FIRMWARE))
         self.assertEqual({i & 0xffff for i in ids}, {0x1002})
         self.assertEqual(sorted(self.shipped), sorted({FIRMWARE[i >> 16] for i in ids}))
 
@@ -34,6 +34,13 @@ class ShippedFirmware(unittest.TestCase):
         for chip in self.shipped:
             for name in files[chip]:
                 self.assertRegex(fetch_firmware.SETS[chip][name], r"^[0-9a-f]{64}$", name)
+
+    def test_barcelo_goes_by_cezannes_rules(self):
+        """A wrong list of power messages need not show in a run: Raven's holds one more than Cezanne's, which this driver never sends."""
+        table = re.search(r"chips\[\] = \{\n(.*?)\n\};", (RADEON / "xkpi_amdgpu.c").read_text(), re.S).group(1)
+        rows = {int(i, 16): (gen, rest) for i, gen, rest in re.findall(r'\{ (0x\w+), (\w+), "[^"]*", ([^}]*?) \}', table)}
+        self.assertEqual(rows[0x1638], ("XKPI_GC9", "&xkpi_regs_dcn21, xkpi_smu12_rules"))
+        self.assertEqual(rows[0x15E7], rows[0x1638])
 
 
 if __name__ == "__main__":

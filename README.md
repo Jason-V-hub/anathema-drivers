@@ -32,6 +32,7 @@ that has been seen, on at least one machine or card, not on every card named. An
 | [AnathemaFB](AnathemaFB) | displays of virtual machines | emulated device only | yes |  |
 | [AnathemaPS2](AnathemaPS2) | laptop keyboards and PS/2 touchpads | somebody's PC | yes |  |
 | [AnathemaI2CHID](AnathemaI2CHID) | laptop touchpads on I2C | somebody's PC | yes |  |
+| [AnathemaUSBTrackpad](AnathemaUSBTrackpad) | the built-in trackpad of the MacBookAir7,2 (05ac:0291 on USB); its decoder is written from a facts-only spec | one real MacBook Air (pointer and scrolling) | yes | the click has been seen with an emulated pad only |
 | [AnathemaAMDGPIO](AnathemaAMDGPIO) | interrupts of AMD laptops' touchpads | emulated device only | yes |  |
 | [AnathemaGbE](AnathemaGbE) | Intel gigabit Ethernet, the older driver | emulated device only | only if the bundle has it | AnathemaEM drives the same cards |
 | [AnathemaWiFi](AnathemaWiFi/README.md) | Wi-Fi as an Ethernet interface: Intel, MediaTek, Qualcomm, Atheros AR9380 and its relatives, Realtek RTL8852AE, 8852CE, 8821CE, 8822BE, 8822CE, 8723DE | emulated device only | only if the bundle has it | for trying a card; AnxWiFi80211 is the one with Wi-Fi in System Settings, and both match the same cards |

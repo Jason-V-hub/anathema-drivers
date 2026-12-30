@@ -10,11 +10,12 @@
 #include <stddef.h>
 
 class IOPCIDevice;
+class IOUSBHostInterface;
 
 /* SERVICE is called on the interrupt thread without the card lock: after each round of the driver's interrupt work, and
  * after rtw_xnu_kick(). One card at a time (rtw89_sta.c has one of everything): false for a second one */
 void rtw_xnu_reserve(void);			/* the card was seen; its start may be minutes away */
-bool rtw_xnu_attach(IOPCIDevice *pci, void (*service)(void *ctx), void *ctx);
+bool rtw_xnu_attach(IOPCIDevice *pci, void (*service)(void *ctx), void *ctx, IOUSBHostInterface *usb = nullptr);	/* PCI, or the interface of a stick */
 void rtw_xnu_detach(void);              /* after rtw_sta_remove() */
 void rtw_xnu_kick(void);                /* any thread, any lock held */
 void rtw_xnu_run(bool on);              /* the timer that looks for work without an interrupt */

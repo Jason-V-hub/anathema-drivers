@@ -44,6 +44,10 @@ try $S 'the use of the key is not noted' 'anx_clear4_keyed(&S.clear4);' ';' $A
 L='LOG("EAPOL-Key from the AP while up (%zu bytes): events 0x%x", inLen, ev);'
 try $B 'one with a wrong MIC is answered' "$L" 'if (ev & ANX_WPA_EV_BAD_MIC) ev |= ANX_WPA_EV_SEND;' $A
 try $B 'one with a wrong MIC ends the link' "$L" 'if (ev & ANX_WPA_EV_BAD_MIC) ev |= ANX_WPA_EV_BAD_IE;' $A
+soon=$'the answer goes all the same */\n'
+try $B 'the access point has its answer before the group key is in' "$soon" "$soon"$'\tif (ev & ANX_WPA_EV_SEND) { sendEapol(out, outLen); ev &= ~ANX_WPA_EV_SEND; }\n' $A
+try $S 'nobody waits until the card has the group key' '!pairwise && rtw_address_speaks() && !card_done(since)' 'false' $A
+try $S 'a silent card swallows the answer to a group key' ': no answer to a new group key\n");' ': no answer to a new group key\n"), S.dead = true;' $A
 try $S 'the next link has the last one'"'"'s key' 'anx_clear4_reset(&S.clear4);' ';' $A
 [ -z "${MESSAGE4:-}" ] || { [ $bad = 0 ] && echo "rtw89 mutants_lost, message 4, RTL${CARD}E: $n of $n caught"; exit $bad; }
 if [ $CARD = 8852A ]; then		# this card's own: it leaves the CCMP header to the driver. (The rest is the same code for both cards)

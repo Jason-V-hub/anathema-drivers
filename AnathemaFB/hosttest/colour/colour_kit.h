@@ -47,7 +47,15 @@ struct OSObject {
 	int getRetainCount() { return refs; }
 	void retain() { refs++; } void release() { if (!--refs) free(); }
 };
-struct IOService : OSObject { bool shown = false; void setProperty(const char *, bool v) { shown = v; } };
+// The kernel's text console: paints at `base` at every moment something happens, with a spin lock held: a missing page is the end.
+struct PE_Video { unsigned long v_baseAddr; };
+enum { kPEBaseAddressChange = 8, kMillisecondScale = 1000000 };
+struct IOPlatformExpert { IOReturn getConsoleInfo(PE_Video *); IOReturn setConsoleInfo(PE_Video *, unsigned op); };
+namespace kit { struct Console { uint64_t base = 0, before = 0, until = 0; unsigned moved = 0; }; extern Console console; void paint(); }
+static inline void IOSleep(unsigned ms) { kit::paint(); kit::now += ms * 1000000ull; kit::paint(); }
+typedef uint32_t UInt32;
+static inline UInt32 OSBitOrAtomic(UInt32 v, volatile UInt32 *p) { const UInt32 was = *p; *p |= v; return was; }
+struct IOService : OSObject { static IOPlatformExpert *getPlatform() { static IOPlatformExpert p; return &p; } bool shown = false; void setProperty(const char *, bool v) { shown = v; } };
 
 static inline bool PE_parse_boot_argn(const char *, void *to, int n) { if (kit::bootArg < 0) return false; memcpy(to, &kit::bootArg, n); return true; }
 static inline task_t current_task() { return kit::task; }
@@ -102,9 +110,14 @@ struct IOMemoryMap : OSObject {
 	IOMemoryMap() { all.insert(this); } ~IOMemoryMap() { all.erase(this); if (last == this) last = nullptr; }
 	IOMemoryDescriptor *getMemoryDescriptor() { return of; }
 	uint64_t getLength() { return of->_length; }
+	uint64_t getAddress() { return (uint64_t)nr << 32; }                    // where it lies in the task: other than getVirtualAddress here, every mapping has its own
 	static IOMemoryMap *last; uint8_t *touch() { last = this; if (inTable && old) kit::broke("draws into the memory that was exchanged"); if (!inTable && obj->card && !obj->pager.expired() && *obj->pager.lock()) kit::broke("a page fault sleeps on the flag and holds the object, the exchange waits for it: nobody can draw any more"); if (!inTable && obj->blocked) kit::broke("waits for its own block: macOS hangs"); if (!inTable && obj->card && obj->pager.expired()) kit::broke("the card's memory lost its pager"); inTable = true; old = false; return obj->mem->data(); }
 	uint64_t getVirtualAddress() { return (uint64_t)touch(); }
 	IOReturn redirect(IOMemoryDescriptor *to, IOOptionBits, uint64_t)
+	{
+		const IOReturn rc = redirect1(to); kit::paint(); return rc;
+	}
+	IOReturn redirect1(IOMemoryDescriptor *to)
 	{
 		if (!to) { if (kit::drawing) kit::drawing(); obj->blocked = holds = true; if (of->phys()) inTable = false; if (!obj->card) for (IOMemoryMap *m : all) if (m->obj == obj) m->inTable = false; return 0; }
 		if (!obj->blocked || to == of || to->_length != of->_length) kit::broke("an exchange xnu does not do");
@@ -151,14 +164,14 @@ inline IOReturn IOMemoryDescriptor::redirect(void *, bool yes)
 {
 	*pager = yes;
 	for (IOMemoryMap *m : maps) { m->inTable = m->old = false; if (!yes && phys() && m->task == kernel_task) m->touch(); }   // populateDevicePager
-	return 0;
+	kit::paint(); return 0;
 }
 inline IOReturn IOMemoryDescriptor::redirect(task_t safe, bool yes)        // the task's own mappings stay, and nothing is faulted in
 {
 	*pager = yes;
 	for (IOMemoryMap *m : maps) if (m->task != safe) m->inTable = m->old = false;
 	if (IOMemoryMap *f = kit::fault; f && !yes && kit::soon && f->obj->pager.lock() == pager) { f->inTable = true; kit::fault = nullptr; }
-	return 0;
+	kit::paint(); return 0;
 }
 struct IOTimerEventSource : OSObject {
 	typedef void (*Fn)(OSObject *, IOTimerEventSource *);
@@ -173,3 +186,16 @@ struct IOWorkLoop : OSObject {
 	IOReturn runAction(Act f, OSObject *o, void *a = nullptr, void *b = nullptr, void *c = nullptr, void *d = nullptr) { return f(o, a, b, c, d); }
 };
 #define OSSynchronizeIO() (kit::sync ? kit::sync() : __sync_synchronize())
+
+inline void kit::paint()
+{
+	for (uint64_t at : { console.base, now < console.until ? console.before : 0 }) for (IOMemoryMap *m : IOMemoryMap::all) if (at >= m->getAddress() && at < m->getAddress() + m->getLength())
+		if (!m->inTable || m->old) broke("the console paints where no page is: panics without end");
+}
+inline IOReturn IOPlatformExpert::getConsoleInfo(PE_Video *v) { v->v_baseAddr = kit::console.base; return 0; }
+inline IOReturn IOPlatformExpert::setConsoleInfo(PE_Video *v, unsigned op)
+{
+	if (op != kPEBaseAddressChange) kit::broke("changes more than the console's address");
+	kit::console.before = kit::console.base; kit::console.until = kit::now + 400000000; kit::console.base = v->v_baseAddr; kit::console.moved++; kit::paint();
+	return 0;
+}

@@ -1,6 +1,6 @@
 #!/bin/bash
 # mutants_leave.sh: what notices a leave during the key handshake, taken out of each maker's driver once; test_leave_{iwl,mt76,qwx} must
-# notice every time. From test/run.sh: OI, OM, OQ (the C objects of the makers). ONLY='some words' of a name; MAKERS=mt76:Mt76 one maker
+# notice every time. From test/run.sh: OI, OM, OQ (the C objects of the makers). ONLY='some words' of a name; MAKERS=mt76 one maker
 cd "$(dirname "$0")/.." || exit 1
 d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; t=$d/AnathemaWiFi
 mkdir -p "$t/test"; cp -r include src "$t/"; cp -r test/host "$t/test/"; cp -r ../shared "$d/"
@@ -29,6 +29,7 @@ try() {         # MAKER, FILE, WHAT, what has to be said, the text, what it beco
 	cp "$2" "$t/$2"
 }
 for m in ${MAKERS:-iwl:Iwl mt76:Mt76 qwx:Qwx}; do
+	case $m in iwl) m=iwl:Iwl ;; mt76) m=mt76:Mt76 ;; qwx) m=qwx:Qwx ;; esac	# test/run.sh hands its own MAKERS on: names only
 	f=src/${m%:*}/${m#*:}Backend.cpp m=${m%:*}
 	run $m || { echo "mutants_leave: the unchanged $m driver fails"; grep -am3 "error\|FAIL" "$d/err" "$d/out"; exit 1; }
 	bye='doDisconnect(up ? 3 /* leaving */ : 1, up)'; [ $m != iwl ] || bye='doDisconnect(3 /* leaving */, true)'

@@ -24,3 +24,5 @@ ANATHEMA_SDK=$sdk ANATHEMA_KEXTLD=$kextld ANATHEMA_REAL_CLANG=$real ANATHEMA_REA
 # a part that is compiled but not linked builds without a word and doesn't load in macOS. KDK: the Kernel Debug Kit's folder
 found=$(find . -maxdepth 3 -name '*.kext' -newer "$stamp" -print | sort)
 [ -z "$found" ] || python3 -I "$here/names.py" $found
+# the builder's folders stay out of what users get
+[ -z "$found" ] || bash "$here/paths.sh" $found
