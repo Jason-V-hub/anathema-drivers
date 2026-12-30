@@ -69,6 +69,9 @@ struct flush {
 	struct amdgpu_device *adev;
 	u32 pasid;
 };
+/* One thread, so they end in the order of the changes: amdgpu keeps only the newest (last_tlb_flush), and a connection that closes waits for that one
+ * alone. With more threads one could lose its processor between marking its fence as signalled and amdgpu's callback, the next change and the
+ * close went by, and the callback counted tlb_seq up in memory given back: macOS's "element modified after free" (tests/cez "changes") */
 static struct workqueue_struct *flush_wq;
 
 static const char *flush_driver(struct dma_fence *f) { return ("radeon"); }
@@ -147,7 +150,7 @@ xkpi_vm_setup(struct amdgpu_vm *vm)
 
 	mutex_lock(&once);
 	if (flush_wq == NULL)
-		flush_wq = alloc_workqueue("radeon tlb", 0, 0);
+		flush_wq = alloc_ordered_workqueue("radeon tlb", 0);
 	if (vm_funcs.commit == NULL) {
 		vm_funcs = amdgpu_vm_sdma_funcs;
 		vm_funcs.commit = commit_and_flush;
