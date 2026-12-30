@@ -108,6 +108,8 @@ bool anx_fw_get(const char *, const uint8_t **, size_t *) { return false; } bool
 int rtw_sta_join(const struct rtw_sta_bss *) { return 0; } int rtw_sta_authenticated(void) { return 0; }
 int rtw_sta_assoc_body(uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t) { return 20; }
 int rtw_sta_associated(uint16_t, const uint8_t *, size_t) { return 0; } int rtw_sta_authorize(void) { return 0; } int rtw_sta_leave(int) { return 0; }
+static uint64_t scanEnds; static unsigned scanMs, scans; static void (*scanStarts)();
+int rtw_sta_scan(const struct rtw_sta_scan *) { scans++; scanEnds = kitNs + scanMs * 1000000ull; if (scanStarts) scanStarts(); return 0; }
 int rtw_sta_waiting(void) { return 0; } void rtw_sta_wait_begin(void) {} void rtw_sta_drop(void) {}
 int rtw_sta_tx_mgmt(uint16_t fc, const uint8_t *, size_t) { air.sent((uint8_t)fc); return 0; }
 }
@@ -130,6 +132,9 @@ static void tick()
 		IOLockUnlock(b->evLock);
 		b->post(air.what ? EV_AUTH : EV_ASSOC);
 	}
+#ifdef REALTEK
+	if (scanEnds && kitNs >= scanEnds) { scanEnds = 0; b->scanError = 0; b->post(EV_SCAN_DONE); }
+#endif
 	if (air.orderAt && kitNs >= air.orderAt) {
 		air.orderAt = 0;
 		WiFiJoinParams p; bzero(&p, sizeof p); p.ssidLen = 5; memcpy(p.ssid, "other", 5);
@@ -212,6 +217,20 @@ int main()
 		else T(!r && air.joined && b->cur->r.bssid[5] == kTaken[k], "case %d: result %d, joined %d, access point %d", k, r, air.joined, b->cur->r.bssid[5]);
 	}
 	puts("  WPA3 alone refused, WPA2 beside it joined, the right one of two");
+	/* a join that has to look for its network first: heard on the first channel, the search over all channels ends MS later (a stick or a busy PC: more
+	 * than the 6 s after which an older result is not trusted). What this search heard is joined; what only an older one heard is not */
+	static bool there;
+	scanStarts = [] { if (there) { b->bss[0].valid = true; b->bss[0].seenAt = nowMs(); } };
+	for (unsigned ms : { 3000u, 7000u, 20000u }) for (int k = 0; k < 2; k++) {
+		air = {}; what = "searched first"; b->up = true; memset(b->bss, 0, 2 * sizeof(Bss)); there = !k; scanMs = ms; scans = 0; kitNs += 60000000000ull;
+		auto &r = b->bss[0].r; memcpy(r.bssid, "\x0a\xaa\xaa\xaa\xaa\xaa", 6); r.ssidLen = 4; memcpy(r.ssid, "home", 4); r.channel = 1; r.rssi = -40; r.beaconInterval = 100;
+		b->bss[0].valid = k; b->bss[0].seenAt = nowMs() - 7000;      /* (k: it was there before, and is gone) */
+		WiFiJoinParams p; bzero(&p, sizeof p); p.ssidLen = 4; memcpy(p.ssid, "home", 4); p.security = kWiFiSecOpen;
+		kitOnSleep = tick; int e = b->doJoin(p); kitOnSleep = nullptr;
+		printf("  search of %5u ms, %-12s result %d, %u searches, %s\n", ms, k ? "gone:" : "heard:", e, scans, air.joined ? "joined" : "not joined");
+		if (k) T(e == kWiFiErrNotFound && !air.auths, "a network that is gone: result %d, asked %d times", e, air.auths);
+		else T(!e && air.joined && scans == 1, "heard %u ms before the end: result %d after %u searches", ms, e, scans);
+	}
 #endif
 	printf(jtBad ? "%d FAILED\n" : "test_join_tries: ok\n", jtBad);
 	return jtBad != 0;

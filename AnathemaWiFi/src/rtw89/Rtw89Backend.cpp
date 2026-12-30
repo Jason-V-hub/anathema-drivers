@@ -345,7 +345,7 @@ private:
 	void rekey();
 	int sendEapol(const uint8_t *eapol, size_t len);
 	void setLink(uint32_t state, int reason);
-	const Bss *findBss(const WiFiJoinParams &p);
+	const Bss *findBss(const WiFiJoinParams &p, uint64_t since = UINT64_MAX);
 	void forgetBss(const uint8_t *bssid);
 	void fatal();
 	void radioMoved();
@@ -1117,12 +1117,15 @@ static bool onlyWPA3(uint32_t sec)
 	return (sec & kWiFiSecWPA3SAE) && !(sec & kWiFiSecWPA2PSK);
 }
 
-const Bss *Rtw89Backend::findBss(const WiFiJoinParams &p)
+/* What was heard from SINCE on counts, however long ago that is: a search over all channels can last longer than kBssMaxAgeMs */
+const Bss *Rtw89Backend::findBss(const WiFiJoinParams &p, uint64_t since)
 {
 	const Bss *best = nullptr;
 	for (int i = 0; i < kMaxScan; i++) {
 		const Bss &b = bss[i];
-		if (!b.valid || b.r.ssidLen != p.ssidLen || memcmp(b.r.ssid, p.ssid, p.ssidLen) || nowMs() - b.seenAt > kBssMaxAgeMs)
+		if (!b.valid || b.r.ssidLen != p.ssidLen || memcmp(b.r.ssid, p.ssid, p.ssidLen))
+			continue;
+		if (nowMs() - b.seenAt > kBssMaxAgeMs && b.seenAt < since)
 			continue;
 		if (memcmp(p.bssid, zeroMac, 6) && memcmp(p.bssid, b.r.bssid, 6))
 			continue;
@@ -1242,8 +1245,9 @@ int Rtw89Backend::joinOnce(const WiFiJoinParams &p)
 		memcpy(q.ssid, p.ssid, p.ssidLen);
 		q.ssidLen = p.ssidLen;
 		if (ch) { q.nChannels = 1; q.channels[0] = ch; }
+		const uint64_t t0 = nowMs();
 		scanned = doScan(q);
-		b = findBss(p);
+		b = findBss(p, t0);
 	}
 	if (scanned != -1)
 		client->wifiScanDone(scanned);

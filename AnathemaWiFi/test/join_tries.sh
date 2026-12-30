@@ -14,7 +14,7 @@ F="-w -g -O1 -fsanitize=address,undefined"
 for f in src/crypto/{sha1,hmac,aes,key_wrap,pkcs5_pbkdf2,cmac,sha2,ec_p256_m31}.c src/wpa/{wpa,pmf,sae}.c src/iwl/{fw,iwl_devices,bss_params,amrr}.c src/iwl/gen3/pnvm.c; do clang $F -Isrc/crypto -Isrc/iwl -c $f -o "$d/o/$(basename $f).o" || exit 1; done
 for f in src/mt76/mt76_fw.c src/mt76/mt76_air.c; do clang $F -c $f -o "$d/o/m-$(basename $f).o" || exit 1; done
 # what Rtw89Backend asks the chip's part besides the join: nothing here calls it with an answer that matters
-for f in rtw_os_firmware rtw_os_lock rtw_os_unlock rtw_sta_{channel_rule,get,info,poll,probe,protect,radio_off,remove,scan,scan_abort,set_key,set_mgmt_key,start,start_anew,stop,tx}; do echo "long $f(void) { return 0; }"; done > "$d/rest.c"
+for f in rtw_os_firmware rtw_os_lock rtw_os_unlock rtw_sta_{channel_rule,get,info,poll,probe,protect,radio_off,remove,scan_abort,set_key,set_mgmt_key,start,start_anew,stop,tx}; do echo "long $f(void) { return 0; }"; done > "$d/rest.c"
 clang -w -c "$d/rest.c" -o "$d/o/rest.o" || exit 1
 one() {         # DRIVER [MUTANT'S NAME] -> the program's own result, for a mutant what judge says; 9: does not build
 	local o="$d/o/*.c.o" i=iwl; case $1 in MEDIATEK) i=mt76;; QUALCOMM) i=qwx;; REALTEK) i=rtw89;; esac
@@ -51,5 +51,7 @@ mut REALTEK wpa/wpa3_join.h 'a WPA3 network is asked all the same' 'if (r < 0) {
 mut REALTEK rtw89/Rtw89Backend.cpp 'the stronger one though it wants WPA3' '|| less > 0 ||' '||'
 mut REALTEK rtw89/Rtw89Backend.cpp 'WPA2 beside WPA3 is refused too' '(sec & kWiFiSecWPA3SAE) && !(sec & kWiFiSecWPA2PSK)' '(sec & kWiFiSecWPA3SAE)'
 mut REALTEK rtw89/Rtw89Backend.cpp 'WPA3 alone is the last choice for WPA3 too' '!best || p.security == kWiFiSecWPA3SAE ? 0' '!best ? 0'
+mut REALTEK rtw89/Rtw89Backend.cpp 'what the join itself heard is too old' ' && b.seenAt < since' ''
+mut REALTEK rtw89/Rtw89Backend.cpp 'an old answer is joined after a search that did not hear it' 'b = findBss(p, t0)' 'b = findBss(p, 0)'
 [ $bad = 0 ] && echo "join_tries: $n of $n mutants caught"
 exit $bad
