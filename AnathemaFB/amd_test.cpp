@@ -135,11 +135,13 @@ static void stuckAgain()
 }
 // AnathemaRadeon with its copy engine, as strict as xkpi_present.c: one of the three screens, a whole frame, the panel's rows
 struct Engine : IOService {
+	uint32_t target = 0;
 	int asked = 0, copied = 0; IOReturn answer = 0; bool right = true, late = false;
 	OSObject *metaCast(const char *n) override { return strcmp(n, "AnathemaRadeon") ? nullptr : this; }
 	IOReturn callPlatformFunction(const OSSymbol *n, bool wait, void *p1, void *p2, void *p3, void *p4) override
 	{
 		const uint64_t to = (uint64_t)p3 >> 32, off = (uint64_t)p2;
+		target = (uint32_t)to;
 		asked++;
 		right &= n->s == "AnathemaRadeonPresent" && wait && p1 == surf && (uint32_t)(uint64_t)p3 == W * 4 && (uint64_t)p4 == ((uint64_t)H << 32 | W) &&
 		         (to == OFF || to == OFF + ROOM || to == OFF + 2 * ROOM) && surf->wired == 1 && (late || to != (((uint64_t)R(0x626) << 32 | R(0x625)) - VRAM));
@@ -150,6 +152,69 @@ struct Engine : IOService {
 		return 0;
 	}
 };
+// A failed wait does not prove that the engine finished writing. Simulate
+// its last write after the CPU has already delivered the fallback frame.
+static void lateWrite(IOReturn failure, int prior)
+{
+	Engine e;
+	up(true); pci.radeon = &e; CHECK(amdProbe(&h) && amdStart(&h));
+	for (int i = 0; i < prior; ++i) shown(i + 10);
+	e.answer = failure;
+	shown(2);
+	const uint32_t lost = e.target;
+	CHECK(e.right && lost == (prior == 1 ? OFF + ROOM : OFF));
+	CHECK(screenIs(2));
+	drawIn(mem.data() + lost, 99);
+	CHECK(screenIs(2));
+	e.answer = 0;
+	live(1100);
+	for (int i = 3; i <= 8; ++i) {
+		shown(i);
+		CHECK(screenIs(i));
+		CHECK(mem.data()[lost] == 99);
+	}
+	// If one remaining screen is requested and the other is visible,
+	// neither is available. Resume when the chip reports the right one.
+	APanel &p = A(&h)->p;
+	CHECK(p.n == 2 && p.front >= 0 && p.front < 2);
+	const uint32_t shownAt = R(0x625);
+	R(0x625) = p.scr[p.front == 0 ? 1 : 0];
+	AnaScanoutFrame next = frame(9);
+	CHECK(amdFlipShow(&h, &next) == kIOReturnUnsupported);
+	R(0x625) = shownAt;
+	CHECK(screenIs(8));
+
+	// A conflicting read can last until the next refresh. The shared
+	// frame should make it to the panel without another transaction.
+	drawIn(amdFlipMemory(&h)->p, 9);
+	frameAt = ns;
+	R(0x625) = p.scr[p.front == 0 ? 1 : 0];
+	pass(0);
+	amdFlipPush(&h);
+	live(40);
+	CHECK(screenIs(9) && mem[lost] == 99);
+
+	// Never draw into either busy target if the conflict persists.
+	const uint32_t front = R(0x625);
+	drawIn(amdFlipMemory(&h)->p, 12);
+	R(0x625) = p.scr[p.front == 0 ? 1 : 0];
+	deaf = true;
+	pass(0);
+	const uint64_t start = ns;
+	const auto before = mem;
+	amdFlipPush(&h);
+	CHECK(ns - start < 30000000 && mem == before);
+	R(0x625) = front;
+	deaf = false;
+	pass(0);
+	CHECK(amdPower(&h, false)); CHECK(amdPower(&h, true));
+	shown(10); CHECK(screenIs(10));
+	amdSleep(&h); pass(17000); CHECK(amdWake(&h));
+	shown(11); CHECK(screenIs(11));
+	CHECK(e.asked == prior + 1 && mem.data()[lost] == 99);
+	pci.radeon = nullptr;
+	down(); CHECK(e.refs == 1);
+}
 static void engine()
 {
 	AnaScanoutFrame f;
@@ -184,6 +249,9 @@ int main()
 #ifndef AMD_TEST_OLD
 	stuckAgain();
 	engine();
+	lateWrite(kIOReturnError, 0);
+	lateWrite(kIOReturnTimeout, 1);
+	lateWrite(kIOReturnError, 2);
 	for (int have = 0; have < 4; have++) for (int l = 0; l < 2; l++) {
 		const RadeonOffer o = radeonDeskOffer(have, l);
 		CHECK(o.screens == ((have & 1) && !l) && o.gpu == (have == 3 && !l));
@@ -191,6 +259,7 @@ int main()
 	// Barcelo shares the Cezanne display registers. It still needs its own panel test before taking the desktop.
 	const struct { uint16_t vendor, device; bool panel; } cases[] = {
 		{0x1002, 0x1638, true}, {0x1002, 0x15e7, false}, {0x1002, 0x1637, false}, {0x8086, 0x1638, false},
+		{0x1002, 0x13c0, false}, {0x1002, 0x744c, false}, // The 610M and RX 7900 XTX copy tests say nothing about the panel.
 	};
 	for (auto c : cases) {
 		CHECK(radeonPanelChip(c.vendor, c.device) == c.panel);
