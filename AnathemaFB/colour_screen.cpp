@@ -36,6 +36,8 @@ void AnathemaFBAperture::free()
 {
 	bool used = out;                             // the way back failed: the pager would destroy the object macOS still draws into
 	OSSafeReleaseNULL(mine);
+	while (kernels) kernel[--kernels].map->release();
+	if (!painted) OSSafeReleaseNULL(card);       // else left behind: the console paints there
 	while (gaves) { IOMemoryDescriptor *d = gave[--gaves]; used |= d != plain && d->getRetainCount() > 1; d->release(); }
 	if (!used) OSSafeReleaseNULL(plain);         // else left behind: a mapping made after a way back needs its pager and does not hold it
 	if (lock) IOLockFree(lock);
@@ -72,8 +74,54 @@ IOMemoryMap *AnathemaFBAperture::makeMapping(IOMemoryDescriptor *, task_t task, 
 	if (i == gaves && gaves < kGave) { d->retain(); gave[gaves++] = d; }
 	// a mapping nobody could take the memory from later is not made (16 WindowServers that each started with a table in use)
 	IOMemoryMap *m = i < kGave ? d->makeMapping(d, task, at, options, offset, length) : nullptr;
+	if (m && task == kernel_task) {
+		uint32_t k = 0;
+		while (k < kernels && kernel[k].map != m) k++;
+		if (k == kGave) unknown = true;
+		else if (k == kernels) { m->retain(); kernel[k].map = m; kernel[k].offset = offset; kernels++; }
+		if (out) enter();
+	}
 	IOLockUnlock(lock);
 	return m;
+}
+
+bool AnathemaFBAperture::ready()
+{
+	if (card) return true;
+	card = plain->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapUnique | kIOMapWriteCombineCache);
+	if (!card) return false;
+	const volatile uint8_t *p = (const volatile uint8_t *)card->getVirtualAddress();
+	for (IOByteCount i = 0; i < _length; i += page_size) (void)p[i];
+	return true;
+}
+
+// Only the address changes (kPEBaseAddressChange): what the console shows, and whether it paints at all, stays as it is.
+bool AnathemaFBAperture::consoleAside()
+{
+	IOPlatformExpert *pe = IOService::getPlatform();
+	PE_Video v;
+	bzero(&v, sizeof(v));
+	if (!card || !pe || pe->getConsoleInfo(&v) != kIOReturnSuccess) return false;
+	for (uint32_t i = 0; i < kernels; i++) {
+		const uint64_t at = kernel[i].map->getAddress();
+		if (v.v_baseAddr < at || v.v_baseAddr >= at + kernel[i].map->getLength()) continue;
+		v.v_baseAddr = (unsigned long)(card->getAddress() + kernel[i].offset + (v.v_baseAddr - at));
+		painted = true;
+		pe->setConsoleInfo(&v, kPEBaseAddressChange);
+		clock_interval_to_deadline(kPaintMS, kMillisecondScale, &clearAt);
+		return true;
+	}
+	return false;
+}
+
+// The family gives the console its own mapping back when WindowServer opens the screen or changes the mode. Until the next look
+// moves it, a panic must be able to paint there: no page may be missing. The or changes nothing and loses no drawing.
+void AnathemaFBAperture::enter()
+{
+	for (uint32_t k = 0; k < kernels; k++) {
+		const IOVirtualAddress at = kernel[k].map->getVirtualAddress();
+		for (IOByteCount i = 0; i < kernel[k].map->getLength(); i += page_size) OSBitOrAtomic(0, (volatile UInt32 *)(at + i));
+	}
 }
 
 // Off by default where the picture has to be copied: the exchange empties the page tables behind the kernel's text console too,
@@ -150,6 +198,7 @@ void AnathemaFBColourScreen::tick(OSObject *me, IOTimerEventSource *t)
 	const uint64_t age = s->rules.age(nowUS());
 	IOLockUnlock(s->lock);
 	if (s->byChip(all) || !s->aper) return;
+	if (s->policy.on) { IOLockLock(s->aper->lock); s->aper->consoleAside(); IOLockUnlock(s->aper->lock); }
 	bool changed = false;
 	switch (s->policy.next(s->use.bytes, age)) {
 	case FBColourPolicy::kOn:
@@ -242,6 +291,14 @@ bool AnathemaFBColourScreen::onCard()
 bool AnathemaFBColourScreen::exchange(IOMemoryDescriptor *with, bool readBack)
 {
 	IOLockLock(aper->lock);
+	for (;;) {                                   // seldom waits: the console was sent aside long ago
+		aper->consoleAside();
+		const uint64_t now = mach_absolute_time();
+		uint64_t ns = 0;
+		if (now >= aper->clearAt) break;
+		absolutetime_to_nanoseconds(aper->clearAt - now, &ns);
+		IOSleep((uint32_t)(ns / 1000000) + 1);
+	}
 	aper->mine->redirect((IOMemoryDescriptor *)nullptr, 0, 0ULL);
 	aper->flush();
 	if (readBack) {
@@ -257,6 +314,7 @@ bool AnathemaFBColourScreen::exchange(IOMemoryDescriptor *with, bool readBack)
 	const IOReturn rc = aper->mine->redirect(with, 0, 0ULL);
 	if (rc == kIOReturnSuccess) aper->mine->release();    // else xnu's makeMapping has let go of it once
 	aper->flush();
+	aper->enter();
 	IOLockUnlock(aper->lock);
 	const bool done = onCard() != (with == ram);
 	if (done) aper->out = with == ram;
@@ -272,7 +330,7 @@ bool AnathemaFBColourScreen::on()
 	ram = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, kIODirectionInOut | kIOMemoryPageable | kIOMemoryKernelUserShared, bytes, page_size);
 	sent = (uint32_t *)IOMallocAligned(pixels, 64);
 	line = (uint32_t *)IOMallocAligned((size_t)w * 4, 64);
-	screen = aper->plain->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapUnique | kIOMapWriteCombineCache);
+	screen = !aper->unknown && aper->ready() ? aper->card : nullptr;
 	const uint64_t t0 = mach_absolute_time();
 	if (!ram || !sent || !line || !screen || !onCard() || !exchange(ram, true)) {
 		CS_LOG("no table: memory %d, copy %d, screen %d", ram != nullptr, sent != nullptr, screen != nullptr);
@@ -317,7 +375,7 @@ void AnathemaFBColourScreen::drop()
 	if (sent) IOFreeAligned(sent, (size_t)w * h * 4);
 	if (line) IOFreeAligned(line, (size_t)w * 4);
 	sent = line = nullptr;
-	OSSafeReleaseNULL(screen);
+	screen = nullptr;
 	OSSafeReleaseNULL(ram);
 }
 
