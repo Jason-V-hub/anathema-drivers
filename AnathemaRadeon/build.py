@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-# Builds AnathemaRadeon.kext: drm-kmod's amdgpu (without DC), drm, ttm and dmabuf, unchanged, compiled as Mach-O
+# Builds AnathemaRadeon.kext: drm-kmod's amdgpu (without DC), drm, ttm and dmabuf, unchanged but for EDITS, compiled as Mach-O
 # against FreeBSD's sys/ and linuxkpi headers, on top of our own layer (lkpi/: the FreeBSD/Linux KPIs those headers
 # call, xb/: the narrow bridge to XNU/IOKit). Linked with anathema-kextld. No firmware is built in.
 #
@@ -74,6 +74,39 @@ RENAMES = {
 
 # read before the file itself
 FIRST = {'amdgpu_ids.c': 'own/tlb_seq.h'}
+
+# cures that later Linux has and this drm-kmod has not: {file: [(text, what stands there instead)]}. The checkout stays as it is, the compiler
+# gets a changed copy; a text that isn't there exactly once ends the build (drm-kmod moved on: look whether the cure is in it)
+EDITS = {
+    # a full job is sent and a new one begun, but the room was still reckoned from the old one. With 14 or 15 words left there it wrote a
+    # copy of no entries, which the copy engine takes for 4 MiB: over the page table and all that lies behind it (tests/cez "scatter")
+    'amdgpu_vm_sdma.c': [('''			r = amdgpu_vm_sdma_alloc_job(p, count);
+			if (r)
+				return r;
+		}
+''', '''			r = amdgpu_vm_sdma_alloc_job(p, count);
+			if (r)
+				return r;
+			ndw = p->num_dw_left;
+		}
+''')],
+}
+
+
+def edited(src, obj):
+    """src, or the changed copy of it in obj"""
+    if os.path.basename(src) not in EDITS:
+        return src
+    t = open(src).read()
+    for old, new in EDITS[os.path.basename(src)]:
+        if t.count(old) != 1:
+            sys.exit(f'EDITS: {src}: expected once, found {t.count(old)} times:\n{old}')
+        t = t.replace(old, new)
+    f = os.path.join(obj, 'edited', os.path.basename(src))
+    os.makedirs(os.path.dirname(f), exist_ok=True)
+    if not os.path.exists(f) or open(f).read() != t:     # its time decides whether it is compiled again
+        open(f, 'w').write(t)
+    return f
 
 
 def env(name):
@@ -196,7 +229,7 @@ def drmkmod_jobs(drm, sysdir, obj_root):
                 extra += [f'-D{a}={b}' for a, b in RENAMES.get(os.path.basename(s), {}).items()]
                 if os.path.basename(s) in FIRST:
                     extra += ['-include', os.path.join(HERE, FIRST[os.path.basename(s)])]
-            jobs.append((mod, src, os.path.join(obj, s[:-2] + '.o'), fl + extra))
+            jobs.append((mod, edited(src, obj), os.path.join(obj, s[:-2] + '.o'), fl + extra))
         # ours, built like the module they look into
         for src in {'drm': ['tests/selftest_drm.c'], 'amd/amdgpu': ['xkpi_amdgpu.c', 'xkpi_guard.c', 'xkpi_trace.c', 'xkpi_gate.c', 'xkpi_apps.c', 'xkpi_bomem.c', 'xkpi_sched.c', 'xkpi_block.c', 'xkpi_present.c', 'xkpi_sleep.c',
                                                                          'xkpi_absent.c', 'xkpi_regs_dcn35.c', 'xkpi_regs_dcn21.c',

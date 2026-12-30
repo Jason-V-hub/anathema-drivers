@@ -139,7 +139,7 @@ was stopped ends in software drawing. Tried on the pretend chip only, so not for
 
 | Part | What | Licence |
 |---|---|---|
-| drm-kmod (`amd/amdgpu` without `display/`, `drm`, `ttm`, `dmabuf`) | unchanged, not in the repo, compiled against FreeBSD's `sys/` and linuxkpi headers | MIT, dual GPL-2.0/MIT, BSD (see below) |
+| drm-kmod (`amd/amdgpu` without `display/`, `drm`, `ttm`, `dmabuf`) | unchanged but for `build.py`'s `EDITS` (cures from later Linux), not in the repo, compiled against FreeBSD's `sys/` and linuxkpi headers | MIT, dual GPL-2.0/MIT, BSD (see below) |
 | FreeBSD files (`build.py`: `REUSE_SYS`, `REUSE_LKPI`) | unchanged, not in the repo | BSD-2/3-Clause |
 | `shims.py` | writes adapted copies of a few FreeBSD headers at build time (linker sets, `%gs` accesses) | MIT (the copies BSD-2) |
 | `lkpi/` | our FreeBSD base layer: threads/curthread, locks, sleepq, callout, malloc, time, printf console, sysinits | MIT |
