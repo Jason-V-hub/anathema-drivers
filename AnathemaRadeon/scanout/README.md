@@ -66,12 +66,17 @@ commands beyond that length.
 
 The same 16-page example fits a 64 KiB command buffer in two parts.
 The first 1,920 rows take 65,536 bytes and the last 240 take 8,224 bytes
-including their own padding. Advance the input by its stride and the
-output by its pitch for each row skipped. Keep the entire destination
-reserved across parts, including rows outside the current view. A view
-alone cannot detect overlaps with a prefix it no longer describes.
-Keep one source snapshot throughout and discard a partial picture
-if any part fails or its mappings change.
+including their own padding. Pass the original frame, head and mappings
+to `measureDiscoveredRows` and `planDiscoveredRows` with `CopyRows{0,1920}`
+then `CopyRows{1920,240}`. The fields are the zero-based first row and
+the number of complete rows. Each call checks the original picture and
+all declared mapping extents before advancing by the source stride and
+destination pitch. A manually cropped head loses the original prefix.
+
+The limit applies to each command. A valid row range can fit even if
+the entire picture needs more than one command. The caller still owns
+the snapshot, reserves the entire destination until completion and
+discards a partial picture if any part fails or its mappings change.
 
 The host tests compare both profiles with the raw plans, including
 short buffers and padding. No allocation, queue or device is opened.

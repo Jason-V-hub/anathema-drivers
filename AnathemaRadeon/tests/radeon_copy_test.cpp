@@ -115,18 +115,12 @@ static void commandSize(const ProbeRecord &record)
         small.storage.bytes=65536;
         std::vector<uint32_t> part(65568/4,UINT32_MAX); // room for one row too many on the host
         auto band=[&](unsigned y, unsigned rows, size_t first, size_t packets, uint32_t bytes) {
-            auto frame=f;
-            auto target=head;
-            frame.mdOffset+=uint64_t(y)*frame.stride;
-            frame.h=target.height=rows;
-            frame.need=uint64_t(rows)*frame.stride; // tight source
-            target.storage.va+=uint64_t(y)*pitch;
-            target.storage.bytes-=uint64_t(y)*pitch;
-            assert(measureDiscoveredIB(record,record.owner,scratch,frame,vm,src,spans.data(),spans.size(),
-                                       dst,target,32)==bytes);
+            const CopyRows range{y,rows};
+            assert(measureDiscoveredRows(record,record.owner,scratch,f,vm,src,spans.data(),spans.size(),
+                                         dst,head,range,32)==bytes);
             const auto before=part;
-            const auto made=planDiscoveredIB(record,record.owner,scratch,frame,vm,src,spans.data(),spans.size(),
-                                             dst,target,small,part.data(),part.size());
+            const auto made=planDiscoveredRows(record,record.owner,scratch,f,vm,src,spans.data(),spans.size(),
+                                               dst,head,range,small,part.data(),part.size());
             if (bytes>small.storage.bytes) {
                 assert(!made && part==before);
                 return;
@@ -152,9 +146,57 @@ static void commandSize(const ProbeRecord &record)
         return measureDiscoveredIB(record,record.owner,scratch,f,vm,binding,&single,1,dst,slim,align);
     };
     assert(size(src,16)==4194288 && !size(src,32));
+    // An oversized command does not prevent a shorter part from fitting.
+    assert(measureDiscoveredRows(record,record.owner,scratch,f,vm,src,&single,1,dst,slim,{f.h-1,1},32)==32);
     Binding stale=src;
     ++stale.space.generation;
     assert(!size(stale,16));
+}
+
+// Even the last row needs the original reservation, including skipped rows.
+static void lastRow(const ProbeRecord &record)
+{
+    rp_result scratch{};
+    const Space vm{record.owner.adapter,1,2,1ULL<<48};
+    const Binding src{vm,1,true,true,false}, dst{vm,2,true,false,true};
+    AnaScanoutFrame f{};
+    f.w=5; f.h=5; f.stride=28; f.format=0x42475241; f.mdOffset=12; f.need=132;
+    Mapping input{1ULL<<32,144};
+    Head head{{3ULL<<32,164},f.w,f.h,36,f.format}; // ends at last visible byte
+    IndirectBuffer ib{{vm,3,true,true,false},{4ULL<<32,32},256,32};
+    uint32_t out[8];
+    auto check=[&](CopyRows rows, bool fits, bool emits) {
+        memset(out,0xff,sizeof(out));
+        assert(measureDiscoveredRows(record,record.owner,scratch,f,vm,src,&input,1,dst,head,rows,32)
+               ==(fits?32u:0u));
+        assert(planDiscoveredRows(record,record.owner,scratch,f,vm,src,&input,1,dst,head,rows,ib,out,8)
+               ==(emits?32u:0u));
+        if (!emits) {
+            for (auto word:out) assert(word==UINT32_MAX);
+        } else {
+            assert(out[1]+1==20 && out[3]==124 && out[4]==1 && out[5]==144 && out[6]==3 && !out[7]);
+        }
+    };
+    const CopyRows last{4,1};
+    check(last,true,true);
+    for (CopyRows rows: {CopyRows{0,0},{5,1},{4,2},{4,UINT32_MAX},{UINT32_MAX,2}})
+        check(rows,false,false);
+    head.storage.bytes--;
+    check({0,1},false,false); // missing the very end of the original picture
+    head.storage.bytes++;
+    input.bytes--;
+    check({0,1},false,false);
+    input.bytes++;
+    input.va=head.storage.va;
+    check(last,false,false); // source ends at the start of the last target row
+    input.va=1ULL<<32;
+    ib.storage.va=head.storage.va;
+    check(last,true,false); // IB would replace part of the first row
+    ib.storage.va=head.storage.va+256;
+    head.storage.bytes=256;
+    check(last,true,true);
+    head.storage.bytes=288;
+    check(last,true,false); // unused destination tail
 }
 
 // Equal measured lengths need not describe the same copy. Fourteen source
@@ -268,6 +310,7 @@ static void run(bool discrete, bool emit=false)
     };
     indirect(record);
     commandSize(record);
+    lastRow(record);
     remappedRows(record);
     assert(!planMapped(ip,f,space,a,spans,2,b,head,nullptr,56));
     assert(measureDiscoveredIB(record,owner,table,f,space,a,spans,2,b,head,32)==224);

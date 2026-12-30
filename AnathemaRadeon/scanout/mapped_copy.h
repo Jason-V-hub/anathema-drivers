@@ -13,6 +13,7 @@ struct Binding {
     uint64_t backing;
     bool resident, readable, writable;
 };
+struct CopyRows { uint32_t first, count; }; // zero-based rows in the original picture
 inline bool current(const Space &s, const Binding &b)
 {
     return s.adapter && s.vm && s.generation && b.backing && b.resident &&
@@ -23,13 +24,14 @@ inline bool current(const Space &s, const Binding &b)
 namespace detail {
 // A null command buffer runs the counting pass only. The public planner still
 // requires an output buffer, even when a caller has already measured it.
-inline size_t mappedWords(const Discovery &ip, const AnaScanoutFrame &f,
+inline size_t mappedWords(const Discovery &ip, AnaScanoutFrame f,
                           const Space &active, const Binding &src,
                           const Mapping *spans, size_t count,
-                          const Binding &dst, const Head &head,
+                          const Binding &dst, Head head, CopyRows rows,
                           uint32_t *out, size_t capacity)
 {
     if (!spans || !count || !compatible(ip,f,head) ||
+        !rows.count || rows.first>=f.h || rows.count>f.h-rows.first ||
         !current(active,src) || !current(active,dst) || !src.readable ||
         !dst.writable || src.backing == dst.backing ||
         (f.mdOffset & 3) || (f.stride & 3)) return 0;
@@ -48,6 +50,16 @@ inline size_t mappedWords(const Discovery &ip, const AnaScanoutFrame &f,
         bytes += m.bytes;
     }
     if (f.mdOffset > bytes || f.need > bytes-f.mdOffset) return 0;
+    // Only narrow the local views after checking the entire picture and
+    // every mapping. The original bounds cover both products and sums.
+    if (rows.count!=f.h) {
+        f.mdOffset+=uint64_t(rows.first)*f.stride;
+        f.need=uint64_t(rows.count-1)*f.stride+row;
+        f.h=head.height=rows.count;
+        const uint64_t skip=uint64_t(rows.first)*head.pitch;
+        head.storage.va+=skip;
+        head.storage.bytes-=skip;
+    }
     // A GPU VM can map disjoint physical pages consecutively. After validating
     // every span, a continuous VA range can use the existing flat-copy path.
     if (contiguous && out) return planScanout(ip,f,{spans[0].va,bytes},head,out,capacity);
@@ -65,7 +77,7 @@ inline size_t mappedWords(const Discovery &ip, const AnaScanoutFrame &f,
         uint64_t offset = f.mdOffset;
         for (uint32_t y=0; y<lines; ++y) {
             uint64_t left = flat ? f.need : row;
-            uint64_t target = d.va + uint64_t(y)*head.pitch;
+            uint64_t target = head.storage.va + uint64_t(y)*head.pitch;
             while (left) {
                 while (offset >= m.bytes) {
                     offset -= m.bytes;
@@ -106,6 +118,6 @@ inline size_t planMapped(const Discovery &ip, const AnaScanoutFrame &f,
                          uint32_t *out, size_t capacity)
 {
     if (!out) return 0;
-    return detail::mappedWords(ip,f,active,src,spans,count,dst,head,out,capacity);
+    return detail::mappedWords(ip,f,active,src,spans,count,dst,head,{0,f.h},out,capacity);
 }
 }
