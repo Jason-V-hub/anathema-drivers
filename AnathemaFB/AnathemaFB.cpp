@@ -81,8 +81,9 @@ void fbClearSurface(FBHW *h, uint64_t bytes)
 
 // The panel's brightness: macOS asks a display's parameter handlers (IODisplayParameterHandler, found among the framebuffer's
 // children) for the parameters "brightness" (and its linear variants) and sets them through doIntegerSet.
-class AnathemaBacklight : public IODisplayParameterHandler {
-	OSDeclareDefaultStructors(AnathemaBacklight)
+// Not "AnathemaBacklight": AnathemaPlatform has that class, and the kernel refuses a kext with a class name already taken.
+class AnathemaFBBacklight : public IODisplayParameterHandler {
+	OSDeclareDefaultStructors(AnathemaFBBacklight)
 public:
 	FBHW *hw;
 	IODisplay *display;
@@ -93,7 +94,7 @@ public:
 	bool doUpdate(void) override { return true; }
 };
 
-OSDefineMetaClassAndStructors(AnathemaBacklight, IODisplayParameterHandler)
+OSDefineMetaClassAndStructors(AnathemaFBBacklight, IODisplayParameterHandler)
 
 static bool isBrightnessKey(const OSSymbol *k)
 {
@@ -101,7 +102,7 @@ static bool isBrightnessKey(const OSSymbol *k)
 	             k == gIODisplayUsableLinearBrightnessKey);
 }
 
-bool AnathemaBacklight::setDisplay(IODisplay *d)
+bool AnathemaFBBacklight::setDisplay(IODisplay *d)
 {
 	display = d;
 	if (!hw || !hw->hasBacklight || !d) return false;
@@ -123,7 +124,7 @@ bool AnathemaBacklight::setDisplay(IODisplay *d)
 	return true;
 }
 
-bool AnathemaBacklight::doIntegerSet(OSDictionary *params, const OSSymbol *paramName, UInt32 value)
+bool AnathemaFBBacklight::doIntegerSet(OSDictionary *params, const OSSymbol *paramName, UInt32 value)
 {
 	if (!hw || !isBrightnessKey(paramName)) return false;
 	gen12BacklightSet(hw, value, kMax);
@@ -218,7 +219,7 @@ class AnathemaFB : public IOFramebuffer {
 	bool poweredOff;               // power state 0: system sleep (display sleep is state 1 and leaves the output on)
 	bool managed;                  // the family manages our power: from the first open (WindowServer) on
 	IONotifier *sleepWake;
-	AnathemaBacklight *backlight;
+	AnathemaFBBacklight *backlight;
 	static IOReturn systemPower(void *target, void *, UInt32 message, IOService *, void *, vm_size_t);
 	void hardwareSleep();
 	void hardwareWake(bool lit = true);                        // lit: not for a wake that leaves the display asleep
@@ -509,7 +510,7 @@ bool AnathemaFB::start(IOService *provider)
 	// read by the start-up job that greys Sleep out where the display refuses it (anathema-sleep-switch)
 	setProperty("AnathemaSystemSleep", restoresPicture() ? kOSBooleanTrue : kOSBooleanFalse);
 	if (hw.kind == kFBIntelGen12 && gen12BacklightProbe(&hw)) {
-		backlight = OSTypeAlloc(AnathemaBacklight);
+		backlight = OSTypeAlloc(AnathemaFBBacklight);
 		if (backlight && backlight->init()) {
 			backlight->hw = &hw;
 			if (backlight->attach(this)) {
