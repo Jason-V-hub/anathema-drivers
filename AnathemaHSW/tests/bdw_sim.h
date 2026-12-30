@@ -16,7 +16,7 @@
 #include <string>
 #include <vector>
 
-enum : uint32_t { BORDER = 65536, GPR = 0x2600, OP_SPIN = 0x7e, OP_WORK = 0x7d, OP_LOOK = 0x7c, IMAGE_AT = 0x40 };       // OP_SPIN: never ends. OP_WORK: us in the next dword. OP_LOOK: GPR = what is at that address
+enum : uint32_t { BORDER = 65536, GPR = 0x2600, OP_SPIN = 0x7e, OP_WORK = 0x7d, OP_LOOK = 0x7c, IMAGE_AT = 0x90 };       // OP_SPIN: never ends. OP_WORK: us in the next dword. OP_LOOK: GPR = what is at that address
 struct Sim {
 	Eus eus; bool runs = false;                              // the units' registers and local memories. runs: a client had a shader run, from then on the clearing's own programs run, too (slow)
 	struct Work { uint64_t base[5] = {}; uint32_t curbe = 0, desc = 0; bool vfe = false, compute = false; std::vector<Eus::Thread> threads; } work;      // a client's commands
@@ -198,9 +198,9 @@ struct Sim {
 	void masked(uint32_t r, uint32_t v) { reg[r] = (reg[r] & ~(v >> 16)) | (v & v >> 16 & 0xffff); }
 	void image(uint32_t a, bool save)
 	{
-		uint32_t at = a + 4096 + IMAGE_AT;
+		uint32_t at = a + IMAGE_AT;                      // no page before it, and the first directory's low half at dword 0x33: so said the MacBookAir7,2 (12-30). The order of the other seven is assumed
 		for (uint32_t i = 0; i < 11; i++, at += 8) {
-			const uint32_t r = i == 10 ? (uint32_t)L3CNTLREG : i == 9 ? (uint32_t)CACHE_MODE_1 : i == 8 ? (uint32_t)GPR : 0x2270 + (i ^ 1) * 4;
+			const uint32_t r = i == 10 ? (uint32_t)L3CNTLREG : i == 9 ? (uint32_t)CACHE_MODE_1 : i == 8 ? (uint32_t)GPR : 0x2270 + (7 - i) * 4;
 			if (save) { *gg(at) = r; *gg(at + 4) = i == 8 ? gpr : reg[r]; }
 			else if (*gg(at) != r) { bad("register image without its form", a); }
 			else if (i == 8) gpr = *gg(at + 4); else reg[r] = *gg(at + 4);
