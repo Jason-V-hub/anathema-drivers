@@ -399,15 +399,16 @@ bool a9k_hal_there(struct a9k_hal *h) { return h->ah->ah_detectCardPresent(h->ah
 
 /* A card without power for a moment answers again, and has its number (that is all the above looks at), but its registers are as after switching on.
  * Our address is never nought while it runs. The key has a memory of its own, so it is looked at by itself: with an empty entry the chip may
- * send what it should encrypt as it is */
-#define KEYS 0x8800				/* 32 bytes each: five words of key, the cipher, the address without its lowest bit */
-static bool kept(struct a9k_hal *h, int slot, const uint8_t *mac)
+ * send what it should encrypt as it is.
+ * Only what the hardware layer itself expects to find again is compared: the three bits of the cipher (AR_KEY_TYPE; the rest of that word is
+ * partly the chip's own: the antenna it used last, the other side's power save) and the bit "valid" (as ar9300_is_key_cache_entry_valid). That the
+ * address reads back as it was written is said nowhere, and a wrong guess would give up a healthy card. A lost entry fails both, as noughts and as ones */
+#define KEYS 0x8800				/* 32 bytes each: five words of key, the cipher, the address without its lowest bit, with "valid" */
+static bool kept(struct a9k_hal *h, int slot)
 {
 	const uint32_t e = KEYS + 32 * (uint32_t)slot;
 	if (a9k_os_read32(h->os, 0x8000) != h->own)
 		return false;
-	return slot < 0 || ((a9k_os_read32(h->os, e + 20) & 7) == 6 &&
-		a9k_os_read32(h->os, e + 24) == (LE_READ_4(mac) >> 1 | (uint32_t)(mac[4] & 1) << 31) &&
-		(a9k_os_read32(h->os, e + 28) & 0xffff) == ((uint32_t)(mac[4] | mac[5] << 8) >> 1 | 0x8000));
+	return slot < 0 || ((a9k_os_read32(h->os, e + 20) & 7) == 6 && a9k_os_read32(h->os, e + 28) & 0x8000);
 }
-bool a9k_hal_kept(struct a9k_hal *h, int slot, const uint8_t *mac) { return kept(h, slot, mac) || kept(h, slot, mac); }	/* one odd answer is no loss */
+bool a9k_hal_kept(struct a9k_hal *h, int slot) { return kept(h, slot) || kept(h, slot); }	/* one odd answer is no loss */
