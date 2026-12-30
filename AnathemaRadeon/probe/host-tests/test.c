@@ -313,6 +313,31 @@ int main(void)
 	assert(!strcmp(versions, "GC 11.5.2 DCN 3.5.0 PSP 14.0.4 SMU 14.0.4 SDMA 6.1.2 "
 	                         "VCN 4.0.5 VPE 6.1.3 NBIF 7.11.3 "));
 	r.block[8].instance = 0;
+	// The primary interrupt version and video inventory do not change Versions.
+	assert(rp_format_ip_summary(&r, versions, sizeof(versions), snprintf));
+	assert(!strcmp(versions, "OSSSYS 6.1.0 VCN rows 1 marked 0"));
+	assert(!rp_format_ip_summary(&r, versions, strlen(versions), snprintf) && !versions[0]);
+	assert(r.block[9].hw_id == OSSSYS_HWID && r.block[5].hw_id == VCN_HWID);
+	r.block[9].instance = 1;
+	r.block[5].harvest = 2;
+	assert(rp_format_ip_summary(&r, versions, sizeof(versions), snprintf));
+	assert(!strcmp(versions, "OSSSYS none VCN rows 1 marked 1"));
+	// A second VCN row changes the total. Swapping the mark leaves both counts unchanged.
+	assert(r.count < RP_MAX_BLOCKS);
+	r.block[r.count] = r.block[5];
+	r.block[r.count].instance = 1;
+	r.block[r.count++].harvest = 0;
+	assert(rp_format_ip_summary(&r, versions, sizeof(versions), snprintf));
+	assert(!strcmp(versions, "OSSSYS none VCN rows 2 marked 1"));
+	r.block[5].harvest = 0;
+	r.block[r.count - 1].harvest = 1;
+	assert(rp_format_ip_summary(&r, versions, sizeof(versions), snprintf));
+	assert(!strcmp(versions, "OSSSYS none VCN rows 2 marked 1"));
+	--r.count;
+	r.block[9].instance = 0;
+	struct rp_result empty = {0};
+	assert(rp_format_ip_summary(&empty, versions, sizeof(versions), snprintf));
+	assert(!strcmp(versions, "OSSSYS none VCN rows 0 marked 0"));
 	assert(!r.block[0].base2 && r.block[1].base2==0x2002);
 	assert(r.block[0].base0 == 0x1000 && r.block[11].variant == 1 && r.block[11].subrev == 2);
 	seen[0] = 0;
