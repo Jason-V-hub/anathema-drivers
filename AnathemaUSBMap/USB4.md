@@ -19,6 +19,13 @@ a transient mismatch.
 - A missing loader map can be normal for controllers with few ports.
   A nonzero loader MaxPorts followed by zero live root ports narrows the
   investigation to the interval between firmware handoff and port creation.
+- `loader-kept` lists the original xHCI port numbers from a complete
+  selection and matching final map for that PCI function. For example,
+  `2-4` keeps port 2 while `1,3-4` drops it, though both select three ports.
+  The field is absent if the loader made no change or the records are
+  incomplete or inconsistent. A selected port may have a different location
+  in the device tree. An override can select more than 15 ports. The field
+  cannot establish which ports the OS published or where a dock is attached.
 - A missing USB4 child alone cannot explain why a USB 3 device failed.
   Use the BDF to look up the matching controller in the same boot log.
   Repeat with a direct device before attributing a failure to an MST dock.

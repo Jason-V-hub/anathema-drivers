@@ -20,3 +20,5 @@ jobs:
         run: python3 tools/check.py
       - name: The list
         run: python3 tools/make_list.py --check
+      - name: USB4 power and loader port reports
+        run: perl AnathemaUSBMap/tests/usb4_power_test.pl
