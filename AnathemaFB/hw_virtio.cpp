@@ -1125,7 +1125,11 @@ int virtioReplug(FBHW *h)
 		uint32_t at = 0;
 		while (at < h->modeCount && (h->modes[at].srcW != v->modeW || h->modes[at].srcH != v->modeH)) at++;
 		if (at < h->modeCount) h->curMode = at;
-		else setMode(h, 0, true);
+		else {
+			// the first one the host takes. (Left as it is, the old number would name another mode of the new list)
+			h->curMode = 0;
+			for (uint32_t i = 0; i < h->modeCount && !setMode(h, i, true) && !g->silent; i++) {}
+		}
 	}
 	v->fullNext = true;
 	return kVPlugIn;
@@ -1186,6 +1190,7 @@ bool virtioStart(FBHW *h)
 // Blob: the same blob, scanned out at the new size and row length. 2D: a new resource of the padded width backed by
 // the framebuffer memory goes on the scanout first, then the old one is released (the refresh takes the resource
 // id under the mode lock, so it never flushes a released resource).
+// A mode the host doesn't take (2D: no memory for it, max_hostmem) changes nothing: the old picture, resource and scanout stay.
 bool virtioSetMode(FBHW *h, uint32_t idx) { return setMode(h, idx, true); }
 
 static bool setMode(FBHW *h, uint32_t idx, bool clear)
@@ -1198,11 +1203,7 @@ static bool setMode(FBHW *h, uint32_t idx, bool clear)
 	if (bytes > v->fbLen) return false;
 	IOLockLock(v->modeLock);
 	bool ok = false;
-	v->shown.res = 0;                                        // a client's direct scanout ends with a mode change
-	v->pipeShown = false;
-	bzero(v->pipeRefused, sizeof v->pipeRefused);
-	bzero(v->taken, sizeof v->taken);
-	if (clear) bzero(v->fbva, (size_t)bytes);
+	uint32_t noBlob = 0;                                     // the blob the device doesn't scan out at this size
 	if (v->blobRes) {
 		ReqScanoutBlob s = {};
 		s.h = vgHdr(SET_SCANOUT_BLOB); s.r.w = m.srcW; s.r.h = m.srcH; s.scanout = v->index; s.id = v->blobRes;
@@ -1213,36 +1214,52 @@ static bool setMode(FBHW *h, uint32_t idx, bool clear)
 			v->resH = m.srcH;
 		} else if (got && got != ~0u) {                   // (no answer is no refusal)
 			// the device refuses to scan this blob out (seen: virtio-vga-gl answers ERR_UNSPEC where virtio-vga
-			// takes the same request): from here on the output is a 2D resource over the same memory
-			ReqResource r = {};
-			r.h = vgHdr(RES_UNREF); r.id = v->blobRes;
-			command(g, &r, sizeof r, sizeof(Hdr), OK_NODATA, "unref blob");
-			FB_LOG("virtio: output %u: no blob scanout, 2D resources from now on", v->index);
-			v->blobRes = v->res = 0;
+			// takes the same request): if it takes a 2D resource over the same memory, the output is one from here on
+			noBlob = v->blobRes;
 		}
 	}
-	if (!v->blobRes) do {
+	if (!v->blobRes || noBlob) {
 		uint32_t id = vgNewResourceId(g), old = v->res;
-		ReqCreate2D c = {};
-		c.h = vgHdr(RES_CREATE_2D); c.id = id; c.format = FMT_B8G8R8X8; c.width = stride / 4; c.height = m.srcH;
-		if (!command(g, &c, sizeof c, sizeof(Hdr), OK_NODATA, "create resource")) break;
-		ReqAttach a = {};
-		a.h = vgHdr(RES_ATTACH); a.id = id; a.nr = 1; a.addr = v->fbpa; a.len = (uint32_t)round_page(bytes);
-		if (!command(g, &a, sizeof a, sizeof(Hdr), OK_NODATA, "attach backing")) break;
-		ReqScanout s = {};
-		s.h = vgHdr(SET_SCANOUT); s.r.w = m.srcW; s.r.h = m.srcH; s.scanout = v->index; s.id = id;
-		if (!command(g, &s, sizeof s, sizeof(Hdr), OK_NODATA, "set scanout")) break;
-		v->res = id; v->resW = stride / 4; v->resH = m.srcH;
-		if (old) {
-			ReqResource r = {};
-			r.h = vgHdr(RES_DETACH); r.id = old;
-			command(g, &r, sizeof r, sizeof(Hdr), OK_NODATA, "detach backing");
+		bool made = false;
+		do {
+			ReqCreate2D c = {};
+			c.h = vgHdr(RES_CREATE_2D); c.id = id; c.format = FMT_B8G8R8X8; c.width = stride / 4; c.height = m.srcH;
+			if (!command(g, &c, sizeof c, sizeof(Hdr), OK_NODATA, "create resource")) break;
+			made = true;
+			ReqAttach a = {};
+			a.h = vgHdr(RES_ATTACH); a.id = id; a.nr = 1; a.addr = v->fbpa; a.len = (uint32_t)round_page(bytes);
+			if (!command(g, &a, sizeof a, sizeof(Hdr), OK_NODATA, "attach backing")) break;
+			ReqScanout s = {};
+			s.h = vgHdr(SET_SCANOUT); s.r.w = m.srcW; s.r.h = m.srcH; s.scanout = v->index; s.id = id;
+			if (!command(g, &s, sizeof s, sizeof(Hdr), OK_NODATA, "set scanout")) break;
+			ok = true;
+		} while (0);
+		ReqResource r = {};
+		if (ok) {
+			if (noBlob) {
+				FB_LOG("virtio: output %u: no blob scanout, 2D resources from now on", v->index);
+				v->blobRes = 0;
+			}
+			v->res = id; v->resW = stride / 4; v->resH = m.srcH;
+			r.id = old;
+			if (old && !noBlob) {
+				r.h = vgHdr(RES_DETACH);
+				command(g, &r, sizeof r, sizeof(Hdr), OK_NODATA, "detach backing");
+			}
 			r.h = vgHdr(RES_UNREF);
-			command(g, &r, sizeof r, sizeof(Hdr), OK_NODATA, "unref resource");
+			if (old) command(g, &r, sizeof r, sizeof(Hdr), OK_NODATA, "unref resource");
+		} else if (made) {                               // else each try would keep some of the host's memory
+			r.h = vgHdr(RES_UNREF); r.id = id;
+			submit(g, &r, sizeof r);                 // (not waited for: the host may be silent)
 		}
-		ok = true;
-	} while (0);
+	}
 	if (ok) {
+		// now, not before: 2D shows nothing before the first transfer, a blob for a moment the old rows
+		if (clear) bzero(v->fbva, (size_t)bytes);
+		v->shown.res = 0;                                // a client's direct scanout ends with a mode change
+		v->pipeShown = false;
+		bzero(v->pipeRefused, sizeof v->pipeRefused);
+		bzero(v->taken, sizeof v->taken);
 		h->stride = stride;
 		h->curMode = idx;
 		v->modeW = m.srcW; v->modeH = m.srcH; v->stride = stride;

@@ -32,6 +32,9 @@ static uint8_t *bar;
 static volatile bool gone;             // every read is `nobody`, writes go nowhere
 static uint8_t nobody = 0xff;          // (QEMU: a missing card ones, an address nothing is mapped at zeros)
 static bool answers = true, blobs, refuseBlob;
+static uint32_t maxWidth;              // not 0: the host has no memory for a wider 2D resource
+static uint32_t refuseType;            // commands of this type are refused
+static int resources;                  // that the host keeps
 static uint32_t served, scanouts = 1;
 static EB monitor[2];                  // blocks 0: the device has no EDID
 static bool shown[2] = {true, false};  // which outputs the host shows
@@ -101,6 +104,9 @@ static void serve()
 			}
 		}
 		else if (rq->type == SET_SCANOUT_BLOB && refuseBlob) rs->type = ERR_UNSPEC;
+		else if (rq->type == RES_CREATE_2D && maxWidth && ((ReqCreate2D *)rq)->width > maxWidth) rs->type = ERR_UNSPEC;
+		else if (refuseType && rq->type == refuseType) rs->type = ERR_UNSPEC;
+		if (rs->type == OK_NODATA) resources += (rq->type == RES_CREATE_2D || rq->type == RES_CREATE_BLOB) - (rq->type == RES_UNREF);
 		volatile uint16_t *ui = usedIdx(g);
 		usedRing(g)[2 * (*ui % g->qsize)] = head;
 		__sync_synchronize();
@@ -141,7 +147,7 @@ static void plug()                      // a fresh device
 		sigaction(SIGSEGV, &sa, nullptr); sigaction(SIGTRAP, &sa, nullptr);
 	}
 	mprotect(bar, BAR, PROT_READ | PROT_WRITE);
-	gone = false; answers = true; refuseBlob = false; seen = 0; gen = 0; served = 0;
+	gone = false; answers = true; refuseBlob = false; maxWidth = refuseType = 0; resources = 0; seen = 0; gen = 0; served = 0;
 	powerUp();
 	pci = IOPCIDevice{};
 	pci.bar = bar; pci.barLen = BAR; pci.cfg[0x34] = 0x40;
@@ -483,6 +489,51 @@ static void monitors()
 	scanouts = 1; shown[0] = true; shown[1] = false; monitor[0].blocks = monitor[1].blocks = 0;
 }
 
+// a mode the host refuses: the old picture stays, and nothing is left behind on the host however often it is tried
+static void refusedMode(bool b)
+{
+	blobs = b; plug();
+	FBHW h;
+	CHECK(beginServed(h) && virtioStart(&h) && virtioSetMode(&h, 2), "start");
+	VHead *v = headOf(&h);
+	uint32_t *px = (uint32_t *)v->fbva;
+	const uint32_t res = v->res, w = v->modeW, stride = h.stride;
+	const int kept = resources;
+	px[5] = 0x123456;
+	const auto same = [&](const char *what) {
+		kit::pass(100000000); virtioRefresh(&h, nullptr);
+		CHECK(h.curMode == 2 && v->modeW == w && h.stride == stride, "%s: the mode", what);
+		CHECK(px[5] == 0x123456, "%s: the picture is gone", what);
+		CHECK(v->res == res && !!v->blobRes == b, "%s: the resource is another", what);
+		CHECK(resources == kept, "%s: %d resources too many on the host", what, resources - kept);
+	};
+	refuseBlob = true; maxWidth = 1;
+	for (int i = 0; i < 20; i++) CHECK(!virtioSetMode(&h, 1), "refused");
+	same("no memory");
+	maxWidth = 0; refuseType = RES_ATTACH;
+	for (int i = 0; i < 20; i++) CHECK(!virtioSetMode(&h, 1), "refused");
+	same("no backing");
+	refuseType = SET_SCANOUT;
+	for (int i = 0; i < 20; i++) CHECK(!virtioSetMode(&h, 1), "refused");
+	same("no scanout");
+	refuseType = 0;
+	CHECK(virtioSetMode(&h, 1) && h.curMode == 1 && !px[5] && !v->blobRes && v->res != res, "taken again");
+	CHECK(resources == kept, "the old resource stays");
+	end(h);
+	// another monitor without the running size, whose best mode the host refuses: one it takes, not a wrong name for the old one
+	blobs = false; scanouts = 2; shown[0] = shown[1] = true; plug();
+	window(monitor[0], 1280, 800, 60); window(monitor[1], 1720, 720, 60);
+	FBHW h2 = {};
+	CHECK(beginServed(h) && virtioStart(&h) && virtioAttachHead(&h2, &h, 1) && virtioStart(&h2), "two");
+	window(monitor[1], 2560, 1440, 60); monitor[1].b[11] = 0x77; ebSum(monitor[1].b);
+	maxWidth = 2000; reg32(DEVCFG) = 1; kit::pass(300000000);
+	virtioPlugLook(&h);
+	CHECK(virtioPlugLook(&h2) && virtioReplug(&h2) == kVPlugIn, "another monitor");
+	CHECK(h2.modes[h2.curMode].srcW == headOf(&h2)->modeW && headOf(&h2)->modeW < 2000, "said %u, shown %u", h2.modes[h2.curMode].srcW, headOf(&h2)->modeW);
+	virtioStop(&h2); virtioFree(&h2); end(h);
+	scanouts = 1; shown[0] = true; shown[1] = false; monitor[0].blocks = monitor[1].blocks = 0;
+}
+
 // nothing goes to a device that sleeps or was stopped, and nobody waits for it
 static void asleep()
 {
@@ -736,7 +787,7 @@ int main(int argc, char **argv)
 	struct { const char *n; std::function<void()> f; } t[] = {
 		{"works", [] { works(false); works(true); }}, {"gone", goneAfterWake}, {"doorbell", oddDoorbell}, {"region", oddRegion}, {"unfinished", unfinishedWork},
 		{"failedstart", failedStart}, {"silent", [] { silent(false); silent(true); }}, {"lostone", lostOne}, {"flip", flipOutlivesOutput},
-		{"rates", rates}, {"monitors", monitors}, {"oddmonitors", oddMonitors}, {"asleep", asleep}, {"keeps", [] { keeps(true); keeps(false); }}, {"latewake", lateAfterWake}, {"lostawake", [] { lostAwake(1, true); lostAwake(5, false); lostAwake(40, false); lostAwake(5, false, 0); }}, {"nomem", noMemory}};
+		{"refused", [] { refusedMode(false); refusedMode(true); }}, {"rates", rates}, {"monitors", monitors}, {"oddmonitors", oddMonitors}, {"asleep", asleep}, {"keeps", [] { keeps(true); keeps(false); }}, {"latewake", lateAfterWake}, {"lostawake", [] { lostAwake(1, true); lostAwake(5, false); lostAwake(40, false); lostAwake(5, false, 0); }}, {"nomem", noMemory}};
 	setvbuf(stdout, nullptr, _IOLBF, 0);
 	for (auto &x : t) {
 		if (*only && strcmp(only, x.n)) continue;
