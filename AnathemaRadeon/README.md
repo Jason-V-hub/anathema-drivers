@@ -96,6 +96,11 @@ Their firmware: `fetch_firmware.py OUT green_sardine` (Cezanne and Barcelo), `re
 **Licences.** The build fails when the compiler read a file that is GPL only (`check_licences` in build.py). Four such headers of
 drm-kmod are replaced by our own in `own/`, written from the code that uses them.
 
+The offsets and command numbers named in `probe/xtx_smu_plan.h` and `probe/README.md` come from
+[tinygrad](https://github.com/tinygrad/tinygrad/tree/a65049c3d2c8bb025b05ab706630c6c42f49cc06) (commit a65049c3), MIT
+licence ([LICENSE](https://github.com/tinygrad/tinygrad/blob/a65049c3d2c8bb025b05ab706630c6c42f49cc06/LICENSE)):
+"Copyright (c) 2024, the tiny corp".
+
 Who may connect with `radeonapps=1`: root, WindowServer's account (`_windowserver`, it composites on this GPU) and programs signed
 with the entitlement `net.summyt.anathema.radeon`. Everyone else gets `kIOReturnNotPrivileged`. `radeonapps=2` lets every local
 process in; there is no IOMMU behind these ioctls, so that is for test boots only.
