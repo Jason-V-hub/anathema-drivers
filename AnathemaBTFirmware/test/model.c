@@ -411,7 +411,7 @@ static int qualcomm(struct model *m, uint8_t type, uint8_t request, uint16_t val
 	if (request == 5 && m->boast)
 		buf[0] = Q_PATCH | Q_SETTINGS;
 	else if (request == 5)
-		buf[0] = m->running ? Q_PATCH | Q_SETTINGS | (m->rome ? 0 : Q_NORMAL) : m->state;
+		buf[0] = m->coy ? 0 : m->running ? Q_PATCH | Q_SETTINGS | (m->rome ? 0 : Q_NORMAL) : m->state;
 	else if (request == 9) {
 		memset(buf, 0, 20);
 		put32(buf, m->chip);
@@ -422,7 +422,9 @@ static int qualcomm(struct model *m, uint8_t type, uint8_t request, uint16_t val
 			put32(buf + 8, m->state & Q_PATCH || m->running ? m->memory : m->flavor);
 			buf[12] = (uint8_t)(m->board >> 8);
 			buf[13] = (uint8_t)m->board;
-			buf[15] = m->board ? 0x80 : 0;
+			buf[15] = m->board && !m->unsure ? 0x80 : 0;
+			if (m->turns && m->state & Q_PATCH)
+				put32(buf, m->turns);
 		}
 	} else if (m->running) {
 		violation(m, "request %u to a finished device", request);
@@ -555,7 +557,7 @@ int model_control(struct model *m, const uint8_t *cmd, uint32_t len)
 	bool harmless = op == 0xfc05 || op == 0xfc0d || op == 0x1001 || op == 0x0c03 || op == 0xfc6d || op == 0xfc61;
 	if (m->kind == M_QCA) {
 		if (m->boast) {
-			m->boast = 2;
+			m->boast = m->boast > 2 ? 3 : 2;        /* 3: it never notices */
 			return (int)len;
 		}
 		if (m->running && m->now < m->started)

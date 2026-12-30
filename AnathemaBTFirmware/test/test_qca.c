@@ -13,6 +13,7 @@ static int fails, checks;
 static char said[8192];
 static const char *lacking;      /* a file nobody has */
 static int late;                /* the n-th request is answered 1.5 s late */
+static bool slow;               /* every question is */
 
 static int op_control(void *c, const uint8_t *d, uint32_t n, uint32_t ms) { (void)c; (void)ms; return model_control(&m, d, n); }
 static int op_event(void *c, uint8_t *d, uint32_t n, uint32_t ms) { (void)c; int r = model_event(&m, d, n, ms); return r == M_TIMEOUT ? BTFW_TIMEOUT : r; }
@@ -22,7 +23,7 @@ static int op_out(void *c, const uint8_t *d, uint32_t n, uint32_t ms) { (void)c;
 static int op_setup(void *c, uint8_t t, uint8_t r, uint16_t v, uint16_t i, uint8_t *d, uint32_t n, uint32_t ms) 
 {
 	(void)c;
-	if (late && (int)m.answers + 1 == late) {
+	if ((late && (int)m.answers + 1 == late) || (slow && t == 0xc0)) {
 		m.now += ms < 1500 ? ms : 1500;
 		if (ms < 1500) {
 			m.answers++;
@@ -32,7 +33,15 @@ static int op_setup(void *c, uint8_t t, uint8_t r, uint16_t v, uint16_t i, uint8
 	return waited(model_setup(&m, t, r, v, i, d, n), ms);
 }
 static uint64_t op_now(void *c) { (void)c; return m.now; }
-static void op_sleep(void *c, uint32_t ms) { (void)c; m.now += ms; }
+static void op_sleep(void *c, uint32_t ms)
+{
+	(void)c;
+	m.now += ms;
+	if (m.now > 3600 * 1000) {
+		printf("FAILED: it waits for ever\n%s\n", said);
+		exit(1);
+	}
+}
 static bool op_known(void *c, const char *n) { (void)c; return n != lacking && (!strcmp(n, file[0].name) || !strcmp(n, file[1].name) || !strcmp(n, file[2].name)); }
 static bool op_file(void *c, const char *n, const uint8_t **d, size_t *len)
 {
@@ -453,6 +462,10 @@ static void wcn(void)
 	CHECK(btfw_load(&b) == 0 && m.pieces == PIECES(1, 4) && ready());
 	wstart(); m.mute = true;                        /* says nothing of its state while it loads */
 	CHECK(load() == 0 && m.now < 6000 && strstr(said, "gets time instead") && ready());
+	wstart(); m.coy = true;                         /* takes both, and never says so: it gets on, and there is an end to the asking */
+	CHECK(load() == 0 && m.now < 9000 && strstr(said, "doesn't say that it took") && ready());
+	wstart(); m.restart = 7000;                     /* longer than one round of resets */
+	CHECK(load() == 0 && ready());
 	wstart(); m.restart = 3000;                     /* a restart far longer than the 100 ms seen elsewhere */
 	CHECK(load() == 0 && ready());
 	wstart(); m.boast = 1;                          /* says it has all, and has nothing */
@@ -466,6 +479,18 @@ static void wcn(void)
 		CHECK(load() == 0 && ready());
 	wstart(); m.revision = btfw_le16(file[0].d + 20) + 1u;
 	CHECK(load() == -1 && !m.traced && strstr(said, " is for "));
+
+	wstart(); slow = true;                          /* always 1.5 s late: known the first time, waited for from then on */
+	CHECK(load() == 0 && ready());
+	slow = false;
+	wstart(); m.boast = 3;                          /* says it has all, and is mute for good: nobody's adapter, and nothing to load */
+	CHECK(identify() == BTFW_FAILED && !m.traced);
+	wstart(); m.turns = 0x00130299;                 /* another chip with the patch in: it gets no settings */
+	CHECK(load() == -1 && strstr(said, "with its patch") && m.pieces == PIECES(0, 40) && !m.violation[0]);
+	if (!w->board) {
+		wstart(); m.board = 0x0104; m.unsure = true;    /* numbers that are no board */
+		CHECK(load() == 0 && ready());
+	}
 
 	/* each file missing: said by name, and nothing sent */
 	for (int i = 0; i < 2; i++) {

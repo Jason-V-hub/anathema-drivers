@@ -39,6 +39,9 @@ struct model {
 	bool rome;                      /* Qualcomm: QCA6174 and alike, kind "rome" */
 	bool wcn;                       /* Qualcomm: WCN6855 and WCN785x, kind "wcn", from a description of what goes over the wire */
 	uint16_t board;                 /* its board, 0: none told */
+	bool unsure;                    /* numbers of a board, without the mark that they are valid */
+	bool coy;                       /* takes its files, and its state never says so */
+	uint32_t turns;                 /* the chip it says it is once the patch is in, 0: the same as before */
 	uint32_t memory;                /* what it says of its memory with the patch in; flavor: before */
 	unsigned restart;               /* ms it is mute once it has the settings */
 	bool mute;                      /* says nothing of its state from the first piece of a file on, until the next reset */
