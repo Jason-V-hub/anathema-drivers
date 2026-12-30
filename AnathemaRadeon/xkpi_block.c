@@ -365,9 +365,11 @@ xkpi_ring_restart(struct amdgpu_ring *ring, u32 pasid)
 	keep_behind(ring, pasid, keep, ARRAY_SIZE(keep));
 	amdgpu_fence_driver_force_completion(ring);
 	xkpi_fault_done(ring);		/* before the next job runs: it may be refused as well */
+	xkpi_wipe_back(ring);
 	ring->current_ctx = 0;		/* nobody's state is there any more */
 	for (k = 0; k < ARRAY_SIZE(keep) && keep[k] != NULL; k++)
 		n += run_again(ring, keep[k]);
+	xkpi_wipe_made_up(ring);
 	return (n);
 }
 
@@ -412,6 +414,7 @@ xkpi_block_reset(struct amdgpu_device *adev, struct amdgpu_job *bad, u32 pasid)
 		return (ret);
 	}
 
+	xkpi_wipe_unknown(NULL);
 	for (i = 0; i < adev->num_rings; i++) {
 		r = adev->rings[i];
 		if (!user_ring(r))

@@ -90,6 +90,11 @@ xkpi_gate_enable(struct amdgpu_device *adev)
 		    adev->accel_working, gfx, sdma, ddev->render != NULL);
 		return (0);
 	}
+	i = xkpi_wipe_init(adev);
+	if (i != 0) {
+		printf("AnathemaRadeon: gate stays shut: the shader units can't be wiped between programs: %d\n", i);
+		return (0);
+	}
 	smp_store_release(&gate_dev, ddev);
 	printf("AnathemaRadeon: gate open for programs (ABI %d)\n", ANRADEON_ABI);
 	return (1);
@@ -177,13 +182,16 @@ xkpi_gate_close(void *cookie)
 {
 	struct client *c = cookie;
 	struct umap *m, *n;
+	u32 pasid;
 
 	list_for_each_entry_safe(m, n, &c->maps, link) {
 		list_del(&m->link);
 		umap_drop(c, m);
 	}
 	xkpi_app_close(drm_to_adev(c->ddev), c->app);
+	pasid = ((struct amdgpu_fpriv *)((struct drm_file *)c->filp.private_data)->driver_priv)->vm.pasid;
 	drm_release(NULL, &c->filp);
+	xkpi_wipe_gone(pasid);
 	xkpi_app_gone(c->app);
 	mutex_destroy(&c->lock);
 	kfree(c);

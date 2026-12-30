@@ -232,7 +232,7 @@ def drmkmod_jobs(drm, sysdir, obj_root):
                     extra += ['-include', os.path.join(HERE, FIRST[os.path.basename(s)])]
             jobs.append((mod, edited(src, obj), os.path.join(obj, s[:-2] + '.o'), fl + extra))
         # ours, built like the module they look into
-        for src in {'drm': ['tests/selftest_drm.c'], 'amd/amdgpu': ['xkpi_amdgpu.c', 'xkpi_guard.c', 'xkpi_trace.c', 'xkpi_gate.c', 'xkpi_apps.c', 'xkpi_bomem.c', 'xkpi_sched.c', 'xkpi_block.c', 'xkpi_present.c', 'xkpi_sleep.c',
+        for src in {'drm': ['tests/selftest_drm.c'], 'amd/amdgpu': ['xkpi_amdgpu.c', 'xkpi_guard.c', 'xkpi_trace.c', 'xkpi_gate.c', 'xkpi_apps.c', 'xkpi_bomem.c', 'xkpi_sched.c', 'xkpi_block.c', 'xkpi_wipe.c', 'xkpi_present.c', 'xkpi_sleep.c',
                                                                          'xkpi_absent.c', 'xkpi_regs_dcn35.c', 'xkpi_regs_dcn21.c',
                                                                          'xkpi_regs_dcn10.c']}.get(mod, []):
             jobs.append((mod, os.path.join(HERE, src), os.path.join(obj, 'x_' + os.path.basename(src)[:-2] + '.o'), fl))

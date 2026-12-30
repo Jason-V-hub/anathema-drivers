@@ -501,6 +501,8 @@ xkpi_sched_ops_setup(void)
 {
 	xkpi_sched_ops = amdgpu_sched_ops;
 	xkpi_sched_ops.timedout_job = job_timedout;
+	xkpi_sched_ops.prepare_job = xkpi_wipe_prepare;
+	xkpi_sched_ops.run_job = xkpi_wipe_run;
 }
 
 extern int xkpi_keep_pages;	/* lkpi/lx_page.c */
@@ -648,6 +650,7 @@ xkpi_ring_done(struct amdgpu_ring *ring)
 		amdgpu_fence_driver_force_completion(ring);
 		return;
 	}
+	xkpi_wipe_unknown(ring);
 	n = xkpi_ring_restart(ring, guilty);
 	if (n != 0)
 		printf("AnathemaRadeon: %s: %d jobs of other programs run again after the queue's reset\n", ring->name, n);

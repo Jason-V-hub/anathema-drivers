@@ -63,6 +63,16 @@ int xkpi_ring_restart(struct amdgpu_ring *ring, u32 pasid);
 int xkpi_block_reset(struct amdgpu_device *adev, struct amdgpu_job *bad, u32 pasid);
 void xkpi_standing(struct amdgpu_ring *ring);
 enum { XKPI_USE = 8 };
+/* xkpi_wipe.c */
+struct drm_sched_job;
+struct drm_sched_entity;
+int xkpi_wipe_init(struct amdgpu_device *adev);
+struct dma_fence *xkpi_wipe_prepare(struct drm_sched_job *sj, struct drm_sched_entity *entity);
+struct dma_fence *xkpi_wipe_run(struct drm_sched_job *sj);
+void xkpi_wipe_unknown(struct amdgpu_ring *ring);
+void xkpi_wipe_back(struct amdgpu_ring *ring);
+void xkpi_wipe_made_up(struct amdgpu_ring *ring);
+void xkpi_wipe_gone(u32 pasid);
 int xkpi_apps_use(uint64_t *v);	/* connections of programs, their bytes, of the system, its bytes, closed ones with buffers left, jobs ended (left behind, hung), resets */
 void xkpi_gate_shut(void);		/* xkpi_gate.c: no new connection, no new work */
 
