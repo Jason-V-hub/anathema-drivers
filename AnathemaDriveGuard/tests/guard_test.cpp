@@ -5,7 +5,7 @@
 #endif
 #include GUARD
 std::vector<std::string> gLog;
-std::string gArg;
+std::string gArg, gTrimArg;
 static int bad;
 #define T(c, what) do { if (!(c)) { bad++; puts("FAIL: " what); } } while (0)
 
@@ -198,6 +198,42 @@ int main()
 		T(why(b).find("Intel RST") != std::string::npos && why(b).find("andriveguard=S/N_2 ") != std::string::npos, "the reason names the maker and what to type");
 		T(why(d).find("andriveguard=0 ") != std::string::npos, "the reason for a drive without a serial number");
 		T(why(a).empty() && why(start).empty(), "an ordinary drive has a reason to be read-only");
+	}
+	for (const char *arg : {"", "0", "S5H_1", "OTHER"}) {
+		// antrim: which drives are told about free space. As APFS asks: from the volume upwards, the nearest answer
+		newStart(!strcmp(arg, "0") ? "0" : "");         // andriveguard=0 is about something else
+		gTrimArg = arg;
+		Drive a = make("named", false), b = make("not named", false), none = make("knows no trim", false);
+		int i = 0;
+		for (auto *p : {&a, &b, &none}) {
+			auto *v = new OSDictionary, *f = new OSDictionary;
+			v->m["Serial Number"] = new OSString(i++ ? "S5H 2" : "  S5H 1 ");
+			f->m["Barrier"] = kOSBooleanTrue;
+			if (p != &none) f->m["Unmap"] = kOSBooleanTrue;
+			p->drive->up[0]->setProperty("Device Characteristics", v);
+			p->drive->up[0]->setProperty("IOStorageFeatures", f);
+		}
+		auto feature = [](IOMedia *m, const char *k) {
+			auto *d = (OSDictionary *)m->copyProperty(kIOStorageFeaturesKey, gIOServicePlane, kIORegistryIterateRecursively | kIORegistryIterateParents);
+			bool y = d->getObject(k); d->release(); return y; };
+		for (auto *p : {&a, &b, &none}) { appears(*p); appears(p->drive); }
+		const bool all = !strcmp(arg, "0"), one = !strcmp(arg, "S5H_1");
+		T(feature(a.vol, "Unmap") == !(all || one), "a drive that antrim names is told about free space, or one that it doesn't name isn't");
+		T(feature(b.vol, "Unmap") == !all, "antrim changes another drive, or antrim=0 leaves one out");
+		T(feature(a.vol, "Barrier") && feature(b.vol, "Barrier"), "antrim takes away more than trim");
+		T(((OSDictionary *)a.drive->up[0]->props["IOStorageFeatures"])->getObject("Unmap"), "antrim changes the driver's own list");
+		T(!none.drive->props.count(kIOStorageFeaturesKey), "a drive without trim gets a list of its own");
+		T(all || one || !a.drive->props.count(kIOStorageFeaturesKey), "without antrim something changes");
+		T(ordinary(a) && ordinary(b), "antrim makes a drive read-only");
+		if (one) {
+			Drive c = make("no memory", false);
+			auto *f = new OSDictionary, *v = new OSDictionary;
+			f->m["Unmap"] = kOSBooleanTrue; v->m["Serial Number"] = new OSString("S5H 1");
+			c.drive->up[0]->setProperty("IOStorageFeatures", f); c.drive->up[0]->setProperty("Device Characteristics", v);
+			gNoMemory = true; appears(c); gNoMemory = false;
+			T(feature(c.vol, "Unmap"), "without memory: trim as ever");
+		}
+		gTrimArg = "";
 	}
 	printf("AnathemaDriveGuard.cpp: %s\n", bad ? "FAILED" : "ok");
 	return bad != 0;

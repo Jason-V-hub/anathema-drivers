@@ -108,7 +108,7 @@ struct IOService : IORegistryEntry {
     Interest hears; void *who, *ref; void registerInterest(int, Interest f, void *w, void *r = nullptr) { hears = f; who = w; ref = r; }
     IOService *getPlatform() { return this; }
     static inline IOPMrootDomain *domain; static IOPMrootDomain *getPMRootDomain() { return domain; }
-    static OSDictionary *serviceMatching(const char *) { return nullptr; } static OSIterator *getMatchingServices(OSDictionary *) { return nullptr; }
+    static OSDictionary *serviceMatching(const char *) { return refused("matching") ? nullptr : new OSDictionary; } static inline IOService *there; static IOService *waitForMatchingService(OSDictionary *, uint64_t) { if (there) there->retain(); return refused("wait") ? (there ? there->release() : void(), nullptr) : there; } static OSIterator *getMatchingServices(OSDictionary *) { return nullptr; }
     static IOService *copyMatchingService(OSDictionary *) { return nullptr; }
     template <class A, class B> static void publishResource(A, B) {} template <class... A> IOReturn messageClient(A...) { return 0; } template <class... A> IOReturn messageClients(A...) { told++; return 0; }
     void free() override { if (powerTree.count(this)) { puts("  FAILED: freed while in the power tree"); exit(1); } OSObject::free(); }
@@ -120,8 +120,9 @@ struct IOACPIPlatformDevice : IOService {
     const char *kind() const override { return "IOACPIPlatformDevice"; }
     bool compareName(OSString *s, OSString **) { return s->s == id; }
     IOReturn validateObject(const char *n) { return says.count(n) ? kIOReturnSuccess : kIOReturnNotFound; }
-    IOReturn evaluateObject(const char *n, OSObject **r = nullptr, OSObject **a = nullptr, int c = 0, int = 0) { if (c == 1 && a && *a && !strcmp(n, "_BCM")) level = (int)((OSNumber *)*a)->v; if (!says.count(n)) return kIOReturnNotFound; if (refused(n)) return kIOReturnNoMemory; if (r) *r = says[n](); return 0; }
+    IOReturn evaluateObject(const char *n, OSObject **r = nullptr, OSObject **a = nullptr, int c = 0, int = 0) { if (c == 1 && a && *a && !strcmp(n, "_BCM")) { level = (int)((OSNumber *)*a)->v; if (told_) told_(level); } if (!says.count(n)) return kIOReturnNotFound; if (refused(n)) return kIOReturnNoMemory; OSObject *made = says[n](); if (r) *r = made; else OSSafeReleaseNULL(made); return 0; }
     static inline int level = -1;       // what _BCM was last told
+    static inline std::function<void(int)> told_;     // and what that does to the panel
     template <class H> IOReturn registerAddressSpaceHandler(int, H, void *who, int) { if (refused("handler")) return kIOReturnNoMemory; handler = who; return 0; }
     void *handler;
 };
@@ -157,7 +158,8 @@ struct IOWorkLoop : OSObject {
     IOReturn runAction(Action a, OSObject *t) { return a(t, nullptr, nullptr, nullptr, nullptr); }
 };
 static int armed, soon;
-struct IOTimerEventSource : IOEventSource { bool on; template <class A> static IOTimerEventSource *timerEventSource(OSObject *, A) { return refused("timer") ? nullptr : new IOTimerEventSource; }
+struct IOTimerEventSource : IOEventSource { bool on; OSObject *whose; void (*what)(OSObject *, IOTimerEventSource *); template <class A> static IOTimerEventSource *timerEventSource(OSObject *o, A a) { if (refused("timer")) return nullptr; auto *t = new IOTimerEventSource; t->whose = o; t->what = a; return t; }
+    void ring() { if (!on) return; on = false; armed--; what(whose, this); }
     void setTimeoutMS(UInt32 ms) { soon += ms == 1; armed += !on; on = true; } void free() override { armed -= on; OSObject::free(); } };
 struct IOLock {}; static IOLock *IOLockAlloc() { if (refused("lock")) return nullptr; locks++; return new IOLock; } static void IOLockFree(IOLock *l) { locks--; delete l; } static void IOLockLock(IOLock *) {} static void IOLockUnlock(IOLock *) {}
 static int lines; static void IOLog(const char *, ...) { lines++; }
@@ -167,17 +169,19 @@ static void IODelay(unsigned) {} static void IOSleep(unsigned) {} static uint64_
 static uint64_t seconds; static void clock_get_system_nanotime(clock_sec_t *s, clock_nsec_t *n) { *s = seconds; *n = 0; }
 static void clock_get_calendar_microtime(clock_sec_t *s, clock_usec_t *u) { *s = 0; *u = 0; }
 static int muteArg = -1;
-static bool queries; static bool PE_parse_boot_argn(const char *n, void *v, int) { if (!strcmp(n, "anec_mute") && muteArg >= 0) { *(uint32_t *)v = (uint32_t)muteArg; return true; } if (!queries || strcmp(n, "anec_query")) return false; *(uint32_t *)v = 100; return true; }
+static int queryArg = -1; static bool PE_parse_boot_argn(const char *n, void *v, int) { if (!strcmp(n, "anec_mute") && muteArg >= 0) { *(uint32_t *)v = (uint32_t)muteArg; return true; } if (queryArg < 0 || strcmp(n, "anec_query")) return false; *(uint32_t *)v = (uint32_t)queryArg; return true; }
 
 // the embedded controller's ports; without a model the status reads 0: takes everything, answers nothing
-static struct { bool on, silent, keeps; uint8_t ram[256], status, out, command, at; int step, writes, touched; } ecm;
-static uint8_t ecIn(uint16_t p) { ecm.touched++; if (p == 0x62) { ecm.status = 0; return ecm.out; } return ecm.status; }
+static struct { bool on, silent, keeps; uint8_t ram[256], status, out, command, at, event; int step, writes, touched; } ecm;
+static uint8_t ecIn(uint16_t p) { ecm.touched++; if (p == 0x62) { ecm.status = 0; return ecm.out; } return ecm.status | (ecm.event ? 0x20 : 0); }
 static void ecOut(uint16_t p, uint8_t v) {
     ecm.touched++; if (!ecm.on || ecm.silent) return;
-    if (p == 0x66) { ecm.command = v; ecm.step = 1; }
+    if (p == 0x66 && v == 0x84) { ecm.out = ecm.event; ecm.event = 0; ecm.status = 1; ecm.step = 0; }
+    else if (p == 0x66) { ecm.command = v; ecm.step = 1; }
     else if (ecm.step == 1) { ecm.at = v; ecm.step = 2; if (ecm.command == 0x80) { ecm.out = ecm.ram[v]; ecm.status = 1; ecm.step = 0; } }
     else if (ecm.step == 2) { if (!ecm.keeps) ecm.ram[ecm.at] = v; ecm.writes++; ecm.step = 0; }
 }
+enum : uint64_t { NSEC_PER_SEC = 1000000000 };
 #define protected public      // poll() by hand
 #define private public
 #include "driver.inc"
@@ -190,7 +194,8 @@ struct Light : IOACPIPlatformDevice {
     IOReturn callPlatformFunction(const char *n, bool, void *what, void *v, void *out, void *) override {
         if (strcmp(n, kPanelLightCall)) return kIOReturnUnsupported;
         if ((uintptr_t)what == kPanelLightTake) { if (refused("take")) return kIOReturnUnsupported; taken = true; return 0; }
-        if (!taken || silent) return kIOReturnNotResponding;
+        if (silent) return kIOReturnNotResponding;
+        if ((uintptr_t)what == kPanelLightSet && !taken) return kIOReturnUnsupported;
         if ((uintptr_t)what == kPanelLightSet) { level = (unsigned)(uintptr_t)v == kPanelLightOff ? -2 : (int)(uintptr_t)v; sets++; return 0; }
         *(uint32_t *)out = (uint32_t)level; return 0;
     }
@@ -231,7 +236,20 @@ int main()
     panel->says["_BCL"] = []() -> OSObject * { auto *a = new OSArray; for (int v : {100, 50, 10, 50, 100}) { auto *n = new OSNumber; n->v = v; a->a.push_back(n); } return a; };
     plane = {ec, lid, battery, panel};
     every<AnathemaEC>("embedded controller", ec);
-    queries = true; every<AnathemaEC>("embedded controller with queries", ec); queries = false;
+    queryArg = 0; every<AnathemaEC>("embedded controller, anec_query=0", ec); queryArg = -1;
+    {   // firmware that keeps the charger in a variable which only its query method writes (MacBookAir7,2: PWRS, _Q21)
+        auto check = [&](bool ok, const char *what) { if (!ok) { printf("  FAILED: stored charger: %s\n", what); bad++; } };
+        for (int arg : {-1, 50, 0}) {
+            auto *e = new IOACPIPlatformDevice; int stored = 1, ran = 0; e->says["_REG"] = number(0);
+            e->says["_Q21"] = [&]() -> OSObject * { UInt64 b = 0; IOACPIAddress a; a.addr64 = 0x20; AnathemaEC::handle(0, a, &b, 8, 0, e->handler); stored = (int)b; ran++; return number(0)(); };
+            ecm.on = true; ecm.ram[0x20] = 1; queryArg = arg; clockNow += 3600000000000ull; auto *d = new AnathemaEC; check(d->start(e), "no start");
+            ecm.ram[0x20] = 0; ecm.event = 0x21;                    // pulled: the controller has an event
+            if (d->queryTimer) AnathemaEC::queryFired(d, nullptr);
+            if (arg) check(d->queryPeriod == (arg < 0 ? 100u : 50u) && ran == 1 && !stored && !ecm.event, "still there after it was pulled");
+            else check(!d->queryTimer && !ran && ecm.event == 0x21, "anec_query=0 is not off");
+            queryArg = -1; ecm.event = 0; ecm.on = false; ecm.status = 0; AnathemaEC::withLatch = nullptr;
+        }
+    }
     {   // the mute key of a ThinkPad: the latch in the controller, named by the firmware
         auto check = [&](bool ok, const char *what) { if (!ok) { printf("  FAILED: mute latch: %s\n", what); bad++; } };
         auto *hkey = new IOACPIPlatformDevice; hkey->id = "LEN0268";
@@ -284,9 +302,56 @@ int main()
         slider(1024); is("top", 100, 1024); slider(0); is("lowest step, still lit", 4, 0);
         l->doIntegerSet(nullptr, l->powerKey, 0); is("off", -2, 0); l->doIntegerSet(nullptr, l->powerKey, 2); is("on again", 4, 0);
         gpu->level = 50; l->macSets = false; l->step(kBrightnessStep, 0); is("a key after the firmware set it", 56, 576);
-        gpu->silent = true; slider(1024); is("no answer", 56, 1024); gpu->silent = false; slider(1024); is("answers again", 100, 1024);
+        gpu->silent = true; slider(1024); is("no answer", 56, 1024); l->read(); is("no answer to a question", 56, 1024); gpu->silent = false; slider(1024); is("answers again", 100, 1024);
+        // WindowServer drops the light when its update draws a frame: only the question comes
+        auto ask = [&](int v) { l->doIntegerSet(nullptr, l->askKey, v); l->doUpdate(); };
+        ask(512); is("asked, the time isn't up", 100, 1024); l->macSets = false; l->timer->ring(); is("asked and never set", 50, 512); if (!l->macSets) { puts("  FAILED: a followed-up question isn't macOS's light"); bad++; }
+        gpu->sets = 0; l->timer->ring(); slider(1024); l->timer->ring(); is("set by macOS", 100, 1024); if (gpu->sets != 1) { printf("  FAILED: driver's light: set %d times\n", gpu->sets); bad++; }
+        ask(300); ask(400); ask(512); l->timer->ring(); is("a drag that was never set", 50, 512); ask(400); l->doIntegerSet(nullptr, l->linearKey, 300); is("an older value comes late", 29, 300); l->timer->ring(); is("and the last question still counts", 39, 400);
+        slider(700); l->doIntegerSet(nullptr, l->linearKey, 200); l->timer->ring(); is("set later without a question", 20, 200);
+        ask(512); l->doIntegerSet(nullptr, l->powerKey, 0); l->timer->ring(); is("followed up while the display is off", -2, 512); l->doIntegerSet(nullptr, l->powerKey, 2); is("and on again", 50, 512); ask(1024);
+        auto *t = l->timer; t->retain(); l->release(); if (t->refs != 1) { puts("  FAILED: driver's light: the timer still runs after the end"); bad++; }
+        l = new AnathemaBacklight; l->init(); gpu->retain(); l->startPanel(gpu, nullptr, gpu);
         const int had = gpu->refs; l->release(); if (gpu->refs != had - 1) { puts("  FAILED: driver's light: still held after the end"); bad++; }
         plane = {ec, lid, battery, panel};
+    }
+    {   // a Mac: _BCM only remembers the level, _BQC says 0, and APP0002 is there. The driver's light, behind the service the firmware's brightness has made
+        auto *mac = new IOACPIPlatformDevice; int kept = 0; int asked = 0;
+        mac->says["_BCM"] = number(0); mac->says["_BQC"] = [&kept]() -> OSObject * { auto *o = new OSNumber; o->v = kept; return o; };
+        mac->says["_BCL"] = []() -> OSObject * { auto *a = new OSArray; for (int v = 0; v < 103; v++) { auto *n = new OSNumber; n->v = v == 0 ? 100 : v == 1 ? 50 : v - 2; a->a.push_back(n); } return a; };
+        auto *apple = new IOACPIPlatformDevice; apple->id = "APP0002";
+        IOACPIPlatformDevice::told_ = [&](int l) { kept = l; asked++; };
+        plane = {ec, lid, battery, mac, apple};
+        auto start = [&](int now) { kept = now; auto *p = new AnathemaPanel; p->start(panel); IOService::there = p; auto *d = new IODisplay; d->setProperty(kIODisplayParametersKey, new OSDictionary); offered.clear(); p->backlight->setDisplay(d); p->backlight->doUpdate(); asked = 0; return p; };
+        auto *p = start(0); auto *b = p->backlight;
+        auto check = [&](bool ok, const char *what) { if (!ok) { printf("  FAILED: a Mac: %s\n", what); bad++; } };
+        auto *gpu = new Light; gpu->level = 21;
+        auto is = [&](const char *what, int want, int value) { if (gpu->level != want || (int)b->value != value || offered["linear-brightness"] != value) { printf("  FAILED: a Mac, %s: panel %d, value %u, shown %d\n", what, gpu->level, b->value, offered["linear-brightness"]); bad++; } };
+        auto slider = [&](int v) { b->doIntegerSet(nullptr, b->askKey, v); b->doUpdate(); b->doIntegerSet(nullptr, b->linearKey, offered["linear-brightness-probe"]); };
+        is("before the display driver", 21, 0); every<AnathemaPanelDirect>("a Mac's light", gpu);
+        kept = 0; auto *direct = new AnathemaPanelDirect; check(direct->start(gpu) && gpu->taken, "the driver's light is not used"); check(kept == 0, "the firmware's own level is not put back"); asked = 0;
+        is("found as it was", 21, 215); check(!gpu->sets, "set at the start");
+        // WindowServer opens the display: every parameter written back as it was found (a start of 26C62, the driver's own record)
+        auto opened = [&] { b->doUpdate(); auto was = offered; for (auto *k : {b->brightnessKey, b->linearKey, b->askKey, b->answerKey, b->powerKey}) b->doIntegerSet(nullptr, k, k == b->powerKey ? 2 : was[k->s]); b->doUpdate(); b->timer->ring(); };
+        opened(); is("the display opened", 21, 215); b->chosen = false; given = (OSNumber *)number(410)(); b->setProperties(new OSDictionary); given = nullptr; is("the last session's level", 40, 410); opened(); is("and the display opened", 40, 410);
+        slider(1024); is("top", 100, 1024); slider(512); is("middle", 50, 512); slider(0); is("lowest step, still lit", 4, 0);
+        b->doIntegerSet(nullptr, b->powerKey, 0); is("off", -2, 0); b->doIntegerSet(nullptr, b->powerKey, 2); is("on again", 4, 0); check(!asked, "the firmware is still told");
+        slider(512); const int before = gpu->refs; direct->stop(gpu); check(gpu->refs == before - 1 && !b->light, "the light is still held after the driver left");
+        gpu->sets = 0; slider(1024); check(kept == 100 && !gpu->sets, "the driver is asked after it left");
+        p = start(0); b = p->backlight; b->set(300); gpu = new Light; gpu->level = 21; check((new AnathemaPanelDirect)->start(gpu) && gpu->level == 29, "a level chosen before the driver came is lost");
+        // the PCs stay as they are
+        auto pc = [&](const char *what, bool works, bool app, bool silent, int at = 80) {
+            plane = {ec, lid, battery, mac}; if (app) plane.push_back(apple);
+            auto *p = start(at); auto *gpu = new Light; gpu->silent = silent; gpu->level = at; IOACPIPlatformDevice::told_ = [&, gpu, works](int l) { kept = l; asked++; if (works) gpu->level = l; };
+            if ((new AnathemaPanelDirect)->start(gpu) || gpu->taken || p->backlight->light) { printf("  FAILED: %s: the display driver's light is used\n", what); bad++; }
+            if (!app && asked) { printf("  FAILED: %s: the firmware's light was tried\n", what); bad++; }
+            if (gpu->level != at || kept != at) { printf("  FAILED: %s: the panel is left at %d\n", what, gpu->level); bad++; }
+        };
+        pc("a PC", true, false, false); pc("a PC lit by its embedded controller", false, false, false); pc("APP0002 and a _BCM that works", true, true, false); pc("the same at a middle level", true, true, false, 50); pc("the same at the highest", true, true, false, 100); pc("a driver that can't say", false, true, true);
+        const auto all = mac->says["_BCL"]; mac->says["_BCL"] = []() -> OSObject * { auto *a = new OSArray; for (int v : {100, 10, 10, 100}) { auto *n = new OSNumber; n->v = v; a->a.push_back(n); } return a; }; pc("two levels only", true, true, false, 100); mac->says["_BCL"] = all;
+        plane = {ec, lid, battery, mac, apple}; start(0); gpu = new Light; gpu->level = 21; IOACPIPlatformDevice::told_ = [&](int l) { gpu->level = l; };
+        check(!(new AnathemaPanelDirect)->start(gpu) && gpu->level == 4, "a _BCM that works and a _BQC that wrongly says 0: not lit");
+        IOACPIPlatformDevice::told_ = nullptr; IOService::there = nullptr; plane = {ec, lid, battery, panel};
     }
     auto *fadt = new OSData; fadt->b.resize(116); fadt->b[57] = 6; fadt->b[88] = 4;
     facp = fadt; acpiTables = new OSDictionary;

@@ -559,7 +559,8 @@ static void rtw_pci_dma_reset(struct rtw_dev *rtwdev, struct rtw_pci *rtwpci)
 /* ANX: may the card use the bus */
 void rtw88_bus(struct rtw_dev *rtwdev, bool on)
 {
-	rtw_os_bus_master(((struct rtw_pci *)rtwdev->priv)->pdev->os, on);
+	if (rtw_hci_type(rtwdev) == RTW_HCI_TYPE_PCIE)
+		rtw_os_bus_master(((struct rtw_pci *)rtwdev->priv)->pdev->os, on);
 }
 
 static int rtw_pci_setup(struct rtw_dev *rtwdev)

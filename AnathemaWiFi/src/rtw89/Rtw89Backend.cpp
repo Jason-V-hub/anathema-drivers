@@ -35,6 +35,7 @@ typedef uint64_t IOPMDriverAssertionID;
 #include "rtw89_xnu.h"
 #include "rtw89_cards.h"
 #include "../wpa/wpa.h"
+#include "../wpa/btm_link.h"
 #include "../iwl/bss_params.h"
 #include "../mlme/ap_life.h"
 #include "../mlme/card_back.h"
@@ -53,7 +54,7 @@ enum {
 	kMaxScan = 256,           /* scan results kept: the one not heard for longest goes first */
 	kMaxIes = 2048,           /* elements kept of each */
 	kBssMaxAgeMs = 6000,      /* scan results older than this are not joined without a fresh scan */
-	kKeyingMs = 10000,        /* time for the 4-way handshake */
+	kExtKeyingMs = 10000,     /* external supplicant: time from association to setKey(pairwise) */
 	kScanMs = 40000,          /* 38 channels take about five seconds; joined eleven, in 33 pieces, and on a slow link each piece
 	                           * first waits up to half a second for the frames the card still has */
 	kScanHoldMs = 5000,       /* a scan keeps frames waiting this long at most */
@@ -91,6 +92,7 @@ enum : uint32_t {
 	EV_WOKE = 1u << 11,       /* the machine slept, and the card with it */
 	EV_FORGOTTEN = 1u << 12,  /* protected management frames: the AP does not know us any more */
 	EV_AP_HERE = 1u << 13,    /* followAp(): the AP was heard on its new channel */
+	EV_ACTION = 1u << 14,     /* actionOut has something to send */
 	EV_QUIT = 1u << 31,
 };
 
@@ -216,6 +218,7 @@ public:
 	int abortScan() override;
 	int join(const WiFiJoinParams &p) override;
 	int disconnect(uint16_t reason) override;
+	int sendAction(const uint8_t *body, size_t len) override;
 	int setKey(const WiFiKey &k) override;
 	int setMacAddress(const uint8_t m[6]) override;
 	int tx(const void *frame, size_t len) override;
@@ -229,8 +232,11 @@ public:
 	volatile bool txSpace = false;
 	void service();
 
+protected:
+	IOUSBHostInterface *usb = nullptr;
+	uint16_t usbVendor = 0, usbProduct = 0;
 private:
-	IOPCIDevice *pci;
+	IOPCIDevice *pci;                       /* or none: */
 	WiFiBackendClient *client;
 	const struct rtw89_card *card;
 	bool osUp = false, probed = false;
@@ -289,6 +295,8 @@ private:
 
 	Bss *bss = nullptr;
 	Bss *cur = nullptr;
+	AnxActionOut actionOut = {};            /* evLock: for actionWork() */
+	void actionWork();
 	volatile bool scanning = false;
 	uint8_t mac[6] = {}, permMac[6] = {}, userMac[6] = {};
 	bool userMacSet = false, macDirty = false;
@@ -342,7 +350,7 @@ private:
 	void rekey();
 	int sendEapol(const uint8_t *eapol, size_t len);
 	void setLink(uint32_t state, int reason);
-	const Bss *findBss(const WiFiJoinParams &p);
+	const Bss *findBss(const WiFiJoinParams &p, uint64_t since = UINT64_MAX);
 	void forgetBss(const uint8_t *bssid);
 	void fatal();
 	void radioMoved();
@@ -608,6 +616,8 @@ void Rtw89Backend::handleMgmt(const uint8_t *f, uint32_t len, int rssi, uint8_t 
 		} else if (f[24] == 4 && f[25] == 4 && len >= 30) {
 			uint8_t e[6] = { 60, 4, f[26], f[27], f[28], f[29] };
 			apSays(e, sizeof e);
+		} else if (linkState == kLinkUp && anxBtmFrame(f, len, mac, cur->r.bssid)) {
+			client->wifiMoveAsked(f + 24, len - 24, w3.protect);
 		}
 	}
 }
@@ -827,7 +837,7 @@ bool Rtw89Backend::attach()
 		return false;
 	bzero(bss, kMaxScan * sizeof(Bss));
 	bzero(cur, sizeof *cur);
-	osUp = rtw_xnu_attach(pci, [](void *c) { ((Rtw89Backend *)c)->service(); }, this);
+	osUp = rtw_xnu_attach(pci, [](void *c) { ((Rtw89Backend *)c)->service(); }, this, usb);
 	if (!osUp)
 		return false;
 	ctlRunning = true;
@@ -874,7 +884,7 @@ int Rtw89Backend::probe()
 {
 	if (probed)
 		return 0;
-	int r = rtw_sta_probe(nullptr, pci->configRead16(kIOPCIConfigVendorID), pci->configRead16(kIOPCIConfigDeviceID),
+	int r = usb ? rtw_sta_probe(nullptr, usbVendor, usbProduct, 0, 0, &staEvents, this) : rtw_sta_probe(nullptr, pci->configRead16(kIOPCIConfigVendorID), pci->configRead16(kIOPCIConfigDeviceID),
 	    pci->configRead16(kIOPCIConfigSubSystemVendorID), pci->configRead16(kIOPCIConfigSubSystemID), &staEvents, this);
 	if (r)
 		return r;
@@ -898,7 +908,7 @@ void Rtw89Backend::unprobe()
 
 int Rtw89Backend::powerOn()
 {
-	return gate.run(asleep, slept, [this] { return back.start(pci, [this] { return start(); }); }, [this] { stopCard(); unprobe(); rtw_xnu_run(false); });
+	return gate.run(asleep, slept, [this] { return usb ? start() : back.start(pci, [this] { return start(); }); }, [this] { stopCard(); unprobe(); rtw_xnu_run(false); });
 }
 
 int Rtw89Backend::start()
@@ -1116,12 +1126,15 @@ static bool onlyWPA3(uint32_t sec)
 	return (sec & kWiFiSecWPA3SAE) && !(sec & kWiFiSecWPA2PSK);
 }
 
-const Bss *Rtw89Backend::findBss(const WiFiJoinParams &p)
+/* What was heard from SINCE on counts, however long ago that is: a search over all channels can last longer than kBssMaxAgeMs */
+const Bss *Rtw89Backend::findBss(const WiFiJoinParams &p, uint64_t since)
 {
 	const Bss *best = nullptr;
 	for (int i = 0; i < kMaxScan; i++) {
 		const Bss &b = bss[i];
-		if (!b.valid || b.r.ssidLen != p.ssidLen || memcmp(b.r.ssid, p.ssid, p.ssidLen) || nowMs() - b.seenAt > kBssMaxAgeMs)
+		if (!b.valid || b.r.ssidLen != p.ssidLen || memcmp(b.r.ssid, p.ssid, p.ssidLen))
+			continue;
+		if (nowMs() - b.seenAt > kBssMaxAgeMs && b.seenAt < since)
 			continue;
 		if (memcmp(p.bssid, zeroMac, 6) && memcmp(p.bssid, b.r.bssid, 6))
 			continue;
@@ -1241,8 +1254,9 @@ int Rtw89Backend::joinOnce(const WiFiJoinParams &p)
 		memcpy(q.ssid, p.ssid, p.ssidLen);
 		q.ssidLen = p.ssidLen;
 		if (ch) { q.nChannels = 1; q.channels[0] = ch; }
+		const uint64_t t0 = nowMs();
 		scanned = doScan(q);
-		b = findBss(p);
+		b = findBss(p, t0);
 	}
 	if (scanned != -1)
 		client->wifiScanDone(scanned);
@@ -1273,7 +1287,8 @@ int Rtw89Backend::joinOnce(const WiFiJoinParams &p)
 	bzero(inUse, sizeof inUse);
 	dropTx();
 	IOLockLock(evLock);
-	events &= ~(EV_AUTH | EV_ASSOC | EV_EAPOL | EV_DEAUTH | EV_BEACON_MISS | EV_CSA | EV_FORGOTTEN);
+	events &= ~(EV_AUTH | EV_ASSOC | EV_EAPOL | EV_DEAUTH | EV_BEACON_MISS | EV_CSA | EV_FORGOTTEN | EV_ACTION);
+	actionOut.drop();
 	csaChannel = moveTo = 0;
 	csaQuiet = csaLeave = false;
 	earlyEapolLen = 0;
@@ -1367,6 +1382,8 @@ int Rtw89Backend::joinOnce(const WiFiJoinParams &p)
 		doDisconnect(1, false);
 		return wifiErr(n);
 	}
+	if (p.flags & kJoinMoves)
+		n += (int)anx_btm_cap(body + n, sizeof body - (size_t)n, 1, cur->ies, cur->r.iesLen);
 	ok = false;
 	int comebacks = 0;
 	for (int attempt = 0; attempt < kJoinTries && !ok && !joinCancelled(); attempt++) {
@@ -1459,7 +1476,7 @@ int Rtw89Backend::shake()
 
 int Rtw89Backend::shakeHands()
 {
-	uint64_t deadline = nowMs() + kKeyingMs;
+	uint64_t deadline = nowMs() + kWiFiHandshakeMs;
 	while (nowMs() < deadline && !wpa.done) {
 		uint32_t got = waitEvents(EV_EAPOL | EV_DEAUTH | EV_FW_ERROR | EV_CSA | EV_QUIT | EV_REQUEST, 500);
 		if (got & (EV_FW_ERROR | EV_QUIT)) {
@@ -1467,7 +1484,7 @@ int Rtw89Backend::shakeHands()
 			doDisconnect(1, false);
 			return kWiFiErrIO;
 		}
-		if (!up) {      /* sleep: it waits for this join, and not the ten seconds an access point may be silent */
+		if (!up) {      /* sleep: it waits for this join, and not as long as an access point may be silent */
 			doDisconnect(1, false);
 			return kWiFiErrNotUp;
 		}
@@ -1728,6 +1745,11 @@ void Rtw89Backend::rekey()
 		doDisconnect(ANX_WPA_REASON_IE_DIFFERS, true);
 		return;
 	}
+	/* the group key first, then the answer (IEEE 802.11 12.7.7): the access point waits for it before it uses the key, so no
+	 * broadcast comes under a key the card does not have yet. A card that refuses it holds nothing up: the answer goes all the same */
+	if (ev & ANX_WPA_EV_INSTALL_GTK)
+		LOG("group key %d from the AP: %s", wpa.gtk_idx, installKey(false, (uint8_t)wpa.gtk_idx, wpa.gtk,
+		    (uint32_t)wpa.gtk_len, wpa.gtk_rsc) ? "not installed" : "installed");
 	/* message 4 goes out under the old key, behind the frames already queued */
 	if ((ev & ANX_WPA_EV_INSTALL_PTK) && !holdTx()) {
 		LOG("pairwise rekey: the card does not let go of its frames, leaving");
@@ -1743,9 +1765,6 @@ void Rtw89Backend::rekey()
 			return;
 		}
 	}
-	if (ev & ANX_WPA_EV_INSTALL_GTK)
-		LOG("group key %d from the AP: %s", wpa.gtk_idx, installKey(false, (uint8_t)wpa.gtk_idx, wpa.gtk,
-		    (uint32_t)wpa.gtk_len, wpa.gtk_rsc) ? "not installed" : "installed");
 	if (ev & ANX_WPA_EV_INSTALL_IGTK)
 		installIgtk();
 }
@@ -1837,6 +1856,17 @@ void Rtw89Backend::ctlMain(void *arg, wait_result_t)
 	thread_terminate(current_thread());
 }
 
+/* the control thread's: what sendAction() left. Before a disconnect() asked for after it */
+void Rtw89Backend::actionWork()
+{
+	uint8_t body[sizeof actionOut.body];
+	IOLockLock(evLock);
+	const uint32_t n = actionOut.take(body);
+	IOLockUnlock(evLock);
+	if (n && linkState == kLinkUp && rtw_sta_tx_mgmt(0x00d0, body, n))
+		LOG("no room for the answer to the access point's request to move");      /* it asks again, or puts us out */
+}
+
 void Rtw89Backend::ctlLoop()
 {
 	while (!quitting) {
@@ -1844,7 +1874,7 @@ void Rtw89Backend::ctlLoop()
 		if (apAskAt && up)
 			ms = apWait(apAskAt, nowMs(), ms);
 		uint32_t got = waitEvents(EV_REQUEST | EV_DEAUTH | EV_FW_ERROR | EV_QUIT | EV_EAPOL | EV_BEACON_MISS | EV_CSA |
-		    EV_RADIO | EV_WOKE | EV_FORGOTTEN, ms);
+		    EV_RADIO | EV_WOKE | EV_FORGOTTEN | EV_ACTION, ms);
 		if (quitting || (got & EV_QUIT))
 			break;
 		/* busy before looking at up, powerOff clears up before waiting for !busy: one of the two sees the other */
@@ -1897,6 +1927,8 @@ void Rtw89Backend::ctlLoop()
 			LOG("the access point does not know us any more: leaving");
 			doDisconnect(2 /* authentication no longer valid */, true);
 		}
+		if (got & EV_ACTION)
+			actionWork();
 		if ((got & EV_CSA) && linkState != kLinkDown && followAp()) {
 			IOLockLock(evLock);
 			if (!csaLeave) {
@@ -1917,8 +1949,8 @@ void Rtw89Backend::ctlLoop()
 			rekey();
 		if (linkState == kLinkUp && ((got & EV_BEACON_MISS) || (apAskAt && nowMs() >= apAskAt)))
 			checkAp(!(got & EV_BEACON_MISS));
-		if (linkState == kLinkKeying && externalSupplicant && nowMs() - keyingSince > kKeyingMs) {
-			LOG("external supplicant: no pairwise key after %u ms", (unsigned)kKeyingMs);
+		if (linkState == kLinkKeying && externalSupplicant && nowMs() - keyingSince > kExtKeyingMs) {
+			LOG("external supplicant: no pairwise key after %u ms", (unsigned)kExtKeyingMs);
 			doDisconnect(15 /* 4-way handshake timeout */, true);
 			client->wifiLinkChanged(kLinkDown, kWiFiErrTimeout);
 		}
@@ -2039,6 +2071,19 @@ int Rtw89Backend::join(const WiFiJoinParams &p)
 	IOLockWakeup(evLock, &events, false);
 	IOLockUnlock(evLock);
 	return kWiFiOK;
+}
+
+int Rtw89Backend::sendAction(const uint8_t *body, size_t len)
+{
+	if (!up || linkState != kLinkUp) return kWiFiErrNotUp;
+	IOLockLock(evLock);
+	const bool ok = actionOut.put(body, len);
+	if (ok) {
+		events |= EV_ACTION;
+		IOLockWakeup(evLock, &events, false);
+	}
+	IOLockUnlock(evLock);
+	return ok ? kWiFiOK : kWiFiErrInval;
 }
 
 int Rtw89Backend::disconnect(uint16_t reason)

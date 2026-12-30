@@ -25,6 +25,8 @@ put back without its protection|s/if \(rsnLen > 2 &&/if (0 \&\&/
 the beacon heard later is not used|s/if \(b->thin && /if (0 \&\& /
 another network's beacon is used|s/ && !memcmp\(beacon.frame \+ 16, joinBssid, 6\)\) \{/) {/
 the one about to be joined can fall out again|s/\tif \(b\)\n\t\tb->seen = \+\+bssSeen;/\tif (b) b->seen = 0;/
+macOS is told the strength it is not to see|s/\(BeaconMetaData \*\)buf, told,/(BeaconMetaData *)buf, r,/
+our own list takes the strength made for macOS|s/(told.rssi = back.shown[^\n]*\n)/$1\tb->r.rssi = told.rssi;\n/
 thrown out ones are not counted|s/\tbssLost\+\+;\n//
 M
 echo "$i mutants, $missed missed"; [ $missed = 0 ]

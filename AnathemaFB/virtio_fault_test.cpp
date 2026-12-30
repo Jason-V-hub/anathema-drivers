@@ -37,6 +37,7 @@ static EB monitor[2];                  // blocks 0: the device has no EDID
 static bool shown[2] = {true, false};  // which outputs the host shows
 static uint32_t loseType;              // commands of this type are never answered
 static uint32_t odd;                   // not 0: the seed of random answers about the monitors
+static int stray;                      // not 0: beside each answer one for a request nobody made (strayNumber)
 static uint32_t rnd() { odd ^= odd << 13; odd ^= odd >> 17; odd ^= odd << 5; return odd; }
 
 static void fault(int sig, siginfo_t *si, void *c)
@@ -62,6 +63,29 @@ template <typename T> static void reg(uint32_t o, T v) { memcpy(bar + o, &v, siz
 
 static VGPU *dev;
 static uint16_t seen;
+static void answered(VGPU *g, uint32_t number)
+{
+	volatile uint16_t *ui = usedIdx(g);
+	usedRing(g)[2 * (*ui % g->qsize)] = number;
+	__sync_synchronize();
+	*ui = (uint16_t)(*ui + 1);
+}
+static uint32_t strayNumber(VGPU *g, uint16_t head)
+{
+	switch (stray) {
+	case 1: return g->qsize;                   // one too large
+	case 2: return 0x10000u + head;            // right in its lower half only
+	case 3: return 0x7fffffff;
+	case 4: return ~0u;
+	case 5: {                                  // of a descriptor no request has, nor gets soon
+		uint16_t i = g->freeHead;
+		for (int n = 1; n < g->numFree; n++) i = descs(g)[i].next;
+		return i;
+	}
+	case 6: return descs(g)[head].next;        // inside a request, not its first one
+	default: return head;                      // answered already: twice the same
+	}
+}
 static uint32_t gen;
 static volatile uint32_t &reg32(uint32_t at) { return *(volatile uint32_t *)(bar + at); }
 static void serve()
@@ -101,10 +125,9 @@ static void serve()
 			}
 		}
 		else if (rq->type == SET_SCANOUT_BLOB && refuseBlob) rs->type = ERR_UNSPEC;
-		volatile uint16_t *ui = usedIdx(g);
-		usedRing(g)[2 * (*ui % g->qsize)] = head;
-		__sync_synchronize();
-		*ui = (uint16_t)(*ui + 1);
+		if (stray && stray < 7) answered(g, strayNumber(g, head));
+		answered(g, head);
+		if (stray >= 7) answered(g, strayNumber(g, head));
 		served++;
 	}
 }
@@ -141,7 +164,7 @@ static void plug()                      // a fresh device
 		sigaction(SIGSEGV, &sa, nullptr); sigaction(SIGTRAP, &sa, nullptr);
 	}
 	mprotect(bar, BAR, PROT_READ | PROT_WRITE);
-	gone = false; answers = true; refuseBlob = false; seen = 0; gen = 0; served = 0;
+	gone = false; answers = true; refuseBlob = false; stray = 0; seen = 0; gen = 0; served = 0;
 	powerUp();
 	pci = IOPCIDevice{};
 	pci.bar = bar; pci.barLen = BAR; pci.cfg[0x34] = 0x40;
@@ -730,13 +753,49 @@ static void oddMonitors()
 	blobs = false; scanouts = 1; shown[0] = true; shown[1] = false; monitor[0].blocks = monitor[1].blocks = 0;
 }
 
+// case 6: answers for requests nobody made, by a number that can't be or an old one. They are passed over: every request is finished
+// once, by its own answer, and no descriptor is given back twice
+static void strayAnswers()
+{
+	for (int how = 1; how <= 7; how++) {
+		blobs = how & 1; plug();
+		FBHW h;
+		CHECK(beginServed(h) && virtioStart(&h), "start");
+		kit::pass(1000000);
+		VGPU *g = (VGPU *)h.virt;
+		IOLockLock(g->lock); vgReap(g); IOLockUnlock(g->lock);
+		const uint16_t free0 = g->numFree;
+		const unsigned l = kit::lines;
+		const uint64_t t = kit::now;
+		stray = how; fencesDone = 0;
+		for (int i = 0; i < 300; i++) {         // (the ring goes round more than once)
+			((uint32_t *)headOf(&h)->fbva)[i] ^= 1;
+			bool sent = false;
+			CHECK(virtioRefresh(&h, &sent) && sent && submit(g), "kind %d, round %d: not sent", how, i);
+			kit::pass(1000000);
+		}
+		CHECK(virtioSetMode(&h, 1), "kind %d: no mode set", how);
+		stray = 0;
+		kit::pass(1000000);
+		IOLockLock(g->lock); vgReap(g); IOLockUnlock(g->lock);
+		CHECK(fencesDone == 300, "kind %d: %d of 300 submissions finished", how, fencesDone);
+		uint32_t n = 0;
+		bool have[QMAX] = {}, twice = false;
+		for (uint16_t i = g->freeHead; n < g->numFree && i < QMAX; i = descs(g)[i].next, n++) { twice |= have[i]; have[i] = true; }
+		CHECK(g->numFree == free0 && n == free0 && !twice, "kind %d: %u descriptors free, %u before, %u in the list, one twice: %d", how, g->numFree, free0, n, twice);
+		CHECK(secs(t) < 3 && kit::lines - l < 6, "kind %d: %.1f s, %u log lines", how, secs(t), kit::lines - l);
+		end(h);
+	}
+	blobs = false;
+}
+
 int main(int argc, char **argv)
 {
 	const char *only = argc > 1 ? argv[1] : "";
 	struct { const char *n; std::function<void()> f; } t[] = {
 		{"works", [] { works(false); works(true); }}, {"gone", goneAfterWake}, {"doorbell", oddDoorbell}, {"region", oddRegion}, {"unfinished", unfinishedWork},
 		{"failedstart", failedStart}, {"silent", [] { silent(false); silent(true); }}, {"lostone", lostOne}, {"flip", flipOutlivesOutput},
-		{"rates", rates}, {"monitors", monitors}, {"oddmonitors", oddMonitors}, {"asleep", asleep}, {"keeps", [] { keeps(true); keeps(false); }}, {"latewake", lateAfterWake}, {"lostawake", [] { lostAwake(1, true); lostAwake(5, false); lostAwake(40, false); lostAwake(5, false, 0); }}, {"nomem", noMemory}};
+		{"stray", strayAnswers}, {"rates", rates}, {"monitors", monitors}, {"oddmonitors", oddMonitors}, {"asleep", asleep}, {"keeps", [] { keeps(true); keeps(false); }}, {"latewake", lateAfterWake}, {"lostawake", [] { lostAwake(1, true); lostAwake(5, false); lostAwake(40, false); lostAwake(5, false, 0); }}, {"nomem", noMemory}};
 	setvbuf(stdout, nullptr, _IOLBF, 0);
 	for (auto &x : t) {
 		if (*only && strcmp(only, x.n)) continue;

@@ -22,10 +22,10 @@ static unsigned faults, lies;
 #define FAULT(f, ...) do { if (faults++ < 30) printf("card: " f "\n", ##__VA_ARGS__); } while (0)
 
 /* ---- the card ---- */
-static const struct chip { const char *name, *fw; u16 id; u32 rf[2], sipi[2], efuse_size, mac_at, rfe_at, tx_desc; u8 report, rfe; bool old, driver_iqk, linked; } chips[] = {
-	{ "8821c", "rtw8821c_fw.bin", 0xc821, { 0x2800, 0x2c00 }, { 0xc90, 0xe90 }, 512, 0xd0, 0xca, 48, 3, 2 },
-	{ "8822b", "rtw8822b_fw.bin", 0xb822, { 0x2800, 0x2c00 }, { 0xc90, 0xe90 }, 1024, 0xd0, 0xca, 48, 3, 2 },
-	{ "8822c", "rtw8822c_fw.bin", 0xc822, { 0x3c00, 0x4c00 }, { 0x1808, 0x4108 }, 512, 0x120, 0xca, 48, 0xf, 1, false, true },
+static const struct chip { const char *name, *fw; u16 id; u32 rf[2], sipi[2], efuse_size, mac_at, rfe_at, tx_desc; u8 report, rfe; bool old, driver_iqk, linked; u16 usb_id, usb_mac_at; } chips[] = {
+	{ "8821c", "rtw8821c_fw.bin", 0xc821, { 0x2800, 0x2c00 }, { 0xc90, 0xe90 }, 512, 0xd0, 0xca, 48, 3, 2, .usb_id = 0xc811, .usb_mac_at = 0x107 },
+	{ "8822b", "rtw8822b_fw.bin", 0xb822, { 0x2800, 0x2c00 }, { 0xc90, 0xe90 }, 1024, 0xd0, 0xca, 48, 3, 2, .usb_id = 0xb82c, .usb_mac_at = 0x107 },
+	{ "8822c", "rtw8822c_fw.bin", 0xc822, { 0x3c00, 0x4c00 }, { 0x1808, 0x4108 }, 512, 0x120, 0xca, 48, 0xf, 1, false, true, .usb_id = 0xc82c, .usb_mac_at = 0x157 },
 	{ "8723d", "rtw8723d_fw.bin", 0xd723, { 0, 0 }, { 0x840, 0x844 }, 512, 0xd0, 0xca, 40, 3, 2, true, true },
 	{ "8723b", "rtl8723befw_36.bin", 0xb723, { 0, 0 }, { 0x840, 0x844 }, 512, 0xd0, 0xca, 40, 3, 2, true, true, true },
 }, *C = chips;
@@ -52,7 +52,9 @@ static u8 rep[256]; static u32 nrep, repout;
 static u32 cam[256];
 static struct { u8 q, rpt; u32 len, w[10]; u16 chan; u8 d[1700]; } sent[2048]; static u32 nsent;
 
-static bool irq_line(void) { return on && (R(0xb4) & R(0xb0) || R(0xbc) & R(0xb8) || R(0x10bc) & R(0x10b8)); }
+/* test_usb.c: the same card as a stick. Its frames go in and out another way */
+static bool usb; static bool (*usb_rx)(const u32 w[4], const void *p, u32 len);
+static bool irq_line(void) { if (usb) return host_kicked; return on && (R(0xb4) & R(0xb0) || R(0xbc) & R(0xb8) || R(0x10bc) & R(0x10b8)); }
 
 static u8 page_next[256]; static bool page_known[256];
 /* one chain from page 0 to the first reserved page (0x209), that ends, and a circle through all the others */
@@ -106,6 +108,8 @@ static bool card_rx(u32 w0, u32 w1, u32 w2, u32 w3, const void *p, u32 len)
 {
 	u32 host = R16(RXIDX) & 0xfff, count = R16(RXNUM) & 0xfff, next = count ? (rxhw + 1) % count : 0, desc[6] = { w0 | len, w1, w2, w3, 0, 0 };
 	u8 *bd, *buf; u16 size;
+	if (usb)
+		return usb_rx(desc, p, len);
 	if (C->linked)
 		return lnk_rx(w0, w1, w2, w3, p, len);
 	if (!on || !(R(0x100) & 2) || !host_master || !count)
@@ -353,7 +357,7 @@ static void card_tx(int q)
 }
 
 /* the PCI Express side with the rings has power without the rest: the driver writes the addresses before it switches the card on */
-static bool pcie(u32 a) { return a < 0x100 || (a >= 0x300 && a < 0x400) || (a >= 0x1320 && a < 0x1334); }
+static bool pcie(u32 a) { return a < 0x100 || (usb && (a >= 0xfe00 || (a >= 0x1000 && a < 0x1100))) || (a >= 0x300 && a < 0x400) || (a >= 0x1320 && a < 0x1334); }
 #define FUSE_OTHER 0x05a40000u
 #define WARM 0x1a		/* what the thermometer says, now and when the card was made */
 #define LDO25 R(C->id == 0xc822 ? 0x28 : 0x34)
@@ -585,8 +589,8 @@ static void ev_data(void *c, const u8 eth[14], const u8 *p, size_t len)
 	for (size_t k = 4; k < len; k++) good &= p[k] == (u8)(i * 7 + k);
 	rx_wrong += !good; rx_next = i + 1; rx_got++;
 }
-static volatile u32 mgmt_seen; static u32 mgmt_channels;
-static void ev_mgmt(void *c, const u8 *f, size_t len, int sig, int ch) { mgmt_seen++; if (ch == 36) mgmt_channels |= 1; }
+static volatile u32 mgmt_seen; static u32 mgmt_channels; static int mgmt_signal;
+static void ev_mgmt(void *c, const u8 *f, size_t len, int sig, int ch) { mgmt_signal = sig; mgmt_seen++; if (ch == 36) mgmt_channels |= 1; }
 static volatile u32 died; static void ev_fatal(void *c) { died++; }
 static volatile int space; static void ev_space(void *c) { space = 1; }
 static u32 lost; static void ev_lost(void *c) { lost++; }
@@ -608,7 +612,7 @@ static void make_efuse(void)
 	memset(efuse, 0xff, sizeof efuse);
 	if (C->linked) efuse_put(&o, 0, (const u8[]){ 0x29, 0x81 }, 2);
 	efuse_put(&o, C->rfe_at, &C->rfe, 1);
-	efuse_put(&o, C->mac_at, mymac, 6);
+	efuse_put(&o, usb ? C->usb_mac_at : C->mac_at, mymac, 6);
 	/* a thermometer, or the driver never follows the temperature and never calibrates anew (test_no_power_hot) */
 	if (C->sipi[0] == 0xc90) { efuse_put(&o, 0xba, (const u8[]){ WARM }, 1); efuse_put(&o, 0xc8, (const u8[]){ 0 }, 1); }
 }
@@ -617,6 +621,7 @@ static int probe(void)
 {
 	on = false; memset(card, 0, sizeof card); reset_card(); memset(txat, 0, sizeof txat); rxat = 0; memset(txhw, 0, sizeof txhw); rxhw = 0;
 	R(0xf0) = 1u << 12 | (u32)two_radios << 27; R(0x04) = 1u << 17;
+	if (usb) return rtw_sta_probe(NULL, 0x0bda, C->usb_id, 0, 0, &ev, NULL);
 	return rtw_sta_probe(NULL, 0x10ec, C->id, 0x10ec, C->id, &ev, NULL);
 }
 
@@ -715,7 +720,7 @@ static void test_transmit(void)
 	for (; i < 6000 || from != nsent || (left && waited < 10000); ) {
 		if (i < 6000) {
 			int r = rtw_sta_tx(eth, numbered(eth, i));
-			if (r == -EBUSY && lose && ring_full) { rtw_os_lock(); full = S.in_flight > 200; lose = false; for (int q = 0; q < 4; q++) R(0xb4) |= 1u << txr[q].irq; rtw_os_unlock(); }
+			if (r == -EBUSY && lose && ring_full) { rtw_os_lock(); full = S.in_flight > (usb ? 60 : 200); lose = false; for (int q = 0; q < 4; q++) R(0xb4) |= 1u << txr[q].irq; rtw_os_unlock(); }
 			if (r == 0) { i++; busy = 0; } else if (r == -EBUSY && busy++ < 200000) usleep(50); else { OK(!"stuck"); printf("  after %u frames, %u on the air: %d\n", i, nsent, r); return; }
 		}
 		rtw_os_lock();
@@ -848,7 +853,7 @@ static void old_frames_again(u8 *f)
 	static const u8 key[16] = { 7, 7, 1, 2, 3 };
 	u32 i = 0, had, full = 0;
 	if (C->linked) return;				/* it has no index that could be read wrong */
-	OK(rtw_sta_set_key(1, 0, key, NULL) == 0); rtw_os_lock(); had = rx_got; index_lie = 0x1000 | (rxhw + 300) % 512; R(0xb4) |= 1; rtw_os_unlock();
+	OK(rtw_sta_set_key(1, 0, key, NULL) == 0); rtw_os_lock(); had = rx_got; if (!usb) { index_lie = 0x1000 | (rxhw + 300) % 512; R(0xb4) |= 1; } rtw_os_unlock();
 	for (int k = 0; k < 2000 && index_lie; k++) usleep(100);
 	OK(!index_lie); usleep(20000);
 	if (rx_got != had) printf("  %u old frames taken once more\n", rx_got - had);

@@ -8,6 +8,7 @@
 #include "apple80211_types.h"
 #include "anx_beacon.h"
 #include "anx_join_trace.h"
+#include "anx_set_aside.h"
 
 static int bad;
 #define CHECK(c, ...) do { if (!(c)) { printf("crowd: line %d: ", __LINE__); printf(__VA_ARGS__); puts(""); bad++; } } while (0)
@@ -17,13 +18,15 @@ using namespace anxwifi;
 typedef int IOReturn;
 enum { kIOReturnSuccess = 0 };
 static uint64_t uptimeMs() { return 0; }
+static uint64_t clockMs() { return 0; }
 struct Backend { void getLinkInfo(WiFiLinkInfo *l) { bzero(l, sizeof *l); } };
-struct Interface { int posted = 0; void post(int, const void *, size_t) { posted++; } };
-struct Back { void heard(const WiFiScanResult &, uint64_t) {} };
+struct Interface { int posted = 0, rssi = 0, snr = 0; void post(int, const void *d, size_t) { posted++; rssi = ((const BeaconMetaData *)d)->rssi; snr = ((const BeaconMetaData *)d)->snr; } };
+struct Back { void heard(const WiFiScanResult &, uint64_t) {} bool sameName(const WiFiScanResult &) { return false; } bool leftAlone(const uint8_t *, uint64_t) { return false; } int8_t say = 0; int8_t shown(const uint8_t *, int8_t rssi, uint64_t) { return say ? say : rssi; } };
+struct Btm { void heard(const WiFiScanResult &, const uint8_t *, size_t, bool) {} };
 struct Plan { void result(const uint8_t *, uint8_t) {} };
 struct AnxWiFiController {
 	enum JoinPhase { kIdle, kJoining, kAssociated, kConnected } phase = kIdle;
-	Backend card, *be = &card; Interface *iface = nullptr; Back back; Plan scanPlan; bool scanActive = false; AnxBeacon beacon{}; AnxJoinTrace trace; uint8_t joinBssid[6] = {};
+	Backend card, *be = &card; Interface *iface = nullptr; Back back; Btm btm; Plan scanPlan; bool scanActive = false, looking = false; AnxBeacon beacon{}; AnxJoinTrace trace; AnxSetAside aside; uint8_t joinBssid[6] = {};
 #include "crowd_list.inc"
 	std::vector<Bss> places = std::vector<Bss>(kMaxBss); Bss *bss = places.data();
 	Bss *findBss(const uint8_t *bssid); Bss *placeForBss(); void keepJoined(const WiFiJoinParams &p, const uint8_t *rsn, size_t rsnLen);
@@ -56,6 +59,13 @@ int main()
 			CHECK(c.answers(pick), "%d networks, no answer for number %d", n, pick);
 			if (bad) return 1;
 		}
+	/* one that macOS is to see as a faint one (back.shown): faint in what it is told, in our own list as it was heard */
+	{
+		AnxWiFiController c; Interface i; c.iface = &i; c.scanActive = true;
+		c.hear(1); CHECK(i.posted == 1 && i.rssi == -50 && i.snr == 45, "told %d dBm, snr %d", i.rssi, i.snr);
+		c.back.say = -92; c.hear(1); CHECK(i.posted == 2 && i.rssi == -92 && i.snr == 3, "faint: told %d dBm, snr %d", i.rssi, i.snr);
+		CHECK(c.bss[0].r.rssi == -50, "faint in our own list too");
+	}
 	/* joined, then scan after scan with ever new networks, the joined one never heard again */
 	for (int pick : { 0, 1, 77, 127 }) {
 		AnxWiFiController c;

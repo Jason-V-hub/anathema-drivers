@@ -13,7 +13,9 @@ static IO80211WorkQueue *anx_IO80211WorkQueue_workQueue() { return new Wq; }
 static bool anxOff(const char *) { return false; }
 static const char *OSKextGetCurrentIdentifier() { return "ours"; }
 #define ALOG(...) ((void)0)
-#define OSDynamicCast(t, o) ((t *)(o))
+struct IOPCIDevice;
+template <class T, class O> static T *castTo(O *o) { if constexpr (std::is_same<T, IOPCIDevice>::value) if (((T *)o)->stick) return nullptr; return (T *)o; }
+#define OSDynamicCast(t, o) castTo<t>(o)
 #define override
 static std::atomic<int> buses;
 struct Card;
@@ -25,9 +27,11 @@ struct Catalogue {                       // ours: in the catalogue or not. A car
 	unsigned count() { std::lock_guard<std::mutex> l(m); return in.size(); }
 } theCatalogue, *gIOCatalogue = &theCatalogue;
 struct AnxWiFiBus;
-struct IOPCIDevice : IOService { std::atomic<AnxWiFiBus *> bus{nullptr}; void registerService() override; };
+/* a card, or with `stick` the interface of a USB one, which one driver at a time has open */
+struct IOPCIDevice : IOService { std::atomic<AnxWiFiBus *> bus{nullptr}; bool stick = false, opened = false; void registerService() override;
+	bool open(IOService *) override { return !opened && (opened = true); } void close(IOService *) override { T(opened, "closed twice"); opened = false; } };
 struct AnxWiFiBus : IOService {
-	bool start(IOService *provider); void stop(IOService *provider); void free(); IOPCIDevice *pci = nullptr; IO80211WorkQueue *wq = nullptr;
+	bool start(IOService *provider); void stop(IOService *provider); void free(); IOPCIDevice *pci = nullptr; IOService *usb = nullptr; bool usbOpen = false; void closeUsb(); IO80211WorkQueue *wq = nullptr;
 	void registerService() override {} AnxWiFiBus() { buses++; } ~AnxWiFiBus() { free(); buses--; }
 };
 void IOPCIDevice::registerService()
@@ -40,7 +44,7 @@ void IOPCIDevice::registerService()
 static IOPCIDevice *card, *second; static OSObject *personality[2];
 static void drop() { for (auto *&p : personality) { T(p->refs == 1, "a personality is held %d times after the unload", p->refs.load()); p->release(); p = nullptr; } }
 static void load() { for (auto *&p : personality) { p = new OSObject; p->retain(); std::lock_guard<std::mutex> l(theCatalogue.m); theCatalogue.in.push_back(p); } }
-static void end(IOPCIDevice *c) { if (AnxWiFiBus *b = c->bus.exchange(nullptr)) { b->stop(c); b->inactive = true; b->release(); } }
+static void end(IOPCIDevice *c) { if (AnxWiFiBus *b = c->bus.exchange(nullptr)) { b->stop(c); T(!c->opened, "the stick's interface is still open after the stop"); b->inactive = true; b->release(); } }
 /* true: accepted */
 static bool byHand()
 {
@@ -51,7 +55,7 @@ static bool byHand()
 static bool back(IOPCIDevice *c) { for (int i = 0; i < 100 && !c->bus; i++) ms(5); return c->bus; }
 int main()
 {
-	setvbuf(stdout, nullptr, _IONBF, 0); card = new IOPCIDevice; second = new IOPCIDevice;
+	setvbuf(stdout, nullptr, _IONBF, 0); card = new IOPCIDevice; second = new IOPCIDevice; second->stick = true;
 	for (int round = 0; round < 4; round++) {
 		load(); card->registerService(); if (round & 1) second->registerService();
 		for (int n = 0; n < 3; n++) {
