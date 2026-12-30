@@ -13,6 +13,7 @@
 #define xb_mem_bytes	theirs_mem_bytes
 #define xb_acpi_table	theirs_acpi_table
 #define AcpiGetTable	theirs_AcpiGetTable
+#define xb_boot_console	theirs_boot_console
 #define xb_boot_fb	theirs_boot_fb
 #define xb_pci_info(d, i)	theirs_pci_info(d, i)
 #define xb_pci_enable	theirs_pci_enable
@@ -39,6 +40,7 @@
 #undef xb_mem_bytes
 #undef xb_acpi_table
 #undef AcpiGetTable
+#undef xb_boot_console
 #undef xb_boot_fb
 #undef xb_pci_info
 #undef xb_pci_enable
@@ -797,6 +799,24 @@ xb_boot_fb(uint64_t *phys, uint64_t *size, uint32_t *w, uint32_t *h, uint32_t *r
 	*depth = 32;
 	*size = 1920 * 1080 * 4;
 	return (0);
+}
+
+int
+xb_boot_console(struct xb_boot_snapshot *out)
+{
+	uint32_t w, h, row, depth;
+	int r;
+
+	/* The simulated console starts at the first byte of BAR0. */
+	memset(out, 0, sizeof(*out));
+	r = xb_boot_fb(&out->phys, &out->size, &w, &h, &row, &depth);
+	if (r == 0) {
+		out->width = w;
+		out->height = h;
+		out->rowbytes = row;
+		out->depth = depth;
+	}
+	return (r);
 }
 
 /* the BIOS tables: cez_vbios.c makes an own small image, no AMD data */

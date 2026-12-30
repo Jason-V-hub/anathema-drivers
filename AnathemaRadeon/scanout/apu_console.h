@@ -9,8 +9,7 @@ namespace AnaSDMA {
 // The console reservation begins at gop_addr. Its first pixel may be later.
 // Take the offset from the same console observation. gop_size cannot recover it.
 struct ApuConsole {
-    uint64_t offset;
-    uint32_t width, height, rowBytes, depth;
+    uint64_t offset, width, height, rowBytes, depth;
 };
 
 struct ApuPicture {
@@ -26,10 +25,11 @@ inline bool matchApuConsole(const xkpi_fbguard_in &in, const ApuConsole &c, ApuP
 {
     out = {};
     if (!in.aper_base || !in.bar0_base || !in.bar0_size || !in.gop_addr ||
-        !c.width || !c.height || c.depth != 32 || uint64_t(c.width)*4 > c.rowBytes ||
+        c.width > UINT32_MAX || c.height > UINT32_MAX || c.rowBytes > UINT32_MAX ||
+        !c.width || !c.height || c.depth != 32 || c.width*4 > c.rowBytes ||
         ((c.rowBytes | c.offset | in.gop_addr | in.fb_base_mc | in.aper_base | in.bar0_base) & 3))
         return false;
-    const uint64_t bytes = uint64_t(c.rowBytes)*c.height;
+    const uint64_t bytes = c.rowBytes*c.height;
     if (c.offset > in.gop_size || bytes > in.gop_size-c.offset) return false;
 
     // The APU carve-out and the PCI aperture are separate CPU ranges.

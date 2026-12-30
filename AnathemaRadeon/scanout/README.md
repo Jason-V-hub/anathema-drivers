@@ -106,10 +106,13 @@ compares the CPU console and the decoded pipe in VRAM-relative bytes.
 The host test includes a synthetic 1024 × 768 integrated display with
 padded rows and a separate prefix before the first pixel.
 
-Supply the original console offset alongside the width, height, row bytes
-and depth from the same observation. `xb_boot_fb` returns a span that
-includes this offset, but does not return the offset separately. Never
-infer it by subtracting the picture length from the span. The helper
+Use `xb_boot_console` for one observation of the reservation, first-pixel
+offset, width, height, row bytes and depth. The legacy `xb_boot_fb`
+returns the same reservation without the separate offset. Two pictures
+can have the same span and different offsets, so never infer the offset
+by subtracting picture length from the span. Use the full-width values
+from the snapshot. The legacy call narrows dimensions to 32 bits, which
+can hide a difference in width or depth. The helper
 requires separate nonzero CPU ranges for the APU carve-out and BAR0.
 Exactly one pipe must be enabled and unblanked. All others must be
 disabled and blanked. A refusal clears the result.

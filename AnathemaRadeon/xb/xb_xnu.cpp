@@ -429,11 +429,12 @@ void xb_backtrace(void) { OSReportWithBacktrace("AnathemaRadeon: backtrace"); }
 int xb_boot_arg(const char *name, char *buffer, size_t len) { return aks_boot_arg(name, buffer, len); }
 
 int
-xb_boot_fb(uint64_t *phys, uint64_t *size, uint32_t *width, uint32_t *height, uint32_t *rowbytes, uint32_t *depth)
+xb_boot_console(struct xb_boot_snapshot *out)
 {
 	PE_Video v;
 	uint64_t a, picture, span;
 
+	bzero(out, sizeof(*out));
 	bzero(&v, sizeof(v));
 	if (PE_current_console(&v) != 0 || v.v_baseAddr == 0 || v.v_rowBytes == 0 || v.v_height == 0)
 		return -1;
@@ -449,12 +450,30 @@ xb_boot_fb(uint64_t *phys, uint64_t *size, uint32_t *width, uint32_t *height, ui
 	if (__builtin_mul_overflow(v.v_rowBytes, v.v_height, &picture) ||
 	    __builtin_add_overflow(v.v_offset, v.v_length > picture ? v.v_length : picture, &span))
 		return XB_BOOT_FB_INVALID;
-	*phys = a;
-	*size = span;
-	*width = (uint32_t)v.v_width;
-	*height = (uint32_t)v.v_height;
-	*rowbytes = (uint32_t)v.v_rowBytes;
-	*depth = (uint32_t)v.v_depth;
+	out->phys = a;
+	out->size = span;
+	out->offset = v.v_offset;
+	out->width = v.v_width;
+	out->height = v.v_height;
+	out->rowbytes = v.v_rowBytes;
+	out->depth = v.v_depth;
+	return 0;
+}
+
+int
+xb_boot_fb(uint64_t *phys, uint64_t *size, uint32_t *width, uint32_t *height, uint32_t *rowbytes, uint32_t *depth)
+{
+	struct xb_boot_snapshot s;
+	int r = xb_boot_console(&s);
+
+	if (r != 0)
+		return r;
+	*phys = s.phys;
+	*size = s.size;
+	*width = (uint32_t)s.width;
+	*height = (uint32_t)s.height;
+	*rowbytes = (uint32_t)s.rowbytes;
+	*depth = (uint32_t)s.depth;
 	return 0;
 }
 
