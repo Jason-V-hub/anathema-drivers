@@ -2,6 +2,7 @@
  * take together and on what BAR1 shows at once. Proves which head shows which monitor and what is asked of the core, nothing about a card.
  * SPDX-License-Identifier: MIT */
 #define HEADSIM 1
+#define OWN_CLOCK 1                                     /* plugsim.c: time is the test's own; swapsim.c, with its threads, must not have that */
 #define SIM_SOCKETS 6
 #include "plugsim.c"
 #undef main

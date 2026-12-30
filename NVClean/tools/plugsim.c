@@ -14,7 +14,7 @@ const char *__asan_default_options(void);
 const char *__asan_default_options(void) { return "detect_leaks=0"; }       /* surfaces are kept on purpose: f_surffree */
 
 static int bad;
-#ifdef HEADSIM
+#ifdef OWN_CLOCK
 /* headsim.c: the clock is the test's own, so a loaded machine changes nothing. It moves only when somebody waits, and a late report comes when
  * its time is there. All of it in one thread: the test starts none. */
 static uint64_t sim_ns = 1000000000ULL;
@@ -144,7 +144,7 @@ static int f_mode(struct NvKmsKapiDevice *d, NvKmsKapiDisplay x, NvU32 n, struct
 /* a monitor that says nothing of itself takes the standard mode; one that does only its own */
 static NvBool f_valid(struct NvKmsKapiDevice *d, NvKmsKapiDisplay x, const struct NvKmsKapiDisplayMode *m) { (void)d; (void)m; return sock[which(x)].noedid == 1; }
 static volatile int slow_flips;                         /* the report comes 20 ms after the flip */
-#ifdef HEADSIM
+#ifdef OWN_CLOCK
 static struct { uint64_t at; struct NvKmsKapiEvent e; } later[16];              /* at 0: free */
 static void report_later(const struct NvKmsKapiEvent *e)
 {

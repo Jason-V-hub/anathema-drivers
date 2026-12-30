@@ -7,7 +7,7 @@ static nvc_dev the_dev = { .bar1_ok = 1 };
 nvc_dev *nvc_the_dev = &the_dev;
 static struct mk_mutex *sleeping;
 
-#ifdef HEADSIM
+#ifdef OWN_CLOCK
 uint64_t mk_now_ns(void) { return sim_ns; }
 #else
 uint64_t mk_now_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return ((uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec) * SPEED; }
@@ -24,7 +24,7 @@ void mk_mutex_free(mk_mutex *m) { free(m); }
 void mk_mutex_lock(mk_mutex *m) { pthread_mutex_lock(&m->m); }
 int mk_mutex_trylock(mk_mutex *m) { return !pthread_mutex_trylock(&m->m); }
 void mk_mutex_unlock(mk_mutex *m) { pthread_mutex_unlock(&m->m); }
-#ifdef HEADSIM
+#ifdef OWN_CLOCK
 /* nobody else is there to wake it: the whole time passes, the reports due in it included */
 int mk_mutex_sleep(mk_mutex *m, void *ev, uint64_t us) { (void)m; (void)ev; pass(us ? us * 1000 : 1000000000ULL); return 0; }
 #else
@@ -45,7 +45,7 @@ int mk_mutex_sleep(mk_mutex *m, void *ev, uint64_t us)
 #endif
 void mk_wakeup(void *ev, int all) { (void)ev; (void)all; if (sleeping) pthread_cond_broadcast(&sleeping->c); }
 void mk_sleep_ms(uint32_t ms) { nap((int)ms); }
-#ifdef HEADSIM
+#ifdef OWN_CLOCK
 void mk_delay_us(uint64_t us) { pass(us * 1000); }
 void mk_yield(void) { pass(1000); }
 #else
@@ -155,7 +155,7 @@ struct run { mk_thread_fn *fn; void *arg; };
 static void *run_it(void *x) { struct run r = *(struct run *)x; free(x); r.fn(r.arg); return NULL; }
 int mk_thread_start(mk_thread_fn *fn, void *arg)
 {
-#ifdef HEADSIM                      /* its clock is for one thread only */
+#ifdef OWN_CLOCK                      /* its clock is for one thread only */
     printf("headsim: the driver starts a thread\n"); bad++;
 #endif
     struct run *r = malloc(sizeof(*r));
