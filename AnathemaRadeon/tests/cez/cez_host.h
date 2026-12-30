@@ -13,6 +13,7 @@ unsigned int cez_host_errors(void);
 int cez_host_software(void);		/* 1: the desktop was sent back to software drawing */
 uint64_t cez_host_vram(void);		/* where the processor sees the chip's memory */
 uint64_t cez_host_mem(void);		/* the machine's memory, in MiB */
+extern int cez_host_scatter;		/* 1: no page of a buffer made now lies behind the one before it, as often in macOS */
 unsigned long cez_host_pages(void);	/* pages the driver holds now */
 
 /* a second mapping a program makes of one it was given (mach_vm_remap); it stays when the driver takes the first away */

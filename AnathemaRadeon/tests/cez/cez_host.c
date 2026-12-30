@@ -66,6 +66,7 @@
 #define BAR5	0x3300000000ull
 #define VMAPS	0x4000000000ull
 #define USERS	0x5000000000ull
+#define SCATTER	0x6000000000ull		/* the driver's view of a scattered allocation */
 enum { RAM_PAGES = 1 << 19, NVMAP = 4096 };	/* 2 GiB */
 
 static int ram_fd, vram_fd;
@@ -118,7 +119,18 @@ host_panic(const char *s)
 
 /* ---- pages ---- */
 
-struct pg { size_t first, n; };
+struct pg { size_t first, n; int scattered; };
+int cez_host_scatter;
+
+/* the page of RAM that is an allocation's page i: neighbours change places */
+static size_t
+pg_at(const struct pg *h, size_t i)
+{
+	return (h->first + (h->scattered && (i ^ 1) < h->n ? i ^ 1 : i));
+}
+
+static int map_page(uintptr_t at, uint64_t pa, int prot);
+static struct pg *scattered[64];
 
 void *
 xb_pages_alloc(size_t size, int contig, uint64_t max_phys, void **handle)
@@ -142,11 +154,26 @@ xb_pages_alloc(size_t size, int contig, uint64_t max_phys, void **handle)
 	h = malloc(sizeof(*h));
 	h->first = i + 1 - n;
 	h->n = n;
+	h->scattered = 0;
 	memset(used + h->first, 1, n);
 	hint = i + 1;		/* freed pages come back late: a use after free meets nobody else's data, but an unused page */
 	live += n;
 	pthread_mutex_unlock(&mem_lock);
 	*handle = h;
+	if (cez_host_scatter && !contig && n > 1) {
+		pthread_mutex_lock(&mem_lock);
+		for (i = 0; i < 64 && scattered[i] != NULL; i++)
+			;
+		if (i == 64)
+			host_panic("too many scattered buffers for the test");
+		h->scattered = 1;
+		scattered[i] = h;
+		pthread_mutex_unlock(&mem_lock);
+		for (i = 0; i < n; i++)
+			if (map_page(SCATTER + (h->first + i) * 4096, RAM + pg_at(h, i) * 4096, PROT_READ | PROT_WRITE) != 0)
+				host_panic("no mapping for a scattered buffer");
+		return ((void *)(uintptr_t)(SCATTER + h->first * 4096));
+	}
 	return ((void *)(uintptr_t)(RAM + h->first * 4096));
 }
 
@@ -164,6 +191,12 @@ xb_pages_free(void *handle)
 	at_pc = 0;
 	pthread_mutex_unlock(&chip_lock);
 	pthread_mutex_lock(&mem_lock);
+	if (h->scattered) {
+		munmap((void *)(uintptr_t)(SCATTER + h->first * 4096), h->n * 4096);
+		for (i = 0; i < 64; i++)
+			if (scattered[i] == h)
+				scattered[i] = NULL;
+	}
 	for (i = h->first; i < h->first + h->n; i++) {
 		if (kmapped[i] != 0) {	/* macOS counts these mappings as it does a program's */
 			fprintf(stderr, "page %zu of %zu\n", i - h->first, h->n);
@@ -197,6 +230,17 @@ xb_vtophys(const void *va)
 		for (i = 0; i < NVMAP; i++)
 			if (areas[i].pa != NULL && a >= areas[i].va && a < areas[i].va + areas[i].n * 4096ull)
 				return (areas[i].pa[(a - areas[i].va) / 4096] + (a & 4095));
+	if (a >= SCATTER && a < SCATTER + (uint64_t)RAM_PAGES * 4096) {
+		size_t k = (a - SCATTER) / 4096;
+		uint64_t pa = 0;
+
+		pthread_mutex_lock(&mem_lock);
+		for (i = 0; i < 64; i++)
+			if (scattered[i] != NULL && k >= scattered[i]->first && k < scattered[i]->first + scattered[i]->n)
+				pa = RAM + pg_at(scattered[i], k - scattered[i]->first) * 4096 + (a & 4095);
+		pthread_mutex_unlock(&mem_lock);
+		return (pa);
+	}
 	return (a);
 }
 
@@ -337,7 +381,7 @@ xb_user_map(void *task, void *handle, size_t size, uint64_t fixed, uint64_t *add
 	size_t i;
 
 	for (i = 0; i < h->n; i++)
-		pa[i] = RAM + (h->first + i) * 4096;
+		pa[i] = RAM + pg_at(h, i) * 4096;
 	u = size <= h->n * 4096 ? show(pa, size / 4096, (uintptr_t)fixed, 1) : NULL;
 	free(pa);
 	if (u != NULL)

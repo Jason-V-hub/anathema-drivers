@@ -1461,9 +1461,50 @@ t_sleepdoor(void)
 	xkpi_gate_close(b.cl);
 }
 
+/* a buffer in the machine's memory whose pages lie scattered is entered in the page tables by copies out of the command buffer. Such a buffer at
+ * every place in its first 2 MiB: the entries before the border fill that command buffer to every degree, the ones behind it need the next one.
+ * In amdgpu of Linux 6.14 the driver reckons with the rest of the old one there; a rest of 14 or 15 words makes a copy of nothing, which the copy
+ * engine takes for 4 MiB, over whatever lies behind the page table. Another program's memory and work must stay as they are */
+static void
+t_scatter(void)
+{
+	static struct buf mark[64];
+	struct prog a, b;
+	struct buf s, bi, bd;
+	uint32_t i, k, n = 0, hurt = 0, lost = 0;
+
+	CHECK(prog_open(&a) == 0 && prog_open(&b) == 0);
+	CHECK(buf_all(&b, &bi, 4096, GTT, VA(1)) == 0 && buf_all(&b, &bd, 4096, GTT, VA(2)) == 0);
+#ifndef __APPLE__
+	cez_host_scatter = 1;		/* in macOS they lie as they lie */
+#endif
+	CHECK(buf_all(&a, &s, 2 << 20, GTT, VA(1)) == 0);
+#ifndef __APPLE__
+	cez_host_scatter = 0;
+#endif
+	for (; n < nitems(mark) && buf_new(&b, &mark[n], 1 << 20, VRAM, AMDGPU_GEM_CREATE_CPU_ACCESS_REQUIRED) == 0 && buf_cpu(&b, &mark[n]) == 0; n++)
+		for (i = 0; i < 1 << 18; i++)
+			mark[n].p[i] = n << 20 | i;
+	CHECK(n > 8);
+	for (i = 1; i < 512 && !bad; i++) {
+		CHECK(buf_gpu(&a, &s, (3ull << 40) - i * 4096, AMDGPU_VA_OP_MAP) == 0);
+		CHECK(buf_gpu(&a, &s, (3ull << 40) - i * 4096, AMDGPU_VA_OP_UNMAP) == 0);
+	}
+	for (i = 0; i < 4; i++)
+		lost += !(job(&b, &bi, &bd, i & 1, 0, i, i + 7) == 0 && bd.p[i] == i + 7);
+	for (k = 0; k < n; k++)
+		for (i = 0; i < 1 << 18; i++)
+			hurt += mark[k].p[i] != (k << 20 | i);
+	printf("scatter: %u of another program's %u words changed, %u of its 4 jobs lost\n", hurt, n << 18, lost);
+	CHECK(hurt == 0 && lost == 0);
+	xkpi_gate_close(a.cl);
+	xkpi_gate_close(b.cl);
+}
+
 #endif
 
 static const struct { const char *name; void (*fn)(void); } tests[] = {
+	{ "scatter", t_scatter },
 	{ "busy", t_busy },
 	{ "prog", t_prog },
 	{ "compute", t_compute },

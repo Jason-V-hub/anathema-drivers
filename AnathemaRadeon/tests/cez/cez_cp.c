@@ -572,6 +572,9 @@ sdma(struct cez *c, struct ring *r, const uint32_t *p, uint32_t n, int vmid)
 	case 0: return (DONE);
 	case 1:
 		s = u64(p[3], p[4]), d = u64(p[5], p[6]);
+		if (p[1] >> 22)		/* the length less one has 22 bits: 0 bytes come out as 4 MiB */
+			cez_err(c, "a copy of %d bytes from %#llx to %#llx, the engine takes it for %u", (int)p[1] + 1, (unsigned long long)s,
+			    (unsigned long long)d, (p[1] & 0x3fffff) + 1);
 		for (left = (p[1] & 0x3fffff) + 1; left > 0; left -= k, s += k, d += k) {
 			k = left > sizeof(b) ? sizeof(b) : left;
 			if (cez_vm(c, r->hub, vmid, s, b, k, 0, "copy source") != 0 || cez_vm(c, r->hub, vmid, d, b, k, 1, "copy target") != 0)
