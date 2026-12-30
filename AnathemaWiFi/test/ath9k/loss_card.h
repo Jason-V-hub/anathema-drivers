@@ -57,6 +57,7 @@ static void loss_tests(unsigned c)
 		fresh(); OK(send_many(100, 0)); OK(drained(3000)); OK(!net.wrong && net.frames == 100);
 	}
 	/* again and again: that is no card to go on with */
+	card_time(60000000);		/* the losses before are forgotten by then */
 	host_quiet = 1;
 	{
 		u32 n = 0, wrote = 0, last = 0;
