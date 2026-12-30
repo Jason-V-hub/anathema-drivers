@@ -8,6 +8,7 @@
 #include <stdint.h>
 #include "../shared/intel_desk.h"
 #include "../shared/radeon_desk.h"
+#include "../shared/xe_chips.h"
 
 enum FBProbeWay {
 	kFBWayDefault,   // virtio-gpu, intelDeskDefault or radeonDeskDefault, no anfb: taken
@@ -45,9 +46,9 @@ static inline uint32_t fbFlagsOf(FBProbeWay way, uint16_t vendor, uint16_t devic
 	return way == kFBWayDefault ? 1 : flags;
 }
 
-// Intel Xe-LP with AnathemaXe: the one chip it has run on, and only where boot-arg anametal asks for it. anfb alone says nothing:
+// Intel Xe-LP with AnathemaXe: only where boot-arg anametal asks for it, and anxefb=1 too on a chip this display part never ran on. anfb alone says nothing:
 // every installation writes anfb=5, and those PCs keep IONDRV on the firmware's picture
-static inline bool fbIsGen12(uint16_t vendor, uint16_t device, uint32_t anametal) { return vendor == 0x8086 && device == 0xa7ad && anametal; }
+static inline bool fbIsGen12(uint16_t vendor, uint16_t device, uint32_t anametal, uint32_t anxefb) { return xeScreen(vendor, device, anametal, anxefb); }
 
 // virtio-gpu's 3D side (VIRGL, contexts, blobs, the AnathemaVirtGPU user client): on when the device offers VIRGL,
 // unless boot-arg anvgpu3d=0. A device without VIRGL is driven as a display only.

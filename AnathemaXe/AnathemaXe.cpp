@@ -1,6 +1,6 @@
 // AnathemaXe: the kernel half of a GPU driver for Intel Xe-LP (Gen12) integrated graphics, behind the AnathemaGPU interface
 // (NVClean/src/uapi/AnathemaGPU.h, NVClean/docs/GPU-INTERFACE.md). EXPERIMENTAL: it starts only with the boot argument
-// anametal (not 0) and matches one chip, 8086:a7ad, the only one it has run on. README.md says what works and what does not.
+// anametal (not 0) and matches the chips of shared/xe_chips.h, those it has run on. README.md says what works and what does not.
 //
 // This file is the in-kernel core: the device registers, the GPU's global address space (GGTT), private per-client address
 // spaces (PPGTT, four-level page tables), buffer objects, hardware contexts ("channels") on the copy and the render engine,
@@ -25,6 +25,7 @@
 #include <sys/kauth.h>
 #include "../NVClean/src/uapi/AnathemaGPU.h"     // MIT
 #include "../shared/user_memory.h"
+#include "../shared/xe_chips.h"
 #include "../AnathemaFB/guest_account.h"            // runsOverlap, GUEST_IMPORTS
 
 // ---- registers and constants ---------------------------------------------------------------------------------------------
@@ -1045,7 +1046,8 @@ bool AnathemaXe::start(IOService *provider) {
     uint32_t anametal = 0;                          // experimental: nothing of the device is touched without it
     if (!PE_parse_boot_argn("anametal", &anametal, sizeof anametal) || !anametal) return false;
     pci = OSDynamicCast(IOPCIDevice, provider);
-    if (!pci || !IOService::start(provider)) return false;
+    if (!pci || !xeChip(pci->configRead16(kIOPCIConfigVendorID), pci->configRead16(kIOPCIConfigDeviceID))) return false;
+    if (!IOService::start(provider)) return false;
     map = pci->mapDeviceMemoryWithRegister(kIOPCIConfigBaseAddress0);
     if (!map || map->getLength() < 0x1000000) { OSSafeReleaseNULL(map); IOService::stop(provider); return false; }
     m = (volatile uint8_t *)map->getVirtualAddress();

@@ -23,6 +23,7 @@
 #include "RuntimeVT.h"
 #include "metal_policy.h"
 #include "../shared/radeon_desk.h"
+#include "../shared/xe_chips.h"
 #include "copywindow.h"
 #include "dpframe.h"
 #include "AnaScanout.h"
@@ -407,8 +408,8 @@ static uintptr_t startOn(void *self, uintptr_t provider)
 		IOLog("anathema-ga: NVIDIA %08x is not an AnathemaNouveau card: no accelerator from us\n", pciID);
 		return false;
 	}
-	// Intel Xe-LP (AnathemaXe drives the GPU), experimental: only with anametal, the one chip it has run on
-	const bool intelXe = pciID == 0xa7ad8086;
+	// Intel Xe-LP (AnathemaXe drives the GPU), experimental: only with anametal
+	const bool intelXe = xeChip(pciID & 0xffff, pciID >> 16);
 	const bool intel = (pciID & 0xffff) == 0x8086 && !intelXe;
 	if (intel && !(pci->getProperty(kAnaIntelKey) && intelWithOurScreen(pci, 10000))) return false;
 	// a Radeon whose programs may use it (radeonapps=1), on a panel AnathemaFB shows; any other one stays as it was
@@ -423,6 +424,9 @@ static uintptr_t startOn(void *self, uintptr_t provider)
 		IOLog("anathema-ga: Intel %08x without anametal: no accelerator from us\n", pciID);
 		return false;
 	}
+	// where our display part never ran (no anxefb=1) the screen stays the firmware's: Metal for programs, no display pipe, whatever anaiop says
+	uint32_t anxefb = 0;
+	const bool xePipes = intelXe && xeScreen(pciID & 0xffff, pciID >> 16, anametal, PE_parse_boot_argn("anxefb", &anxefb, sizeof anxefb) ? anxefb : 0);
 	const bool hasIop = PE_parse_boot_argn("anaiop", &anaiop, sizeof anaiop);
 	// on virtio-gpu AnathemaFB publishes the 3D side unless anvgpu3d=0 (or anfb=0, which costs this wait)
 	const bool has3DArg = PE_parse_boot_argn("anvgpu3d", &anvgpu3d, sizeof anvgpu3d);
@@ -443,7 +447,7 @@ static uintptr_t startOn(void *self, uintptr_t provider)
 	st.metal = metal;
 	// virtio-gpu, Intel, and a card whose driver asks for it (kAnaPipesKey, NVClean): per metal_policy.h (anaiop=0 off); an
 	// AnathemaNouveau card's pipes and Intel Xe's stay opt-in (anaiop non-zero)
-	st.pipes = anaPipesOn(metal, virtio || intel || radeon || vmware || (nouveau && pci->getProperty(kAnaPipesKey)), hasIop, anaiop) || (metal && (nouveau || intelXe) && hasIop && anaiop);
+	st.pipes = anaPipesOn(metal, virtio || intel || radeon || vmware || (nouveau && pci->getProperty(kAnaPipesKey)), hasIop, anaiop) || (metal && (nouveau || xePipes) && hasIop && anaiop);
 	st.vblPeriodNS = 16666667;
 	gaRegister(ga);     // before the family's start: its display machine looks the accelerator up per framebuffer
 	IOLog("anathema-ga: display pipes %s (PCI %08x%s, Metal %s, anaiop %s%u)\n",

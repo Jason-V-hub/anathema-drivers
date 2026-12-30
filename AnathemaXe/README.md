@@ -1,7 +1,8 @@
 # AnathemaXe: Intel Xe-LP graphics (experimental)
 
-**Experimental.** Nothing happens without the boot argument `anametal`, and it matches one chip only: `8086:a7ad`
-(Raptor Lake, Intel Core 3 100U). An earlier version of this code ran on one laptop with that chip, an HP 14 inch: the
+**Experimental.** Nothing happens without the boot argument `anametal`, and it matches two chips only: `8086:a7ad`
+(Raptor Lake, Intel Core 3 100U) and `8086:a7a8` (Core i5-13420H; there only the start tests have run, see below). The rest of this
+paragraph is about a7ad. An earlier version of this code ran on one laptop with that chip, an HP 14 inch: the
 macOS 27.3 desktop drawn by the GPU, through AnathemaMetal and Mesa's ANV. The version here is that code moved to the
 current AnathemaAccel and AnathemaFB, with stricter checks in the user client. **This version ran there too** (December 28, 2026,
 a first short run of a few minutes): the desktop and Discord on the GPU at the same time, no hang.
@@ -25,6 +26,7 @@ installed. Off again: remove `anametal`.
 
 | boot argument | |
 |---|---|
+| `anxefb=1` | a7a8 only: AnathemaFB takes the screen there too. Without it the screen stays as the firmware set it and the processor draws the desktop. Never tried on that chip |
 | `anxerender=0` | no render engine for programs, copies only |
 | `anxebusy=0` | the window server's Metal waits for the GPU before it hands a frame over (live: `sysctl debug.anathema_xebusy`) |
 | `anxenap=1000` | waiting callers look at the GPU every 1 ms instead of every 0.2 ms (live: `sysctl debug.anathema_xenap`) |
@@ -37,7 +39,9 @@ What it measures while running is in `ioreg -l | grep AnathemaXe` (clock, job ti
 
 ## Known limits
 
-- one machine tested. Other Xe-LP chips are left out on purpose until somebody runs them
+- one machine tested in full (a7ad). On a7a8 the start tests passed on one laptop (`anxeself=7`: copy engine 200 of 200, render engine 200 of 200,
+  user client 60 jobs); no Vulkan, Metal or display part has run there. The list is `shared/xe_chips.h`; other Xe-LP chips are left out
+  on purpose until somebody runs them
 - no interrupts: finished jobs are found by polling, and there is a wait of up to 0.4 ms between two jobs
 - one job in flight per channel and per engine; no compute or video engine; no sleep and wake
 - the GPU is asked for its top clock all the time, which costs battery

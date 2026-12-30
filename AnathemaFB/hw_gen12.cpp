@@ -1,4 +1,5 @@
-// Intel display engine, Gen12 (Xe-LP), for AnathemaXe: only the chip it has run on (8086:a7ad), only with boot-arg anametal
+// Intel display engine, Gen12 (Xe-LP), for AnathemaXe: only the chips of shared/xe_chips.h, only with boot-arg anametal
+// and, on a chip it never ran on, anxefb=1
 // (probe_policy.h, fbIsGen12).
 //
 // It adopts what the firmware (GOP) left running, as hw_intel.cpp's first version did, and never reprograms a PLL, the DDI

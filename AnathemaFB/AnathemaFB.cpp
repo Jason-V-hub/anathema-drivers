@@ -332,6 +332,12 @@ static uint32_t metalArg()
 	return PE_parse_boot_argn("anametal", &v, sizeof v) ? v : 0;
 }
 
+static uint32_t xeScreenArg()
+{
+	uint32_t v = 0;
+	return PE_parse_boot_argn("anxefb", &v, sizeof v) ? v : 0;
+}
+
 IOService *AnathemaFB::probe(IOService *provider, SInt32 *score)
 {
 	IOPCIDevice *pci = OSDynamicCast(IOPCIDevice, provider);
@@ -364,7 +370,7 @@ IOService *AnathemaFB::probe(IOService *provider, SInt32 *score)
 	if (vendor == 0x1234 && hw.deviceID == 0x1111) {
 		hw.kind = kFBBochs;
 		ok = bochsProbe(&hw);
-	} else if (fbIsGen12(vendor, hw.deviceID, metalArg())) {
+	} else if (fbIsGen12(vendor, hw.deviceID, metalArg(), xeScreenArg())) {
 		hw.kind = kFBIntelGen12;
 		ok = gen12Probe(&hw);
 	} else if (vendor == 0x8086 && (hw.kind = intelKind(hw.deviceID)) != kFBNone) {

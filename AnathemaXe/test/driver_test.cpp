@@ -159,7 +159,7 @@ static void IOLockSleepDeadline(IOLock *l, void *, uint64_t until, int) {
 struct Map : IOMemoryMap { size_t getLength() override { return 0x1000000; } };
 struct Pci : IOPCIDevice {
     Map *mapDeviceMemoryWithRegister(int, int = 0) override { return refused() ? nullptr : new Map; }
-    uint16_t configRead16(int o) override { return o ? 0xa7ad : 0x8086; } uint8_t configRead8(int) { return 4; }
+    uint16_t device = 0xa7ad; uint16_t configRead16(int o) override { return o ? device : 0x8086; } uint8_t configRead8(int) { return 4; }
     bool master = true; void setBusMasterEnable(bool on) { master = on; }
 };
 #define IOPCIDevice Pci
@@ -340,6 +340,22 @@ int main(int argc, char **argv) {
             }
         }
         stack = {}; CHECK(logLines < 1000, "%u lines in the log", logLines.load()); unload(d); CHECK(good > 1000, "only %u calls did anything", good); CHECK(pages.empty(), "%zu pages left", pages.size()); if (bad == before) printf("ok, %u of them did something\n", good);
+    }
+    SECTION("the chips of the list start and tell a program what is fused; any other one is left alone");
+    {   // a7a8 as reported from an i5-13420H: 3 dual subslices, 48 EUs (0x9134: a set bit is a pair of EUs that is off), 1400 MHz.
+        // Which three of the subslices is not known, nor are a7ad's values: those are made up
+        const struct { uint16_t device; uint32_t dss, euOff, cap; unsigned eus, mhz; } cs[] = {{0xa7ad, 0x0f, 0, 0x00060d1a, 64, 1300}, {0xa7a8, 0x07, 0, 0x00060d1c, 48, 1400}};
+        for (auto &c : cs) {
+            Fresh f; slot->device = c.device; f.c.r[0x913c] = c.dss; f.c.r[0x9134] = c.euOff; f.c.r[0x145998] = c.cap; auto *d = load();
+            CHECK(d, "%04x does not start", c.device); if (!d) continue;
+            { Program p(d); auto get = [&](uint64_t k) { uint64_t v = ~0ull; CHECK(!p.call(AGPU_GETPARAM, nullptr, 0, nullptr, 0, &k, 1, &v, 1), "parameter %llx refused", (unsigned long long)k); return v; };
+              const unsigned eus = __builtin_popcount(get(0x1000913c) & 0xff) * __builtin_popcount(~get(0x10009134) & 0xff) * 2;
+              CHECK(get(AGPU_PARAM_PCI_DEVICE) == c.device && eus == c.eus, "%04x: device %llx, %u EUs", c.device, (unsigned long long)get(AGPU_PARAM_PCI_DEVICE), eus); }
+            CHECK((f.c.r[0xa008] >> 23) * 50 / 3 == c.mhz, "%04x: asks for %u MHz", c.device, (f.c.r[0xa008] >> 23) * 50 / 3); draw(d); unload(d);
+        }
+        for (unsigned id = 0; id < 0x10000; id += id >= 0xa700 && id < 0xa7ff ? 1 : 0xff) if (id != 0xa7ad && id != 0xa7a8) {
+            Fresh f; slot->device = id; auto *d = load(); CHECK(!d && !f.c.writes, "%04x is taken", id); if (d) unload(d); }
+        slot->device = 0xa7ad;
     }
     CHECK(pages.empty(), "%zu pages left", pages.size());
     printf(bad ? "AnathemaXe: %d FAILED\n" : "AnathemaXe: ok\n", bad); return bad != 0;
