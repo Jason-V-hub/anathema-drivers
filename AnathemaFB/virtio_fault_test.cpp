@@ -3,6 +3,7 @@
 // in for the kernel; its clock is the test's, so "2 seconds" cost nothing. V=1 prints the driver's log.
 #include "hosttest/kit.h"
 #include "hw_virtio.cpp"
+#include "refresh_pace.h"
 #include "../shared/tests/edid_build.h"
 #include <signal.h>
 #include <sys/mman.h>
@@ -421,12 +422,21 @@ static bool offers(const FBHW &h, uint32_t w, uint32_t hh, uint32_t hz)
 // the rates are the monitor's; 75 Hz from a QEMU whose window said nothing is nobody's and not offered
 static void rates()
 {
-	const struct { int hz; bool other; uint32_t first; } t[] = {{75, false, 60}, {144, false, 144}, {60, false, 60}, {75, true, 75}, {30, false, 30}};
+	const struct { int hz; bool other; uint32_t first; } t[] = {{75, false, 60}, {144, false, 144}, {60, false, 60}, {75, true, 75}, {30, false, 30}, {24, false, 24}};
 	for (auto &x : t) {
 		blobs = false; plug(); window(monitor[0], 1920, 1080, x.hz);
 		if (x.other) { monitor[0].b[9] = 0x15; ebSum(monitor[0].b); }
 		FBHW h;
 		CHECK(beginServed(h) && virtioStart(&h), "start");
+		CHECK(h.curMode < h.modeCount, "no active mode");
+		if (h.curMode < h.modeCount) {
+			const uint32_t rate = h.modes[h.curMode].refreshMilliHz();
+			CHECK((rate + 500) / 1000 == x.first, "%d Hz, got %u mHz active", x.hz, rate);
+			FBRefreshPace pace = {};
+			pace.rate(rate);
+			const uint32_t period = 1000 + pace.sleepUS(true, 1000);
+			CHECK(rate && period == 1000000000u / rate, "%d Hz, %u mHz active, period %u us", x.hz, rate, period);
+		}
 		CHECK((h.modes[0].refreshMilliHz() + 500) / 1000 == x.first && h.native.preferred, "%d Hz said: %u mHz first", x.hz, h.modes[0].refreshMilliHz());
 		{ AnMode m[1]; AnEdidInfo i; CHECK(edidValid(h.edid) && anEdidModes(h.edid, h.edidLen, m, 1, &i) == 1 && (anMilliHz(&m[0].t) + 500) / 1000 == x.first, "%d Hz: the EDID macOS reads says %u (valid %d)", x.hz, anMilliHz(&m[0].t), edidValid(h.edid)); }
 		CHECK(offers(h, 1920, 1080, 60) && offers(h, 1920, 1080, (uint32_t)x.hz) == (x.first == (uint32_t)x.hz) && offers(h, 1280, 800, 60), "60 and %d", x.hz);
