@@ -21,6 +21,7 @@ echo "== desktop display register layouts"
   export CC CXX ASIC_REG="$DRMKMOD/drivers/gpu/drm/amd/include/asic_reg"
   bash "$T/run_desktop_regs.sh"
   bash "$T/run_xtx_guard.sh"
+  bash "$T/run_mes_gate.sh"
 )
 
 echo "== rules of single files"
