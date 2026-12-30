@@ -842,6 +842,7 @@ static void hostGone(bool b, bool away)
 static void late()
 {
 	for (int apart = 0; apart < 2; apart++) for (int times = 1; times <= 3; times++) for (int both = 0; both < 2; both++) {
+		alarm(60);                          // (each round its own time: all twelve together nearly filled main's on a loaded machine)
 		for (uint32_t step : {RES_CREATE_2D, RES_ATTACH, SET_SCANOUT}) { lateMode(TWO_D, step, times, both, apart); lateMode(FALLBACK, step, times, both, apart); }
 		lateMode(BLOB, SET_SCANOUT_BLOB, times, both, apart);
 	}
