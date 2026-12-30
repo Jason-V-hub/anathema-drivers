@@ -45,11 +45,18 @@ run() {
     status=0
     result=$(CARDS="$cards" "$tmp/check" "$@") || status=$?
     if [ "$expected" = reject ]; then
-        [ "$status" -eq 1 ] || exit 1
+        [ "$status" -eq 1 ] && return 0
+        want='exit 1'
     else
-        [ "$status" -eq 0 ] || exit 1
-        printf '%s\n' "$result" | grep -qx "selected=$expected"
+        if [ "$status" -eq 0 ] && printf '%s\n' "$result" | grep -qx "selected=$expected"; then
+            return 0
+        fi
+        want="exit 0, selected=$expected"
     fi
+    last=$(printf '%s\n' "$result" | tail -n 1)
+    printf 'vktest cards="%s" args="%s": expected %s, got exit %s (%s)\n' \
+        "$cards" "$*" "$want" "$status" "${last:-no output}" >&2
+    exit 1
 }
 run XIN 0 --xtx
 run NIX 2 --xtx --stop-after list
