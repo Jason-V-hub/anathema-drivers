@@ -21,7 +21,7 @@ enum {
 	XTX_TILING_CONFIG = 0x5e7,	/* 4:0 swizzle mode, 0: linear */
 	XTX_VIEWPORT_START = 0x5e9,	/* 13:0 x, 29:16 y */
 	XTX_VIEWPORT_SIZE = 0x5ea,	/* 13:0 width, 29:16 height */
-	XTX_HUBP_CNTL = 0x5f3,		/* 0 blank */
+	XTX_HUBP_CNTL = 0x5f3,		/* 0 blank, 7:4 timing generator */
 	XTX_SURFACE_PITCH = 0x607,	/* 13:0 pixels - 1 */
 	XTX_SURFACE_ADDR = 0x60a,
 	XTX_SURFACE_ADDR_HIGH = 0x60b,	/* 15:0 */
@@ -61,7 +61,8 @@ struct xtx_guard_regs {
 };
 
 struct xtx_guard_pipe {
-	uint32_t blank, running;	/* the pipe's, and its own timing generator's */
+	uint32_t blank;
+	uint16_t running, timing;	/* whether its own timing generator runs, and which generator this pipe selects */
 	uint32_t config, tiling, start, size, pitch, control;	/* raw */
 	uint64_t address;		/* in the GPU's memory space */
 	uint32_t cursor, cursor_size;	/* raw */
@@ -98,9 +99,9 @@ xtx_guard_read1(const struct xtx_guard_regs *io, uint32_t base, uint32_t offset,
 static inline enum xtx_guard_result
 xtx_guard_sample(const struct xtx_guard_regs *io, struct xtx_guard_state *state)
 {
-	static const struct xtx_guard_state none = { 0, 0, 0, { { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
-	    { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
-	    { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 } } };
+	static const struct xtx_guard_state none = { 0, 0, 0, { { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+	    { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+	    { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 } } };
 	static const uint32_t surface[] = { XTX_SURFACE_CONFIG, XTX_TILING_CONFIG, XTX_VIEWPORT_START, XTX_VIEWPORT_SIZE,
 	    XTX_SURFACE_PITCH, XTX_SURFACE_CONTROL, XTX_SURFACE_ADDR, XTX_SURFACE_ADDR_HIGH };
 	static const uint32_t cursor[] = { XTX_CURSOR_SIZE, XTX_CURSOR_ADDR, XTX_CURSOR_ADDR_HIGH };
@@ -128,6 +129,7 @@ xtx_guard_sample(const struct xtx_guard_regs *io, struct xtx_guard_state *state)
 		    !xtx_guard_read1(io, io->dcn_base, XTX_OTG_CONTROL + n * XTX_OTG_STRIDE, &otg) || otg == ones)
 			return (XTX_GUARD_UNREADABLE);
 		p->blank = cntl & 1;
+		p->timing = cntl >> 4 & 15;
 		p->running = otg & 1;
 		for (i = 0; i < 8; i++)
 			/* an idle pipe's leftovers may be anything; a lit one's surface registers can't be all ones */
@@ -247,6 +249,9 @@ xtx_guard_make_plan(const struct xtx_guard_state *state, const struct xtx_guard_
 				return (XTX_GUARD_UNPAIRED_PIPE);
 			continue;
 		}
+		/* Two running generators do not prove two direct pairs. */
+		if (p->timing != n)
+			return (XTX_GUARD_UNPAIRED_PIPE);
 		if (!width || !height || x + width > pitch || !pixel || (p->config & 0x700) || (p->tiling & 0x1f) ||
 		    (p->control & 2))
 			return (XTX_GUARD_BAD_SURFACE);
@@ -297,6 +302,8 @@ xtx_guard_same(const struct xtx_guard_state *a, const struct xtx_guard_state *b)
 		const struct xtx_guard_pipe *p = &a->pipe[n], *q = &b->pipe[n];
 
 		if (p->blank != q->blank || p->running != q->running)
+			return (0);
+		if (!p->blank && p->running && p->timing != q->timing)
 			return (0);
 		if (!p->blank && (p->config != q->config || p->tiling != q->tiling || p->start != q->start ||
 		    p->size != q->size || p->pitch != q->pitch || p->control != q->control || p->address != q->address))

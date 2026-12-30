@@ -16,7 +16,10 @@ rejects inconsistent graphics and SDMA versions when a caller bypasses
   after discovery. Keep indexed writes disabled during passive discovery.
 * **Display.** The synthetic DCN 3.2 and MMHUB 3.0 model separates CPU BAR
   addresses from GPU addresses. The plan reserves a prefix covering active
-  surfaces, cursors and any in-window firmware framebuffer. A range match
+  surfaces, cursors and any in-window firmware framebuffer. With timing
+  enabled, each unblanked pipe must select its own running timing generator.
+  The guard rejects shared or crossed timing even if both generators run.
+  This check alone cannot establish the full display route. A range match
   alone cannot identify the display owner. Verify ownership separately.
   Set `ASIC_REG` to AMD's `asic_reg` include directory to compare layouts
   against external register headers.

@@ -38,7 +38,7 @@ light(uint32_t n, uint32_t width, uint32_t height, uint32_t pitch, uint64_t offs
 {
 	const uint64_t address = ((uint64_t)0x8000 << 24) + offset;
 
-	*hubp(n, XTX_HUBP_CNTL) = 0;
+	*hubp(n, XTX_HUBP_CNTL) = n << 4;
 	*otg(n) = 1;
 	*hubp(n, XTX_SURFACE_CONFIG) = 8;
 	*hubp(n, XTX_VIEWPORT_SIZE) = height << 16 | width;
@@ -75,9 +75,9 @@ card(uint64_t bar0)
 static enum xtx_guard_result
 run(void)
 {
-	static const struct xtx_guard_state zero_state = { 0, 0, 0, { { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
-	    { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
-	    { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 } } };
+	static const struct xtx_guard_state zero_state = { 0, 0, 0, { { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+	    { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+	    { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 } } };
 	enum xtx_guard_result r;
 
 	memset(&state, 0xa5, sizeof(state));
@@ -312,6 +312,7 @@ cursors(void)
 static void
 pairing(void)
 {
+	struct xtx_guard_state before;
 	uint32_t n, m, k;
 
 	for (n = 0; n < XTX_PIPES; n++)
@@ -333,8 +334,20 @@ pairing(void)
 			/* two pairs are two pictures; a blanked pipe under a running generator shows nothing */
 			light(m, 1920, 2160, 3840, 64 * MIB);
 			assert(kept(64 * MIB + UHD, 2, 1));
+			before = state;
+			/* Both generators keep running. A different selection can be another live generator or out of range. */
+			for (k = 0; k < 16; k++) {
+				if (k == m)
+					continue;
+				*hubp(m, XTX_HUBP_CNTL) = k << 4;
+				assert(run() == XTX_GUARD_UNPAIRED_PIPE);
+				assert(!xtx_guard_same(&before, &state));
+			}
 			*hubp(m, XTX_HUBP_CNTL) = 1;
 			assert(kept(UHD, 1, 1));
+			before = state;
+			*hubp(m, XTX_HUBP_CNTL) |= 15 << 4;
+			assert(kept(UHD, 1, 1) && xtx_guard_same(&before, &state));
 		}
 	/* all idle: blanked, reset or with leftovers. Only the boot framebuffer counts */
 	for (k = 0; k < 3; k++) {
