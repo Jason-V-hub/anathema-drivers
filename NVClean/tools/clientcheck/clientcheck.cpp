@@ -2526,7 +2526,7 @@ static void solidFair(int)
     for (int i = 0; i < N; i++) printf(" %llu", (unsigned long long)most[i]);
     puts(" ms");
     CHECK(all && all < 40); SPEED(all > 8);         // none was ended (then all its later points would come at once), and they did pause
-    for (int i = 0; i < N; i++) { CHECK(most[i] && !IOServiceClose(bad[i].c)); SPEED(most[i] < 14500); }
+    for (int i = 0; i < N; i++) { CHECK(most[i] && !IOServiceClose(bad[i].c)); SPEED(most[i] < 16500); }      // where the card doesn't show whose job it is the first one waits 15.6 s once: the others are found out before its next turn
     CHECK(!IOServiceClose(ws.c));
 }
 static void solidOften(int)

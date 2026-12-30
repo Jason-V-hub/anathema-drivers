@@ -436,7 +436,8 @@ static void holdOver(uint64_t end, Chan *ended)
             if (x->pid == c->pid) { x->apart = false; x->suspect = 0; }         // the same program: known with it
             else if (x->good) apartOver(x);                                     // a new one goes on with its turns, also in the pause of this one
         }
-        apartRest = end + (ns < 2000 * kMsec ? ns : 2000 * kMsec);
+        // Twice that once it is known whose job it was: with sixteen of them it had half the time only. Not three times, others that come new wait as well
+        apartRest = end + (c ? 2 : 1) * (ns < 2000 * kMsec ? ns : 2000 * kMsec);
     }
     if (c) c->apart = false;
     if (c && ns >= NVC_SHARE_LONG_MS * kMsec) troublePause(c, ns, end);
