@@ -1,6 +1,6 @@
 // bdw-marks: does the clearing between two programs work? Only with the test build AnathemaBDW-MARKS-TEST-NEVER-SHIP (AnathemaBDW/build.sh); every other build refuses the second program.
 // As root, booted with anbdw3d=1 anbdw3dclient=1 anbdwmarks=1. Four programs, one after another: one leaves marks in registers and local memory (tests/marksjob.h), the next looks for them,
-// first with the clearing taken out, then with it. Exit 0 ("bdw-marks stay" ends 5 s later): found everywhere without it, nowhere with it, and every thread was looked at. SPDX-License-Identifier: MIT
+// first with the clearing taken out, then with it. Exit 0 ("bdw-marks stay" ends 5 s later; any other word is a file: what is about to be done goes there, on the drive before it is done): found everywhere without it, nowhere with it, and every thread was looked at. SPDX-License-Identifier: MIT
 #define main askMain
 #include "bdw-ask.cpp"
 #undef main
@@ -33,25 +33,41 @@ static bool one(char mode, bool look, MarksSeen *seen)
 	*seen = marksSeen(m);
 	return true;
 }
-int main(int argc, char **)
+#ifndef O_APPEND
+#define O_APPEND 8
+#endif
+enum { FULLFSYNC = 51 };                // F_FULLFSYNC, <fcntl.h>
+static const char *gFile;
+static void note(const char *what)
 {
+	const int f = gFile ? open(gFile, O_WRONLY | O_CREAT | O_APPEND, 0644) : -1;
+	if (f < 0) return;
+	if (write(f, what, strlen(what)) && write(f, "\n", 1)) fcntl(f, FULLFSYNC);
+	close(f);
+}
+int main(int argc, char **argv)
+{
+	if (argc > 1 && strcmp(argv[1], "stay")) gFile = argv[1];
 	if (geteuid()) { printf("as root\n"); return 2; }
 	bool good = true;
 	for (int i = 0; i < 4; i++) {
 		const bool kept = i < 2, look = i & 1;
 		fflush(stdout);
+		char said[300]; snprintf(said, sizeof said, "bdw-marks %d of 4 begins: %s, %s", i + 1, kept ? "clearing taken out" : "with the clearing", look ? "look" : "leave marks"); note(said);
 		const pid_t c = fork();
 		if (!c) {
 			MarksSeen m = {};
-			if (!one(kept ? 'K' : 'C', look, &m)) { printf("no: %s, %s: %s; ", kept ? "without clearing" : "with clearing", look ? "look" : "leave", why); fflush(stdout); _exit(1); }
+			if (!one(kept ? 'K' : 'C', look, &m)) { printf("no: %s, %s: %s; ", kept ? "without clearing" : "with clearing", look ? "look" : "leave", why); fflush(stdout); snprintf(said, sizeof said, "NO ANSWER: %s", why); note(said); _exit(2); }
 			if (!look) _exit(0);
 			const bool ok = m.threads == 336 && m.slms == 6 && (kept ? m.hit == 336 && m.regs >= 336 * 110 && m.words == 6 * 16384 : !m.hit && !m.regs && !m.words);
-			printf("%s%s: looked at %u threads, %u local memories, found %u registers, %u dwords; ", ok ? "" : "WRONG ", kept ? "clearing taken out" : "with the clearing", m.threads, m.slms, m.regs, m.words);
-			fflush(stdout); _exit(!ok);
+			snprintf(said, sizeof said, "%s%s: looked at %u threads, %u local memories, found %u registers in %u threads, %u dwords", ok ? "" : "WRONG ", kept ? "clearing taken out" : "with the clearing", m.threads, m.slms, m.regs, m.hit, m.words);
+			printf("%s; ", said); note(said); fflush(stdout); _exit(!ok);
 		}
 		int st = 1; if (c < 0 || waitpid(c, &st, 0) != c || st) good = false;
+		if (c < 0 || (st && st != 1 << 8)) { note("stopped: nothing more is sent to the chip"); break; }        // a job without an answer or a program that died; wrong numbers alone are no danger, and the other half still says something
 	}
 	printf("%s\n", good ? "yes" : "no");
-	if (argc > 1) { fflush(stdout); usleep(5000000); }          // bdw-marks stay: the test harness looks once a second which file a running program is; all four programs together live shorter than that
+	note(good ? "bdw-marks: yes" : "bdw-marks: no");
+	if (argc > 1 && !gFile) { fflush(stdout); usleep(5000000); }          // bdw-marks stay: the test harness looks once a second which file a running program is; all four programs together live shorter than that
 	return !good;
 }

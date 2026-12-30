@@ -457,6 +457,7 @@ void AnathemaHSW::worker(void *arg, wait_result_t)
 			IOLockSleepDeadline(me->lock, &me->ending, *(AbsoluteTime *)&until, THREAD_UNINT);
 			continue;
 		}
+		keep();                         // in a first start a reset or a hang that a program caused is on the drive, too. Never while asleep: the drive is, too
 		uint64_t jobs = me->h->st.jobs + me->h->st.hangs;
 		const uint64_t *desk = me->h->st.desk;
 		if (loseAt && desk[0] + desk[1] + desk[2] + desk[3] + desk[4] + desk[5] >= loseAt) loseAt = 0, hgtLose(me->h);
@@ -533,6 +534,7 @@ bool AnathemaHSW::selfTest(uint32_t seconds)
 	for (int k = 0; ok && k < 2; k++)
 		ok = (s[k] = hgtOpen(h, &e, self)) && dmaAlloc(nullptr, 1, &code[k]) && dmaAlloc(nullptr, 2, &data[k]) && dmaAlloc(nullptr, 1, &tool[k]) && !hgtMap(h, s[k], 0x20000, tool[k].bus, 1) && !hgtMap(h, s[k], 0x10000, code[k].bus, 1) && !hgtMap(h, s[k], 0x400000, data[k].bus, 2);
 	for (int k = 0; ok && k < 2; k++) copyPair((uint32_t *)tool[k].cpu, 0, 0x400000, 0x401000);
+	if (ok) logLine(nullptr, "two clients of the driver's own begin, %u s", seconds), keep();
 	uint64_t end = nowNs(nullptr) + seconds * 1000000000ull, rounds = 0, wrong = 0, seq;
 	uint32_t before[2] = {};
 	while (ok && !ending && !wrong && !h->lost && nowNs(nullptr) < end) {
@@ -546,13 +548,13 @@ bool AnathemaHSW::selfTest(uint32_t seconds)
 		while (!hgtIdle(h)) hgtPump(h);
 		for (uint32_t k = 0; k < 2; k++) {
 			volatile uint32_t *d = (volatile uint32_t *)data[k].cpu;
-			if (d[0] != (uint32_t)rounds * 2 + k || d[1024] != before[k]) { wrong++; HLOG("round %llu client %u: %x and %x", rounds, k, d[0], d[1024]); }
+			if (d[0] != (uint32_t)rounds * 2 + k || d[1024] != before[k]) { wrong++; logLine(nullptr, "round %llu client %u: %x and %x", rounds, k, d[0], d[1024]); }
 			before[k] = (uint32_t)rounds * 2 + k;
 		}
 		if (!(rounds & 63)) { IOLockUnlock(lock); IOSleep(1); IOLockLock(lock); }
 	}
-	if (seconds) HLOG("two clients in turn: %llu rounds, %llu switches, worst %llu us, wrong %llu, wrong directory %llu, hangs %llu, resets %llu%s", rounds, h->st.switches, h->st.switchNsMax / 1000, wrong, h->st.badDir,
-	                  h->st.hangs, h->st.resets, ok ? "" : " (not set up)");
+	if (seconds) logLine(nullptr, "two clients in turn: %llu rounds, %llu switches, worst %llu us, wrong %llu, wrong directory %llu, hangs %llu, resets %llu%s", rounds, h->st.switches, h->st.switchNsMax / 1000, wrong, h->st.badDir,
+	                  h->st.hangs, h->st.resets, ok ? "" : " (not set up)"), keep();
 	for (int k = 0; k < 2; k++) { if (s[k]) hgtClose(h, s[k]); if (code[k].cpu) dmaFree(nullptr, &code[k]); if (data[k].cpu) dmaFree(nullptr, &data[k]); if (tool[k].cpu) dmaFree(nullptr, &tool[k]); }
 	const bool good = stored && !wrong && !h->lost;
 	IOLockUnlock(lock);

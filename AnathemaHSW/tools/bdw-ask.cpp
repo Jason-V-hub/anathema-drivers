@@ -1,5 +1,6 @@
 // bdw-ask: does the engine of AnathemaBDW work? For tests/qemu's simulated chip, which runs commands but no shaders; as root, booted with anbdw3d=1 anbdw3dclient=1. SPDX-License-Identifier: MIT
 // The engine is for one program until the driver starts anew (hgtOpen), so the jobs come from one that stays: the first `bdw-ask` leaves it behind, every other asks it through a file.
+// "bdw-ask marks", with the build for bdw-marks: there the second program must get in.
 // Exit 0: two connections in turn wrote what they should (each change between them needs the clearing job), and nobody else gets in: the asking program itself was refused.
 #include <stdint.h>
 #include "../../NVClean/src/uapi/AnathemaGPU.h"
@@ -113,7 +114,7 @@ static void serve()
 		usleep(20000);
 	}
 }
-int main(void)
+int main(int argc, char **argv)
 {
 	char id[64], said[400], pid[32];
 	if (geteuid()) { printf("as root\n"); return 2; }
@@ -133,6 +134,7 @@ int main(void)
 		Conn k = {}; k.c = c;
 		agpu_vm_init vi = {1ull << 30, 1 << 20};
 		const uint32_t v = e ? e : call(k, AGPU_VM_INIT, &vi, sizeof vi);          // the engine is asked for a place only here
+		if (argc > 1 && !strcmp(argv[1], "marks")) { printf("%s: %s; a second program %s: 0x%x\n", v ? "no" : "yes", r + 2, v ? "is refused" : "gets in, as only the marks build lets it", v); return v ? 3 : 0; }
 		if (!v) { printf("no: a second program got in\n"); return 3; }
 		printf("yes: %s; a second program is refused: 0x%x\n", r + 2, v);
 		return 0;
