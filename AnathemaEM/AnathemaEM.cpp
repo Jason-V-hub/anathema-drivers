@@ -157,6 +157,9 @@ static bool advancedTx(em_mac_type t) { return t >= em_82575 && t <= em_i210; }
 /* PCI Express Link Control (OpenBSD's pcireg.h), for em_disable_aspm */
 enum { kPcieLinkControl = 0x10, kPcieAspmL0s = 0x0001, kPcieAspmL1 = 0x0002 };
 
+/* PCIe interrupt cause of the 82575 family (I210 datasheet 8.8.1), not in the shared code */
+enum { kPicause = 0x5B88 };
+
 /* a physically contiguous, device-visible block */
 struct DmaBlock {
     IOBufferMemoryDescriptor *md;
@@ -269,6 +272,7 @@ private:
     int intrIndex;
     volatile uint32_t pendingIcr;
     uint32_t watchdogEvents;
+    bool stallTold;          /* tellStall() has said it once since start() */
 
     bool linkActive;
     uint16_t linkSpeed, linkDuplex;
@@ -305,6 +309,9 @@ private:
     void irqOn(bool on);
     void rest(const char *why);
     void cardLost();
+    void tellStall();
+    bool queuesAre(bool on);
+    void queuesOff();
     void watchdog();
     bool hwInit();
     void bringUp();
@@ -547,6 +554,28 @@ void AnathemaEM::initTransmitUnit() {
     }
 }
 
+/* The 82575 family: do both queues say that they are on, or off? It may take the chip a moment; 10 ms at most, less if it is gone */
+bool AnathemaEM::queuesAre(bool on) {
+    struct em_hw *hw = &sc.hw;
+    for (int i = 0;; i++) {
+        uint32_t t = E1000_READ_REG(hw, TXDCTL(0)), r = E1000_READ_REG(hw, RXDCTL(0));
+        if (t == 0xFFFFFFFF || r == 0xFFFFFFFF) return false;   /* gone: that is no "on" */
+        if (!!(t & E1000_TXDCTL_QUEUE_ENABLE) == on && !!(r & E1000_RXDCTL_QUEUE_ENABLE) == on) return true;
+        if (i == 10 || !anaInTime(&card)) return false;
+        anaWait(&card, 1000);
+    }
+}
+
+/* Queue 0 is on after a reset, and its ring may only be set while it is off (I210 datasheet 3.7, 4.5.9, 4.5.10, 8.12.10) */
+void AnathemaEM::queuesOff() {
+    struct em_hw *hw = &sc.hw;
+    uint32_t t = E1000_READ_SET(hw, TXDCTL(0)), r = E1000_READ_SET(hw, RXDCTL(0));
+    if (t == 0xFFFFFFFF || r == 0xFFFFFFFF) return;
+    E1000_WRITE_REG(hw, TXDCTL(0), t & ~E1000_TXDCTL_QUEUE_ENABLE);
+    E1000_WRITE_REG(hw, RXDCTL(0), r & ~E1000_RXDCTL_QUEUE_ENABLE);
+    queuesAre(false);   /* if not, we go on: the look at the end of the setup counts */
+}
+
 /* em_initialize_receive_unit, for queue 0 and 2 KB buffers */
 void AnathemaEM::initReceiveUnit() {
     struct em_hw *hw = &sc.hw;
@@ -696,11 +725,28 @@ void AnathemaEM::readCounters() {
     estats->dot3RxExtraEntry.resourceErrors += rnbc;
 }
 
+/* What tells the causes of a dead transmitter apart (README.md, "When the watchdog speaks"). Before the reset, which wipes it */
+void AnathemaEM::tellStall() {
+    struct em_hw *hw = &sc.hw;
+    IOService *nub = pci->getProvider();
+    IOPCIDevice *bridge = nub ? OSDynamicCast(IOPCIDevice, nub->getProvider()) : NULL;
+    LOG("stall: PCI command %04x status %04x, bridge command %04x, CTRL %08x STATUS %08x EECD %08x PICAUSE %02x",
+        pci->configRead16(kIOPCIConfigCommand), pci->configRead16(kIOPCIConfigStatus),
+        bridge ? bridge->configRead16(kIOPCIConfigCommand) : 0xffff, E1000_READ_REG(hw, CTRL), E1000_READ_REG(hw, STATUS),
+        E1000_READ_REG(hw, EECD), igbFamily(hw->mac_type) ? EM_READ_REG(hw, kPicause) : 0);
+    LOG("stall: TCTL %08x TXDCTL %08x TDBA %08x:%08x (ours %08x) TDLEN %x, RCTL %08x RXDCTL %08x RDH %u RDT %u, frames received %u",
+        E1000_READ_REG(hw, TCTL), E1000_READ_REG(hw, TXDCTL(0)), E1000_READ_REG(hw, TDBAH(0)), E1000_READ_REG(hw, TDBAL(0)),
+        (uint32_t)txRing.pa, E1000_READ_REG(hw, TDLEN(0)), E1000_READ_REG(hw, RCTL), E1000_READ_REG(hw, RXDCTL(0)),
+        E1000_READ_REG(hw, RDH(0)), E1000_READ_REG(hw, RDT(0)), E1000_READ_REG(hw, GPRC));
+}
+
 /* em_watchdog: the transmit unit made no progress for ANA_TX_TIMEOUT seconds */
 void AnathemaEM::watchdog() {
     struct em_hw *hw = &sc.hw;
     LOG("watchdog: head %u tail %u TDH %u TDT %u", txProd, txCons, E1000_READ_REG(hw, TDH(0)),
         E1000_READ_REG(hw, TDT(0)));
+    if (!stallTold) tellStall();
+    stallTold = true;
     watchdogEvents++;
     if (estats) estats->dot3TxExtraEntry.resets++;
     bringUp();
@@ -711,6 +757,7 @@ bool AnathemaEM::hwInit() {
     struct em_hw *hw = &sc.hw;
     if (!anaBegin(&card, 4000)) { enabled = false; return false; }
     hwStop();
+    if (igbFamily(hw->mac_type)) queuesOff();
     E1000_WRITE_REG(hw, TDLEN(0), 0);
     if (holdsRings()) return false;   /* it takes nothing from us: old values, and we would build on them */
 
@@ -756,6 +803,23 @@ bool AnathemaEM::hwInit() {
     txProd = txCons = txSinceRs = txKicked = txLastFirst = 0;
     activeCsum = OFFLOAD_NONE;
     activeIphlen = 0;
+    /*
+     * The I210 resets its queues while it may not transfer, and wants them set up after bus mastering came on (datasheet
+     * 3.7, 4.3.1.1; the I350's says the same): one enabled before that need not fetch anything. Bus mastering in turn waits
+     * for our ring addresses. So: queues off, addresses in, bus mastering on, queues off once more in case the chip did not
+     * take it before (only going from off to on starts a queue), then the setup. The 82576's are enabled the same way.
+     */
+    if (igbFamily(hw->mac_type)) {
+        queuesOff();
+        E1000_WRITE_REG(hw, TDBAH(0), (uint32_t)(txRing.pa >> 32));
+        E1000_WRITE_REG(hw, TDBAL(0), (uint32_t)txRing.pa);
+        E1000_WRITE_REG(hw, RDBAH(0), (uint32_t)(rxRing.pa >> 32));
+        E1000_WRITE_REG(hw, RDBAL(0), (uint32_t)rxRing.pa);
+        if (E1000_READ_REG(hw, TDBAL(0)) != (uint32_t)txRing.pa || E1000_READ_REG(hw, RDBAL(0)) != (uint32_t)rxRing.pa)
+            return false;
+        anaPCIMaster(pci, true);
+        queuesOff();
+    }
     initTransmitUnit();
 
     /* em_setup_receive_structures and em_rxfill: every descriptor gets its own fixed buffer */
@@ -766,10 +830,18 @@ bool AnathemaEM::hwInit() {
     rxAsmLen = 0;
     initReceiveUnit();
 
+    /* the tails may not be moved before both are on. If one never says so we try all the same: the watchdog finds out */
+    bool on = !igbFamily(hw->mac_type) || queuesAre(true);
+
     setupQueuesMsix();
     iff();
     em_clear_hw_cntrs(hw);
-    if (!holdsRings() || !anaInTime(&card)) return false;   /* went away, or stopped listening, on the way here */
+    if (!holdsRings() || !anaInTime(&card)) {   /* went away, or stopped listening, on the way here */
+        if (!keepsMaster()) anaPCIQuiet(pci);
+        return false;
+    }
+    if (!on && !stallTold)
+        LOG("a queue does not come on: TXDCTL %08x RXDCTL %08x", E1000_READ_REG(hw, TXDCTL(0)), E1000_READ_REG(hw, RXDCTL(0)));
 
     anaPCIMaster(pci, true);   /* the chip was reset and holds our ring addresses */
 
