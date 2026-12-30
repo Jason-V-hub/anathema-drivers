@@ -107,6 +107,38 @@ static void commandSize(const ProbeRecord &record)
         assert(!plan(out.size()-1));
         for (auto word:out) assert(word==UINT32_MAX);
         assert(plan(out.size())==expected);
+
+        // With breaks every 16 pages, 1,920 rows use all 64 KiB. The next
+        // rows must resume at different offsets for source and destination.
+        if (pages!=16 || offset) return;
+        auto small=ib;
+        small.storage.bytes=65536;
+        std::vector<uint32_t> part(65568/4,UINT32_MAX); // room for one row too many on the host
+        auto band=[&](unsigned y, unsigned rows, size_t first, size_t packets, uint32_t bytes) {
+            auto frame=f;
+            auto target=head;
+            frame.mdOffset+=uint64_t(y)*frame.stride;
+            frame.h=target.height=rows;
+            frame.need=uint64_t(rows)*frame.stride; // tight source
+            target.storage.va+=uint64_t(y)*pitch;
+            target.storage.bytes-=uint64_t(y)*pitch;
+            assert(measureDiscoveredIB(record,record.owner,scratch,frame,vm,src,spans.data(),spans.size(),
+                                       dst,target,32)==bytes);
+            const auto before=part;
+            const auto made=planDiscoveredIB(record,record.owner,scratch,frame,vm,src,spans.data(),spans.size(),
+                                             dst,target,small,part.data(),part.size());
+            if (bytes>small.storage.bytes) {
+                assert(!made && part==before);
+                return;
+            }
+            assert(made==bytes && xkg_ib_ok(small.storage.va,made));
+            assert(std::equal(part.begin(),part.begin()+packets*words,out.begin()+first*words));
+            for (size_t i=packets*words;i<made/4;++i) assert(!part[i]);
+            assert(std::equal(part.begin()+made/4,part.end(),before.begin()+made/4));
+        };
+        band(0,1921,0,2341,65568);
+        band(0,1920,0,2340,65536);
+        band(1920,240,2340,293,8224);
     };
     check(15,0,60480);
     check(16,0,73728);

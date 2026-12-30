@@ -64,6 +64,15 @@ After a remap, different commands can have the same padded size. Use only
 the nonzero byte count from the fresh plan. A shorter plan can leave old
 commands beyond that length.
 
+The same 16-page example fits a 64 KiB command buffer in two parts.
+The first 1,920 rows take 65,536 bytes and the last 240 take 8,224 bytes
+including their own padding. Advance the input by its stride and the
+output by its pitch for each row skipped. Keep the entire destination
+reserved across parts, including rows outside the current view. A view
+alone cannot detect overlaps with a prefix it no longer describes.
+Keep one source snapshot throughout and discard a partial picture
+if any part fails or its mappings change.
+
 The host tests compare both profiles with the raw plans, including
 short buffers and padding. No allocation, queue or device is opened.
 
