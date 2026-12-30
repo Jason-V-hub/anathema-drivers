@@ -23,6 +23,14 @@ rejects inconsistent graphics and SDMA versions when a caller bypasses
   alone cannot identify the display owner. Verify ownership separately.
   Set `ASIC_REG` to AMD's `asic_reg` include directory to compare layouts
   against external register headers.
+* **Primary surface.** The DCN 3.2 host sampler takes six additional
+  words on each unblanked pipe with running timing. It refuses a pending
+  flip, a nonzero primary or in-use VMID, or disagreement between the
+  requested, earliest-in-use and in-use addresses. The size of an older
+  picture is unknown. Even matching addresses can hide a change in size
+  at the same location. VMID zero alone cannot establish direct VRAM
+  addressing. These reads are non-atomic. The planner assumes a sampled
+  state and does not repeat the checks on a hand-built one.
 * **Training.** When long PSP memory training could overwrite the first
   32 MiB of VRAM, stop if the model reports overlap or any input is unknown.
   A normal allocator reservation cannot prevent a training write.

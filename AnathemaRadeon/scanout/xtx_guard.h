@@ -26,6 +26,15 @@ enum {
 	XTX_SURFACE_ADDR = 0x60a,
 	XTX_SURFACE_ADDR_HIGH = 0x60b,	/* 15:0 */
 	XTX_SURFACE_CONTROL = 0x61a,	/* 1 DCC */
+
+	/* Primary surface status, DCN 3.2 */
+	XTX_VMID = 0x609,		/* 3:0 */
+	XTX_FLIP_CONTROL = 0x61b,	/* 8 flip pending */
+	XTX_INUSE = 0x620,
+	XTX_INUSE_HIGH = 0x621,		/* 15:0 address, 31:28 VMID */
+	XTX_EARLIEST = 0x624,
+	XTX_EARLIEST_HIGH = 0x625,	/* same fields */
+
 	XTX_CURSOR_CONTROL = 0x678,	/* 0 enable, 10:8 mode, 17:16 pitch: 64 << n pixels */
 	XTX_CURSOR_ADDR = 0x679,
 	XTX_CURSOR_ADDR_HIGH = 0x67a,	/* 15:0 */
@@ -96,6 +105,14 @@ xtx_guard_read1(const struct xtx_guard_regs *io, uint32_t base, uint32_t offset,
 	return (dword <= UINT32_MAX && dword < io->bar_bytes / 4 && io->read(io->context, (uint32_t)dword, value));
 }
 
+/* This planner only handles direct VRAM addresses. A virtual address in
+ * another context can have the same low 48 bits as the requested picture. */
+static inline int
+xtx_guard_in_use(uint64_t requested, uint32_t lo, uint32_t hi)
+{
+	return (!(hi & 0xf0000000u) && (((uint64_t)(hi & 0xffff) << 32) | lo) == requested);
+}
+
 /* Takes the state from the registers. On a refusal *state is all zeros. */
 static inline enum xtx_guard_result
 xtx_guard_sample(const struct xtx_guard_regs *io, struct xtx_guard_state *state)
@@ -106,6 +123,8 @@ xtx_guard_sample(const struct xtx_guard_regs *io, struct xtx_guard_state *state)
 	static const uint32_t surface[] = { XTX_SURFACE_CONFIG, XTX_TILING_CONFIG, XTX_VIEWPORT_START, XTX_VIEWPORT_SIZE,
 	    XTX_SURFACE_PITCH, XTX_SURFACE_CONTROL, XTX_SURFACE_ADDR, XTX_SURFACE_ADDR_HIGH };
 	static const uint32_t cursor[] = { XTX_CURSOR_SIZE, XTX_CURSOR_ADDR, XTX_CURSOR_ADDR_HIGH };
+	static const uint32_t status[] = { XTX_FLIP_CONTROL, XTX_VMID, XTX_EARLIEST, XTX_EARLIEST_HIGH,
+	    XTX_INUSE, XTX_INUSE_HIGH };
 	const uint32_t ones = UINT32_MAX;
 	struct xtx_guard_state now = none;
 	uint32_t n, i, cntl, otg, v[8];
@@ -144,6 +163,15 @@ xtx_guard_sample(const struct xtx_guard_regs *io, struct xtx_guard_state *state)
 		p->pitch = v[4];
 		p->control = v[5];
 		p->address = (uint64_t)(v[7] & 0xffff) << 32 | v[6];
+		if (p->running && !p->blank) {
+			/* Reserving just the requested surface can miss the one still being scanned out. */
+			for (i = 0; i < sizeof(status) / sizeof(status[0]); i++)
+				if (!xtx_guard_read1(io, io->dcn_base, status[i] + n * XTX_HUBP_STRIDE, &v[i]) || v[i] == ones)
+					return (XTX_GUARD_UNREADABLE);
+			if ((v[0] & 0x100) || (v[1] & 0xf) || !xtx_guard_in_use(p->address, v[2], v[3]) ||
+			    !xtx_guard_in_use(p->address, v[4], v[5]))
+				return (XTX_GUARD_BAD_SURFACE);
+		}
 		if (!xtx_guard_read1(io, io->dcn_base, XTX_CURSOR_CONTROL + n * XTX_HUBP_STRIDE, &p->cursor) || p->cursor == ones)
 			return (XTX_GUARD_UNREADABLE);
 		for (i = 0; i < 3; i++)
