@@ -11,6 +11,7 @@
 #include "../NVClean/src/kext/scantwin.h"
 #include "../NVClean/src/accel.h"
 #include "gpu.h"
+#include "hgt_eu.h"                              // HGT_CLEAR_PROVEN
 #include "names.h"
 #include "accel_hsw.h"
 #include "desk.h"
@@ -36,11 +37,11 @@ bool hswMarksMay(void)
 uint64_t hswClientLevel(void)
 {
 	const uint64_t level = mk_boot_arg(HSW_ARG "client", hswByDefault ? HSW_CLIENT_ALL : 0);
-#if HGT_GEN == 8 && !HGT_CLEAR_PROVEN
-	return level ? HSW_CLIENT_ROOT : 0;                     // whatever is asked for: no WindowServer and no users before a chip has shown that nothing stays in its units and that read-only pages are
-#else
-	return level;
+#if HGT_GEN == 8
+	// Not in an #if: there a missing include reads as 0, and the client stays root's without a word
+	if (!HGT_CLEAR_PROVEN) return level ? HSW_CLIENT_ROOT : 0;   // whatever is asked for: no WindowServer and no users before a chip has shown that nothing stays in its units
 #endif
+	return level;
 }
 bool hswDesktopWanted(void) { return hswDesktopOn(hswClientLevel(), mk_boot_arg(HSW_ARG "desk", 0)); }
 uint64_t mk_now_ns(void) { uint64_t t; absolutetime_to_nanoseconds(mach_absolute_time(), &t); return t; }
