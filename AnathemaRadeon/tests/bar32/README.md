@@ -47,8 +47,13 @@ the XTX owns a firmware framebuffer. It can report a different adapter
 when the 610M drives the display. It cannot establish ownership of
 a GPU mapping.
 
-For a test loader emitting BAR32 v2 records, compare a saved boot log
-and a collector report from the same boot. Keep full logs private.
+Compare the local v2 records or the opt-in [xboot BAR32 records](https://github.com/destinal/anathema/pull/15)
+with a collector report from the same boot. Keep full logs private.
+
+Logging observes the assignment and leaves the resize policy unchanged.
+A reported change between the two loader samples is a rejection. A
+missing readback alone is inconclusive. A successful record cannot show
+which policy kept the BAR, which GPU drove the screen or whether DMA ran.
 
 ```sh
 python3 -IB crosscheck.py --report BOOT_LOG REPORT [LATER_REPORT]
