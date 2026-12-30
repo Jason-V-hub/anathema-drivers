@@ -1610,8 +1610,9 @@ void IwlBackend::pollTick(IOTimerEventSource *t)
 /* does the card wait for somebody to see to a cause that is switched on? */
 bool IwlBackend::causesWait() const
 {
-	return (rd(CSR_MSIX_FH_INT_CAUSES_AD) & ~rd(CSR_MSIX_FH_INT_MASK_AD)) ||
-	    (rd(CSR_MSIX_HW_INT_CAUSES_AD) & ~rd(CSR_MSIX_HW_INT_MASK_AD));
+	uint32_t fh = rd(CSR_MSIX_FH_INT_CAUSES_AD), hw = rd(CSR_MSIX_HW_INT_CAUSES_AD);
+	/* a card without power, or gone, answers ones for the masks as well, as if all were switched off: interrupt() looks again */
+	return (fh & hw) == 0xffffffff || (fh & ~rd(CSR_MSIX_FH_INT_MASK_AD)) || (hw & ~rd(CSR_MSIX_HW_INT_MASK_AD));
 }
 
 /* ---- commands --------------------------------------------------------------------------------------------- */

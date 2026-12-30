@@ -57,4 +57,5 @@ try $G 'for (unsigned i = 0; i < fw.n_paging; i++) ps->virtual_img[i] = fwSec[s+
 for k in 1 2 3; do try $I 'bzero(&phy, sizeof phy);' 'memset(&phy, 0x55, sizeof phy);' $k; done
 try $I '|| !on) {' '&& !on) {'
 try $I 'if (d->flags & IWL_DEV_BZ) {' 'if (false) {'
+try $I '(fh & hw) == 0xffffffff ||' ''	# the look does not see a card without power
 echo "mutants_bz: $n tried"; exit $bad

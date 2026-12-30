@@ -250,8 +250,15 @@ static void whole(const char *name, const iwl_pci_dev &d, uint32_t hwRev, uint32
 	uint64_t ms = msOf(stop, b);
 	NEED(!chip.stopSeen && ms < 100, "%s: a stop after a power loss: %llu ms", name, (unsigned long long)ms);
 	NEED(start(b), "%s: no start after a power loss", name);
-	/* gone while it runs */
+	/* gone while it runs, and nothing goes on: a card without power interrupts nobody. The look every 100 ms sees it */
 	chip.fault = GONE;
+	{
+		auto *was = b->irq; bool on = b->irqOn; IOInterruptEventSource quiet;
+		b->irq = &quiet; b->irqOn = true; b->events = 0; ms = 0;
+		for (; ms < 60000 && !(b->events & EV_FW_ERROR); ms += 100) b->pollTick(b->poller);
+		NEED(b->events & EV_FW_ERROR && ms <= 1000, "%s: gone on a quiet link, %s after %llu ms", name, b->events & EV_FW_ERROR ? "noticed" : "not noticed", (unsigned long long)ms);
+		b->irq = was; b->irqOn = on; b->fwDead = false;
+	}
 	b->events = 0; irq(b);
 	NEED(b->events & EV_FW_ERROR, "%s: gone, not noticed", name);
 	b->fwDead = false;                      /* (and as if it had not been) */
