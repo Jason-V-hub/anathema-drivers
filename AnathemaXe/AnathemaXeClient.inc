@@ -99,6 +99,11 @@ static const uint64_t kHandleBase = 0x1000;          // BO map handles (the memo
 bool AnathemaXeUserClient::initWithTask(task_t owningTask, void *securityToken, UInt32 type) {
     if (type != AGPU_CLIENT_TYPE) return false;
     if (!IOUserClient::initWithTask(owningTask, securityToken, type)) return false;
+    // Else IOKit holds a lock over each call that a close needs, too, and a program in a wait without an end could not be killed. Here
+    // the driver's lock covers every call, and a wait gives it up, and ends when teardown() has set torn.
+    setProperty("IOUserClientDefaultLocking", kOSBooleanFalse);
+    setProperty("IOUserClientDefaultLockingSetProperties", kOSBooleanFalse);
+    setProperty("IOUserClientDefaultLockingSingleThreadExternalMethod", kOSBooleanFalse);
     task = owningTask;
     bos = (Bo *)IOMallocZero(sizeof(Bo) * xe::kMaxBo);
     return bos != nullptr;
