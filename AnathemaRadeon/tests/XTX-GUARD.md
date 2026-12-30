@@ -24,6 +24,26 @@ rejects inconsistent graphics and SDMA versions when a caller bypasses
   32 MiB of VRAM, stop if the model reports overlap or any input is unknown.
   A normal allocator reservation cannot prevent a training write.
 
+## Can the EFI reservation describe the whole picture?
+
+`xtx_guard_make_efi` computes the display plan and checks whether the
+FreeBSD amdgpu EFI framebuffer size path can represent it. On a discrete
+card use the CPU address of BAR0. MMHUB's FB_OFFSET does not supply that
+address. A nonzero hint covers the full page-rounded prefix, including
+any cursor beyond the image. Zero bytes on success means no hint is needed.
+
+The prefix must fit the PCI window and the unsigned 32-bit end offset in
+`amdgpu_gmc_efifb_size`. Even a 32 GiB BAR cannot represent a 4 GiB end
+through this interface. `amdgpu_gmc_get_vbios_allocations` also drops a
+reservation if it would leave less than 8 MiB of VRAM. Refuse the whole
+hint on any of these limits. The original display planner can still
+describe a larger footprint.
+
+The helper neither publishes metadata nor reserves memory. Check its
+return value before using any output. A refusal clears the whole result.
+A successful size check preserves the training overlap flag and cannot
+establish ownership, stable display state or the final allocator result.
+
 Before using these results in a driver, recheck the display snapshot under
 a stable owner, reject unavailable reset or thermal protection, and validate
 DMA mappings independently. The tests perform no device access or submission.
