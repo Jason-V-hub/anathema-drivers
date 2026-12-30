@@ -139,7 +139,9 @@ void kern_free(void *v, size_t n)
     free(p);
 }
 int copyin(user_addr_t from, void *to, size_t n) { if (from < 4096) return EFAULT; memcpy(to, (void *)from, n); return 0; }
-static uint64_t now(void) { timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
+extern "C" uint64_t model_ns(void);
+extern "C" int model_fair;
+static uint64_t now(void) { return model_ns(); }
 
 struct IOLock { pthread_mutex_t m; pthread_cond_t c; uint64_t since; };
 static thread_local int held;
@@ -171,10 +173,16 @@ static std::atomic<pthread_t> signalled{};       // this thread has a signal: a 
 int IOLockSleepDeadline(IOLock *l, void *, uint64_t d, int how)
 {
     if (how == THREAD_ABORTSAFE && signalled.load() == pthread_self()) return THREAD_INTERRUPTED;
-    timespec t = { (time_t)(d / 1000000000ull), (long)(d % 1000000000ull) };
     CHECK(held == 1);
     leaving(l);
-    const int late = pthread_cond_timedwait(&l->c, &l->m, &t);
+    int late;
+    do {                        // with model_fair the time may have stood still meanwhile
+        timespec t;
+        clock_gettime(CLOCK_MONOTONIC, &t);
+        const uint64_t at = now(), till = (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec + (d > at ? d - at : 0);
+        t = { (time_t)(till / 1000000000ull), (long)(till % 1000000000ull) };
+        late = pthread_cond_timedwait(&l->c, &l->m, &t);
+    } while (late && now() < d);
     taken(l);
     return late ? THREAD_TIMED_OUT : THREAD_AWAKENED;
 }
@@ -997,7 +1005,7 @@ static void chains(int)
     }
     CHECK(!IOServiceClose(C));
 }
-static uint64_t msNow(void) { timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000 + (uint64_t)t.tv_nsec / 1000000; }
+static uint64_t msNow(void) { return now() / 1000000; }
 static void ruleArg(void) { model_off_waits = model_turing != 1; if (const char *r = getenv("RULES")) bootArgs[3] = { "nvc_rules", strtoull(r, nullptr, 0) }; }
 // one empty job on ch of connection c, and how long until it's finished; ~0: not within ms
 static uint64_t turn(unsigned c, int32_t ch, uint32_t sync, uint64_t point, uint64_t ms)
@@ -1961,7 +1969,7 @@ static void solidGuests(int)
 // let off before may have come with the long one. The harmless one pays nothing, now or when it ends
 static void solidBlame(int)
 {
-    ruleArg(); model_solid = 1;
+    ruleArg(); model_solid = 1; model_fair = 1;
     Party ws = party(88, (task_t)99);
     test_pid = 2; programAdd = 2;
     Party bad = slowParty(600, 60, false);
