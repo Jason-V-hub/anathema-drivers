@@ -45,6 +45,8 @@ for x in iwl/IwlBackend:INTEL mt76/Mt76Backend:MEDIATEK qwx/QwxBackend:QUALCOMM 
 	mut $c $f 'switching off waits' 'return r || !up' 'return r || false'
 	mut $c $f 'a called off join forgets the network' 'if (!ok && joinCancelled())' 'if (false)'
 done
+mut "$A" ../include/wifi_backend.h 'all the time macOS has goes into one handshake' 'kWiFiHandshakeMs = 5000' 'kWiFiHandshakeMs = 10000'
+mut "$A" ../include/wifi_backend.h 'a slow handshake is cut off' 'kWiFiHandshakeMs = 5000' 'kWiFiHandshakeMs = 3000'
 mut REALTEK rtw89/Rtw89Backend.cpp 'a WPA3 network is asked' 'if (!psk)' 'if (false)'
 mut REALTEK rtw89/Rtw89Backend.cpp 'a count is believed' 'if (4 * k > l - o)' 'if (false)'
 mut REALTEK wpa/wpa3_join.h 'a WPA3 network is asked all the same' 'if (r < 0) {' 'if (false) {'
