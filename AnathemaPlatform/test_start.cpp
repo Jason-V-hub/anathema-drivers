@@ -158,7 +158,8 @@ struct IOWorkLoop : OSObject {
     IOReturn runAction(Action a, OSObject *t) { return a(t, nullptr, nullptr, nullptr, nullptr); }
 };
 static int armed, soon;
-struct IOTimerEventSource : IOEventSource { bool on; template <class A> static IOTimerEventSource *timerEventSource(OSObject *, A) { return refused("timer") ? nullptr : new IOTimerEventSource; }
+struct IOTimerEventSource : IOEventSource { bool on; OSObject *whose; void (*what)(OSObject *, IOTimerEventSource *); template <class A> static IOTimerEventSource *timerEventSource(OSObject *o, A a) { if (refused("timer")) return nullptr; auto *t = new IOTimerEventSource; t->whose = o; t->what = a; return t; }
+    void ring() { if (!on) return; on = false; armed--; what(whose, this); }
     void setTimeoutMS(UInt32 ms) { soon += ms == 1; armed += !on; on = true; } void free() override { armed -= on; OSObject::free(); } };
 struct IOLock {}; static IOLock *IOLockAlloc() { if (refused("lock")) return nullptr; locks++; return new IOLock; } static void IOLockFree(IOLock *l) { locks--; delete l; } static void IOLockLock(IOLock *) {} static void IOLockUnlock(IOLock *) {}
 static int lines; static void IOLog(const char *, ...) { lines++; }
@@ -288,6 +289,15 @@ int main()
         l->doIntegerSet(nullptr, l->powerKey, 0); is("off", -2, 0); l->doIntegerSet(nullptr, l->powerKey, 2); is("on again", 4, 0);
         gpu->level = 50; l->macSets = false; l->step(kBrightnessStep, 0); is("a key after the firmware set it", 56, 576);
         gpu->silent = true; slider(1024); is("no answer", 56, 1024); l->read(); is("no answer to a question", 56, 1024); gpu->silent = false; slider(1024); is("answers again", 100, 1024);
+        // WindowServer drops the light when its update draws a frame: only the question comes
+        auto ask = [&](int v) { l->doIntegerSet(nullptr, l->askKey, v); l->doUpdate(); };
+        ask(512); is("asked, the time isn't up", 100, 1024); l->macSets = false; l->timer->ring(); is("asked and never set", 50, 512); if (!l->macSets) { puts("  FAILED: a followed-up question isn't macOS's light"); bad++; }
+        gpu->sets = 0; l->timer->ring(); slider(1024); l->timer->ring(); is("set by macOS", 100, 1024); if (gpu->sets != 1) { printf("  FAILED: driver's light: set %d times\n", gpu->sets); bad++; }
+        ask(300); ask(400); ask(512); l->timer->ring(); is("a drag that was never set", 50, 512); ask(400); l->doIntegerSet(nullptr, l->linearKey, 300); is("an older value comes late", 29, 300); l->timer->ring(); is("and the last question still counts", 39, 400);
+        slider(700); l->doIntegerSet(nullptr, l->linearKey, 200); l->timer->ring(); is("set later without a question", 20, 200);
+        ask(512); l->doIntegerSet(nullptr, l->powerKey, 0); l->timer->ring(); is("followed up while the display is off", -2, 512); l->doIntegerSet(nullptr, l->powerKey, 2); is("and on again", 50, 512); ask(1024);
+        auto *t = l->timer; t->retain(); l->release(); if (t->refs != 1) { puts("  FAILED: driver's light: the timer still runs after the end"); bad++; }
+        l = new AnathemaBacklight; l->init(); gpu->retain(); l->startPanel(gpu, nullptr, gpu);
         const int had = gpu->refs; l->release(); if (gpu->refs != had - 1) { puts("  FAILED: driver's light: still held after the end"); bad++; }
         plane = {ec, lid, battery, panel};
     }
@@ -307,6 +317,9 @@ int main()
         is("before the display driver", 21, 0); every<AnathemaPanelDirect>("a Mac's light", gpu);
         kept = 0; auto *direct = new AnathemaPanelDirect; check(direct->start(gpu) && gpu->taken, "the driver's light is not used"); check(kept == 0, "the firmware's own level is not put back"); asked = 0;
         is("found as it was", 21, 215); check(!gpu->sets, "set at the start");
+        // WindowServer opens the display: every parameter written back as it was found (a start of 26C62, the driver's own record)
+        auto opened = [&] { b->doUpdate(); auto was = offered; for (auto *k : {b->brightnessKey, b->linearKey, b->askKey, b->answerKey, b->powerKey}) b->doIntegerSet(nullptr, k, k == b->powerKey ? 2 : was[k->s]); b->doUpdate(); b->timer->ring(); };
+        opened(); is("the display opened", 21, 215); b->chosen = false; given = (OSNumber *)number(410)(); b->setProperties(new OSDictionary); given = nullptr; is("the last session's level", 40, 410); opened(); is("and the display opened", 40, 410);
         slider(1024); is("top", 100, 1024); slider(512); is("middle", 50, 512); slider(0); is("lowest step, still lit", 4, 0);
         b->doIntegerSet(nullptr, b->powerKey, 0); is("off", -2, 0); b->doIntegerSet(nullptr, b->powerKey, 2); is("on again", 4, 0); check(!asked, "the firmware is still told");
         slider(512); const int before = gpu->refs; direct->stop(gpu); check(gpu->refs == before - 1 && !b->light, "the light is still held after the driver left");
