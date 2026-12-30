@@ -599,7 +599,7 @@ void AnathemaFB::stop(IOService *provider)
 	// programs' connections first: they show frames on the outputs freed below
 	if (hw.kind == kFBVirtio && hw.head == 0 && hw.virt) vg3dUnpublish((VGPU *)hw.virt);
 	if (hw.kind == kFBVirtio && hw.head == 0) vgMarksUnpublish((VGPU *)hw.virt);
-	if (backlight) { backlight->detach(this); OSSafeReleaseNULL(backlight); }
+	if (backlight) { backlight->hw = nullptr; backlight->detach(this); OSSafeReleaseNULL(backlight); }   // the display may still hold it
 	for (uint32_t i = 0; i < headCount; i++) {
 		heads[i]->stop(provider);
 		heads[i]->detach(provider);

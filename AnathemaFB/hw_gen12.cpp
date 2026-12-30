@@ -292,6 +292,7 @@ bool gen12SetMode(FBHW *h, uint32_t idx)
 	if ((uint64_t)stride * m.srcH > h->surfMax) return false;
 	bool scale = m.srcW != m.hActive || m.srcH != m.vActive;
 
+	gen12FlipRestore(h);                             // else a program's picture would stay on, with the new stride
 	fbClearSurface(h, (uint64_t)stride * m.srcH);
 	wr32(h, PIPESRC + po, ((m.srcW - 1) << 16) | (m.srcH - 1));
 	wr32(h, PLANE_STRIDE + po, stride / 64);
@@ -377,7 +378,7 @@ IOReturn gen12Flip(FBHW *h, IOMemoryDescriptor *md, OSObject *surface, uint64_t 
 		uint64_t pa = 0, first = 0;
 		for (uint32_t i = 0; i < pages; i++) {
 			pa = md->getPhysicalSegment(off + (uint64_t)i * 4096, &seg, kIOMemoryMapperNone);
-			if (!pa) {
+			if (!pa || pa >> 39) {                   // 39 bits is what an entry holds
 				for (uint32_t j = 0; j < i; j++) flipPTE(h, n * kFlipSlotPages + j, gFlipEmptyPTE);
 				map->release();
 				md->complete();
