@@ -121,7 +121,7 @@ static uint32_t gSaidLen;
 static void tell(const char *line)
 {
 	if (!gTell || gSaidLen + strlen(line) + 16 >= sizeof gSaid) return;
-	gSaidLen += snprintf(gSaid + gSaidLen, sizeof gSaid - gSaidLen, "%llu %s\n", nowNs(nullptr) / 1000000, line);
+	gSaidLen += snprintf(gSaid + gSaidLen, sizeof gSaid - gSaidLen, "%llu %s | ", nowNs(nullptr) / 1000000, line);
 	gTell->setProperty("AnathemaBDW start", gSaid);
 }
 static bool step(void *, uint32_t stage, const char *what)
