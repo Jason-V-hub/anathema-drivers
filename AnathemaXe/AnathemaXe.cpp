@@ -24,6 +24,8 @@
 #include <sys/sysctl.h>
 #include <sys/kauth.h>
 #include "../NVClean/src/uapi/AnathemaGPU.h"     // MIT
+#include "../shared/user_memory.h"
+#include "../AnathemaFB/guest_account.h"            // runsOverlap, GUEST_IMPORTS
 
 // ---- registers and constants ---------------------------------------------------------------------------------------------
 namespace xe {
@@ -39,6 +41,10 @@ const uint32_t kMaxSync = 1024, kMaxPending = 256;
 const uint32_t kMaxBo = 4096, kMaxChan = 8, kMaxExecSignals = 4;
 const uint64_t kMaxClientPages = 524288;            // 2 GiB of buffers per connection
 const uint32_t kCtxIds = 2048;                      // 11 bits in the context descriptor; above them comes the engine instance
+// Buffers over programs' own memory, all together, and the largest one. xnu counts the wirings of a page in 16 bits and panics when they
+// run over: each buffer has a page in it once, and one more, up to its largest size, is wired while that is looked at.
+const uint32_t kMaxImports = GUEST_IMPORTS, kMaxImportPages = 32768;
+static_assert(kMaxImports + kMaxImportPages <= 49152, "a program could wire one page 65536 times");
 const uint32_t kPageFlags = 3;                      // present | writable
 }
 
@@ -97,35 +103,31 @@ fail:
     return nullptr;
 }
 
-// a range of a program's own memory (page aligned): wired and used by the GPU in place
-static XeMem *memUser(task_t task, uint64_t addr, uint32_t pages) {
+// a range of a program's own memory (page aligned): wired and used by the GPU in place. What may be taken: shared/user_memory.h
+static XeMem *memUser(task_t task, uint64_t addr, uint32_t pages, IOReturn *rc) {
+    *rc = kIOReturnNoMemory;
     XeMem *m = IONew(XeMem, 1);
     if (!m) return nullptr;
     bzero(m, sizeof *m);
     m->pages = pages;
     m->user = true;
     m->phys = (uint64_t *)IOMallocZeroData((size_t)pages * sizeof(uint64_t));
-    IOMemoryDescriptor *md = IOMemoryDescriptor::withAddressRange(addr, (mach_vm_size_t)pages * 4096, kIODirectionInOut, task);
-    if (!m->phys || !md || md->prepare(kIODirectionInOut) != kIOReturnSuccess) {
-        if (md) md->release();
-        if (m->phys) IOFreeData(m->phys, (size_t)pages * sizeof(uint64_t));
-        IODelete(m, XeMem, 1);
-        return nullptr;
-    }
-    m->md = md;
-    for (uint32_t i = 0; i < pages; i++) {
+    VRun *runs = (VRun *)IOMallocZeroData((size_t)pages * sizeof(VRun));
+    if (m->phys && runs) *rc = anaUserMemory(task, addr, (uint64_t)pages * 4096, &m->md);
+    for (uint32_t i = 0; *rc == kIOReturnSuccess && i < pages; i++) {
         addr64_t len = 0;
-        uint64_t p = md->getPhysicalSegment((uint64_t)i * 4096, &len, kIOMemoryMapperNone);
-        if (!p || (p & 0xfff) || p + 4096 > (1ull << 39) || len < 4096) {
-            md->complete(kIODirectionInOut);
-            md->release();
-            IOFreeData(m->phys, (size_t)pages * sizeof(uint64_t));
-            IODelete(m, XeMem, 1);
-            return nullptr;
-        }
+        const uint64_t p = m->md->getPhysicalSegment((uint64_t)i * 4096, &len, kIOMemoryMapperNone);
+        if (!p || (p & 0xfff) || len < 4096 || !anaIsRam(p)) *rc = kIOReturnNotPermitted;
         m->phys[i] = p;
+        runs[i] = {p, 4096};
     }
-    return m;
+    if (*rc == kIOReturnSuccess && runsOverlap(runs, pages)) *rc = kIOReturnNotPermitted;
+    if (runs) IOFreeData(runs, (size_t)pages * sizeof(VRun));
+    if (*rc == kIOReturnSuccess) return m;
+    if (m->md) { m->md->complete(kIODirectionInOut); m->md->release(); }
+    if (m->phys) IOFreeData(m->phys, (size_t)pages * sizeof(uint64_t));
+    IODelete(m, XeMem, 1);
+    return nullptr;
 }
 
 static void memFree(XeMem *m) {
@@ -353,7 +355,7 @@ public:
     void vmFree(XeVM *vm);
     XeMem *boNew(uint32_t pages, bool writeCombine = false, bool cached = false);
     void boFree(XeMem *bo);
-    XeMem *boUser(task_t task, uint64_t addr, uint32_t pages);
+    XeMem *boUser(task_t task, uint64_t addr, uint32_t pages, IOReturn *rc);
     bool vmBind(XeVM *vm, uint64_t va, XeMem *bo, uint32_t boPage, uint32_t pages);
     bool vmUnbind(XeVM *vm, uint64_t va, uint64_t pages);
     XeChan *chanNew(XeVM *vm, uint32_t engine);
@@ -400,6 +402,7 @@ public:
     uint64_t ggBitmap[xe::kGgttPages / 64];
     struct EngineState { XeMem *hwsp; uint32_t hwspPage; bool ready; } engs[2];   // global status page of each engine
     bool renderOn;                                  // the render engine may be used (anxerender=0: not)
+    uint32_t imports;                               // buffers over programs' own memory
     uint32_t nextCtx;                               // the id given out last
     uint64_t ctxUsed[xe::kCtxIds / 64];             // ids that a channel has
     uint32_t ctxIdNew();                            // 0: none free
@@ -538,8 +541,17 @@ void AnathemaXe::engineReset(uint32_t e) {
 XeVM *AnathemaXe::vmNew() { return vmCreate(); }
 void AnathemaXe::vmFree(XeVM *vm) { vmDestroy(vm); }
 XeMem *AnathemaXe::boNew(uint32_t pages, bool writeCombine, bool cached) { return pages ? memAlloc(pages, false, cached ? kIOMapCopybackCache : writeCombine ? kIOMapWriteCombineCache : kIOMapInhibitCache) : nullptr; }
-void AnathemaXe::boFree(XeMem *bo) { memFree(bo); }
-XeMem *AnathemaXe::boUser(task_t task, uint64_t addr, uint32_t pages) { return pages ? memUser(task, addr, pages) : nullptr; }
+void AnathemaXe::boFree(XeMem *bo) {
+    if (bo && bo->user) imports--;
+    memFree(bo);
+}
+XeMem *AnathemaXe::boUser(task_t task, uint64_t addr, uint32_t pages, IOReturn *rc) {      // one at a time: the driver's lock is held
+    *rc = kIOReturnNoSpace;
+    if (!pages || pages > xe::kMaxImportPages || imports >= xe::kMaxImports) return nullptr;
+    XeMem *m = memUser(task, addr, pages, rc);
+    if (m) imports++;
+    return m;
+}
 
 bool AnathemaXe::vmBind(XeVM *vm, uint64_t va, XeMem *bo, uint32_t boPage, uint32_t pages) {
     if (!vm || !bo || boPage > bo->pages || pages > bo->pages - boPage) return false;

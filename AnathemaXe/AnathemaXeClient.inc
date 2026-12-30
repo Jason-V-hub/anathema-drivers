@@ -568,15 +568,15 @@ IOReturn AnathemaXeUserClient::call(uint32_t selector, IOExternalMethodArguments
         struct agpu_bo_from_user u;
         const bool ok = vm && in.n >= sizeof u && a->structureOutput && a->structureOutputSize >= sizeof(struct agpu_bo_info);
         if (ok) memcpy(&u, in.p, sizeof u);
-        if (!ok || !u.size || (u.address & 4095) || (u.size & 4095)) { r = kIOReturnBadArgument; break; }
+        if (!ok || !u.size || !u.address || (u.address & 4095) || (u.size & 4095) || u.address + u.size < u.address) { r = kIOReturnBadArgument; break; }
         const uint64_t pages = u.size / 4096;
         sweep();
         if (pages > xe::kMaxClientPages || pagesUsed + pages > xe::kMaxClientPages) { r = kIOReturnNoSpace; break; }
         uint32_t h = 0;
         while (h < xe::kMaxBo && bos[h].mem) h++;
         if (h == xe::kMaxBo) { r = kIOReturnNoResources; break; }
-        XeMem *mem = dev->boUser(task, u.address, (uint32_t)pages);
-        if (!mem) { r = kIOReturnVMError; break; }
+        XeMem *mem = dev->boUser(task, u.address, (uint32_t)pages, &r);
+        if (!mem) break;
         bos[h].mem = mem; bos[h].open = true; bos[h].wc = false; bos[h].cached = true;
         pagesUsed += pages;
         struct agpu_bo_info i;
