@@ -67,6 +67,15 @@ static inline AnaAppsNamer anaAppsNamer(bool hasArg, uint32_t cardsWithMetal, bo
 	return display ? kAnaAppsDisplay : displayNub ? kAnaAppsDisplayNub : nub ? kAnaAppsNub : kAnaAppsNobody;
 }
 
+// A second card can make the service for programs step aside before its accelerator has decided.
+static inline const char *anaAppsWhyOff(uint32_t cardsWithMetal, bool layerMissing, bool waiting)
+{
+	if (layerMissing) return "the Metal layer is not installed";
+	if (cardsWithMetal) return "a graphics card has Metal: not needed";
+	if (waiting) return "waiting for a graphics accelerator";
+	return "no service to name the Metal layer for programs";
+}
+
 // Is this card's own accelerator (AnathemaGA) still to come? Until it has decided about the card, no service of MetalApps.cpp is registered there:
 // macOS pairs a card with ONE accelerator, and the first one there wins. With ours in front of AnathemaGA's on an NVIDIA card, CoreDisplay
 // found "no display pipes", WindowServer got a Metal device all the same, drew half by the card and half in software, and aborted after 25 s
