@@ -62,6 +62,35 @@ static size_t build(const struct ipdef *ips, int n, int iv, int wide)
 	return at;
 }
 
+// MMHUB 2.3 uses segment 1. Exercise absent and extra segments in all three encodings.
+static void test_segments(void)
+{
+	struct rp_result r;
+	char err[128];
+	memset(&r, 0xa5, sizeof(r));
+	for (int layout = 0; layout < 3; layout++) {
+		int wide = layout == 2;
+		for (int n = 4; n >= 0; n--) {
+			const struct ipdef hub = {34, 0, 2, 3, 0, 0, 0, (unsigned)n};
+			size_t size = build(&hub, 1, layout ? 4 : 3, wide);
+			// High bits belong to the base in narrow records. Wide records
+			// keep 30 bits. For n == 4 make the second base a present zero.
+			uint32_t middle = n == 4 ? (wide ? 0xc0000000 : 0) : 0xc0005678;
+			size_t stride = wide ? 8 : 4, first = size - n * stride;
+			if (n >= 1) w32(first, 0x40001000);
+			if (n >= 2) w32(first + stride, middle);
+			if (n >= 3) w32(first + 2 * stride, 0x80001002);
+			w16(14, sum(0x60, size - 0x60));
+			w16(8, sum(10, size - 10));
+			assert(rp_parse_discovery(bin, size, &r, err, sizeof(err)) == 0 && r.count == 1);
+			assert(r.block[0].num_base == n);
+			assert(r.block[0].base0 == (n < 1 ? 0 : wide ? 0x1000u : 0x40001000u));
+			assert(r.block[0].base1 == (n < 2 || n == 4 ? 0 : wide ? 0x5678u : 0xc0005678u));
+			assert(r.block[0].base2 == (n < 3 ? 0 : wide ? 0x1002u : 0x80001002u));
+		}
+	}
+}
+
 static char seen[512];
 static void collect(void *ctx, const char *block, const char *file) { (void)ctx; strcat(seen, block); strcat(seen, ":"); strcat(seen, file); strcat(seen, " "); }
 
@@ -320,6 +349,7 @@ static void test_inventory(void)
 
 int main(void)
 {
+	test_segments();
 	test_primary_versions();
 	test_inventory();
 	test_mp0();

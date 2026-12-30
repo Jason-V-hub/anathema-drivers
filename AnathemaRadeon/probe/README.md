@@ -12,6 +12,19 @@ for `aperture-only`. The probe reads status registers through BAR5. On a
 24 GiB GPU with a 256 MiB BAR0 the discovery table lies outside the aperture,
 so expect a diagnostic and no IP table. This mode never starts a render queue.
 
+## Register segments in the parser
+
+Each parsed block retains the first three register bases in dwords.
+Use `num_base` to distinguish a missing segment from a present zero.
+For example, the MMHUB 2.3 framebuffer layout uses segment 1, while
+the DCN 3.2 display layout uses segment 2. A segment number alone
+cannot identify a hardware revision or authorize a register read.
+
+Segment 1 is appended to preserve the offsets of the existing fields.
+This changes the in-memory `rp_block` layout. Rebuild the parser and
+its consumers together. The published `IPDiscovery` strings continue to
+show the first base and the number of bases.
+
 ## Reading the version report
 
 Keep each service's report with its own PCI device. For each hardware block,
