@@ -31,7 +31,7 @@ enum { BAR = 0x4000, DEVCFG = 0x1000, ISR = 0x2000, NOTIFY = 0x3000 };
 static uint8_t *bar;
 static volatile bool gone;             // every read is `nobody`, writes go nowhere
 static uint8_t nobody = 0xff;          // (QEMU: a missing card ones, an address nothing is mapped at zeros)
-static bool answers = true, blobs, refuseBlob;
+static bool answers = true, blobs, refuseBlob, declineNext2D;
 static uint32_t served, scanouts = 1;
 static EB monitor[2];                  // blocks 0: the device has no EDID
 static bool shown[2] = {true, false};  // which outputs the host shows
@@ -101,6 +101,7 @@ static void serve()
 			}
 		}
 		else if (rq->type == SET_SCANOUT_BLOB && refuseBlob) rs->type = ERR_UNSPEC;
+		else if (rq->type == SET_SCANOUT && declineNext2D) { declineNext2D = false; rs->type = ERR_UNSPEC; }
 		volatile uint16_t *ui = usedIdx(g);
 		usedRing(g)[2 * (*ui % g->qsize)] = head;
 		__sync_synchronize();
@@ -141,7 +142,7 @@ static void plug()                      // a fresh device
 		sigaction(SIGSEGV, &sa, nullptr); sigaction(SIGTRAP, &sa, nullptr);
 	}
 	mprotect(bar, BAR, PROT_READ | PROT_WRITE);
-	gone = false; answers = true; refuseBlob = false; seen = 0; gen = 0; served = 0;
+	gone = false; answers = true; refuseBlob = declineNext2D = false; seen = 0; gen = 0; served = 0;
 	powerUp();
 	pci = IOPCIDevice{};
 	pci.bar = bar; pci.barLen = BAR; pci.cfg[0x34] = 0x40;
@@ -204,7 +205,20 @@ static void works(bool b)
 	((uint32_t *)headOf(&h)->fbva)[5] = 1;
 	bool sent = false;
 	CHECK(virtioRefresh(&h, &sent) && sent, "refresh");
+	if (!b && h.modeCount > 2) {
+		kit::pass(1000000);
+		const uint32_t old = headOf(&h)->res, mode = h.curMode, stride = h.stride;
+		declineNext2D = true;
+		CHECK(!virtioSetMode(&h, 2) && !declineNext2D, "expected a 2D mode refusal from the host");
+		declineNext2D = false;
+		CHECK(headOf(&h)->res == old && h.curMode == mode && h.stride == stride, "lost the old mode");
+		CHECK(((uint32_t *)headOf(&h)->fbva)[5] == 1, "a declined mode erased the guest pixel");
+		((uint32_t *)headOf(&h)->fbva)[5] = 2;
+		sent = false;
+		CHECK(virtioRefresh(&h, &sent) && sent, "cannot redraw the old mode");
+	}
 	CHECK(h.modeCount > 2 && virtioSetMode(&h, 2) && h.curMode == 2, "mode set");
+	if (!b) CHECK(!((uint32_t *)headOf(&h)->fbva)[5], "the new 2D mode did not clear the guest pixel");
 	virtioSleep(&h);
 	powerUp();
 	CHECK(virtioWake(&h), "wake");

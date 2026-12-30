@@ -1202,7 +1202,10 @@ static bool setMode(FBHW *h, uint32_t idx, bool clear)
 	v->pipeShown = false;
 	bzero(v->pipeRefused, sizeof v->pipeRefused);
 	bzero(v->taken, sizeof v->taken);
-	if (clear) bzero(v->fbva, (size_t)bytes);
+	// A replacement 2D resource shares the old picture's backing. If the
+	// host declines the switch, the next refresh still reads those pixels.
+	const bool replacing2D = v->res && !v->blobRes;
+	if (clear && !replacing2D) bzero(v->fbva, (size_t)bytes);
 	if (v->blobRes) {
 		ReqScanoutBlob s = {};
 		s.h = vgHdr(SET_SCANOUT_BLOB); s.r.w = m.srcW; s.r.h = m.srcH; s.scanout = v->index; s.id = v->blobRes;
@@ -1243,6 +1246,7 @@ static bool setMode(FBHW *h, uint32_t idx, bool clear)
 		ok = true;
 	} while (0);
 	if (ok) {
+		if (clear && replacing2D) bzero(v->fbva, (size_t)bytes);  // before the first 2D transfer
 		h->stride = stride;
 		h->curMode = idx;
 		v->modeW = m.srcW; v->modeH = m.srcH; v->stride = stride;
