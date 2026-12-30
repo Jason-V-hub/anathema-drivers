@@ -173,7 +173,30 @@ static APDone look(Amd *a)       // lock held
 	return d;
 }
 
-// lock held, screens there. A frame on its way to the panel; false: the surface can't be read
+// After a failed engine copy there may be just two screens. If one is requested and the other
+// still in use, give the final CPU fallback one refresh at 48 Hz. No deferred access to the source.
+static bool waitForSpare(FBHW *h, uint32_t *to)
+{
+	Amd *a = A(h);
+	APanel &p = a->p;
+	const uint64_t seq = p.seq, software = a->softNS, start = nowNS();
+	const int front = p.front;
+	if (front < 0 || front >= 2) return false;
+	for (int waits = 0; ; waits++) {
+		// Recheck after dropping the lock. A new frame, display sleep or
+		// the return to software drawing supersedes this frame.
+		if (a->stopped || a->dark || a->softNS != software || p.off || p.soft || p.stuck || p.going ||
+		    p.d.dead || p.n != 2 || p.seq != seq || p.front != front || p.d.shown != p.vram + p.scr[front]) return false;
+		if (nowNS() - start > 25000000) return false;
+		if (adFlipDone(&p.d) && apTarget(&p, to)) return screens(h);
+		if (waits == 21) return false;
+		IOLockUnlock(a->lock);
+		IOSleep(1);
+		IOLockLock(a->lock);
+	}
+}
+
+// lock held, screens there. A frame on its way to the panel; false: no free target or the surface can't be read
 static bool put(FBHW *h, const FlipSource *from, uint32_t stride, uint32_t w, uint32_t rows, int format, uint64_t *seq,
                 const AnaScanoutFrame *f = nullptr)
 {
@@ -194,7 +217,9 @@ static bool put(FBHW *h, const FlipSource *from, uint32_t stride, uint32_t w, ui
 	bool engine = false;
 	// a card that is gone takes frames and shows none: nothing waits for it
 	for (int i = 0; i < 2; i++) {
-		if (!apTarget(&a->p, &to) && !apSpare(&a->p, &to)) return a->p.d.dead;
+		if (!apTarget(&a->p, &to) && !apSpare(&a->p, &to)) {
+			if (f || !waitForSpare(h, &to)) return a->p.d.dead;
+		}
 		bool busy;
 		const IOReturn r = f && format == 1 && !a->p.d.dead ? engineCopy(h, f, to) : kIOReturnNotReady;
 		engine = r == kIOReturnSuccess;

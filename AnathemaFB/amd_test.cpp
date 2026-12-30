@@ -183,6 +183,30 @@ static void lateWrite(IOReturn failure, int prior)
 	CHECK(amdFlipShow(&h, &next) == kIOReturnUnsupported);
 	R(0x625) = shownAt;
 	CHECK(screenIs(8));
+
+	// A conflicting read can last until the next refresh. The shared
+	// frame should make it to the panel without another transaction.
+	drawIn(amdFlipMemory(&h)->p, 9);
+	frameAt = ns;
+	R(0x625) = p.scr[p.front == 0 ? 1 : 0];
+	pass(0);
+	amdFlipPush(&h);
+	live(40);
+	CHECK(screenIs(9) && mem[lost] == 99);
+
+	// Never draw into either busy target if the conflict persists.
+	const uint32_t front = R(0x625);
+	drawIn(amdFlipMemory(&h)->p, 12);
+	R(0x625) = p.scr[p.front == 0 ? 1 : 0];
+	deaf = true;
+	pass(0);
+	const uint64_t start = ns;
+	const auto before = mem;
+	amdFlipPush(&h);
+	CHECK(ns - start < 30000000 && mem == before);
+	R(0x625) = front;
+	deaf = false;
+	pass(0);
 	CHECK(amdPower(&h, false)); CHECK(amdPower(&h, true));
 	shown(10); CHECK(screenIs(10));
 	amdSleep(&h); pass(17000); CHECK(amdWake(&h));
