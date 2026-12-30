@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 /* The first Vulkan program for the Radeon on the machine: a queue submit of a fill, a copy and a compute shader, each
  * checked word by word. Every step is printed before it runs, so a hang or a reset shows where.
- *   vktest [--xtx] [--library PATH] [--stop-after list|device|fill|copy|compute]
- * --xtx requires one discrete 1002:744c candidate and complete enumeration.
- * This selects a PCI family, not a specific board or an SDMA ring.
+ *   vktest [--xtx | --610m] [--library PATH] [--stop-after list|device|fill|copy|compute]
+ * --xtx requires one discrete 1002:744c device. --610m requires one integrated 1002:13c0 device.
+ * Both require a complete list. The PCI IDs describe a family. The index is local to this enumeration.
  * PATH: a Vulkan loader or a driver (vk_icdGetInstanceProcAddr); the default is the installed RADV, then the loader.
  * On Anathema the GPU must have been started with radeon=sdma radeonapps=1. */
 #include <stdio.h>
@@ -80,20 +80,38 @@ int main(int argc, char **argv)
 {
 	const char *lib = NULL, *stop_after = NULL;
 	void *h = NULL;
-	int xtx = 0;
+	int xtx = 0, igpu = 0;
 
 	for (int i = 1; i < argc; i++) {
 		if (strcmp(argv[i], "--xtx") == 0)
 			xtx = 1;
-		else if (strcmp(argv[i], "--library") == 0 && i + 1 < argc)
+		else if (strcmp(argv[i], "--610m") == 0)
+			igpu = 1;
+		else if (strcmp(argv[i], "--library") == 0 && i + 1 < argc) {
 			lib = argv[++i];
-		else if (strcmp(argv[i], "--stop-after") == 0 && i + 1 < argc)
+			if (!*lib || !strcmp(lib, "--xtx") || !strcmp(lib, "--610m") || !strcmp(lib, "--library") ||
+			    !strcmp(lib, "--stop-after")) {
+				printf("vktest: FAIL: missing --library path\n");
+				return 2;
+			}
+		} else if (strcmp(argv[i], "--stop-after") == 0 && i + 1 < argc) {
 			stop_after = argv[++i];
-		else {
-			printf("usage: vktest [--xtx] [--library PATH] [--stop-after list|device|fill|copy|compute]\n");
+			// A missing stage must not swallow a selector and run the entire test on the default device.
+			if (strcmp(stop_after, "list") && strcmp(stop_after, "device") && strcmp(stop_after, "fill") &&
+			    strcmp(stop_after, "copy") && strcmp(stop_after, "compute")) {
+				printf("vktest: FAIL: unknown --stop-after stage\n");
+				return 2;
+			}
+		} else {
+			printf("usage: vktest [--xtx | --610m] [--library PATH] [--stop-after list|device|fill|copy|compute]\n");
 			return 2;
 		}
 	}
+	if (xtx && igpu) {
+		printf("vktest: FAIL: --xtx and --610m exclude each other\n");
+		return 2;
+	}
+	const uint32_t only = xtx ? 0x744c : igpu ? 0x13c0 : 0;	/* default picks the last AMD device or device 0 */
 	step("loading Vulkan");
 	if (lib != NULL)
 		h = OPEN(lib);
@@ -130,9 +148,13 @@ int main(int argc, char **argv)
 	IFN(vkCreateDevice);
 	IFN(vkGetDeviceProcAddr);
 	VkPhysicalDevice pds[8];
-	uint32_t n = 8, pick = 0, matches = 0;
+	uint32_t n = 8, pick = 0, matches = 0, vendor = 0, device = 0;
 	VkResult r = vkEnumeratePhysicalDevices(inst, &n, pds);
-	if (xtx || r != VK_INCOMPLETE)
+	if (r == VK_INCOMPLETE && only != 0) {
+		printf("vktest: FAIL: incomplete device list for 1002:%04x\n", only);
+		return 1;
+	}
+	if (r != VK_INCOMPLETE)
 		check(r, "vkEnumeratePhysicalDevices");
 	if (n == 0) {
 		printf("vktest: FAIL: no Vulkan device (on Anathema: was the GPU started with radeonapps=1?)\n");
@@ -143,21 +165,28 @@ int main(int argc, char **argv)
 		vkGetPhysicalDeviceProperties(pds[i], &p);
 		printf("vktest: device %u: %s (vendor %#x, device %#x, type %d, Vulkan %u.%u)\n", i, p.deviceName, p.vendorID,
 		    p.deviceID, (int)p.deviceType, VK_API_VERSION_MAJOR(p.apiVersion), VK_API_VERSION_MINOR(p.apiVersion));
-		if (p.vendorID == 0x1002 && (!xtx || p.deviceID == 0x744c)) {
+		if (p.vendorID == 0x1002 && (only == 0 || p.deviceID == only)) {
 			pick = i;
 			matches++;
 			if (xtx && p.deviceType != VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) {
 				printf("vktest: FAIL: 1002:744c does not report a discrete GPU\n");
 				return 1;
 			}
+			if (igpu && p.deviceType != VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) {
+				printf("vktest: FAIL: 1002:13c0 does not report an integrated GPU\n");
+				return 1;
+			}
+		}
+		if (i == pick) {
+			vendor = p.vendorID;
+			device = p.deviceID;
 		}
 	}
-	if (xtx && matches != 1) {
-		printf("vktest: FAIL: expected one 1002:744c device, found %u\n", matches);
+	if (only != 0 && matches != 1) {
+		printf("vktest: FAIL: expected one 1002:%04x device, found %u\n", only, matches);
 		return 1;
 	}
-	if (xtx)
-		printf("vktest: selected device %u (1002:744c)\n", pick);
+	printf("vktest: selected device %u (%04x:%04x)\n", pick, vendor, device);
 	stop("list", stop_after);
 
 	step("creating a device with a compute queue");
