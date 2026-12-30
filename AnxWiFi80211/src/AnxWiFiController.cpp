@@ -30,6 +30,14 @@ static uint64_t uptimeMs()
 	return ns / 1000000;
 }
 
+/* the same, and it goes on in sleep: how long an access point is set aside, and when one was heard */
+static uint64_t clockMs()
+{
+	uint64_t ns;
+	absolutetime_to_nanoseconds(mach_continuous_time(), &ns);
+	return ns / 1000000;
+}
+
 OSDefineMetaClassAndStructors(AnxWiFiBus, IOService)
 OSDefineMetaClassAndStructors(AnxPipeHome, IOService)
 
@@ -852,12 +860,12 @@ void AnxWiFiController::onScanResult(const WiFiScanResult &r, const uint8_t *ies
 	b->seen = ++bssSeen;
 	b->valid = true;
 	b->thin = false;
-	b->heardMs = uptimeMs();
+	b->heardMs = clockMs();
 	b->r = r;
 	b->r.ies = nullptr;
 	b->iesLen = (uint16_t)iesLen;
 	memcpy(b->ies, ies, iesLen);
-	if (!aside.has(r.bssid, uptimeMs()))
+	if (!aside.has(r.bssid, clockMs()))
 		back.heard(r, uptimeMs());
 	if (!scanActive || !iface)
 		return;
@@ -991,8 +999,8 @@ void AnxWiFiController::channelNow()
 /* the join has come to nothing: if for the handshake's sake, the next access point gets its turn first */
 void AnxWiFiController::setAside(bool byCard, int reason)
 {
-	if (aside.ends(byCard, reason, uptimeMs()))
-		ALOG("join %u: no handshake, this access point is set aside for %u s", trace.number(), aside.seconds(joinBssid, uptimeMs()));
+	if (aside.ends(byCard, reason, clockMs()))
+		ALOG("join %u: no handshake, this access point is set aside for %u s", trace.number(), aside.seconds(joinBssid, clockMs()));
 }
 
 void AnxWiFiController::onLink(uint32_t state, int reason)
@@ -1673,9 +1681,9 @@ IOReturn AnxWiFiController::reqAssociate(const uint8_t *d)
 		return e == kWiFiErrBusy ? kAnxBusy : kAnxError;
 	}
 	/* only from rest: a link that is still up has to be ended by the card's own join */
-	const bool pass = phase == kIdle && aside.passOver(bss, kMaxBss, p, uptimeMs());
+	const bool pass = phase == kIdle && aside.passOver(bss, kMaxBss, p, clockMs());
 	if (pass) {
-		ALOG("channel %u, %u s left of being set aside: passed over for another access point of this name", p.channel, aside.seconds(p.bssid, uptimeMs()));
+		ALOG("channel %u, %u s left of being set aside: passed over for another access point of this name", p.channel, aside.seconds(p.bssid, clockMs()));
 		anxWipe(p.passphrase, sizeof p.passphrase);
 		anxWipe(p.pmk, sizeof p.pmk);
 		memcpy(joinBssid, p.bssid, 6);
@@ -1692,7 +1700,7 @@ IOReturn AnxWiFiController::reqAssociate(const uint8_t *d)
 		r = be->join(p);
 	}
 	if (!r)
-		aside.begins(p, uptimeMs());
+		aside.begins(p, clockMs());
 	anxWipe(p.passphrase, sizeof p.passphrase);     /* the backend has its own copy */
 	anxWipe(p.pmk, sizeof p.pmk);
 	if (r) {
@@ -1719,7 +1727,8 @@ IOReturn AnxWiFiController::reqLeave(const uint8_t *d, bool abort)
 		return kIOReturnSuccess;
 	}
 	say(trace.ends(abort ? "macOS, which calls the join off" : "macOS", d && !abort ? *(const uint16_t *)(d + kLN_IEEEReason) : -1, uptimeMs()));
-	setAside(false, 0);
+	if (!passing && (phase == kJoining || phase == kAssociated))    /* not one that Wi-Fi off or sleep has ended long ago */
+		setAside(false, 0);
 	if (phase == kConnected)
 		back.left();
 	if (passing && phase == kJoining) {     /* the card knows nothing of this one */

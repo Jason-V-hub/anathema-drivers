@@ -141,11 +141,11 @@ public:
 		failed(now);
 		return true;
 	}
-	/* not a goal for a move to a stronger access point (anx_back_to_strong.h) */
+	/* not a goal for a move to a stronger access point (anx_back_to_strong.h); one that failed with an older password is */
 	bool has(const uint8_t *bssid, uint64_t now) const
 	{
 		for (auto &x : e)
-			if (x.times && now < x.untilMs && !memcmp(x.bssid, bssid, 6))
+			if (x.times && now < x.untilMs && !memcmp(x.bssid, bssid, 6) && x.key == now_.key && sameName(x, now_))
 				return true;
 		return false;
 	}

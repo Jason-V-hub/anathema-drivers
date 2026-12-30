@@ -31,6 +31,7 @@ enum { kIOReturnSuccess = 0 };
 
 static uint64_t now;
 static uint64_t uptimeMs() { return now; }
+static uint64_t clockMs() { return now; }
 static std::multimap<uint64_t, std::function<void()>> todo;
 static void after(uint64_t ms, std::function<void()> f) { todo.emplace(now + ms, f); }
 static void run(uint64_t ms)

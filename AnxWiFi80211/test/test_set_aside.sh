@@ -42,11 +42,14 @@ an own fault of the card counts|R|s/reason <= 0 && reason != anxwifi::kWiFiErrTi
 the card's time limit does not count|R|s/ && reason != anxwifi::kWiFiErrTimeout//
 a short try of macOS counts|R|s/: now - began < kFullTryMs/: false/
 the rest of a round counts as a full try|R|s/kFullTryMs = 8000/kFullTryMs = 5000/
-macOS's end of the join does not count|S|s/\tsetAside\(false, 0\);\n//
+macOS's end of the join does not count|S|s/\tsetAside\(false, 0\);\n/\t;\n/
 the card's end does not count|S|s/\t\t\tsetAside\(true, reason\);\n//
 the answer comes before the request returns|S|s/joinTimer->setTimeoutMS\(20\);[^\n]*/joinTimeoutGated();/
 the card is told to leave what it never joined|S|s/\tif \(passing && phase == kJoining\) \{     \/\*/\tif (false) { \/*/
-a move goes to one set aside|S|s/\tif \(!aside\.has\(r\.bssid, uptimeMs\(\)\)\)\n\t//
+a move goes to one set aside|S|s/\tif \(!aside\.has\(r\.bssid, clockMs\(\)\)\)\n\t//
+the end of one that Wi-Fi off ended long ago counts|S|s/if \(!passing && \(phase == kJoining \|\| phase == kAssociated\)\)[^\n]*\n\t//
+sleep does not count|S|s/clockMs\(\)/uptimeMs()/g
+an older password keeps from a move|R|s/ && x\.key == now_\.key && sameName\(x, now_\)//
 a finished handshake is not told|S|s/aside\.up\(state == kLinkUp\)/aside.up(false)/
 M
 	[ $bad = 0 ] && echo "aside: $n of $n mutants caught"; exit $bad

@@ -18,6 +18,7 @@ using namespace anxwifi;
 typedef int IOReturn;
 enum { kIOReturnSuccess = 0 };
 static uint64_t uptimeMs() { return 0; }
+static uint64_t clockMs() { return 0; }
 struct Backend { void getLinkInfo(WiFiLinkInfo *l) { bzero(l, sizeof *l); } };
 struct Interface { int posted = 0; void post(int, const void *, size_t) { posted++; } };
 struct Back { void heard(const WiFiScanResult &, uint64_t) {} };

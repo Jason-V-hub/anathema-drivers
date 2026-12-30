@@ -29,6 +29,8 @@ static std::vector<std::string> said;
 typedef int IOReturn;
 enum { kIOReturnSuccess = 0 };
 static uint64_t uptimeMs() { return now; }
+static uint64_t slept;          /* the one clock stands still in sleep, the other doesn't */
+static uint64_t clockMs() { return now + slept; }
 static std::multimap<uint64_t, std::function<void()>> todo;
 static void after(uint64_t ms, std::function<void()> f) { todo.emplace(now + ms, f); }
 static void run(uint64_t ms)
@@ -147,7 +149,7 @@ void Interface::post(int ev, void *d, size_t) { mac->event(ev, d); }
 enum { A = 3, B = 4, C = 5, D = 6 };
 struct Flat {
 	AnxWiFiController c; Mac m;
-	Flat(const char *what, std::vector<Ap> a) { scene = what; todo.clear(); said.clear(); now = 1000000; mac = &m; air = a; if (getenv("SAY")) printf("--- %s\n", what); }
+	Flat(const char *what, std::vector<Ap> a) { scene = what; todo.clear(); said.clear(); now = 1000000; slept = 0; mac = &m; air = a; if (getenv("SAY")) printf("--- %s\n", what); }
 	~Flat() { CHECK(!m.tooEarly, "answered before the request had returned"); }
 	Ap &ap(uint8_t id) { for (auto &a : air) if (a.id == id) return a; abort(); }
 	int told(const char *w) { int n = 0; for (auto &l : said) n += l.find(w) != std::string::npos; return n; }
@@ -184,6 +186,12 @@ int main()
 	{ Flat f("the good one went long ago", { wrong(A, -40), good(B, -60), good(C, -70) }); CHECK(f.online(min)); f.ap(A).key = 7; f.ap(C).on = false; run(55000); f.lose(B); run(12000);  f.m.since = 0; CHECK(f.m.in == A || f.online(5000)); CHECK(f.m.in == A); }
 	{ Flat f("the card's own trouble", { good(A, -40), good(B, -60) }); f.c.card.dies = true; f.m.round(); run(3000); f.c.card.dies = false; CHECK(f.online(min)); CHECK(f.told("set aside") == 0); }
 	{ Flat f("another network chosen after 3 s", { good(A, -40, 6000), good(B, -60) }); f.m.round(); run(3000); f.m.leave(); CHECK(f.told("set aside") == 0); }
+	{ Flat f("Wi-Fi switched off in the handshake", { good(A, -40, 6000), good(B, -60) }); f.m.round(); run(1000); CHECK(f.c.phase == AnxWiFiController::kAssociated);
+	  f.c.leaving = true; f.c.be->disconnect(3); f.c.phase = AnxWiFiController::kIdle;      /* as setPOWER does it */
+	  run(20000); f.m.leave(); CHECK(f.told("set aside") == 0); f.ap(A).shake = 60; CHECK(f.online(min)); CHECK(f.m.in == A); }
+	{ Flat f("a night asleep", { wrong(A, -40), good(B, -60) }); CHECK(f.online(min)); f.m.leave(); f.ap(A).key = 7; slept += 8 * 60 * min; CHECK(f.online(min)); CHECK(f.m.in == A); CHECK(f.told("passed over") == 1); }
+	{ Flat f("the stronger one had only the old password against it", { good(A, -40), good(B, -80) }); f.m.key = 9; CHECK(!f.online(11000)); f.m.leave(); CHECK(f.c.aside.seconds((const uint8_t *)"\0\0\0\0\0\3", clockMs()));
+	  f.m.key = 7; f.ap(A).on = false; CHECK(f.online(min)); CHECK(f.m.in == B); f.ap(A).on = true; f.c.back.begin(); f.m.hear(); CHECK(f.c.back.best == -40, "%d", f.c.back.best); }
 	{ Flat f("left while it is passed over", { wrong(A, -40), good(B, -60) }); f.online(min); f.m.leave(); f.m.round(); run(5); int l = f.c.card.leaves, n = f.m.failed; CHECK(f.c.passing); f.m.leave(); run(1000);
 	  CHECK(f.c.card.leaves == l); CHECK(f.m.failed == n); CHECK(f.c.phase == 0); CHECK(f.online(min)); CHECK(f.m.in == B); }
 	{ Flat f("the old link's end while it is passed over", { wrong(A, -40), good(B, -60) }); f.online(min); static uint8_t d[64]; d[kLN_IEEEReason] = 8; f.m.in = 0; int n = f.m.failed; f.c.reqLeave(d, false); CHECK(f.online(min)); CHECK(f.m.in == B); CHECK(f.m.failed == n + 1); }
