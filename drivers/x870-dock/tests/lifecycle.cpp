@@ -82,7 +82,8 @@ struct IOUSBHostDevice : IOService {
     OSNumber where;
     unsigned configs = 0;
     bool terminateOnLookup = false, terminateOnSet = false;
-    bool invalid = false, configured = false, removeDuringSet = false;
+    uint8_t configured = 0;
+    bool invalid = false, removeDuringSet = false;
     int rc = 0;
     bool isInactive() override { return invalid; }
     OSObject *copyProperty(const char *s) { assert(!std::strcmp(s, "locationID")); return &where; }
@@ -93,14 +94,14 @@ struct IOUSBHostDevice : IOService {
     }
     const uint8_t *getConfigurationDescriptor() {
         if (terminateOnLookup) assert(owner && owner->willTerminate(this, 0));
-        return configured ? d.first : nullptr;
+        return configured == 2 ? d.data : configured == 1 ? d.first : nullptr;
     }
     int setConfiguration(uint8_t value, bool publish) {
         assert(owner && !invalid && !configured && value == 2 && publish);
         ++configs;
         if (terminateOnSet) assert(owner->willTerminate(this, 0));
         if (removeDuringSet) invalid = true;
-        configured = rc == 0;
+        configured = rc == 0 ? value : 0;
         return rc;
     }
 };
@@ -143,13 +144,13 @@ int main() {
     SInt32 score = 0;
     X870EthernetMode mode;
     assert(!mode.probe(nullptr, &score));
-    for (unsigned n=0; n<10; ++n) {
+    for (unsigned n=0; n<11; ++n) {
         IOUSBHostDevice dev;
         assert(mode.probe(&dev, &score) == &mode);
         switch (n) {
             case 0: break;
             case 1: dev.available = false; break;
-            case 2: dev.configured = true; break;
+            case 2: dev.configured = 1; break;
             case 3: dev.d.first[12] ^= 1; break;
             case 4: dev.d.data[13] ^= 1; break;
             case 5: dev.invalid = true; break;
@@ -157,10 +158,16 @@ int main() {
             case 7: dev.removeDuringSet = true; break;
             case 8: dev.d.dev[12] ^= 1; break;
             case 9: dev.d.first[7] = dev.d.data[7] = 0x80; break;
+            case 10: dev.configured = 2; break;
         }
         assert(mode.start(&dev) == (n == 0 || n == 9));
         assert(dev.configs == (n == 0 || n == 6 || n == 7 || n == 9 ? 1u : 0u));
         assert(dev.isOpen(&mode) == (n == 0 || n == 9));
+        // Existing vendor and ECM selections stay intact. A successful
+        // selector start publishes the two-interface ECM configuration.
+        if (n == 0 || n == 9 || n == 10) assert(dev.getConfigurationDescriptor() == dev.d.data);
+        if (n == 2) assert(dev.getConfigurationDescriptor() == dev.d.first);
+        if (n == 6) assert(!dev.getConfigurationDescriptor());
         assert(mode.willTerminate(&dev, 0));
         // USB termination can wait for clients before stop ever runs.
         assert(!dev.owner && dev.opens == dev.closes);
