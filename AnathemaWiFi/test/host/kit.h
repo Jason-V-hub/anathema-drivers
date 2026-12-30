@@ -246,7 +246,7 @@ struct IOMemoryMap : OSObject {
 struct OSString : OSObject { const char *getCStringNoCopy() { return ""; } unsigned getLength() { return 0; } };
 struct OSData : OSObject { uint8_t *bytes = nullptr; unsigned n = 0; ~OSData() override { ::free(bytes); } const void *getBytesNoCopy() { return bytes; } unsigned getLength() { return n; } };
 struct IORegistryEntry : OSObject { static IORegistryEntry *fromPath(const char *, const void *) { return nullptr; } OSObject *getProperty(const char *) { return nullptr; } OSObject *copyProperty(const char *) { return nullptr; } };
-inline const void *gIODTPlane; static inline void thread_wakeup(event_t) {}
+inline const void *gIODTPlane; inline event_t kitWoke; static inline void thread_wakeup(event_t e) { kitWoke = e; }
 struct IOMemoryDescriptor : OSObject {          /* the PC's memory: nothing there */
 	static IOMemoryDescriptor *withAddressRange(uint64_t, uint64_t, unsigned, void *) { return nullptr; }
 	IOReturn prepare() { return 1; } IOReturn complete() { return 0; } IOMemoryMap *map(unsigned) { return nullptr; }

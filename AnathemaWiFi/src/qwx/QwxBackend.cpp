@@ -229,6 +229,7 @@ public:
 	bool txFull = false, txSpace = false;
 	uint64_t pollAt = 0;                                    /* when the poller is due (ms) */
 	uint32_t irqs = 0, pollFinds = 0;                       /* interrupts; times the poller found work without one */
+	struct Nap { void *chan; Nap *next; } *naps = nullptr;  /* who waits a second or more for an answer of the firmware */
 	uint64_t heardAt = 0;                                   /* when the card last had something for us (ns) */
 	bool irqDead = false;
 
@@ -465,18 +466,28 @@ int qwx_os_tsleep(void *ctx, void *chan, const char *what, uint64_t ns)
 	nanoseconds_to_absolutetime(ns, &dt);
 	clock_absolutetime_interval_to_deadline(dt, &deadline);
 	uint64_t since = nowNs();
-	if (be->givesUp())
+	const bool answer = ns >= 1000000000ULL;
+	/* a card known to be dead answers no more: whoever waited on would keep the control thread from starting it anew */
+	auto dead = [&] { return answer && be->up && qwx_card_is_dead(be->card); };
+	if (be->givesUp() || dead())
 		return EWOULDBLOCK;
-	if (IOLockSleepDeadline(be->cardLock, chan, deadline, THREAD_UNINT) != THREAD_TIMED_OUT)
-		return 0;
-	if (nowNs() - since > ns + kStandMs * 1000000) {        /* the machine stood still: the whole time once more */
+	QwxBackend::Nap nap = { chan, nullptr };
+	auto sleep = [&] {
+		if (answer) { nap.next = be->naps; be->naps = &nap; }
+		int r = IOLockSleepDeadline(be->cardLock, chan, deadline, THREAD_UNINT);
+		if (answer) for (auto **p = &be->naps; *p; p = &(*p)->next) if (*p == &nap) { *p = nap.next; break; }
+		return r != THREAD_TIMED_OUT;
+	};
+	if (sleep())
+		return dead() ? EWOULDBLOCK : 0;
+	if (nowNs() - since > ns + kStandMs * 1000000 && !dead()) {     /* the machine stood still: the whole time once more */
 		since = nowNs();
 		clock_absolutetime_interval_to_deadline(dt, &deadline);
-		if (IOLockSleepDeadline(be->cardLock, chan, deadline, THREAD_UNINT) != THREAD_TIMED_OUT)
-			return 0;
+		if (sleep())
+			return dead() ? EWOULDBLOCK : 0;
 	}
 	/* a second or more without the answer to a command, nor anything else: the firmware is gone */
-	if (be->up && ns >= 1000000000ULL && be->heardAt < since) {
+	if (be->up && answer && be->heardAt < since) {
 		LOG("no answer from the firmware (%s)", what);
 		be->post(EV_FW_ERROR);
 	}
@@ -916,7 +927,13 @@ void qwx_glue_tx_watched(void *os) { report((QwxBackend *)os, EV_FOURTH); }
 void qwx_glue_beacon_miss(void *os) { report((QwxBackend *)os, EV_BEACON_MISS); }
 void qwx_glue_bus_master(void *os) { QwxBackend *b = (QwxBackend *)os; b->ran = true; anaPCIMaster(b->pci, !b->gate.late()); }
 
-void qwx_glue_fw_crash(void *os) { report((QwxBackend *)os, EV_FW_ERROR); }
+void qwx_glue_fw_crash(void *os)
+{
+	QwxBackend *be = (QwxBackend *)os;
+	report(be, EV_FW_ERROR);
+	for (auto *n = be->naps; n; n = n->next)
+		qwx_os_wakeup(n->chan);
+}
 
 void qwx_glue_tx_done(void *os)
 {

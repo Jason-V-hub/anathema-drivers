@@ -86,6 +86,21 @@ int main()
 		kitOnSleep = turn; t0 = nowMs();
 		T(!b.waitEvents(EV_SCAN_DONE, 400) && nowMs() - t0 < 410, "%llu ms", nowMs() - t0);
 	}
+	for (bool power : { true, false }) {    /* the power goes 200 ms into a wait of 5 s, and the poller sees it: the sleeper is woken, and the next command (3 s) not waited for */
+		FakeClient cl; IOPCIDevice pci; static int chan, other; static bool gone; gone = !power;
+		QwxBackend &b = fresh(cl, pci, "the card dies while its answer is waited for", 0, 0); kitWoke = nullptr;
+		kitOnSleep = [] {
+			kitNs += 200000000;
+			if (gone && !cardDead) { be->lock(); cardDead = true; qwx_glue_fw_crash(be); be->unlock(); }
+			if (kitWoke != &chan) kitNs += 5000000000ull;
+			kitWoke = nullptr;
+		};
+		b.lock(); int r = qwx_os_tsleep(&b, &chan, "scan", 5000000000ull); uint64_t took = nowMs() - t0; int r2 = qwx_os_tsleep(&b, &other, "credit", 3000000000ull); b.unlock();
+		T(r && r2 && !b.naps, "%d %d, somebody still noted %d", r, r2, b.naps != nullptr);
+		if (gone) T(took < 1000 && nowMs() - t0 < 1000 && (b.events & EV_FW_ERROR), "given up after %llu and %llu ms, events %x", took, nowMs() - t0, b.events);
+		else T(took >= 5000, "a card with power given only %llu ms", took);
+		cardDead = false; kitOnSleep = turn;
+	}
 	{       /* the loop of the control thread: no beacon of its own to miss, so a stand alone does nothing */
 		FakeClient cl; IOPCIDevice pci;
 		QwxBackend &b = fresh(cl, pci, "8 s with the link up", 5000, 8000);

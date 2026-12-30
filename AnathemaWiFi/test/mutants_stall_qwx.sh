@@ -22,7 +22,7 @@ try() {         # FILE, WHAT, the text, what it becomes
 	cp $B "$t/$B"
 }
 try QwxBackend.cpp 'no nap is ever long' 'return t > kStandMs ? t : 0;' 'return 0;'
-try QwxBackend.cpp 'a command is not waited for again' 'if (nowNs() - since > ns + kStandMs * 1000000) {' 'if (false) {'
+try QwxBackend.cpp 'a command is not waited for again' 'if (nowNs() - since > ns + kStandMs * 1000000 && !dead()) {' 'if (false) {'
 try QwxBackend.cpp 'an event is not waited for again' 'if (again || (events & mask) || nowMs() - start <= ms + kStandMs)' 'if (true)'
 try QwxBackend.cpp 'a silent card is waited for twice' 'nowMs() - start <= ms + kStandMs' 'false'
 try QwxBackend.cpp 'a new key gets no time after a stand' 'start += stood;' ';'
@@ -33,6 +33,8 @@ try qwx_xnu.c 'every look starts the time anew' 'now - sc->sc_looked_at > 1000' 
 try qwx_xnu.c 'overtaken frames are taken back at once' 'sc->sc_tx_look_at = now + 1000;		/* (nor' '/* (nor'
 try qwx_xnu.c 'a card without power is not looked for' 'sc->sc_running && qwx_pci_gone(sc)' '0'
 try qwx_xnu.c 'one answer of ones is enough' 'sc->sc_ones >= 2' 'sc->sc_ones >= 1'
+try QwxBackend.cpp 'who waits is not told that the card is dead' 'qwx_os_wakeup(n->chan);' ';'
+try QwxBackend.cpp 'a dead card is asked again' 'answer && be->up && qwx_card_is_dead(be->card)' 'false'
 try QwxBackend.cpp 'a start does not ask whether the firmware failed' 'if (!r && qwx_card_is_dead(card)) {' 'if (false) {'
 try QwxBackend.cpp 'up only when the news may be gone' 'up = true;                      /*' 'unlock(); up = true; lock(); /*'
 [ $bad = 0 ] && echo "mutants_stall_qwx: $n of $n caught"
