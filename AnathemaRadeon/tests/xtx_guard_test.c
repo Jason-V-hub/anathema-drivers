@@ -33,6 +33,14 @@ rd(void *context, uint32_t dword, uint32_t *value)
 static uint32_t *hubp(uint32_t n, uint32_t reg) { return (&bar[DCN + reg + n * XTX_HUBP_STRIDE]); }
 static uint32_t *otg(uint32_t n) { return (&bar[DCN + XTX_OTG_CONTROL + n * XTX_OTG_STRIDE]); }
 
+/* Construct a settled primary. Tests below also change each copy separately. */
+static void
+settle(uint32_t n)
+{
+	*hubp(n, XTX_EARLIEST) = *hubp(n, XTX_INUSE) = *hubp(n, XTX_SURFACE_ADDR);
+	*hubp(n, XTX_EARLIEST_HIGH) = *hubp(n, XTX_INUSE_HIGH) = *hubp(n, XTX_SURFACE_ADDR_HIGH);
+}
+
 static void
 light(uint32_t n, uint32_t width, uint32_t height, uint32_t pitch, uint64_t offset)
 {
@@ -45,6 +53,7 @@ light(uint32_t n, uint32_t width, uint32_t height, uint32_t pitch, uint64_t offs
 	*hubp(n, XTX_SURFACE_PITCH) = pitch - 1;
 	*hubp(n, XTX_SURFACE_ADDR) = (uint32_t)address;
 	*hubp(n, XTX_SURFACE_ADDR_HIGH) = (uint32_t)(address >> 32);
+	settle(n);
 }
 
 /* 24 GiB behind a 256 MiB BAR0, the boot picture at its start and on pipe 0 */
@@ -186,6 +195,7 @@ surfaces(void)
 	light(0, 1024, 1024, 1024, 24576 * MIB - 4 * MIB);
 	assert(kept(24576 * MIB, 1, 1));
 	*hubp(0, XTX_SURFACE_ADDR) += 256;
+	settle(0);
 	assert(run() == XTX_GUARD_OUTSIDE_VRAM);
 	light(0, 1024, 1024, 1024, 24576 * MIB);
 	assert(run() == XTX_GUARD_OUTSIDE_VRAM);
@@ -193,6 +203,7 @@ surfaces(void)
 	assert(run() == XTX_GUARD_OUTSIDE_VRAM);
 	*hubp(0, XTX_SURFACE_ADDR) = 0x1000;	/* system memory */
 	*hubp(0, XTX_SURFACE_ADDR_HIGH) = 0;
+	settle(0);
 	assert(run() == XTX_GUARD_OUTSIDE_VRAM);
 }
 
@@ -353,6 +364,56 @@ pairing(void)
 }
 
 static void
+flips(void)
+{
+	static const struct { uint32_t reg, mask; } checks[] = {
+		{ XTX_FLIP_CONTROL, 0x100 }, { XTX_VMID, 0xf },
+		{ XTX_EARLIEST, UINT32_MAX }, { XTX_EARLIEST_HIGH, 0xf000ffff },
+		{ XTX_INUSE, UINT32_MAX }, { XTX_INUSE_HIGH, 0xf000ffff }
+	};
+	uint32_t n, i, b;
+
+	for (n = 0; n < XTX_PIPES; n++) {
+		card(HIGH_BAR);
+		light(n, 1024, 768, 1280, 8192 * MIB + 0x12000);
+		assert(run() == XTX_GUARD_OK && plan.keep_bytes < 12288 * MIB);
+		for (i = 0; i < sizeof(checks) / sizeof(checks[0]); i++) {
+			uint32_t *word = hubp(n, checks[i].reg), was = *word;
+
+			for (b = 0; b < 32; b++) {
+				uint32_t bit = 1u << b;
+
+				*word = was ^ bit;
+				assert(run() == ((checks[i].mask & bit) ? XTX_GUARD_BAD_SURFACE : XTX_GUARD_OK));
+			}
+			*word = UINT32_MAX;
+			assert(run() == XTX_GUARD_UNREADABLE);
+			*word = was;
+		}
+		/* The old surface is outside the requested reservation. Both in-use words agree with
+		 * each other and flip pending is clear, but they still disagree with the request. */
+		*hubp(n, XTX_INUSE_HIGH) += 1;
+		*hubp(n, XTX_EARLIEST_HIGH) += 1;
+		assert(run() == XTX_GUARD_BAD_SURFACE);
+		/* Even matching addresses in the same nonzero context are outside this model. */
+		for (i = 1; i <= 15; i++) {
+			*hubp(n, XTX_VMID) = i;
+			*hubp(n, XTX_INUSE_HIGH) = *hubp(n, XTX_EARLIEST_HIGH) = *hubp(n, XTX_SURFACE_ADDR_HIGH) | (i << 28);
+			assert(run() == XTX_GUARD_BAD_SURFACE);
+		}
+		*hubp(n, XTX_VMID) = 0;
+		settle(n);
+		assert(run() == XTX_GUARD_OK);
+		*hubp(n, XTX_HUBP_CNTL) |= 1;
+		for (i = 0; i < sizeof(checks) / sizeof(checks[0]); i++)
+			*hubp(n, checks[i].reg) = UINT32_MAX;
+		assert(run() == XTX_GUARD_OK);
+		*otg(n) = 0;
+		assert(run() == XTX_GUARD_OK);
+	}
+}
+
+static void
 unreadable(void)
 {
 	static const uint32_t surface[] = { XTX_SURFACE_CONFIG, XTX_TILING_CONFIG, XTX_VIEWPORT_START, XTX_VIEWPORT_SIZE,
@@ -362,7 +423,7 @@ unreadable(void)
 	card(LOW_BAR);
 	assert(run() == XTX_GUARD_OK);
 	total = reads;
-	assert(total == 3 + XTX_PIPES * 14);
+	assert(total == 3 + XTX_PIPES * 14 + 6);	/* one lit pipe */
 	for (n = 1; n <= total; n++) {	/* each read failing in turn */
 		reads = 0;
 		fail_at = n;
@@ -461,8 +522,10 @@ comparison(void)
 	change[7] = hubp(2, XTX_SURFACE_ADDR);	/* blanked: no change */
 	for (i = 0; i < 8; i++) {
 		*change[i] ^= 1;
+		if (i == 0) settle(0);
 		assert(xtx_guard_sample(&io, &state) == XTX_GUARD_OK && xtx_guard_same(&before, &state) == (i == 7));
 		*change[i] ^= 1;
+		if (i == 0) settle(0);
 	}
 }
 
@@ -475,6 +538,7 @@ main(void)
 	cursors();
 	training();
 	pairing();
+	flips();
 	unreadable();
 	inputs();
 	comparison();
