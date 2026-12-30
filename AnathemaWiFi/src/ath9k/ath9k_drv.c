@@ -725,13 +725,14 @@ static void restart(const char *why)
 }
 static int channel(u16 freq, bool ht, int ht40, int max_dbm)
 {
+	if (A->up)
+		quiet(true);				/* what is still in the ring was heard on the old one */
 	A->now.freq = freq;
 	A->now.ht = ht;
 	A->now.ht40 = ht40;
 	A->now.max_dbm = max_dbm;
 	if (!A->up)
 		return 0;
-	quiet(true);
 	if (go(true)) {
 		gone("channel");
 		return -EIO;
