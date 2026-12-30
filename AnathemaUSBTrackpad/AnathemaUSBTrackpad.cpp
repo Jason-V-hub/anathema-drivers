@@ -163,13 +163,21 @@ class AnathemaUSBTrackpad : public IOService {
         t.clock = nowTicks();
         t.scan = about.timed ? f.time : (uint16_t)t.clock;
         t.button = f.button;
-        t.count = f.count < Touchpad::kSlots ? f.count : (unsigned)Touchpad::kSlots;
-        for (unsigned i = 0; i < t.count; i++) {
+        for (unsigned i = 0; i < f.count && t.count < Touchpad::kSlots; i++) {
             const PadFrame::Finger &p = f.finger[i];
-            t.finger[i] = {p.id, true, p.palm, inside(p.x, about.minX, about.maxX), inside(p.y, about.minY, about.maxY)};
+            // One that only comes near is no touch yet: told as one, a finger that grazes the pad and leaves is a click, and two of
+            // them beside a two-finger tap make a double tap of it (Safari zoomed where the menu should open). One that is down
+            // stays down whatever the pad calls it: gone for a frame and back would be two taps as well. Nor is a press ever lost
+            if (p.near && !f.button && !holds(p.id)) continue;
+            t.finger[t.count++] = {p.id, true, p.palm, inside(p.x, about.minX, about.maxX), inside(p.y, about.minY, about.maxY)};
         }
         device->take(t);
         return device->touched();
+    }
+    // was this finger down in the last frame told? After every reset none was
+    bool holds(uint32_t id) const {
+        for (unsigned k = 0; k < TouchTrack::kPlaces; k++) if (device->track.mask >> k & 1 && device->track.place[k].id == id) return true;
+        return device->led && device->leader == id;
     }
     static int32_t inside(int32_t v, int32_t low, int32_t high) { return v < low ? low : v > high ? high : v; }
 
@@ -318,7 +326,7 @@ class AnathemaUSBTrackpad : public IOService {
         p.width = about.width; p.height = about.height;
         d->track.pad = p;
         d->transport = "USB";
-        d->product = about.product;        // anathema-core's kc gives this one a personality without Force Click, which the pad doesn't have
+        d->product = about.product;        // anathema-core's kc has Apple's personality for this one, without a motor
         d->alone = true;
         d->fingers = [](IOHIDDevice *) {};     // it gives fingers all the time
         d->location = 0x55540000u | about.product;

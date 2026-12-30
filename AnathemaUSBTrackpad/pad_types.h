@@ -48,5 +48,6 @@ struct PadFrame {
         uint16_t major, minor;          // the ellipse it touches, larger and smaller axis: the pad's raw numbers, of no known unit; 0: not known
         uint16_t pressure;              // as the pad gives it; 0: not known
         bool palm;                      // the pad itself says so
+        bool near;                      // it is coming but hasn't landed, says the pad: some never do. Not known: false
     } finger[kMost];
 };
