@@ -911,7 +911,7 @@ private:
 	bool endLoad();
 	void giveBack();
 	void showAs();
-	void nameAs();
+	static void nameAs(IOUSBHostDevice *d);
 	void quiet();
 	void work();
 	bool hold(IOUSBHostDevice *d);
@@ -1123,8 +1123,10 @@ IOService *AnathemaBTFirmware::probe(IOService *provider, SInt32 *score)
 	/* the personalities for a class are there for Realtek's and MediaTek's own ids, the others have one each */
 	uint16_t vendor = OSSwapLittleToHostInt16(dd->idVendor);
 	if (getProperty("AnathemaOwnIdsOnly") && vendor != kVendorRealtek && vendor != kVendorMediaTek) {
-		if (btid_untouched(vendor) && !d->getProperty(kReady) && !anxOff("btfirmware"))
+		if (btid_untouched(vendor) && !d->getProperty(kReady) && !anxOff("btfirmware")) {
+			nameAs(d);
 			given(d, false);
+		}
 		return nullptr;
 	}
 	uint32_t both = (uint32_t)vendor << 16 | OSSwapLittleToHostInt16(dd->idProduct);
@@ -1350,17 +1352,10 @@ void AnathemaBTFirmware::showAs()
 	LOG("%04x:%04x is shown to macOS as %04x:%04x", ids >> 16, ids & 0xffff, to >> 16, to & 0xffff);
 }
 
-/* ---- the name, on test machines (btname.h) ---- */
+/* ---- the name (btname.h) ---- */
 
 static const char *const kNames[2] = { "USB Product Name", "kUSBProductString" }, *const kOwn[2] = { "AnathemaBTOwnName", "AnathemaBTOwnName2" };
 static IOUSBHostDevice *gNamed;         /* under gPastLock: one adapter at a time, the service takes one */
-
-static bool inVM()
-{
-	uint32_t a = 1, b, c = 0, d;
-	__asm__ volatile("cpuid" : "+a"(a), "=b"(b), "+c"(c), "=d"(d));
-	return c >> 31;                 /* no real processor sets it */
-}
 
 static bool stored(unsigned i)          /* only whether it is there; nothing here writes one */
 {
@@ -1427,20 +1422,20 @@ static void nameWatch(void *p, wait_result_t)
 	addWorker(-1);                  /* btfwStop() waits for this one too */
 }
 
-/* beside showAs(), before the service may look */
-void AnathemaBTFirmware::nameAs()
+/* before the service may look; also for the adapters whose number we leave alone (probe()) */
+void AnathemaBTFirmware::nameAs(IOUSBHostDevice *d)
 {
-	if (!btname_wanted(inVM(), anxOff("btname"), stored(0), stored(1)))
+	if (!btname_wanted(anxOff("btname"), stored(0), stored(1)))
 		return;
 	IOLockLock(gPastLock);
 	bool mine = !gNamed || gNamed->isInactive();
 	if (mine)
-		gNamed = dev;
+		gNamed = d;
 	IOLockUnlock(gPastLock);
 	if (!mine)
 		return;
 	addWorker(1);
-	AnathemaBTKeeper *k = AnathemaBTKeeper::make(dev);      /* until the names are back */
+	AnathemaBTKeeper *k = AnathemaBTKeeper::make(d);      /* until the names are back */
 	if (!k) {
 		IOLockLock(gPastLock);
 		gNamed = nullptr;
@@ -1448,25 +1443,25 @@ void AnathemaBTFirmware::nameAs()
 		addWorker(-1);
 		return;
 	}
-	dev->retain();
+	d->retain();
 	unsigned named = 0;
 	for (unsigned i = 0; i < 2; i++) {
-		OSObject *own = dev->copyProperty(kNames[i]);
-		if (btname_put(own != nullptr, own && dev->setProperty(kOwn[i], own)))  /* else it could not be put back */
-			named += dev->setProperty(kNames[i], BTNAME_SHOWN);
+		OSObject *own = d->copyProperty(kNames[i]);
+		if (btname_put(own != nullptr, own && d->setProperty(kOwn[i], own)))  /* else it could not be put back */
+			named += d->setProperty(kNames[i], BTNAME_SHOWN);
 		OSSafeReleaseNULL(own);
 	}
-	LOG("test machine without the service's stored values: %s \"%s\" until it has written them", named == 2 ? "named" : "could not be named", BTNAME_SHOWN);
+	LOG("the service's stored values are missing: %s \"%s\" until it has written them", named == 2 ? "named" : "could not be named", BTNAME_SHOWN);
 	thread_t t;
 	if (kernel_thread_start(nameWatch, k, &t) == KERN_SUCCESS) {
 		thread_deallocate(t);
 		return;
 	}
-	namesBack(dev);
+	namesBack(d);
 	IOLockLock(gPastLock);
 	gNamed = nullptr;
 	IOLockUnlock(gPastLock);
-	dev->release();
+	d->release();
 	k->done();
 	addWorker(-1);
 }
@@ -1609,7 +1604,7 @@ bool AnathemaBTFirmware::start(IOService *provider)
 		if (st != BTFW_FAILED) {
 			remember({ location, ids, 0, 0, 0 });
 			showAs();
-			nameAs();
+			nameAs(dev);
 			given(dev, true);
 		}
 		giveBack();
@@ -1763,7 +1758,7 @@ again:
 		remember({ location, ids, 0, 0, 0 });
 		dev->setProperty(kReady, kOSBooleanTrue);
 		showAs();
-		nameAs();
+		nameAs(dev);
 		given(dev, true);
 		giveBack();
 		if (!endLoad() && terminate(kIOServiceSynchronous))

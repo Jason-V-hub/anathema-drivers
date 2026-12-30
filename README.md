@@ -153,6 +153,8 @@ Bluetooth USB class. It is no Bluetooth driver.
 - `ids.py` writes the USB ids into Info.plist, one entry a vendor and maker: Realtek's and MediaTek's own by class, all others by id.
 - Qualcomm's WCN6855 and WCN785x (tried on a model only) have a patch and settings for each board; `btfw_links.h` says which board has another's.
   A board linux-firmware has no file for is left alone, with the file's name in the log. The three files of its `qca/QCA2066` are named `qca2066-...` here.
+- Apple's service uses a USB adapter only once two values of its own are in NVRAM, and writes them when it meets an adapter named "Bluetooth USB Host Controller".
+  Our NVRAM is empty after every start, so the adapter's node carries that name until the values are there, then its own again (`btname.h`; `anx_off=btname`).
 - `anx_btmore=1` (boot argument) takes adapters nobody has tried: Qualcomm's QCA6174, QCA9377, WCN6855 and WCN785x and the ids beside them in `ids.py`, and any
   controller of the Bluetooth USB class. That one is asked what it is by commands of the Bluetooth standard: Realtek's and (by the name in the
   device) MediaTek's get their firmware, all others run from their ROM and are only shown under a number Apple's service takes. Without the

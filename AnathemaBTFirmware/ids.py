@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause
-"""The USB ids in Info.plist. ids.py makes Info.plist anew; ids.py list prints them (for crates/anathema-core/data/firmware.json).
+"""The USB ids in Info.plist. ids.py makes Info.plist anew; ids.py list prints them (for crates/anathema-core/data/firmware.json),
+ids.py check says whether Info.plist and the version in info.c are up to date.
 Intel's, Realtek's and Qualcomm's from the tables in FreeBSD's usr.sbin/bluetooth: iwmbtfw/main.c, rtlbtfw/main.c and ath3kfw/main.c."""
 import os, plistlib, sys
 
@@ -12,6 +13,7 @@ REALTEK = {
     0x3555, 0x3570, 0x3571, 0x3572, 0x3586, 0x3587, 0x3591, 0x3592, 0x3600, 0x3612, 0x3616, 0x3617], 0x2357: [0x0604], 0x2550: [0x8761],
     0x2b89: [0x8761], 0x2c4e: [0x0115], 0x2ff8: [0x3051, 0xb011], 0x6655: [0x8771], 0x7392: [0xa611, 0xc611]}
 ID = 'net.summyt.anathema.btfirmware'
+VERSION = '1.6.8'     # info.c has it too (ids.py check)
 
 # usb.ids 2026.12.25 (GPL-2+ or BSD-3-Clause) and FreeBSD's ng_ubt.c (BSD-2-Clause); MediaTek's own vendor number goes by the Bluetooth class
 MEDIATEK = {'0489:e0c8': 'MT7921', '0489:e0cd': 'MT7921 or MT7922', '0489:e0d8': 'MT7922', '0489:e0f1': 'MT7921 or MT7922', '0489:e111': 'MT7925', '04ca:3802': 'MT7921',
@@ -71,7 +73,7 @@ def plist():
     lib = {'com.apple.iokit.IOUSBHostFamily': '1.0.1'}
     lib.update({'com.apple.kpi.' + k: '9.0' for k in ('bsd', 'iokit', 'libkern', 'mach', 'private', 'unsupported')})
     return {'CFBundleDevelopmentRegion': 'en', 'CFBundleExecutable': 'AnathemaBTFirmware', 'CFBundleIdentifier': ID, 'CFBundleInfoDictionaryVersion': '6.0',
-            'CFBundleName': 'AnathemaBTFirmware', 'CFBundlePackageType': 'KEXT', 'CFBundleShortVersionString': '1.6.6', 'CFBundleVersion': '1.6.6',
+            'CFBundleName': 'AnathemaBTFirmware', 'CFBundlePackageType': 'KEXT', 'CFBundleShortVersionString': VERSION, 'CFBundleVersion': VERSION,
             'IOKitPersonalities': p, 'OSBundleLibraries': lib, 'OSBundleRequired': 'Root'}
 
 
@@ -83,6 +85,13 @@ if __name__ == '__main__':
         print('qualcomm', *(f'{v:04x}:{i:04x}' for v, l in QUALCOMM.items() for i in l))
         print('qualcomm, untested', *(f'{v:04x}:{i:04x}' for v, l in sorted(QUALCOMM_UNTESTED.items()) for i in l))
         print('realtek 0bda:0000-ffff', *(f'{v:04x}:{i:04x}' for v, l in sorted(REALTEK.items()) for i in l))
+    elif sys.argv[1:] == ['check']:
+        here = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(here, 'Info.plist'), 'rb') as f, open(os.path.join(here, 'info.c')) as g:
+            if f.read() != plistlib.dumps(plist()):
+                sys.exit('Info.plist is not what ids.py writes')
+            if f'"{VERSION}"' not in g.read():
+                sys.exit(f'info.c does not say version {VERSION}')
     else:
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'Info.plist'), 'wb') as f:
             plistlib.dump(plist(), f)

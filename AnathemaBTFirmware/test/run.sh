@@ -5,6 +5,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 tmp=$(mktemp -d); trap 'rm -r -- "$tmp"' EXIT
 ${CC:-gcc} -Wall -Wextra -Werror -o "$tmp/id" "$here/test_id.c"
 "$tmp/id"
+# one version in three places: Info.plist is what ids.py writes, and info.c says the same
+python3 "$here/../ids.py" check
 ${CC:-gcc} -Wall -Wextra -Werror -o "$tmp/name" "$here/test_name.c"
 "$tmp/name"
 ${CC:-gcc} -Wall -Wextra -Werror -o "$tmp/board" "$here/test_board.c"
