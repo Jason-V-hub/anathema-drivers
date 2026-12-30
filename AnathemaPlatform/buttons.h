@@ -109,3 +109,26 @@ struct ButtonHold {
     }
     bool letGo() { const bool was = down; down = 0; left = 0; return was; }
 };
+
+// After a wake, at the start and once the driver asked for a sleep, a button counts only once it was silent for a while:
+// firmware may tell late of the press that woke the PC, and one that sticks would send it back to sleep every time.
+struct ButtonRest {
+    enum { kSilence = 2 };                      // s
+    bool waiting = false, told = false;
+    uint64_t since = 0;                         // s
+    void begin(uint64_t now) { waiting = true; told = false; since = now; }
+    uint16_t counts(uint16_t pressed, uint64_t now) {           // called with 0 or not at all while nothing is pressed
+        if (waiting && now - since >= kSilence) waiting = false;
+        if (waiting && pressed) since = now;
+        return waiting ? 0 : pressed;
+    }
+};
+
+// macOS 27.3 takes these keys only from an unlocked session: on the lock screen loginwindow logs "screenIsLocked, ignoring"
+// and nothing happens. The PC locks at every sleep, so the second press of a day did nothing. There the driver asks the
+// kernel for the sleep itself. The same for a Sleep button while the display is dark, where the key would only light it;
+// a power button does light it.
+inline bool sleepsByItself(uint16_t pressed, bool canSleep, bool dark, bool locked) {
+    if (!pressed || !canSleep) return false;
+    return dark ? (pressed & kButtonSleep) != 0 : locked;
+}

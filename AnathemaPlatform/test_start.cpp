@@ -19,7 +19,7 @@ enum { kIOReturnSuccess = 0, kIOReturnUnsupported, kIOReturnNotFound, kIOReturnN
 enum { kIOPMPowerStateVersion1 = 1, kIOPMDeviceUsable = 0x8000, kIOPMPowerOn = 2, IOPMAckImplied = 0, kIORegistryIterateRecursively = 1,
        kIOACPIMessageDeviceNotification = 77, kIOACPIAddressSpaceIDEmbeddedController = 3, kIODirectionOut = 2, kIOHIDReportTypeInput = 0,
        kIODisplayPowerStateOff = 0, kIODisplayPowerStateMinUsable, kIODisplayPowerStateOn, kIOPMClamshellClosed = 1, kIOPMClamshellOpened = 2,
-       kIOPMMessageClamshellStateChange = 3, kClamshellStateBit = 1, kClamshellSleepBit = 2 };
+       kIOPMMessageClamshellStateChange = 3, kIOPMSleepNow = 64, kClamshellStateBit = 1, kClamshellSleepBit = 2 };
 #define kIODisplayParametersKey "IODisplayParameters"
 #define iokit_vendor_specific_msg(n) (0x1000 + (n))
 #define kIODisplayBrightnessKey "brightness"
@@ -61,7 +61,7 @@ struct OSData : OSObject { std::vector<uint8_t> b; const void *getBytesNoCopy() 
 struct OSArray : OSObject { std::vector<OSObject *> a; unsigned getCount() { return (unsigned)a.size(); } OSObject *getObject(unsigned i) { return a[i]; } void free() override { for (auto *o : a) o->release(); OSObject::free(); } };
 static int told; static OSObject *given;      // changes the driver told of; the level handed to it
 enum { kIOMessageServicePropertyChange = 0x130, kIOReturnBadArgument = 0x2c2, kIOReturnBusy = 0x2d5 };
-static OSObject *facp, *acpiTables, *sleepOff;
+static OSObject *facp, *acpiTables, *sleepOff, *lockScreen; static int asked;      // asked: times the root domain was told to sleep
 struct OSDictionary : OSObject {
     static OSDictionary *withCapacity(unsigned) { return new OSDictionary; } static OSDictionary *withDictionary(OSDictionary *) { return new OSDictionary; }
     template <class K, class V> bool setObject(K, V) { return true; } template <class K> void removeObject(K) {} template <class K> OSObject *getObject(K k) { if constexpr (std::is_convertible_v<K, const char *>) return !strcmp(k, "FACP") ? facp : !strcmp(k, "AnathemaBrightnessLevel") ? given : nullptr; return nullptr; }
@@ -74,10 +74,11 @@ struct IORegistryEntry : OSObject {
     static const IORegistryPlane *getPlane(const char *) { static IORegistryPlane p; return &p; }
     const char *getName() { return "test"; } void setName(const char *) {}
     IORegistryEntry *copyParentEntry(const IORegistryPlane *) { return nullptr; } IORegistryEntry *getParentEntry(const IORegistryPlane *) { return nullptr; }
-    template <class K, class V> void setProperty(K, V, int = 0) {} template <class K> OSObject *getProperty(K k) { if constexpr (std::is_convertible_v<K, const char *>) return !strcmp(k, "SleepDisabled") ? sleepOff : strcmp(k, "ACPI Tables") ? nullptr : acpiTables; return nullptr; } template <class K> OSObject *copyProperty(K) { return nullptr; }
+    template <class K, class V> void setProperty(K, V, int = 0) {} template <class K> OSObject *getProperty(K k) { if constexpr (std::is_convertible_v<K, const char *>) return !strcmp(k, "SleepDisabled") ? sleepOff : !strcmp(k, "IOConsoleLocked") ? lockScreen : strcmp(k, "ACPI Tables") ? nullptr : acpiTables; return nullptr; } template <class K> OSObject *copyProperty(K) { return nullptr; }
     template <class K> void removeProperty(K) {}
     // the device tree's /product, for as long as a test puts one there
     static inline IORegistryEntry *product, *theWrangler; uint32_t battery; int says;
+    static IORegistryEntry *getRegistryRoot() { static IORegistryEntry root; return &root; }
     static IORegistryEntry *fromPath(const char *path, const IORegistryPlane *p) { if (p == gIOServicePlane && !strcmp(path, "/IOResources/IODisplayWrangler")) { if (theWrangler) theWrangler->retain(); return theWrangler; } if (!product || p != gIODTPlane || strcmp(path, "/product")) return nullptr; product->retain(); return product; }
     void setProperty(const char *k, uint32_t *v, size_t n) { if (strcmp(k, "builtin-battery")) return; says++; battery = 0; memcpy(&battery, v, n < 4 ? n : 4); }
 };
@@ -112,7 +113,7 @@ struct IOService : IORegistryEntry {
     template <class A, class B> static void publishResource(A, B) {} template <class... A> IOReturn messageClient(A...) { return 0; } template <class... A> IOReturn messageClients(A...) { told++; return 0; }
     void free() override { if (powerTree.count(this)) { puts("  FAILED: freed while in the power tree"); exit(1); } OSObject::free(); }
 };
-struct IOPMrootDomain : IOService { IOReturn receivePowerNotification(UInt32) { return 0; } };
+struct IOPMrootDomain : IOService { IOReturn receivePowerNotification(UInt32 m) { asked += m == kIOPMSleepNow; return 0; } };
 struct IOACPIAddress { uint64_t addr64; };
 struct IOACPIPlatformDevice : IOService {
     std::map<std::string, std::function<OSObject *()>> says; std::string id;
@@ -292,10 +293,10 @@ int main()
     every<AnathemaButtons>("buttons", panel);
     auto *b = new AnathemaButtons; b->start(panel);
     auto look = [&](int want, const char *what) { reports = 0; b->poll(); if (reports != want) { printf("  FAILED: buttons, %s: %d reports\n", what, reports); bad++; } };
-    pm1 = 0x100; look(0, "pressed before the start"); pm1 = 0x100; look(1, "a press"); look(0, "still held"); look(0, "still held"); look(1, "let go"); look(0, "once only");
+    pm1 = 0x100; look(0, "pressed before the start"); seconds += 2; pm1 = 0x100; look(1, "a press"); look(0, "still held"); look(0, "still held"); look(1, "let go"); look(0, "once only");
     pm1 = 0x200; look(1, "Sleep");
     b->setPowerState(0, nullptr); pm1 = 0x100; look(0, "while asleep"); look(0, "while asleep"); look(0, "while asleep");
-    b->setPowerState(1, nullptr); look(1, "let go at the wake, and the press that woke it is none"); pm1 = 0x100; look(1, "the first after a sleep"); if (pm1on != 0x300) { printf("  FAILED: buttons, events on: %x\n", pm1on); bad++; }
+    b->setPowerState(1, nullptr); look(1, "let go at the wake, and the press that woke it is none"); seconds += 2; pm1 = 0x100; look(1, "the first after a sleep"); if (pm1on != 0x300) { printf("  FAILED: buttons, events on: %x\n", pm1on); bad++; }
     // a button that is a device: only Notify(0x80) tells of it; `b` has both kinds. Polls while held: 3 = sleep, 8 = the dialog
     auto *power = new IOACPIPlatformDevice, *sleepy = new IOACPIPlatformDevice; power->id = "PNP0C0C"; sleepy->id = "PNP0C0E"; plane.push_back(power); plane.push_back(sleepy);
     auto notify = [](IOACPIPlatformDevice *d, UInt32 code) { if (d->hears) d->hears(d->who, d->ref, kIOACPIMessageDeviceNotification, d, &code, sizeof code); };
@@ -305,6 +306,18 @@ int main()
     notify(power, 0x80); pm1 = 0x100; down("told of and latched", 0x100); soon = 0; notify(power, 0x80); if (soon) { puts("  FAILED: a second word shortens the hold"); bad++; } let("one press, its second word is no other", 3); down("nothing after it", 0);
     IOService::domain = new IOPMrootDomain; pm1 = 0x100; down("sleep allowed", 0x100); let("sleep allowed", 3); sleepOff = kOSBooleanFalse; pm1 = 0x100; down("said to be allowed", 0x100); let("said to be allowed", 3);
     sleepOff = kOSBooleanTrue; pm1 = 0x100; down("sleep switched off", 0x100); let("sleep switched off: the dialog", 8); sleepOff = nullptr; IOService::domain = nullptr;
+    // the lock screen: macOS drops the key there, so the driver asks for the sleep and reports no key
+    auto ask = [&](const char *what, uint16_t bit, int want, int key) { asked = reports = 0; pm1 = bit; b->poll(); b->poll(); if (asked != want || !!b->held.down != !!key) { printf("  FAILED: buttons, %s: asked %d times, key %x\n", what, asked, b->held.down); bad++; } int n = 0; while (b->held.down && n++ < 20) b->poll(); seconds += 2; };
+    auto again = [&] { asked = 0; for (int i = 0; i < 12; i++) { seconds += !(i % 4); pm1 = 0x100; b->poll(); } if (asked != 1) { printf("  FAILED: buttons, locked, pressed on and on: asked %d times\n", asked); bad++; } seconds += 2; };
+    lockScreen = kOSBooleanTrue; ask("locked, no root domain", 0x100, 0, 1);
+    IOService::domain = new IOPMrootDomain; ask("locked", 0x100, 1, 0); ask("locked, Sleep", 0x200, 1, 0); again(); if (reports) { puts("  FAILED: buttons, a key as well"); bad++; }
+    sleepOff = kOSBooleanTrue; ask("locked, sleep switched off", 0x100, 0, 1); sleepOff = nullptr;
+    lockScreen = kOSBooleanFalse; ask("unlocked", 0x100, 0, 1); lockScreen = kOSBooleanTrue;
+    auto *dim = new IOService; IORegistryEntry::theWrangler = dim; dim->lit = 1; asked = 0; pm1 = 0x100; b->poll(); if (asked || b->hurry != 100) { puts("  FAILED: buttons, locked and dark: only light"); bad++; } b->poll();
+    ask("locked and dark, Sleep", 0x200, 1, 0); lockScreen = nullptr; ask("dark, Sleep", 0x200, 1, 0); IORegistryEntry::theWrangler = nullptr;
+    // a button that sticks: after the wake it says "pressed" for ever; let go, it works
+    lockScreen = kOSBooleanTrue; b->setPowerState(0, nullptr); b->setPowerState(1, nullptr); b->poll(); asked = 0; for (int i = 0; i < 40; i++) { seconds += i & 1; pm1 = 0x100; b->poll(); }
+    if (asked || b->held.down) { printf("  FAILED: buttons, stuck since the wake: asked %d times\n", asked); bad++; } seconds += 2; ask("let go", 0x100, 1, 0); lockScreen = nullptr; IOService::domain = nullptr;
     auto *screen = new IOService; IORegistryEntry::theWrangler = screen; const int screens = screen->refs;
     for (unsigned long state : {4, 3}) { screen->lit = state; pm1 = 0x100; down("display on or dimmed", 0x100); let("display on or dimmed", 3); }
     for (OSBoolean *off : {(OSBoolean *)nullptr, kOSBooleanTrue}) for (unsigned long state : {2, 1, 0}) { screen->lit = state; sleepOff = off; pm1 = 0x100; down("display off", 0x100); if (b->hurry != 100) { printf("  FAILED: buttons, display off: let go after %u ms\n", (unsigned)b->hurry); bad++; } let("display off: light only", 1); }

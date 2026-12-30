@@ -772,14 +772,13 @@ OSDefineMetaClassAndStructors(AnathemaHotKeys, IOHIDDevice)
 class AnathemaButtons : public AnathemaPolled {
     OSDeclareDefaultStructors(AnathemaButtons)
     enum { kEvery = 250 };          // ms. A press latches, so none is lost in between
-    enum { kSettle = 2 };           // s after a wake in which the firmware may still tell of the press that caused it
     FixedButtons buttons;
     ButtonHold held;
+    ButtonRest rest;
     AnathemaHotKeys *keys;
     bool asleep;
     volatile bool fresh;            // just started or woken: what is latched is old
     volatile UInt32 notified;       // the buttons a Notify() told of
-    uint64_t wokeAt;                // s
 
     // Many PCs have a button both ways: the second word of a press comes while the key is held and belongs to it.
     static IOReturn heard(void *target, void *button, UInt32 type, IOService *, void *argument, vm_size_t) {
@@ -806,15 +805,23 @@ protected:
         const uint16_t word = (uint16_t)OSBitAndAtomic(0, &notified);
         if (fresh) {
             fresh = false;
-            wokeAt = uptime();
+            rest.begin(uptime());
             buttons.woke(*this);
             if (held.letGo()) tell();
             hurry = 0;
             return;
         }
-        uint16_t pressed = buttons.poll(*this);
-        if (uptime() - wokeAt >= kSettle) pressed |= word;
-        if (held.tick(pressed, kEvery, canSleep(), pressed && dark())) tell();
+        const uint16_t raw = buttons.poll(*this) | word, pressed = rest.counts(raw, uptime());
+        if (raw && !pressed && !rest.told) { rest.told = true; IOLog("AnathemaButtons: a press right after a wake or a sleep request, not counted\n"); }
+        const bool off = pressed && dark(), can = canSleep();
+        IOPMrootDomain *root = getPMRootDomain();
+        if (root && !held.down && sleepsByItself(pressed, can, off, pressed && locked())) {
+            IOLog("AnathemaButtons:%s%s pressed, asking for sleep\n", pressed & kButtonPower ? " power" : "", pressed & kButtonSleep ? " sleep" : "");
+            root->receivePowerNotification(kIOPMSleepNow);
+            rest.begin(uptime());       // the second word of this press, a second press or a stuck button ask for no second sleep
+            return;
+        }
+        if (held.tick(pressed, kEvery, can, off)) tell();
         hurry = held.down ? (held.left < kEvery ? held.left : kEvery) : 0;
         if (!pressed) return;
         IOLog("AnathemaButtons:%s%s pressed\n", pressed & kButtonPower ? " power" : "", pressed & kButtonSleep ? " sleep" : "");
@@ -827,6 +834,11 @@ protected:
         const bool off = wrangler && wrangler->getPowerState() < 3;
         OSSafeReleaseNULL(e);
         return off;
+    }
+    // The lock screen, as the kernel publishes it for everybody (ioreg -n Root).
+    static bool locked() {
+        IORegistryEntry *root = IORegistryEntry::getRegistryRoot();
+        return root && root->getProperty("IOConsoleLocked") == kOSBooleanTrue;
     }
     // Sleep switched off (pmset disablesleep, which anathema-sleep-switch sets where the display can't come back) refuses it
     // without a word, so then too the dialog. Otherwise the question IOPMrootDomain asks; no answer: another platform
@@ -847,6 +859,7 @@ public:
         OSData *fadt = tables ? OSDynamicCast(OSData, tables->getObject("FACP")) : nullptr;
         buttons = FixedButtons();
         held = ButtonHold();
+        rest = ButtonRest();
         if (!wanted) return false;
         // none in the registers: there may be one that is a device, see ready()
         if (!fadt || !buttons.take((const uint8_t *)fadt->getBytesNoCopy(), fadt->getLength())) buttons = FixedButtons();
