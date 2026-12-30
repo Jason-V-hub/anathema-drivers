@@ -615,6 +615,28 @@ static void test_refill(void)
 	host_on_sleep = NULL;
 	OK(k > 10 && k < 1000 && refused < k - 5); printf("  one of %d requests refused, long resets: %d times not recognised\n", k - 1, refused);
 }
+/* the same with no large pieces left: the firmware gets all it asked for in several, again after a restart, and nothing stays behind */
+static void test_pieces(void)
+{
+	extern size_t host_dma_max;
+	static const struct { u32 units, size, max; bool good; } w[] = { { 600, 1000, 0, true }, { 600, 1000, 300000, true }, { 600, 1000, 160000, true }, { 601, 1001, 80000, true },
+		{ 1, 600000, 300000, false }, { 6000, 1000, 80000, false }, { 64, 1000, 61440, false } };
+	for (u32 i = 0; i < ARRAY_SIZE(w); i++) {
+		u32 whole = w[i].units * ((w[i].size + 3) & ~3u);
+		memset(&card_sw, 0, sizeof card_sw); card_power_on(); limit(60, "pieces");
+		card_sw.wants.says = 1; card_sw.wants.units = w[i].units; card_sw.wants.size = w[i].size; host_dma_max = w[i].max;
+		int r = rtw_sta_probe(NULL, 0x168c, card_type->id, card_type->subvendor, card_type->subdevice, &ev, NULL);
+		printf("  %u bytes, none above %u: probe %d, %u pieces, the largest %u\n", whole, w[i].max, r, card_n.chunks, card_n.chunk_most);
+		OK(w[i].good ? r == 0 : r < 0);
+		if (!r) {
+			OK(card_n.chunk_bytes == whole); OK(w[i].max ? card_n.chunks > 1 && card_n.chunk_most <= w[i].max : card_n.chunks == 1);
+			if (!start_and_join()) { OK(card_n.chunk_bytes == whole); end(); }
+			rtw_sta_remove();
+		}
+		host_dma_max = 0; gone(__LINE__);
+	}
+	memset(&card_sw, 0, sizeof card_sw); card_power_on();
+}
 /* the firmware asks for memory, as some do: what it can mean is given, anything else is refused before macOS is asked */
 static void test_wants(void)
 {
@@ -641,6 +663,7 @@ static void one_case(const char *c)
 	if (IS("goes") || IS("nonsense")) { if (IS("goes")) test_goes(); else test_nonsense(); r = probe(); OK(r == 0); if (!r) { if (!start_and_join()) end(); rtw_sta_remove(); gone(__LINE__); } return; }
 	if (IS("nomem")) { test_nomem(); return; }
 	if (IS("refill")) { test_refill(); return; }
+	if (IS("pieces")) { test_pieces(); limit(0, NULL); return; }
 	if (IS("wants")) { test_wants(); limit(0, NULL); return; }
 	if (IS("variant")) { static const u8 t[] = "\x01\x05\0\0\x07" "abc\0" "\0" "\xf8\x09\0\0\0\0\0\0\x01" "BDF_RV_0519\0" "\0" "\x7f\x04\0\0" "\0"; memcpy(smbios, t, sizeof t); smbios_len = sizeof t; host_awaits = "variant 'RV_0519'"; }
 	if (IS("cut")) { static const u8 t[] = "\xf8\x09\0\0\0\0\0\0\x01" "BDF_RV_0519"; memcpy(smbios + 64 - 20, t, 20); memmove(smbios, smbios + 44, 20); smbios_len = 20; host_awaits = "variant ''"; }

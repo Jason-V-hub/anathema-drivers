@@ -5427,10 +5427,12 @@ void ath10k_wmi_event_vdev_resume_req(struct ath10k *ar, struct sk_buff *skb)
 	ath10k_dbg(ar, ATH10K_DBG_WMI, "WMI_VDEV_RESUME_REQ_EVENTID\n");
 }
 
-/* Memory for the firmware, in one piece: the card names how much. Its files
+/* Memory for the firmware: the card names how much. Its files
  * ask for some hundred kilobytes; more than this is no request.
  */
 #define ATH10K_WMI_CHUNK_MAX	(64 * 1024 * 1024)
+/* It is told address and length of every chunk, so a request macOS has no room for in one piece is given in smaller ones; one of this size is not divided any more */
+#define ATH10K_WMI_CHUNK_MIN	(64 * 1024)
 
 static int ath10k_wmi_alloc_chunk(struct ath10k *ar, u32 req_id,
 				  u32 num_units, u32 unit_len)
@@ -5447,11 +5449,21 @@ static int ath10k_wmi_alloc_chunk(struct ath10k *ar, u32 req_id,
 		return -EINVAL;
 	}
 
-	pool_size = num_units * round_up(unit_len, 4);
-	vaddr = dma_alloc_coherent(ar->dev, pool_size, &paddr, GFP_KERNEL);
-
-	if (!vaddr)
+	if (idx == ARRAY_SIZE(ar->wmi.mem_chunks)) {
+		ath10k_warn(ar, "no memory for the firmware: it is in %d pieces already\n", idx);
 		return -ENOMEM;
+	}
+
+	for (;; num_units = (num_units + 1) / 2) {
+		pool_size = num_units * round_up(unit_len, 4);
+		vaddr = dma_alloc_coherent(ar->dev, pool_size, &paddr, GFP_KERNEL);
+		if (vaddr)
+			break;
+		if (num_units < 2 || pool_size <= ATH10K_WMI_CHUNK_MIN) {
+			ath10k_warn(ar, "no memory for the firmware: %u bytes in one piece\n", pool_size);
+			return -ENOMEM;
+		}
+	}
 
 	ar->wmi.mem_chunks[idx].vaddr = vaddr;
 	ar->wmi.mem_chunks[idx].paddr = paddr;
@@ -5472,7 +5484,9 @@ static int ath10k_wmi_alloc_host_mem(struct ath10k *ar, u32 req_id,
 		if (ret < 0)
 			return ret;
 
-		num_units -= ret;
+		if (num_units -= ret)
+			ath10k_info(ar, "the firmware's memory comes in pieces: %u bytes, %u of %u to go\n",
+				    ret * (u32)round_up(unit_len, 4), num_units, num_units + ret);
 	}
 
 	return 0;

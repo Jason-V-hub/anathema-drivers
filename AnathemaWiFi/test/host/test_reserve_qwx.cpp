@@ -63,6 +63,46 @@ int main()
 	uint32_t was = reserveN; R(qwx_os_dma_room(0x420000) && reserveN == was, "no room in %zu bytes, or taken by the question", reserve->size);
 	R(!qwx_os_dma_room(reserve->size + 1), "room for more than there is");
 	DmaMem *r = reserve; reserve = nullptr; R(!qwx_os_dma_room(0x420000), "room without a reserve"); reserve = r;
+	/* a card that came too late for a reserve: its large pieces go to the next load, the small ones back, and it never becomes more */
+	unload(); pl->removeProperty(kReserveKey);
+	const long base = kitDmaLive; uint64_t was0 = 0, was1 = 0;
+	auto give = [](bool ran, bool off, bool gone) {
+		FakeClient cl; IOPCIDevice pci; pci.cfg[0] = 0xcb; pci.cfg[1] = 0x17; pci.inactive = gone;
+		QwxBackend *b = new QwxBackend(nullptr, &pci, &cl); b->ran = ran;
+		if (!off) kitCfg = [](int, UInt16) -> UInt16 { return 0xffff; };
+		delete b; kitCfg = nullptr;
+	};
+	for (int load = 0; load < 6; load++) {
+		kitDmaMax = load ? 65536 : 600000;
+		takeReserve(); R(!reserve, "late %d: a reserve", load);
+		uint64_t a0 = 0, a1 = 0, a2 = 0; void *h0 = nullptr, *h1 = nullptr, *h2 = nullptr;
+		uint8_t *v = (uint8_t *)qwx_os_dma_alloc(524288, 4096, &a0, &h0);
+		qwx_os_dma_alloc(262143, 65536, &a1, &h1); qwx_os_dma_alloc(65536, 4096, &a2, &h2);
+		R(h0 && h1 && h2 && !(a1 & 65535), "late %d: no memory (%p %p %p)", load, h0, h1, h2);
+		if (!load) was0 = a0, was1 = a1;
+		R(a0 == was0 && a1 == was1, "late %d: other pieces", load);
+		if (v) { R(!v[0] && !v[524287], "late %d: the last load's bytes are in it", load); memset(v, 0xa5, 524288); }
+		qwx_os_dma_free(h0); qwx_os_dma_free(h1); qwx_os_dma_free(h2);
+		give(true, true, false);
+		R(kitDmaLive == base + 2 && !keptDma, "late %d: %ld pieces instead of 2", load, kitDmaLive - base);
+		unload();
+	}
+	/* more than the largest reserve is not kept: what was given back last is */
+	kitDmaMax = 9u << 20; pl->removeProperty(kPiecesKey); const long base2 = kitDmaLive; takeReserve();
+	{ void *hs[6]; for (int i = 0; i < 6; i++) qwx_os_dma_alloc(8u << 20, 4096, &pa, &hs[i]); for (void *x : hs) qwx_os_dma_free(x); }
+	give(true, true, false); R(kitDmaLive == base2 + 4, "%ld pieces of 8 MB kept", kitDmaLive - base2);
+	unload(); kitDmaMax = 65536; takeReserve(); qwx_os_dma_alloc(8u << 20, 4096, &first, &h); R(h && first == pa, "not the last piece first"); if (h) qwx_os_dma_free(h);
+	/* a card that doesn't confirm: nothing is handed on, nothing given back */
+	const long all4 = kitDmaLive; give(true, false, false);
+	R(!pl->copyProperty(kPiecesKey) && keptDma && kitDmaLive == all4, "pieces a card may write to are handed on, or given back");
+	/* something else under that name */
+	unload(); odd = new OSObject; pl->setProperty(kPiecesKey, odd); takeReserve(); R(!keptDma && odd->refs == 1 && !pl->copyProperty(kPiecesKey), "odd pieces: %d counts", odd->refs);
+	/* a kept piece is given out again only where the next one may lie */
+	kitDmaMax = 600000; void *hh[3]; uint64_t p3[3];
+	for (int i = 0; i < 3; i++) qwx_os_dma_alloc(262143, 4096, &p3[i], &hh[i]);
+	for (void *x : hh) qwx_os_dma_free(x);
+	R((p3[0] | p3[1] | p3[2]) & 65535, "the pieces lie too well for this check");
+	for (int i = 0; i < 4; i++) { qwx_os_dma_alloc(262143, 65536, &pa, &h); R(h && !(pa & 65535), "a piece at %llx for the ring", (unsigned long long)pa); }
 	printf("test_reserve_qwx: %d checks, %d bad\n", checks, bad);
 	return bad != 0;
 }

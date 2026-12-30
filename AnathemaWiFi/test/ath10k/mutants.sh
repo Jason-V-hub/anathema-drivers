@@ -89,6 +89,10 @@ W='"firmware asks for %u x %u bytes of memory: refused\n",
 try 'no end: it waits' wants $K/wmi.c "$W" "$W for (;;) msleep(10);"
 try 'no end: it runs in circles with the lock' wants $K/wmi.c "$W" "$W rtw_os_lock(); for (;;) barrier();"
 try 'no end: nobody gets the lock' wants $K/wmi.c "$W" "$W { extern int usleep(unsigned); rtw_os_lock(); for (;;) usleep(1000); }"
+try 'the firmware gets its memory whole or not at all' pieces $K/wmi.c 'if (num_units < 2 || pool_size' 'if (1 || pool_size'
+try 'only the first piece of the memory for the firmware' pieces $K/wmi.c 'if (num_units -= ret)' 'if (num_units = 0)'
+try 'more pieces of memory than there are places' pieces $K/wmi.c 'if (idx == ARRAY_SIZE(ar->wmi.mem_chunks))' 'if (0)'
+try 'pieces of a few bytes' pieces $K/wmi.c 'pool_size <= ATH10K_WMI_CHUNK_MIN' 'pool_size <= 4096'
 try 'more requests for memory than there are' wants $K/wmi.c '		if (!arg.mem_reqs[i]) {' '		if (false) {'
 }
 all

@@ -166,6 +166,14 @@ struct OSObject {
 #define OSSafeReleaseNULL(x) do { if (x) { (x)->release(); (x) = nullptr; } } while (0)
 
 struct OSDictionary : OSObject {};
+struct OSArray : OSObject {
+	std::vector<OSObject *> of;
+	static OSArray *withCapacity(unsigned) { return new OSArray; }
+	~OSArray() { for (OSObject *o : of) o->release(); }
+	bool setObject(OSObject *o) { o->retain(); of.push_back(o); return true; }
+	unsigned getCount() const { return (unsigned)of.size(); }
+	OSObject *getObject(unsigned i) const { return i < of.size() ? of[i] : nullptr; }
+};
 /* (the platform object: properties that outlive a driver) */
 struct IOService : OSObject {
 	std::map<std::string, OSObject *> props;
