@@ -1851,6 +1851,23 @@ int hgtRunRing(Hgt *h, const uint32_t *dw, uint32_t n)
 	return HGT_ELOST;
 }
 #if HGT_GEN == 8
+// Which threads the last clearing job had, in three or four lines whatever came: if a chip numbers its units otherwise than we think, one start tells how. A digit pair for each unit from 0 to 15, a bit for each thread
+static void sayPlaces(Hgt *h)
+{
+	const volatile uint32_t *m = (const volatile uint32_t *)h->eu.cpu + EU_MARKS / 4;
+	uint32_t odd = 0, at[6] = {}, slms = 0;
+	for (uint32_t slice = 0; slice < 2; slice++) {
+		uint32_t u[12] = {};
+		for (uint32_t i = 0; i < 384; i++) if (m[slice << 9 | i] == h->mark) u[i >> 5] |= 1u << (24 - (i >> 3 & 3) * 8 + (i & 7));
+		LOG(h, "threads of slice %u, units 0 to 15 of each subslice: %08x %08x %08x %08x, %08x %08x %08x %08x, %08x %08x %08x %08x", slice, u[0], u[1], u[2], u[3], u[4], u[5], u[6], u[7], u[8], u[9], u[10], u[11]);
+	}
+	for (uint32_t i = 0; i < EU_PLACES; i++) if (m[i] == h->mark) {
+		if (euPlace(i) == EU_NONE && odd++ < 6) at[odd - 1] = i >= EU_SLM_AT && i < EU_SLM_AT + 16 ? 0x10000 | (i & 15) << 12 : euSr0(i);
+		if (i >= EU_SLM_AT && i < EU_SLM_AT + 16) slms |= 1u << (i & 15);
+	}
+	LOG(h, "local memories %x, last thread %s", slms, m[EU_FLAG] == h->mark ? "started" : "NOT seen");
+	if (odd) LOG(h, "marks at places that this chip doesn't have: %u, sr0 of the first (10000: a local memory's): %x %x %x %x %x %x", odd, at[0], at[1], at[2], at[3], at[4], at[5]);
+}
 // Does the chip keep a client from writing to read-only pages? The checked copies of its commands lie in such (hgt_parse.h), and i915 and the manual don't say the same. In the kernel's own space, with nobody else in the engine.
 // HGT_RO_*: what was seen. Only all four are good: a store that arrives nowhere proves nothing
 uint32_t hgtReadOnly(Hgt *h)
@@ -1860,7 +1877,10 @@ uint32_t hgtReadOnly(Hgt *h)
 	HgtMem m = {};
 	HgtSpace *k = &h->space[0];
 	if (!hgtIdle(h) || h->lost) return 0;
-	if ((h->cur && !leave(h)) || !clearEU(h, 1) || !enter(h, k)) {          // first: what the units hold is still somebody's
+	if (h->cur && !leave(h)) { LOG(h, "read-only pages: not asked, the engine isn't free"); h->residue = HGT_NOBODY; reset(h); return 0; }
+	const bool cleared = clearEU(h, 1);                      // first: what the units hold is still somebody's
+	if (h->eu.cpu) sayPlaces(h);
+	if (!cleared || !enter(h, k)) {
 		LOG(h, "read-only pages: not asked, the clearing before it failed");
 		h->residue = HGT_NOBODY;
 		reset(h);

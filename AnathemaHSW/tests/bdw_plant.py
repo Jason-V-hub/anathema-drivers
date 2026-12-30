@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # Plants one defect after the other into a copy of the engine: bdw_test must fail with each. OUT = a folder for the copies and programs
-import os, subprocess, sys
+import os, shutil, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
-here = os.path.dirname(os.path.abspath(__file__)); out = os.environ["OUT"]; src = {f: open(here + "/../" + f).read() for f in ("hgt.cpp", "hgt_eu.cpp")}
+here = os.path.dirname(os.path.abspath(__file__)); out = os.environ["OUT"]; src = {f: open(here + "/../" + f).read() for f in ("hgt.cpp", "hgt_eu.cpp", "hgt_eu.h")}
 plants = [
  ("stage 2 resets", "\th->up = false;\n\thgtStop(h);\n\treturn HGT_ESTAGE;", "\thgtStop(h);\n\treturn HGT_ESTAGE;"),
  ("clock kept out, back after sleep", "if (!h->noClock) clock(h, cap);", "clock(h, cap);"),
@@ -40,8 +40,10 @@ plants = [
  ("half of the groups", "REST = EU_THREADS - SLM_GROUPS", "REST = EU_THREADS / 2 - SLM_GROUPS", "hgt_eu.cpp"),
  ("one slice only", "| 1 << 7 | 1 << 6); o.put(0); o.put(2 << 16 | 2);", "| 1 << 7 | 1 << 6); o.put(1); o.put(2 << 16 | 2);", "hgt_eu.cpp"),
  ("local memory of one slice", "SLM_GROUPS = EU_SLMS,", "SLM_GROUPS = 3,", "hgt_eu.cpp"),
- ("a mark where no thread is counts", "(i >> 7 & 3) < 3 && (i >> 3 & 15) < 8 && (i & 7) < 7 ? n + 1 : n | EU_ODD", "true ? n + 1 : 0", "hgt_eu.cpp"),
- ("local memories' marks not looked at", "n = i >> 2 < 2 && (i & 3) < 3 ? n + (1 << 16) : n | EU_ODD;\n", ";\n\tn += EU_SLMS << 16;\n", "hgt_eu.cpp"),
+ ("a mark where no thread is counts", "case EU_NONE: n |= EU_ODD; break;", "case EU_NONE: break;", "hgt_eu.cpp"),
+ ("units numbered 0 to 7", "i < 1024 && (i >> 7 & 3) < 3 && !(i >> 3 & 4) && (i & 7) < 7", "i < 1024 && (i >> 7 & 3) < 3 && (i >> 3 & 15) < 8 && (i & 7) < 7", "hgt_eu.h"),
+ ("a third slice counts", "return i < 1024 && (i >> 7 & 3) < 3", "return (i >> 7 & 3) < 3", "hgt_eu.h"),
+ ("local memories' marks not looked at", "case EU_LOCAL: n += 1 << 16; break;", "case EU_LOCAL: n = (n & 0xffff) | EU_SLMS << 16; break;", "hgt_eu.cpp"),
  # the probe for read-only pages
  ("the probe's page is writable", ".cpu)[i] = pteRO(m.bus[i]);", ".cpu)[i] = pteOf(m.bus[i]);"),
  ("the probe's marks are writable", "if (h->marksRO) for", "if (false) for"),
@@ -62,10 +64,12 @@ def run(i):
 	for x, y in zip(*((a, b) if isinstance(a, tuple) else ((a,), (b,)))):
 		if text.count(x) != 1: return name, "NOT PLANTED (%d places)" % text.count(x)
 		text = text.replace(x, y)
-	f = "%s/plant%d.cpp" % (out, i); exe = "%s/plant%d" % (out, i)
-	open(f, "w").write(text)
-	other = here + ("/../hgt.cpp" if file == "hgt_eu.cpp" else "/../hgt_eu.cpp")
-	c = subprocess.run(["nice", "-n", "39", "c++", "-std=gnu++17", "-g", "-O1", "-w", "-DHGT_GEN=8", "-DHGT_CLEAR_PROVEN=%d" % (not one), "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", here + "/bdw_test.cpp", f, other, "-I" + here + "/..", "-o", exe], capture_output=True, text=True)
+	exe = "%s/plant%d" % (out, i); tree = "%s/tree%d" % (out, i); os.makedirs(tree + "/tests", exist_ok=True)              # a whole copy: a defect in a header must reach every file
+	for d in ("", "tests/"):
+		for n in os.listdir(here + "/../" + d):
+			if n.endswith((".h", ".cpp")): shutil.copyfile(here + "/../" + d + n, tree + "/" + d + n)
+	open(tree + "/" + file, "w").write(text)
+	c = subprocess.run(["nice", "-n", "39", "c++", "-std=gnu++17", "-g", "-O1", "-w", "-DHGT_GEN=8", "-DHGT_CLEAR_PROVEN=%d" % (not one), "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", tree + "/tests/bdw_test.cpp", tree + "/hgt.cpp", tree + "/hgt_eu.cpp", "-o", exe], capture_output=True, text=True)
 	if c.returncode: return name, "NOT BUILT " + c.stderr[:300]
 	try: r = subprocess.run([exe], capture_output=True, text=True, timeout=1800, env=dict(os.environ, FIRST="1", ASAN_OPTIONS="quarantine_size_mb=8"))
 	except subprocess.TimeoutExpired: return name, "NOT CAUGHT: never ends, no check said so"

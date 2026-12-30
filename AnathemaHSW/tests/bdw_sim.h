@@ -181,13 +181,14 @@ struct Sim {
 				} else if (is(code, kClear, sizeof kClear / 4)) {
 					if (at(d + 24) >> 16 & 31) bad("local memory for a thread that has none");
 					if (c[7] != rest || !slms) { bad("not every thread", c[7]); break; }
-					// all run at once now: each says its place as the program makes it from sr0 (slice 14-15, subslice 12-13, unit 8-11, thread 0-2)
+					// all run at once now: each says its place as the program makes it from sr0 (slice 14-15, subslice 12-13, unit 8-11, thread 0-2; bdw_eu.h)
 					int no = 0, sl = 0; bool all = true;
 					for (uint32_t slice = 0; slice < 2; slice++) for (uint32_t ss = 0; ss < 3; ss++) {
 						const uint32_t sr = slice << 14 | ss << 12;
 						if (sl++ == lazySlm && lazyTimes) all = false; else leave(0x410 + (sr >> 12 & 15));
-						for (uint32_t t = 0; t < 56; t++) if (no++ == lazyThread && lazyTimes) all = false; else { const uint32_t x = sr | (t / 7) << 8 | t % 7; leave((x >> 5 & 0x7f8) | (x & 7)); }
+						for (uint32_t t = 0; t < 56; t++) if (no++ == lazyThread && lazyTimes) all = false; else { const uint32_t x = Eus::sr((int)((slice * 3 + ss) * Eus::PER + t)); leave((x >> 5 & 0x7f8) | (x & 7)); }
 					}
+					leave(0x400);                                          // the last thread has started
 					if (alsoAt) leave(alsoAt);
 					if (!all) lazyTimes--; else { units = 0; jobs++; }
 				} else bad("not the clearing programs");
@@ -401,7 +402,8 @@ struct Sim {
 	static constexpr uint64_t foundEntry = 0x8c001001;     // the global table is full from the start: its last entry there
 	void found(uint32_t r) { for (const auto &f : asFound) if (f[0] == r) { reg[r] = f[1]; return; } reg[r] = 0; }
 	Sim() { for (const auto &f : asFound) reg[f[0]] = f[1]; units = 0xdead; }
-	static void say(void *c, const char *f, ...) { if (!((Sim *)c)->verbose) return; va_list a; va_start(a, f); printf("  hgt: "); vprintf(f, a); puts(""); va_end(a); }
+	std::string said;                                       // the driver's lines, a line end after each
+	static void say(void *c, const char *f, ...) { char b[256]; va_list a; va_start(a, f); vsnprintf(b, sizeof b, f, a); va_end(a); ((Sim *)c)->said += b; ((Sim *)c)->said += '\n'; if (((Sim *)c)->verbose) printf("  hgt: %s\n", b); }
 	HgtOps ops()
 	{
 		HgtOps o = {};

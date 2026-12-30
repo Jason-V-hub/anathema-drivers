@@ -13,7 +13,9 @@ struct Eus {
 	std::vector<uint32_t> slm = std::vector<uint32_t>(6 * SLM_WORDS);
 	const char *wrong = nullptr;
 
-	static uint32_t sr(int place) { const int ss = place / PER, t = place % PER; return (ss / 3) << 14 | (ss % 3) << 12 | (t / 7) << 8 | t % 7; }
+	// sr0 as a real chip has it: a subslice's eight units are two rows of four, numbers 0 to 3 and 8 to 11. Seen on an HD 530 (Gen9, the same sr0) and in the numbers of a real HD 6000
+	// (2026-12-30: a driver that expected 0 to 7 found 168 of 336 threads and one at an odd place); PRM Broadwell vol 2c, TDL_THR_PF_STATUS0 and 1: "Row0, EU3" to "Row1, EU0"
+	static uint32_t sr(int place) { const int ss = place / PER, t = place % PER, u = t / 7; return (ss / 3) << 14 | (ss % 3) << 12 | ((u & 4) << 1 | (u & 3)) << 8 | t % 7; }
 	void no(const char *w) { if (!wrong) wrong = w; }
 	static int size(uint32_t type) { return type < 2 ? 4 : 2; }
 	uint8_t *reg(Regs &r, uint32_t file, uint32_t n, uint32_t byte)

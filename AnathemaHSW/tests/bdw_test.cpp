@@ -227,7 +227,10 @@ static void clearing()
 	two("a thread of the second slice is never reached", [](Sim &s) { s.lazyThread = 200; }, false);
 	two("a local memory is never reached", [](Sim &s) { s.lazySlm = 4; }, false);
 	two("a thread at a place that a GT3 doesn't have", [](Sim &s) { s.alsoAt = 3 << 7; }, false);
-	two("a ninth unit", [](Sim &s) { s.alsoAt = 8 << 3; }, false);
+	two("a fifth unit in the first row", [](Sim &s) { s.alsoAt = 4 << 3; }, false);
+	two("a fifth unit in the second row", [](Sim &s) { s.alsoAt = 12 << 3; }, false);
+	two("an eighth thread", [](Sim &s) { s.alsoAt = 8 << 3 | 7; }, false);
+	two("a thread of a third slice", [](Sim &s) { s.alsoAt = 2 << 9 | 8 << 3; }, false);
 	two("one missed and one too many", [](Sim &s) { s.lazyThread = 17; s.alsoAt = 7; }, false);
 	part = "fuses";
 	struct { uint32_t r, v; int e; } f[] = {{FUSE2, 1 << 25, HGT_EREFUSED}, {FUSE2, 7 << 25, HGT_EREFUSED}, {FUSE2, 3 << 25 | 1 << 21, HGT_EREFUSED}, {EU_DISABLE0, 1 << 23, HGT_EREFUSED}, {EU_DISABLE0, 1u << 31, HGT_EREFUSED}, {EU_DISABLE1, 0xffff8000, HGT_EREFUSED}, {EU_DISABLE1, 0x10000, 0}};
@@ -274,6 +277,31 @@ static void real()
 }
 #endif
 // the probe tells a chip that keeps to read-only pages from one that doesn't, and leaves the engine working
+// Which places count as a GT3's: by the numbers a real HD 6000 gave on 2026-12-30, when units 0 to 7 were expected: 168 threads and an odd place
+static void places()
+{
+	part = "places";
+	const uint32_t mark = 0x1234567;
+	std::vector<uint32_t> b(EU_PAGES * 1024); uint32_t *m = b.data() + EU_MARKS / 4;
+	auto fill = [&](uint32_t (*unit)(uint32_t)) {
+		std::fill(b.begin(), b.end(), 0); m[EU_FLAG] = mark;
+		for (uint32_t s = 0; s < 6; s++) { const uint32_t sr = s / 3 << 14 | s % 3 << 12; m[EU_SLM_AT + (sr >> 12)] = mark; for (uint32_t t = 0; t < 56; t++) { const uint32_t x = sr | unit(t / 7) << 8 | t % 7, i = (x >> 5 & 0x7f8) | (x & 7); OK(euSr0(i) == x); m[i] = mark; } }
+	};
+	fill([](uint32_t u) { return (u & 3) | (u & 4) << 1; }); OK(hgtClearSeen(m - EU_MARKS / 4, mark) == EU_ALL);
+	uint32_t n = 0; for (uint32_t i = 0; i < EU_PLACES; i++) n += m[i] == mark; OK(n == 336 + 6 + 1);
+	for (uint32_t i = 0; i < EU_PLACES; i++) {              // one less or one more is never all, wherever it is
+		const uint32_t was = m[i]; if (i == EU_FLAG) continue;
+		m[i] = was ? 0 : mark; const uint32_t seen = hgtClearSeen(b.data(), mark); m[i] = was;
+		if (seen == EU_ALL || !!(seen & EU_ODD) != !was) { printf("  place %x\n", i); OK(false); }
+	}
+	fill([](uint32_t u) { return u; }); OK(hgtClearSeen(b.data(), mark) == (EU_ODD | 6 << 16 | 168));        // a row of eight: not this chip
+	part = "places in the log";
+	auto line = [](Rig &r, const char *x) { const bool y = r.s.said.find(x) != std::string::npos; if (!y) printf("%s", r.s.said.c_str()); return y; };
+	const char *whole = "slice 1, units 0 to 15 of each subslice: 7f7f7f7f 00000000 7f7f7f7f 00000000, 7f7f7f7f 00000000 7f7f7f7f 00000000, 7f7f7f7f 00000000 7f7f7f7f 00000000";
+	{ Rig r; OK(hgtReadOnly(&r.h) == HGT_RO_GOOD); OK(line(r, whole)); OK(line(r, "local memories 77, last thread started")); OK(r.s.said.find("doesn't have") == std::string::npos); clean(r); r.stop(); }
+	{ Rig r; r.s.alsoAt = 5 << 3 | 2; OK(hgtReadOnly(&r.h) != HGT_RO_GOOD); OK(line(r, whole)); OK(line(r, "doesn't have: 1, sr0 of the first (10000: a local memory's): 502 0")); r.stop(); }
+	{ Rig r; r.s.lazyThread = 336 - 56; OK(hgtReadOnly(&r.h) != HGT_RO_GOOD); OK(line(r, "slice 1, units 0 to 15 of each subslice: 7f7f7f7f 00000000 7f7f7f7f 00000000, 7f7f7f7f 00000000 7f7f7f7f 00000000, 7e7f7f7f")); r.stop(); }
+}
 static void readOnly()
 {
 	part = "read-only pages";
@@ -354,9 +382,9 @@ int main(int argc, char **argv)
 #ifdef REAL_CHECKER
 	real(); marks(true); marks(false, true); marks(false);
 #elif !HGT_CLEAR_PROVEN
-	alone(); readOnly(); stages();
+	places(); alone(); readOnly(); stages();
 #else
-	readOnly();
+	places(); readOnly();
 	for (int i = 0; i < 2; i++) { Sim::thin = !i; works(); pieces(); secrets(); clearing(); }      // first with a reset that clears no more than it must: it comes before every other client and would hide what the switch itself forgets
 	faults(); stages();
 #endif

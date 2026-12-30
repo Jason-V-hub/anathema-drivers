@@ -16,7 +16,7 @@ namespace {
 enum : uint32_t {                       // offsets in the buffer
 	KERNEL1 = 0x1000, KERNEL2 = 0x1800, DESC = 0x2000, CURBE = 0x2100, SLM_GROUPS = EU_SLMS, REST = EU_THREADS - SLM_GROUPS,
 #if HGT_GEN == 8
-	HALVES = 0x1040, MARKS_SIZE = 0x2000, MOCS = 0x78,      // MOCS: write-back, as Mesa has it (isl.c:218)
+	MARKS_SIZE = EU_PLACES * 4, MOCS = 0x78,      // MOCS: write-back, as Mesa has it (isl.c:218)
 #else
 	HALVES = 0xc00, MARKS_SIZE = 0x1000, // in the marks
 #endif
@@ -105,8 +105,12 @@ uint32_t hgtClearSeen(const volatile uint32_t *b, uint32_t mark)
 	uint32_t n = 0;
 #if HGT_GEN == 8
 	// each place by itself: slice, subslice, unit, thread (sr0). A count alone would also be right if one thread said another's name
-	for (uint32_t i = 0; i < 1024; i++) if (m[i] == mark) n = (i >> 7 & 3) < 3 && (i >> 3 & 15) < 8 && (i & 7) < 7 ? n + 1 : n | EU_ODD;      // slice from bit 9
-	for (uint32_t i = 0; i < 16; i++) if (m[HALVES / 4 + i] == mark) n = i >> 2 < 2 && (i & 3) < 3 ? n + (1 << 16) : n | EU_ODD;
+	for (uint32_t i = 0; i < EU_PLACES; i++) if (m[i] == mark) switch (euPlace(i)) {
+		case EU_THREAD: n++; break;
+		case EU_LOCAL: n += 1 << 16; break;
+		case EU_NONE: n |= EU_ODD; break;
+		case EU_START: break;
+	}
 #else
 	for (uint32_t i = 0; i < 256; i++) n += m[i] == mark;
 	for (uint32_t i = 0; i < EU_SLMS; i++) n += (m[HALVES / 4 + i] == mark) << 16;
