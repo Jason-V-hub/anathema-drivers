@@ -48,6 +48,12 @@ cookie and keep the cookie stable through relocation. An absent GOP,
 ambiguous path, modeset or reset invalidates the snapshot. Never substitute
 the virtual VGA framebuffer or infer the owner from an address alone.
 
+Pass the independently verified, page-aligned VRAM size in bytes after the
+current aperture in `bootHead` and `planBootCopy`. The surface and its entire
+pinned reservation must fit both the aperture and VRAM. A 32 GiB BAR alone
+does not make 32 GiB accessible. The original overloads reject windows larger
+than 256 MiB. Use the explicit limit even for smaller windows when known.
+
 `BootSurface` uses byte counts, including pitch. `PinnedSurface.offset` is the
 start of an exclusive VRAM reservation relative to VRAM zero. Its GPU mapping
 must start at that same offset and stay pinned through completion. The planner
