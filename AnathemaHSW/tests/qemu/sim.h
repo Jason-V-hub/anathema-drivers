@@ -9,6 +9,7 @@ extern "C" {
 void *bdwNew(uint64_t *gtt, uint32_t *(*ram)(void *, uint64_t), void *of);
 void bdwEnd(void *);
 void bdwTable(void *, uint64_t (*entry)(void *of, uint32_t n));      // the global table is another device's
+bool bdwShader(void *);                          // a client had a shader run
 unsigned bdwActed(void *);                      // how often the driver met a planted fault
 #define BDW_RP_STATE_CAP 0x145998               // sim.cpp checks it
 #define BDW_FOUND_ENTRY 0x8c001001ull

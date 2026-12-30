@@ -4,6 +4,9 @@
 #include "../hgt_parse.h"
 #include <memory>
 #include "marksjob.h"
+#ifdef HGT_MARKS_TEST_NEVER_SHIP
+#include "../hgt_marks.h"
+#endif
 
 static int checks, failed, evil;
 static const char *part = "";
@@ -351,6 +354,34 @@ static void marks(bool taken, bool hole = false)
 	r.stop();
 }
 #endif
+#ifdef HGT_MARKS_TEST_NEVER_SHIP
+// What the kext's test build does with a real chip, line for line (hgt_marks.h), after the same probe for read-only pages as there. HGT_CLEAR_PROVEN is 0, as in the kext
+static int keeps;
+static void driversMarks(void (*plant)(Sim &), int want, std::vector<const char *> says)
+{
+	part = "the driver's own marks";
+	Rig r; OK(!r.e); if (r.e) return;
+	OK(hgtReadOnly(&r.h) == HGT_RO_GOOD);
+	OK(!r.s.violations);
+	r.s.runs = true; if (plant) plant(r.s);
+	keeps = 0; const bool ending = false; const size_t from = r.s.said.size();
+	const int got = hgtMarksRun(&r.h, HgtOwner{~0u, 0, {}}, [] { keeps++; }, &ending);
+	const std::string said = r.s.said.substr(from);
+	if (getenv("V") || got != want) printf("%s", said.c_str());
+	OK(got == want); if (want == MARKS_GOOD) OK(r.s.violations == 2);          // both by the second client, while the clearing is out OK(!hgtMarksKept); OK(keeps >= (want == MARKS_STOPPED ? 3 : 9));
+	for (const char *l : says) { OK(said.find(l) != std::string::npos); if (said.find(l) == std::string::npos) printf("  not said: %s\n", l); }
+	r.stop();
+}
+bool hgtMarksKept;
+static void marksBuild()
+{
+	const char *out = "marks 2 of 4: clearing taken out: looked at 336 threads, 6 local memories, found ", *in = "marks 4 of 4: with the clearing: looked at 336 threads, 6 local memories, found 0 registers in 0 threads, 0 dwords";
+	driversMarks(nullptr, MARKS_GOOD, {"marks 1 of 4: clearing taken out: left in 336 threads and 6 local memories, 0 clearings", out, " in 336 threads, 98304 dwords, 0 clearings", "marks 3 of 4: with the clearing: left in 336 threads and 6 local memories, 1 clearings", in, "marks: found without the clearing, none with it"});
+	driversMarks([](Sim &s) { s.hole = 2; }, MARKS_WRONG, {"marks 4 of 4: WRONG, with the clearing: looked at 336 threads, 6 local memories, found 660 registers in 330 threads, 0 dwords", "marks: NOT AS EXPECTED"});
+	driversMarks([](Sim &s) { s.lazyThread = 5; }, MARKS_STOPPED, {"marks: STOPPED"});        // the clearing misses a thread each time: nobody gets the engine
+	driversMarks([](Sim &s) { s.hangs = true; }, MARKS_STOPPED, {"marks 1 of 4: NO ANSWER (dead 1", "marks: STOPPED"});       // a job that never ends: the test does, and sends nothing more
+}
+#endif
 // The stages of a first start: each writes only what it is there for, and a start that ends early leaves an engine nobody touched (1 to 3) or one that is off (4)
 static uint32_t stageMax, stageNow; static std::map<uint32_t, uint32_t> stageWrote; static void (*stageWr)(void *, uint32_t, uint32_t);
 [[maybe_unused]] static void stages()
@@ -379,7 +410,9 @@ static uint32_t stageMax, stageNow; static std::map<uint32_t, uint32_t> stageWro
 }
 int main(int argc, char **argv)
 {
-#ifdef REAL_CHECKER
+#ifdef HGT_MARKS_TEST_NEVER_SHIP
+	marksBuild();
+#elif defined(REAL_CHECKER)
 	real(); marks(true); marks(false, true); marks(false);
 #elif !HGT_CLEAR_PROVEN
 	places(); alone(); readOnly(); stages();

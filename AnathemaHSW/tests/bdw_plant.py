@@ -2,7 +2,7 @@
 # Plants one defect after the other into a copy of the engine: bdw_test must fail with each. OUT = a folder for the copies and programs
 import os, shutil, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
-here = os.path.dirname(os.path.abspath(__file__)); out = os.environ["OUT"]; src = {f: open(here + "/../" + f).read() for f in ("hgt.cpp", "hgt_eu.cpp", "hgt_eu.h")}
+here = os.path.dirname(os.path.abspath(__file__)); out = os.environ["OUT"]; src = {f: open(here + "/../" + f).read() for f in ("hgt.cpp", "hgt_eu.cpp", "hgt_eu.h", "hgt_marks.h")}
 plants = [
  ("stage 2 resets", "\th->up = false;\n\thgtStop(h);\n\treturn HGT_ESTAGE;", "\thgtStop(h);\n\treturn HGT_ESTAGE;"),
  ("clock kept out, back after sleep", "if (!h->noClock) clock(h, cap);", "clock(h, cap);"),
@@ -57,9 +57,17 @@ plants = [
  ("nobody's program counts as the same", "(!owner.pid || h->only.pid != owner.pid", "(h->only.pid != owner.pid", "one"),
  ("the user isn't compared", "h->only.uid != owner.uid", "false", "one"),
  ("the code isn't compared", "__builtin_memcmp(h->only.code, owner.code, sizeof owner.code)))", "false))", "one"),
+ # the test build: the driver's own marks
+ ("marks: no clearing between two clients", "if (other && !clearEU", "if (false && !clearEU", "marks"),
+ ("marks: units numbered 0 to 7", "i < 1024 && (i >> 7 & 3) < 3 && !(i >> 3 & 4) && (i & 7) < 7", "i < 1024 && (i >> 7 & 3) < 3 && (i >> 3 & 15) < 8 && (i & 7) < 7", "hgt_eu.h", "marks"),
+ ("marks: half of the threads cleared", "o.put((EU_THREADS - 1) << 16 | 2 << 8", "o.put((EU_THREADS / 2 - 1) << 16 | 2 << 8", "hgt_eu.cpp", "marks"),
+ ("marks: clearing leaves something, says all is well", "__builtin_memset(h->eu.cpu, 0, EU_PAGES * 4096);\n\t\tconst uint32_t bytes = hgtClearJob((uint32_t *)h->euBatch.cpu, (uint32_t *)h->eu.cpu, h->euVa, h->mark, h->looks << i * 2, h->rest, (uint32_t)(r >> 20));", "__builtin_memset(h->eu.cpu, 0, EU_PAGES * 4096);\n\t\tconst uint32_t bytes = hgtClearJob((uint32_t *)h->euBatch.cpu, (uint32_t *)h->eu.cpu, h->euVa, h->mark, h->looks << i * 2, h->rest, (uint32_t)(r >> 20)); ((uint32_t *)h->eu.cpu)[0x2100 / 4] = 0xb1a5f00d;", "marks"),
+ ("marks: the clearing is never taken out", "hgtMarksKept = out;", "hgtMarksKept = false;", "hgt_marks.h", "marks"),
+ ("marks: the clearing stays out", "hgtMarksKept = out;", "hgtMarksKept = true;", "hgt_marks.h", "marks"),
+ ("marks: nothing is left", "VA, PATTERN, look)", "VA, 0, look)", "hgt_marks.h", "marks"),
 ]
 def run(i):
-	name, a, b, *more = plants[i]; one = more == ["one"]; file = more[0] if more and not one else "hgt.cpp"
+	name, a, b, *more = plants[i]; one = "one" in more; marks = "marks" in more; file = next((m for m in more if m in src), "hgt.cpp")
 	text = src[file]
 	for x, y in zip(*((a, b) if isinstance(a, tuple) else ((a,), (b,)))):
 		if text.count(x) != 1: return name, "NOT PLANTED (%d places)" % text.count(x)
@@ -69,7 +77,7 @@ def run(i):
 		for n in os.listdir(here + "/../" + d):
 			if n.endswith((".h", ".cpp")): shutil.copyfile(here + "/../" + d + n, tree + "/" + d + n)
 	open(tree + "/" + file, "w").write(text)
-	c = subprocess.run(["nice", "-n", "39", "c++", "-std=gnu++17", "-g", "-O1", "-w", "-DHGT_GEN=8", "-DHGT_CLEAR_PROVEN=%d" % (not one), "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", tree + "/tests/bdw_test.cpp", tree + "/hgt.cpp", tree + "/hgt_eu.cpp", "-o", exe], capture_output=True, text=True)
+	c = subprocess.run(["nice", "-n", "39", "c++", "-std=gnu++17", "-g", "-O1", "-w", "-DHGT_GEN=8", "-DHGT_CLEAR_PROVEN=%d" % (not one and not marks), *(["-DREAL_CHECKER", "-DHGT_MARKS_TEST_NEVER_SHIP", "-DHGT_MARKS_UNTIL=0", tree + "/hgt_parse.cpp"] if marks else []), "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", tree + "/tests/bdw_test.cpp", tree + "/hgt.cpp", tree + "/hgt_eu.cpp", "-o", exe], capture_output=True, text=True)
 	if c.returncode: return name, "NOT BUILT " + c.stderr[:300]
 	try: r = subprocess.run([exe], capture_output=True, text=True, timeout=1800, env=dict(os.environ, FIRST="1", ASAN_OPTIONS="quarantine_size_mb=8"))
 	except subprocess.TimeoutExpired: return name, "NOT CAUGHT: never ends, no check said so"

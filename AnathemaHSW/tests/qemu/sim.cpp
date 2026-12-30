@@ -11,6 +11,7 @@ void *bdwNew(uint64_t *gtt, uint32_t *(*ram)(void *, uint64_t), void *of)
 	return s;
 }
 void bdwTable(void *c, uint64_t (*entry)(void *, uint32_t)) { ((Sim *)c)->gttOf = entry; }
+bool bdwShader(void *c) { return ((Sim *)c)->runs; }
 unsigned bdwActed(void *c) { return ((Sim *)c)->acted; }
 static void account(Sim *s) { if (s->skip) s->account([](const char *l) { fprintf(stderr, "hd6000-3d: %s\n", l); }); }
 void bdwEnd(void *c) { account((Sim *)c); delete (Sim *)c; }

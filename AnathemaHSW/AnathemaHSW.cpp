@@ -35,6 +35,9 @@
 #include "../NVClean/src/kext/kext.h"
 #define HGT_TESTS                       // the self test copies with the execution units
 #include "tests/copyjob.h"
+#ifdef HGT_MARKS_TEST_NEVER_SHIP
+#include "hgt_marks.h"
+#endif
 
 #define HLOG(f, ...) IOLog(HSW_NAME ": " f "\n", ##__VA_ARGS__)
 
@@ -557,6 +560,9 @@ bool AnathemaHSW::selfTest(uint32_t seconds)
 	                  h->st.hangs, h->st.resets, ok ? "" : " (not set up)"), keep();
 	for (int k = 0; k < 2; k++) { if (s[k]) hgtClose(h, s[k]); if (code[k].cpu) dmaFree(nullptr, &code[k]); if (data[k].cpu) dmaFree(nullptr, &data[k]); if (tool[k].cpu) dmaFree(nullptr, &tool[k]); }
 	const bool good = stored && !wrong && !h->lost;
+#ifdef HGT_MARKS_TEST_NEVER_SHIP
+	if (ok && good) hgtMarksRun(h, self, keep, &ending);
+#endif
 	IOLockUnlock(lock);
 	return good;
 }

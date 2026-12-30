@@ -2,7 +2,7 @@
  * The render engine of tests/bdw_sim.h laid over another simulated HD 6000 that has a display and no engine: both drivers find one card.
  * -device bdw-hd6000,id=igd,... -device bdw-engine[,card=igd][,plant=FAULT[,at=REGISTER]][,lpc=0x9cc3]
  * It takes the engine's registers in the card's first BAR and reads the card's global table through that BAR. It knows nothing else about the other device.
- * FAULT: sim.cpp's bdwFault, or "mac": the whole machine stands still, as after a read that no chip answers. at=: from the first write to that register on, else from the start. Unlike hd6000-3d's
+ * FAULT: sim.cpp's bdwFault, or "mac": the whole machine stands still, as after a read that no chip answers; "mac-shader": the same as soon as a client's first shader ran. at=: from the first write to that register on, else from the start. Unlike hd6000-3d's
  * it comes back with every reset of the machine: the chip has the fault, not the moment. QOM "said": what was seen, and "acted N": how often the driver met the fault. acted 0: it was no test of it.
  * SPDX-License-Identifier: MIT
  */
@@ -54,22 +54,23 @@ static void fill(BdwEngine *s)
 }
 static void begin(BdwEngine *s)
 {
-    if (s->on || !s->plant || !strcmp(s->plant, "none")) return;
+    if (s->on || !s->plant || !strcmp(s->plant, "none") || (!strcmp(s->plant, "mac-shader") && !bdwShader(s->sim))) return;
     s->on = true;
     fprintf(stderr, "bdw-engine: fault '%s' from here on\n", s->plant);
-    if (strcmp(s->plant, "mac")) { bdwFault(s->sim, s->plant); return; }
+    if (strncmp(s->plant, "mac", 3)) { bdwFault(s->sim, s->plant); return; }
     s->stood++;
     qemu_system_vmstop_request_prepare();
     qemu_system_vmstop_request(RUN_STATE_PAUSED);
 }
-static uint64_t rd(void *o, hwaddr a, unsigned n) { Part *p = o; fill(p->e); return bdwRead(p->e->sim, p->at + a, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)); }
+static void shader(BdwEngine *s) { if (!s->on && s->plant && !strcmp(s->plant, "mac-shader")) begin(s); }
+static uint64_t rd(void *o, hwaddr a, unsigned n) { Part *p = o; fill(p->e); uint32_t v = bdwRead(p->e->sim, p->at + a, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)); shader(p->e); return v; }
 static void wr(void *o, hwaddr a, uint64_t v, unsigned n)
 {
     Part *p = o; BdwEngine *s = p->e;
     fill(s);
     s->written++;
     if (s->at && p->at + a == s->at) begin(s);
-    bdwWrite(s->sim, p->at + a, v, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+    bdwWrite(s->sim, p->at + a, v, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)); shader(s);
 }
 static const MemoryRegionOps ops = { .read = rd, .write = wr, .endianness = DEVICE_LITTLE_ENDIAN, .valid = { 4, 4 }, .impl = { 4, 4 } };
 static void again(void *o) { BdwEngine *s = o; bdwPower(s->sim); s->filled = false; s->on = false; if (!s->at) begin(s); }
