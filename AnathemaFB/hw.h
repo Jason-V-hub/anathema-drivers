@@ -13,7 +13,7 @@
 
 #define FB_LOG(fmt, ...) IOLog("AnathemaFB: " fmt "\n", ##__VA_ARGS__)
 
-enum FBKind { kFBNone = 0, kFBBochs, kFBIntelHSW, kFBIntelGen9, kFBVirtio, kFBSvga, kFBAmd };
+enum FBKind { kFBNone = 0, kFBBochs, kFBIntelHSW, kFBIntelGen9, kFBVirtio, kFBSvga, kFBAmd, kFBIntelGen12 };
 
 #include "fbmode.h"
 
@@ -41,7 +41,7 @@ struct FBHW {
 
 	// current output
 	int pipe;                      // Intel: 0..2 (A..C)
-	int trans;                     // Intel: transcoder 0..2, or 3 for EDP
+	int trans;                     // Intel: transcoder 0..2, or 3 for EDP (Gen12: 0..3 = A..D, there is no EDP transcoder)
 	int ddi;                       // Intel: DDI port 0..4 (A..E)
 	int ddiMode;                   // Intel: TRANS_DDI_FUNC_CTL mode field (0 HDMI, 1 DVI, 2 DP SST, 3 DP MST, 4 FDI)
 	FBMode native;                 // the timing the firmware left running (Intel) / the boot mode
@@ -61,6 +61,10 @@ struct FBHW {
 	volatile uint32_t *curPixels;
 	uint32_t curGGTT;              // graphics address of the buffer
 	bool curVisible;
+
+	// panel backlight (Intel PCH/BXT-style PWM, Gen12): period and duty as the firmware left them
+	bool hasBacklight;
+	uint32_t blPeriod, blDuty;
 
 	uint32_t flags;                // anfb boot-arg bits
 	bool powerStays;               // Radeon: the chip keeps its power, mode and memory while macOS sleeps (shared/radeon_sleep.h)
@@ -229,6 +233,18 @@ bool intelIrqCheck(FBHW *h);
 uint32_t intelDry(FBHW *h);               // frames with a FIFO underrun so far
 const uint32_t *intelIrqSaw(FBHW *h);     // the six words it found, for the log
 void intelFlipCheck(FBHW *h);                                      // once a second: the plane shows what was asked for
+// Gen12 (Xe-LP), hw_gen12.cpp: the firmware's mode, and the display pipe's surfaces shown where they are
+bool gen12Probe(FBHW *h);
+bool gen12Start(FBHW *h);
+bool gen12SetMode(FBHW *h, uint32_t idx);
+IOReturn gen12Flip(FBHW *h, IOMemoryDescriptor *md, OSObject *surface, uint64_t off, uint32_t w, uint32_t rows,
+                   uint32_t stride, uint64_t *seq);
+bool gen12FlipDone(FBHW *h, uint64_t seq);
+void gen12FlipRestore(FBHW *h);                              // the firmware surface again (the pages stay bound)
+void gen12FlipRelease(FBHW *h);                              // restore, then unbind and release every surface
+bool gen12BacklightProbe(FBHW *h);                         // true when the panel has a PWM backlight we can drive
+void gen12BacklightSet(FBHW *h, uint32_t level, uint32_t maxLevel);   // level 0..maxLevel
+uint32_t gen12BacklightGet(FBHW *h, uint32_t maxLevel);
 
 // shared helpers (AnathemaFB.cpp)
 bool fbMapBar(FBHW *h, uint32_t barReg, IOMemoryMap **map, volatile uint8_t **va, IOPhysicalAddress *pa, uint64_t *len);

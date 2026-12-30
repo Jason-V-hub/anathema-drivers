@@ -67,6 +67,12 @@ int main()
 	assert(fbFlagsOf(kFBWayArg, 0x8086, 0x0412, 1) == 1 && fbFlagsOf(kFBWayArg, 0x8086, 0x0412, 49) == 49);
 	assert(fbFlagsOf(kFBWayArg, 0x8086, 0x3e92, 5) == 5 && fbFlagsOf(kFBWayArg, 0x8086, 0x0416, 5) == 5);
 	assert(fbFlagsOf(kFBWayDefault, 0x1af4, 0x1050, 0) == 1 && fbFlagsOf(kFBWayArg, 0x1af4, 0x1050, 5) == 5);
+	// AnathemaXe's chip: only with anametal, and never its relatives (a7a8, a7a0, 9a49, 46a6); an installation's anfb=5 is not asking
+	assert(fbIsGen12(0x8086, 0xa7ad, 1));
+	assert(!fbIsGen12(0x8086, 0xa7ad, 0));
+	const uint16_t xeRelatives[] = {0xa7a8, 0xa7a0, 0xa7a9, 0x9a49, 0x46a6, 0x4680, 0xa780, 0x0412};
+	for (uint16_t d : xeRelatives) assert(!fbIsGen12(0x8086, d, 1));
+	assert(!fbIsGen12(0x10de, 0xa7ad, 1));
 	puts("probe policy: ok");
 	return 0;
 }

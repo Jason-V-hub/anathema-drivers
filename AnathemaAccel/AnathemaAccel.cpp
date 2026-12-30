@@ -61,6 +61,10 @@ bool AnathemaAGDC::start(IOService *provider)
 	}
 	// VMware's display without its 3D (ansvga3d=1) keeps what it had: neither this nor an accelerator
 	if (pci && anathemaVMwareWithout3D(pci)) return false;
+	// Intel Xe (AnathemaXe), experimental: only with anametal, as its accelerator
+	uint32_t anametal = 0;
+	if (pci && pci->configRead32(kIOPCIConfigVendorID) == 0xa7ad8086 &&
+	    !(PE_parse_boot_argn("anametal", &anametal, sizeof anametal) && anametal)) return false;
 	bool ok = AppleGraphicsDeviceControl::start(provider);
 	IOLog("anathema-agdc: start on %s -> %d\n", provider->getName(), ok);
 	return ok;
