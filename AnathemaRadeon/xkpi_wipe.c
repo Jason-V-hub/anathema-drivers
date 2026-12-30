@@ -8,11 +8,18 @@
  *   queue waits for their end. The number of the wipe goes to memory then; the other queues' jobs of the same program wait for that number.
  * - after a reset of a queue or of the block, and when a program has ended (its number is given to the next one), the units count as unknown:
  *   the next job wipes, whoever sends it.
+ * - the wipe is tried by itself on both kinds of queue before the first program is let in, and its cover is measured there: the driver fills
+ *   all three in every unit with a pattern, wipes, and reads them back by the same units (cover()). The readers must find everything without
+ *   the wipe and nothing after it. One that doesn't end says so in memory (BEGUN and
+ *   SEQ): the time-out finds that, blames no program, and after the reset of the block the wipe has to pass that trial again, or the card is
+ *   lost for programs (xkpi_block_reset). On a real Cezanne (2026-12-28) a wipe hung, and the driver put nine more on the queues.
  *
  * No unit is left out: each dispatch is allowed on one unit only (COMPUTE_STATIC_THREAD_MGMT), for every active one by amdgpu's own list
  * (cu_info, from the chip's registers). In a unit, four waves with 256 vector registers each fill the four SIMDs, and as they are one group
  * with 64 KiB of shared memory they are all there at once; then 40 waves with 80 scalar registers each, all that a unit has (the sizes
- * are those of gfx_v9_0_do_edc_gpr_workarounds). A program's commands can't change that: every register a dispatch reads is set anew. */
+ * are those of gfx_v9_0_do_edc_gpr_workarounds). They wait for each other in memory, as s_barrier never opens for more than 16 waves: that was
+ * the hang (xkpi_wipe_code.h). The trap handler's registers are not wiped: no trap handler is loaded, and they are only for privileged code.
+ * A program's commands can't change any of that: every register a dispatch reads is set anew. */
 #include "amdgpu.h"
 #include "amdgpu_ids.h"
 #include "amdgpu_job.h"
@@ -23,11 +30,17 @@
 #include "xb/xb.h"
 #include "xkpi_apps.h"
 #include "xkpi_chip.h"
+#include "xkpi_wipe_code.h"
 
 enum { NOBODY = 0, UNKNOWN = ~0u };	/* beside the pasids */
-enum { SEQ = 0, CODE = 4096, IBS = 8192, IB_BYTES = 12288, SIZE = IBS + 2 * IB_BYTES };	/* the buffer's parts, bytes */
+/* the buffer's parts, bytes. IBS: the wipe for each kind of queue, and one of a test */
+enum { SEQ = 0, BEGUN = 64, STUCK = 1024, CODE = 4096, CODE_BYTES = 4096, IBS = CODE + WIPE_CODES * CODE_BYTES, IB_BYTES = 12288,
+    HERE = IBS + 3 * IB_BYTES, FOUND_S = HERE + (WIPE_UNITS << HERE_UNIT), FOUND_V = FOUND_S + (WIPE_UNITS << HERE_UNIT),
+    SIZE = FOUND_V + (WIPE_UNITS << FOUND_UNIT) };
 enum { COMPUTE = 1 << 1 };		/* a packet header's bit: this is for a compute shader. The graphics queue wants it */
-enum { MORE = 40 };			/* dwords on a ring: sync, command buffer, wait, number */
+enum { MORE = 40 };			/* dwords on a ring: sync, two numbers, command buffer, wait */
+enum { TIME = 200 };			/* ms a wipe may take. It is far below one */
+enum { HANGS = 3 };			/* so many wipes that hung, and the card is not used any more */
 
 static DEFINE_SPINLOCK(lock);
 static struct amdgpu_bo *bo;
@@ -46,6 +59,17 @@ static u32 seen[AMDGPU_MAX_RINGS];	/* the wipe a queue has waited for */
 static unsigned long halted;		/* queues that a reset of the block has emptied, and that take no jobs yet */
 static struct amdgpu_job *now[AMDGPU_MAX_RINGS];
 unsigned int xkpi_wipes;		/* how many so far */
+static int tried = 1;			/* the trial's result: 1 none yet, 0 good */
+static int hangs;			/* wipes that did not end */
+static const struct amdgpu_ring_funcs *own[2];	/* the queues' tables as amdgpu has them */
+#ifdef XKPI_WIPE_TRIAL
+int xkpi_wipe_stuck;			/* the tests switch it on: 1 every wipe hangs, 2 the next one, 3 from the next reset's trial on, 4 the next one on a compute queue, 5 the next of all, tests too */
+int xkpi_wipe_off;			/* the tests switch it on, no boot argument does: programs change hands without a wipe */
+int xkpi_wipe_blind;			/* as before 2026-12-28: nobody notices that it was the wipe */
+/* the tests play the units' part: what a shader would have written. how: 1 one group only, 2 not the first unit */
+void (*xkpi_wipe_play)(int code, int how, u32 number, u32 *here, u32 *found_s, u32 *found_v);
+int xkpi_wipe_nocheck;			/* radeonwipenocheck=1: what cover() finds doesn't count. For a simulated chip, which runs no shaders */
+#endif
 
 static int
 shares_units(struct amdgpu_ring *ring)
@@ -460,22 +484,51 @@ xkpi_wipe_prepare(struct drm_sched_job *sj, struct drm_sched_entity *entity)
 	return (dep);
 }
 
-/* the packets, for the job that amdgpu_ib_schedule puts on the ring: the first thing it writes, in front of all it could leave out */
 static void
-wipe(struct amdgpu_ring *ring)
+tell(struct amdgpu_ring *ring, u32 place)
 {
-	const int comp = ring->funcs->type == AMDGPU_RING_TYPE_COMPUTE;
-	struct amdgpu_ib ib = { .gpu_addr = bo_gpu + IBS + comp * IB_BYTES, .length_dw = ib_len[comp] };
-	u64 at = bo_gpu + SEQ;
+	const u64 at = bo_gpu + place;
 
-	ring->funcs->emit_pipeline_sync(ring);
-	ring->funcs->emit_ib(ring, NULL, &ib, 0);
 	amdgpu_ring_write(ring, PACKET3(PACKET3_WRITE_DATA, 3));
 	amdgpu_ring_write(ring, WRITE_DATA_DST_SEL(5) | WR_CONFIRM);
 	amdgpu_ring_write(ring, lower_32_bits(at));
 	amdgpu_ring_write(ring, upper_32_bits(at));
-	amdgpu_ring_write(ring, ++number);
+	amdgpu_ring_write(ring, number);
+}
+
+/* the driver's own commands, between two numbers. The shaders take the first from memory (xkpi_wipe_code.h), so each time needs a new one.
+ * sync: after what the ring still has to do. Right after a reset its last fence never came, and nothing is on it */
+static void
+put(struct amdgpu_ring *ring, int sync, struct amdgpu_ib *ib)
+{
+	if (sync)
+		ring->funcs->emit_pipeline_sync(ring);
+	number++;
+	tell(ring, BEGUN);
+#ifdef XKPI_WIPE_TRIAL
+	if (xkpi_wipe_stuck == 5)
+		xkpi_wipe_stuck = 0, ib->gpu_addr = bo_gpu + STUCK, ib->length_dw = 8;
+#endif
+	ring->funcs->emit_ib(ring, NULL, ib, 0);
+	tell(ring, SEQ);
 	seen[ring->idx] = number;
+}
+
+/* the packets, for the job that amdgpu_ib_schedule puts on the ring: the first thing it writes, in front of all it could leave out */
+static void
+wipe(struct amdgpu_ring *ring, int sync)
+{
+	const int comp = ring->funcs->type == AMDGPU_RING_TYPE_COMPUTE;
+	struct amdgpu_ib ib = { .gpu_addr = bo_gpu + IBS + comp * IB_BYTES, .length_dw = ib_len[comp] };
+
+#ifdef XKPI_WIPE_TRIAL
+	if (xkpi_wipe_stuck == 1 || xkpi_wipe_stuck == 2 || (xkpi_wipe_stuck == 4 && comp)) {
+		ib.gpu_addr = bo_gpu + STUCK, ib.length_dw = 8;
+		if (xkpi_wipe_stuck != 1)
+			xkpi_wipe_stuck = 0;
+	}
+#endif
+	put(ring, sync, &ib);
 	xkpi_wipes++;
 }
 
@@ -492,7 +545,10 @@ start(struct amdgpu_ring *ring)
 	f = newest(ring);
 	spin_lock_irqsave(&lock, flags);
 	if (on_chip != job->pasid) {
-		wipe(ring);
+#ifdef XKPI_WIPE_TRIAL
+		if (!xkpi_wipe_off)
+#endif
+		wipe(ring, 1);
 		on_chip = job->pasid;
 		keep(&before, f);
 	} else if (seen[ring->idx] != number) {
@@ -556,6 +612,8 @@ xkpi_wipe_unknown(struct amdgpu_ring *ring)
 		memset(seen, 0, sizeof(seen));
 		halted = ~0ul;
 	}
+	if (bo != NULL)
+		WRITE_ONCE(bo_cpu[BEGUN / 4], READ_ONCE(bo_cpu[SEQ / 4]));	/* one that the reset cut off doesn't run any more */
 	spin_unlock_irqrestore(&lock, f);
 }
 
@@ -572,9 +630,322 @@ xkpi_wipe_made_up(struct amdgpu_ring *ring)
 	if (amdgpu_ring_alloc(ring, MORE) != 0)
 		return;
 	spin_lock_irqsave(&lock, f);
-	wipe(ring);
+	wipe(ring, 1);
 	spin_unlock_irqrestore(&lock, f);
 	amdgpu_ring_commit(ring);
+}
+
+/* 1: the wipe that began last has not ended in TIME, whoever's job stands behind it. Only one can be under way: it begins when nothing else
+ * is on the queues. May sleep */
+int
+xkpi_wipe_hung(void)
+{
+	const uint64_t t0 = xb_uptime_ns();
+	u32 n;
+
+	if (bo == NULL)
+		return (0);
+#ifdef XKPI_WIPE_TRIAL
+	if (xkpi_wipe_blind)
+		return (0);
+#endif
+	n = READ_ONCE(bo_cpu[BEGUN / 4]);
+	while ((s32)(READ_ONCE(bo_cpu[SEQ / 4]) - n) < 0) {
+		if (xb_uptime_ns() - t0 > TIME * 1000000ull)
+			return (1);
+		xb_sleep_ns(1000000);
+	}
+	return (0);
+}
+
+/* the queue's own reset frees nobody from a wipe: that is the kernel's work, and all units stand in it. The block's reset is next */
+static int
+queue_reset(struct amdgpu_ring *ring, unsigned int vmid)
+{
+	if (xkpi_wipe_hung())
+		return (-EIO);
+	return (own[ring->funcs->type == AMDGPU_RING_TYPE_COMPUTE]->reset(ring, vmid));
+}
+
+/* ---- the command buffers, and what the shaders do on this chip ---- */
+
+static u32
+set(u32 *ib, u32 n, int comp, u32 reg, const u32 *v, int count)
+{
+	int i;
+
+	ib[n++] = PACKET3(PACKET3_SET_SH_REG, count) | (comp ? 0 : COMPUTE);
+	ib[n++] = reg;
+	for (i = 0; i < count; i++)
+		ib[n++] = v[i];
+	return (n);
+}
+
+/* what the shaders read isn't an old copy, and what they wrote is in memory (gfx_v9_0_emit_mem_sync) */
+static u32
+sync_memory(u32 *ib, u32 n)
+{
+	ib[n++] = PACKET3(PACKET3_ACQUIRE_MEM, 5);
+	ib[n++] = PACKET3_ACQUIRE_MEM_CP_COHER_CNTL_SH_ICACHE_ACTION_ENA(1) | PACKET3_ACQUIRE_MEM_CP_COHER_CNTL_SH_KCACHE_ACTION_ENA(1) |
+	    PACKET3_ACQUIRE_MEM_CP_COHER_CNTL_TC_ACTION_ENA(1) | PACKET3_ACQUIRE_MEM_CP_COHER_CNTL_TCL1_ACTION_ENA(1) |
+	    PACKET3_ACQUIRE_MEM_CP_COHER_CNTL_TC_WB_ACTION_ENA(1);
+	ib[n++] = 0xffffffff, ib[n++] = 0xffffff, ib[n++] = 0, ib[n++] = 0, ib[n++] = 0xa;
+	return (n);
+}
+
+/* one shader on every unit, or on all but the first, and the wait for its end */
+struct job { u8 code, one_group, not_first; };
+
+static u32
+commands(struct amdgpu_device *adev, u32 *ib, int comp, const struct job *jobs, int count)
+{
+	const u32 zero[4] = { 0 };
+	u32 n = 0, unit;
+	int k, se, sh, i;
+
+	n = sync_memory(ib, n);
+	n = set(ib, n, comp, 0x204, zero, 3);				/* COMPUTE_START_X, Y, Z */
+	n = set(ib, n, comp, 0x218, zero, 1);				/* TMPRING_SIZE: no scratch */
+	for (k = 0; k < count; k++) {
+		const int code = jobs[k].code, v = code == WIPE_V || code == FILL_V || code == READ_V;
+		const u64 at = (bo_gpu + CODE + code * CODE_BYTES) >> 8;
+		/* 4 waves with 256 vector registers and 64 KiB shared, or 20 with 80 scalar registers. The tests' get none set by the hardware */
+		const u32 threads = v ? 4 * 64 : 20 * 64, groups = v || jobs[k].one_group ? 1 : 2;
+		const u32 rsrc[2] = { v ? 0x002c033f : 0x002c0240, (code == WIPE_V || code == WIPE_S ? 0x84 : 0) | (v ? 128 << 15 : 0) };
+		int left_out = jobs[k].not_first;
+
+		n = set(ib, n, comp, 0x207, (u32[]){ threads, 1, 1 }, 3);			/* NUM_THREAD */
+		n = set(ib, n, comp, 0x20c, (u32[]){ lower_32_bits(at), upper_32_bits(at) }, 2);	/* PGM */
+		n = set(ib, n, comp, 0x212, rsrc, 2);
+		for (se = 0; se < adev->gfx.config.max_shader_engines; se++)
+			for (sh = 0; sh < adev->gfx.config.max_sh_per_se; sh++)
+				for (i = 0; i < 16; i++) {
+					if (!(adev->gfx.cu_info.bitmap[0][se][sh] >> i & 1) || left_out-- > 0)
+						continue;
+					unit = 1u << (i + 16 * sh);
+					n = set(ib, n, comp, 0x215, (u32[]){ 0, se == 0 ? unit : 0, se == 1 ? unit : 0 }, 3);	/* LIMITS, SE0, SE1 */
+					n = set(ib, n, comp, 0x219, (u32[]){ se == 2 ? unit : 0, se == 3 ? unit : 0 }, 2);
+					ib[n++] = PACKET3(PACKET3_DISPATCH_DIRECT, 3) | (comp ? 0 : COMPUTE);
+					ib[n++] = groups, ib[n++] = 1, ib[n++] = 1, ib[n++] = 1;
+				}
+		/* CS_PARTIAL_FLUSH. After the first kind as well: a wave still there would keep the 40 of the second from standing side by side */
+		ib[n++] = PACKET3(PACKET3_EVENT_WRITE, 0), ib[n++] = EVENT_TYPE(7) | EVENT_INDEX(4);
+	}
+	n = sync_memory(ib, n);
+	while (n & 7)
+		ib[n++] = PACKET3(PACKET3_NOP, 0x3fff);
+	return (n);
+}
+
+/* the end of what put() or wipe() has just put on the ring. The schedulers stand still */
+static int
+ends(struct amdgpu_ring *ring, const char *what)
+{
+	const u64 t0 = xb_uptime_ns();
+
+	/* BEGUN may not have come either */
+	while (READ_ONCE(bo_cpu[SEQ / 4]) != number && xb_uptime_ns() - t0 < TIME * 1000000ull)
+		xb_sleep_ns(20000);
+	if (READ_ONCE(bo_cpu[SEQ / 4]) == number)
+		return (0);
+	printf("AnathemaRadeon: %s: %s does not end (%s)\n", ring->name, what, READ_ONCE(bo_cpu[BEGUN / 4]) == number ? "it began" : "it did not begin");
+	return (-ETIME);
+}
+
+static int all_there(struct amdgpu_device *adev);
+
+/* wipes, or runs a test's shaders, by itself, and waits for the end */
+static int
+alone(struct amdgpu_ring *ring, int sync, const struct job *jobs, int count)
+{
+	const int comp = ring->funcs->type == AMDGPU_RING_TYPE_COMPUTE;
+	struct amdgpu_ib ib = { .gpu_addr = bo_gpu + IBS + 2 * IB_BYTES };
+	unsigned long f;
+	int r;
+
+	if (jobs != NULL)
+		ib.length_dw = commands(ring->adev, bo_cpu + (IBS + 2 * IB_BYTES) / 4, comp, jobs, count);
+	wmb();
+	r = amdgpu_ring_alloc(ring, MORE);
+	if (r != 0)
+		return (r);
+	spin_lock_irqsave(&lock, f);
+	on_chip = UNKNOWN;
+	if (jobs == NULL)
+		wipe(ring, sync);
+	else
+		put(ring, sync, &ib);
+	spin_unlock_irqrestore(&lock, f);
+	amdgpu_ring_commit(ring);
+	r = ends(ring, jobs == NULL ? "the wipe of the shader units" : "a test of the wipe of the shader units");
+	if (r != 0) {
+		if (jobs == NULL)
+			all_there(ring->adev);		/* says who has come */
+		xkpi_units_stand(ring->adev, bo_gpu + CODE + (jobs == NULL ? 0 : jobs[0].code * CODE_BYTES));
+	}
+#ifdef XKPI_WIPE_TRIAL
+	if (r == 0 && xkpi_wipe_play != NULL) {
+		static const struct job shipped[2] = { { WIPE_V }, { WIPE_S } };
+		int k;
+
+		for (k = 0; k < (jobs == NULL ? 2 : count); k++) {
+			const struct job *j = (jobs == NULL ? shipped : jobs) + k;
+
+			xkpi_wipe_play(j->code, j->one_group | j->not_first << 1, number, bo_cpu + HERE / 4, bo_cpu + FOUND_S / 4, bo_cpu + FOUND_V / 4);
+		}
+	}
+#endif
+	return (r);
+}
+
+/* 0: all waves of the wipe that has just ended were in every unit, by what they wrote: 40 for the scalar registers, one on each SIMD for the rest */
+static int
+all_there(struct amdgpu_device *adev)
+{
+	const u32 *here = bo_cpu + HERE / 4;
+	int unit, i, s, v, units = 0, bad = 0;
+
+	for (unit = 0; unit < WIPE_UNITS; unit++, here += 128) {
+		for (i = s = v = 0; i < 64; i++)
+			s += READ_ONCE(here[i]) == number, v |= (READ_ONCE(here[64 + i]) == number) << (i >> 4);
+		units += s == 40 && v == 15;
+		bad += (s != 0 || v != 0) && !(s == 40 && v == 15);
+	}
+	if (units == adev->gfx.cu_info.number && bad == 0)
+		return (0);
+	printf("AnathemaRadeon: the wipe was in %d of %u shader units, and in %d not with all its waves\n", units, adev->gfx.cu_info.number, bad);
+	return (-EIO);
+}
+
+struct left { u32 scalars, vectors, words, readers; };
+static int left_at[2];	/* unit << 8 | place of the first reader of each kind that found something, or -1 */
+
+/* fills every unit, wipes by these jobs (NULL: as between programs; none: not at all), and has the units count what isn't zero */
+static int
+measure(struct amdgpu_ring *ring, int sync, const struct job *jobs, int count, struct left *l)
+{
+	static const struct job fill[2] = { { FILL_S }, { FILL_V } }, reader[2] = { { READ_S }, { READ_V } };
+	const u32 *found;
+	int k, i, r;
+
+	memset(l, 0, sizeof(*l));
+	left_at[0] = left_at[1] = -1;
+	for (k = 0; k < 2; k++) {	/* each reader changes what the other one reads */
+		for (i = 0; i < 2; i++)
+			if ((r = alone(ring, sync, &fill[i], 1)) != 0)
+				return (r);
+		if (jobs == NULL || count != 0)
+			if ((r = alone(ring, sync, jobs, count)) != 0 || (jobs == NULL && (r = all_there(ring->adev)) != 0))
+				return (r);
+		memset(bo_cpu + FOUND_S / 4, 0xff, SIZE - FOUND_S);
+		if ((r = alone(ring, sync, &reader[k], 1)) != 0)
+			return (r);
+		found = bo_cpu + (k == 0 ? FOUND_S : FOUND_V) / 4;
+		for (i = 0; i < (k == 0 ? WIPE_UNITS << HERE_UNIT : WIPE_UNITS << FOUND_UNIT) / 4; i++) {
+			const u32 x = READ_ONCE(found[i]);
+
+			if (x == ~0u)
+				continue;
+			l->readers++;
+			if (x != 0 && left_at[k] < 0)
+				left_at[k] = i >> (k == 0 ? HERE_UNIT - 2 : FOUND_UNIT - 2) << 8 | (i & (k == 0 ? 127 : 255));
+			if (k == 0)
+				l->scalars += x;
+			else
+				l->vectors += x & 0xffff, l->words += x >> 16;
+		}
+	}
+	return (0);
+}
+
+/* what the readers must find when nothing is wiped */
+static struct left
+everything(struct amdgpu_device *adev)
+{
+	const u32 units = adev->gfx.cu_info.number;
+
+	return ((struct left){ units * 40 * WIPE_SCALARS, units * 4 * 64 * 255, units * 16384, units * (40 + 4 * 64) });
+}
+
+/* The proof that the wipe reaches everything: 0, or programs may not go on */
+static int
+cover(struct amdgpu_ring *ring, int sync)
+{
+	static const struct job none[1];
+	const struct left all = everything(ring->adev);
+	struct left before_it, after;
+	int r;
+
+	if ((r = measure(ring, sync, none, 0, &before_it)) != 0 || (r = measure(ring, sync, NULL, 0, &after)) != 0)
+		return (r);
+	if (memcmp(&before_it, &all, sizeof(all)) == 0 && after.readers == all.readers && (after.scalars | after.vectors | after.words) == 0)
+		return (0);
+	printf("AnathemaRadeon: %s: the wipe of the shader units is not proven: of %u scalar registers, %u vector registers, %u shared words (%u readers) "
+	    "there were %u, %u, %u (%u) without it and %u, %u, %u (%u) after it, first at %#x, %#x\n", ring->name, all.scalars, all.vectors, all.words, all.readers,
+	    before_it.scalars, before_it.vectors, before_it.words, before_it.readers, after.scalars, after.vectors, after.words, after.readers, left_at[0], left_at[1]);
+	return (-EIO);
+}
+
+static int
+counts(int r)
+{
+#ifdef XKPI_WIPE_TRIAL
+	if (r == -EIO && xkpi_wipe_nocheck) {
+		printf("AnathemaRadeon: radeonwipenocheck: PROGRAMS ARE LET IN WITHOUT PROOF OF THE WIPE\n");
+		return (0);
+	}
+#endif
+	return (r);
+}
+
+/* A wipe by itself on each kind of queue, and the proof of its cover. Nothing else may be on the queues, and their schedulers stand still */
+static int
+trial(struct amdgpu_device *adev, int sync)
+{
+	int comp, i, r;
+
+	for (comp = 0; comp < 2; comp++)
+		for (i = 0; i < adev->num_rings; i++) {
+			struct amdgpu_ring *ring = adev->rings[i];
+			unsigned int w;
+
+			if (!shares_units(ring) || !ring->sched.ready || (ring->funcs->type == AMDGPU_RING_TYPE_COMPUTE) != comp)
+				continue;
+			if ((r = alone(ring, sync, NULL, 0)) != 0 || (r = counts(all_there(adev))) != 0)
+				return (r);
+			w = xkpi_wipes;
+			r = counts(cover(ring, sync));
+			xkpi_wipes = w;		/* those between programs, and one for each trial */
+			if (r != 0)
+				return (r);
+			break;
+		}
+	return (0);
+}
+
+/* a wipe hung: what the chip says about it, before anything is reset */
+void
+xkpi_wipe_note(struct amdgpu_ring *ring)
+{
+	hangs++;
+	printf("AnathemaRadeon: THE WIPE OF THE SHADER UNITS HANGS (number %u, seen from %s, %d since the start). No program is to blame, and none "
+	    "goes on before a wipe has ended\n", READ_ONCE(bo_cpu[BEGUN / 4]), ring->name, hangs);
+	xkpi_units_stand(ring->adev, bo_gpu + CODE);
+}
+
+/* the block was reset, and no job is on it yet. 0: programs may go on; else not one of them may */
+int
+xkpi_wipe_again(struct amdgpu_device *adev)
+{
+	if (bo == NULL)
+		return (0);
+	if (hangs >= HANGS)
+		return (-EIO);
+#ifdef XKPI_WIPE_TRIAL
+	if (xkpi_wipe_stuck == 3)
+		xkpi_wipe_stuck = 1;
+#endif
+	return (trial(adev, 0));
 }
 
 /* a program has gone; amdgpu gives its number to the next one */
@@ -591,84 +962,95 @@ xkpi_wipe_gone(u32 pasid)
 	spin_unlock_irqrestore(&lock, f);
 }
 
-/* ---- the shaders and the two command buffers ---- */
+#ifdef XKPI_WIPE_TRIAL
+/* radeonwipetry=1, for a round on a real chip only, never in a build that is given away. First the wipe as it is between programs, then what it
+ * and what deliberately incomplete ones leave behind, then the parts of it that have not run on a compute queue yet. TIME for each step. The
+ * first that hangs ends it: the chip is read out, nothing is reset, and no program is let in. radeonwipehang=N lets the N-th hang, to see that
+ * this works. s_barrier with 20 waves is not among them: it hung on 2026-12-29. */
+enum { GFX = 1, COMP = 2, BOTH = 3 };
+enum { WIPES, LEAVES, RUNS };
+static const struct { int rings, what; const char *name; struct job jobs[2]; } form[] = {
+	{ BOTH, WIPES, "as it is between programs" },
+	{ BOTH, LEAVES, "what is left without a wipe", { { WIPE_CODES }, { WIPE_CODES } } },
+	{ BOTH, LEAVES, "what is left after the wipe", { { WIPE_V }, { WIPE_S } } },
+	{ BOTH, LEAVES, "what is left when one unit is left out", { { WIPE_V, 0, 1 }, { WIPE_S, 0, 1 } } },
+	{ BOTH, LEAVES, "what is left after half the scalar waves", { { WIPE_V }, { LOOSE_S, 1 } } },
+	{ BOTH, LEAVES, "what is left when the scalar waves don't wait for each other", { { WIPE_V }, { LOOSE_S } } },
+	{ COMP, RUNS, "vector registers alone", { { FILL_V }, { WIPE_CODES } } },
+	{ COMP, RUNS, "scalar registers without waiting for each other", { { LOOSE_S }, { WIPE_CODES } } },
+};
 
-static u32
-code_vector(u32 *c)
+static int
+try_form(struct amdgpu_ring *ring, int k)
 {
-	u32 n = 0, i;
+	const struct left all = everything(ring->adev);
+	const int count = (form[k].jobs[0].code != WIPE_CODES) + (form[k].jobs[1].code != WIPE_CODES);
+	struct left l;
+	int r;
 
-	c[n++] = 0xbf8a0000;						/* s_barrier: all four are here */
-	c[n++] = 0x24040082, c[n++] = 0x7e020280;			/* v_lshlrev_b32 v2, 2, v0; v_mov_b32 v1, 0 */
-	for (i = 0; i < 64; i++)
-		c[n++] = 0xd81a0000 | i << 10, c[n++] = 0x00000102;	/* ds_write_b32 v2, v1 offset:i * 1024 */
-	for (i = 0; i < 256; i++)
-		c[n++] = 0x7e000280 | i << 17;				/* v_mov_b32 v<i>, 0 */
-	c[n++] = 0xbf810000;
-	return (n);
+	if (form[k].what == WIPES)
+		return ((r = alone(ring, 1, NULL, 0)) != 0 ? r : counts(all_there(ring->adev)));
+	if (form[k].what == RUNS)
+		return (alone(ring, 1, form[k].jobs, count));
+	r = measure(ring, 1, form[k].jobs, count, &l);
+	if (r == 0)
+		printf("AnathemaRadeon: wipe trial: left %u of %u scalar registers, %u of %u vector registers, %u of %u shared words (%u of %u readers), first at %#x, %#x\n",
+		    l.scalars, all.scalars, l.vectors, all.vectors, l.words, all.words, l.readers, all.readers, left_at[0], left_at[1]);
+	return (r);
 }
 
-static u32
-code_scalar(u32 *c)
+static int
+try_all(struct amdgpu_device *adev)
 {
-	u32 n = 0, i;
+	struct amdgpu_ring *ring;
+	const unsigned int w = xkpi_wipes;
+	u32 nr = 0, hang = 0, k;
+	char arg[8];
+	u64 t;
+	int comp, i, r, bad = 0;
 
-	c[n++] = 0xbf8a0000, c[n++] = 0xbf8e007f;			/* s_barrier; s_sleep 127: the unit's other group comes meanwhile */
-	for (i = 0; i < 108; i++)
-		c[n++] = 0xbe800080 | i << 16;				/* s_mov_b32 s<i>, 0; the last six are flat_scratch, xnack_mask, vcc */
-	c[n++] = 0xbf810000;
-	return (n);
+	if (xb_boot_arg("radeonwipehang", arg, sizeof(arg)) > 0)
+		for (i = 0; arg[i] >= '0' && arg[i] <= '9'; i++)
+			hang = hang * 10 + arg[i] - '0';
+	for (k = 0; k < ARRAY_SIZE(form); k++)
+		for (comp = 0; comp < 2; comp++) {
+			if (!(form[k].rings >> comp & 1))
+				continue;
+			for (i = 0, ring = NULL; i < adev->num_rings && ring == NULL; i++)
+				if (shares_units(adev->rings[i]) && adev->rings[i]->sched.ready && (adev->rings[i]->funcs->type == AMDGPU_RING_TYPE_COMPUTE) == comp)
+					ring = adev->rings[i];
+			if (ring == NULL)
+				continue;
+			nr++;
+			printf("AnathemaRadeon: wipe trial %u, %s: %s\n", nr, ring->name, form[k].name);
+			if (nr == hang)
+				xkpi_wipe_stuck = 5;
+			t = xb_uptime_ns();
+			r = try_form(ring, k);
+			t = xb_uptime_ns() - t;
+			if (r == -ETIME) {
+				printf("AnathemaRadeon: wipe trial %u HANGS after %u that ended. Its shaders are at %#llx, its commands at %#llx\n", nr, nr - 1,
+				    (unsigned long long)bo_gpu + CODE, (unsigned long long)bo_gpu + IBS);
+				xkpi_standing(ring);
+			}
+			if (r != 0 && r != -EIO)
+				return (r);
+			bad |= r != 0;		/* the others say more about it. The gate stays shut */
+			printf("AnathemaRadeon: wipe trial %u ended after %llu us\n", nr, (unsigned long long)t / 1000);
+		}
+	xkpi_wipes = w;
+	printf("AnathemaRadeon: wipe trial: all %u ended\n", nr);
+	return (bad ? -EIO : 0);
 }
+#endif
 
-static u32
-set(u32 *ib, u32 n, int comp, u32 reg, const u32 *v, int count)
-{
-	int i;
-
-	ib[n++] = PACKET3(PACKET3_SET_SH_REG, count) | (comp ? 0 : COMPUTE);
-	ib[n++] = reg;
-	for (i = 0; i < count; i++)
-		ib[n++] = v[i];
-	return (n);
-}
-
-static u32
-commands(struct amdgpu_device *adev, u32 *ib, int comp)
-{
-	static const struct { u32 threads, rsrc[2], groups; } kind[2] = {
-		{ 4 * 64, { 0x002c033f, 0x84 | 128 << 15 }, 1 },	/* 4 waves: 256 vector registers, 64 KiB shared */
-		{ 20 * 64, { 0x002c0240, 0x84 }, 2 },			/* 20 waves: 80 scalar registers */
-	};
-	const u32 zero[4] = { 0 };
-	u32 n = 0, unit;
-	int k, se, sh, i;
-
-	n = set(ib, n, comp, 0x204, zero, 3);				/* COMPUTE_START_X, Y, Z */
-	n = set(ib, n, comp, 0x218, zero, 1);				/* TMPRING_SIZE: no scratch */
-	for (k = 0; k < 2; k++) {
-		const u64 at = (bo_gpu + CODE + k * 2048) >> 8;
-
-		n = set(ib, n, comp, 0x207, (u32[]){ kind[k].threads, 1, 1 }, 3);		/* NUM_THREAD */
-		n = set(ib, n, comp, 0x20c, (u32[]){ lower_32_bits(at), upper_32_bits(at) }, 2);	/* PGM */
-		n = set(ib, n, comp, 0x212, kind[k].rsrc, 2);
-		for (se = 0; se < adev->gfx.config.max_shader_engines; se++)
-			for (sh = 0; sh < adev->gfx.config.max_sh_per_se; sh++)
-				for (i = 0; i < 16; i++) {
-					if (!(adev->gfx.cu_info.bitmap[0][se][sh] >> i & 1))
-						continue;
-					unit = 1u << (i + 16 * sh);
-					n = set(ib, n, comp, 0x215, (u32[]){ 0, se == 0 ? unit : 0, se == 1 ? unit : 0 }, 3);	/* LIMITS, SE0, SE1 */
-					n = set(ib, n, comp, 0x219, (u32[]){ se == 2 ? unit : 0, se == 3 ? unit : 0 }, 2);
-					ib[n++] = PACKET3(PACKET3_DISPATCH_DIRECT, 3) | (comp ? 0 : COMPUTE);
-					ib[n++] = kind[k].groups, ib[n++] = 1, ib[n++] = 1, ib[n++] = 1;
-				}
-		/* CS_PARTIAL_FLUSH. After the first kind as well: a wave still there would keep the 40 of the second from standing side by side */
-		ib[n++] = PACKET3(PACKET3_EVENT_WRITE, 0), ib[n++] = EVENT_TYPE(7) | EVENT_INDEX(4);
-	}
-	while (n & 7)
-		ib[n++] = PACKET3(PACKET3_NOP, 0x3fff);
-	return (n);
-}
+#ifdef XKPI_WIPE_TRIAL
+/* the tests: the gate asks to open once more */
+static struct amdgpu_device *the_adev;
+int xkpi_gate_enable(struct amdgpu_device *adev);
+int xkpi_wipe_reopen(void);
+int xkpi_wipe_reopen(void) { return (xkpi_gate_enable(the_adev)); }
+#endif
 
 /* before the first program. 0, or why not */
 int
@@ -677,11 +1059,13 @@ xkpi_wipe_init(struct amdgpu_device *adev)
 	static struct amdgpu_ring_funcs funcs[2];
 	int i, r;
 
-	if (xkpi_chip->gc != XKPI_GC9 || bo != NULL)
+	if (xkpi_chip->gc != XKPI_GC9)
 		return (0);
-	/* a unit takes about 22 dwords for each kind */
+	if (bo != NULL)
+		return (tried);
+	/* a unit takes 12 dwords for each kind */
 	if (adev->gfx.config.max_shader_engines > 4 || adev->gfx.config.max_sh_per_se > 2 || adev->gfx.cu_info.number == 0 ||
-	    adev->gfx.cu_info.number * 44 + 60 > IB_BYTES / 4)
+	    adev->gfx.cu_info.number * 44 + 100 > IB_BYTES / 4)
 		return (-EINVAL);
 	for (i = 0; i < adev->num_rings; i++) {		/* one table for the graphics queue, one for the compute queues */
 		struct amdgpu_ring *ring = adev->rings[i];
@@ -693,23 +1077,64 @@ xkpi_wipe_init(struct amdgpu_device *adev)
 		if (ring->funcs->insert_start != NULL)
 			return (-EEXIST);
 		if (funcs[comp].emit_ib == NULL) {
+			own[comp] = ring->funcs;
 			funcs[comp] = *ring->funcs;
+			if (funcs[comp].reset != NULL)
+				funcs[comp].reset = queue_reset;
 			funcs[comp].insert_start = start;
 			funcs[comp].emit_frame_size += MORE;
 		}
 	}
+#ifdef XKPI_WIPE_TRIAL
+	{
+		char arg[4];
+
+		the_adev = adev;
+		if (xb_boot_arg("radeonwipenocheck", arg, sizeof(arg)) > 0 && arg[0] == '1')
+			xkpi_wipe_nocheck = 1;
+	}
+#endif
 	r = amdgpu_bo_create_kernel(adev, SIZE, PAGE_SIZE, AMDGPU_GEM_DOMAIN_GTT, &bo, &bo_gpu, (void **)&bo_cpu);
 	if (r != 0)
 		return (r);
 	memset(bo_cpu, 0, SIZE);
-	code_vector(bo_cpu + CODE / 4);
-	code_scalar(bo_cpu + (CODE + 2048) / 4);
+	for (i = 0; i < WIPE_CODES; i++)
+		wipe_code(i, bo_cpu + (CODE + i * CODE_BYTES) / 4,
+		    &(struct wipe_at){ .number = bo_gpu + BEGUN, .here = bo_gpu + HERE, .found_s = bo_gpu + FOUND_S, .found_v = bo_gpu + FOUND_V });
 	for (i = 0; i < 2; i++)
-		ib_len[i] = commands(adev, bo_cpu + (IBS + i * IB_BYTES) / 4, i);
+		ib_len[i] = commands(adev, bo_cpu + (IBS + i * IB_BYTES) / 4, i, (const struct job[]){ { WIPE_V }, { WIPE_S } }, 2);
+#ifdef XKPI_WIPE_TRIAL
+	{
+		const u64 never = bo_gpu + STUCK + 32;
+		const u32 w[8] = { PACKET3(PACKET3_WAIT_REG_MEM, 5), WAIT_REG_MEM_MEM_SPACE(1) | WAIT_REG_MEM_FUNCTION(3), lower_32_bits(never),
+		    upper_32_bits(never), 1, 0xffffffff, 4, PACKET3(PACKET3_NOP, 0x3fff) };
+
+		memcpy(bo_cpu + STUCK / 4, w, sizeof(w));
+	}
+#endif
 	wmb();
 	for (i = 0; i < adev->num_rings; i++)
 		if (shares_units(adev->rings[i]))
 			adev->rings[i]->funcs = &funcs[adev->rings[i]->funcs->type == AMDGPU_RING_TYPE_COMPUTE];
-	printf("AnathemaRadeon: the %u shader units are wiped between programs\n", adev->gfx.cu_info.number);
-	return (0);
+#ifdef XKPI_WIPE_TRIAL
+	{
+		char arg[4];
+
+		if (xb_boot_arg("radeonwipetry", arg, sizeof(arg)) > 0 && arg[0] == '1' && (tried = try_all(adev)) != 0)
+			return (tried);
+	}
+#endif
+	tried = trial(adev, 1);
+	if (tried == 0)
+		printf("AnathemaRadeon: the %u shader units are wiped between programs\n", adev->gfx.cu_info.number);
+#ifdef XKPI_WIPE_TRIAL
+	/* radeonwipestuck=1 to 4: xkpi_wipe_stuck from here on, after a trial that went well. 2: the next change of hands hangs, and all is well after the reset */
+	{
+		char arg[8];
+
+		if (tried == 0 && xb_boot_arg("radeonwipestuck", arg, sizeof(arg)) > 0 && arg[0] >= '1' && arg[0] <= '4')
+			xkpi_wipe_stuck = arg[0] - '0';
+	}
+#endif
+	return (tried);
 }

@@ -355,6 +355,7 @@ int xkpi_patience = 900;		/* ms */
 #define LONG		100		/* from here on it costs its program a pause (xkpi_wipe_long) */
 #define LOOK		50
 static struct { u32 seq; uint64_t since; int waits; } head[AMDGPU_MAX_RINGS];
+static int at_a_wipe;			/* the driver frees the units from its own wipe */
 static void look(struct work_struct *w);
 static DECLARE_DELAYED_WORK(look_work, look);
 int xkpi_impatient = 1;			/* the tests switch it off */
@@ -449,9 +450,18 @@ look(struct work_struct *w)
 			head[i].since = 0;
 			continue;
 		}
+		if (READ_ONCE(at_a_wipe)) {	/* nobody's job gets on meanwhile, on no ring: that time is not the program's */
+			busy = 1, head[i].since = 0;
+			continue;
+		}
 		busy = 1;
 		if (head[i].since == 0 || head[i].seq != seq) {
 			head[i].seq = seq, head[i].since = xb_uptime_ns(), head[i].waits = 0;
+			continue;
+		}
+		/* it isn't the job that takes so long, but the driver's wipe before it: no program pays for that, and nobody waits five seconds */
+		if (xb_uptime_ns() - head[i].since >= LONG * 1000000ull && xkpi_wipe_hung()) {
+			call(ring);
 			continue;
 		}
 		a = app_hold(pasid);
@@ -526,6 +536,7 @@ job_timedout(struct drm_sched_job *s_job)
 	int refused = xkpi_fault_of(ring, &by);
 	int64_t ran = -1;
 	uint64_t t1;
+	int wiping;
 
 	parent = s_job->s_fence->parent;
 	/* a refusal whose program has nothing on the ring any more: the ring got over it. This job is off the list, so it is asked separately */
@@ -541,8 +552,11 @@ job_timedout(struct drm_sched_job *s_job)
 		put_back(s_job);
 		return (DRM_GPU_SCHED_STAT_NOMINAL);
 	}
+	wiping = !READ_ONCE(lost) && xkpi_wipe_hung();
+	if (wiping)
+		xkpi_wipe_note(ring);
 	/* The chip refused something, and says whose. If that isn't this job, this one was begun before and may still end */
-	if (refused && by != 0 && by != pasid) {
+	if (!wiping && refused && by != 0 && by != pasid) {
 		uint64_t t0 = xb_uptime_ns();
 
 		while (xb_uptime_ns() - t0 < 500000000ull && !(parent != NULL && dma_fence_is_signaled(parent))) {
@@ -555,9 +569,11 @@ job_timedout(struct drm_sched_job *s_job)
 		}
 		pasid = by;
 	}
-	who = whose(pasid, !called || refused, &pid, &system);
+	who = whose(pasid, !wiping && (!called || refused), &pid, &system);
+	if (wiping)
+		who = 0;	/* the driver's own work hangs: nobody is thrown out */
 	/* called for a job that ended meanwhile, and this is the next one, of somebody else */
-	if (called && who != 2 && !refused) {
+	if (!wiping && called && who != 2 && !refused) {
 		put_back(s_job);
 		return (DRM_GPU_SCHED_STAT_NOMINAL);
 	}
@@ -577,11 +593,13 @@ job_timedout(struct drm_sched_job *s_job)
 	if (pasid == job->pasid && test_bit(DMA_FENCE_FLAG_TIMESTAMP_BIT, &s_job->s_fence->scheduled.flags))
 		ran = ktime_to_ms(ktime_sub(ktime_get(), s_job->s_fence->scheduled.timestamp));
 	t1 = xb_uptime_ns();
+	WRITE_ONCE(at_a_wipe, wiping);
 	r = amdgpu_sched_ops.timedout_job(s_job);
+	WRITE_ONCE(at_a_wipe, 0);
 	__sync_fetch_and_add(who == 2 ? &xkpi_ended_left : &xkpi_ended_hung, 1);
 	/* amdgpu says "timeout" to each of these. Most are none: a program was closed with work under way, and only its own work ends */
 	printf("AnathemaRadeon: %s: %s %d%s, begun %lld ms ago, ended by the driver in %llu ms\n", ring->name,
-	    who == 2 ? "work left behind by process" : who == 1 ? "a job that hung, of process" : "a job of nobody known, process", pid,
+	    wiping ? "a job behind a wipe that hung, not to blame, process" : who == 2 ? "work left behind by process" : who == 1 ? "a job that hung, of process" : "a job of nobody known, process", pid,
 	    system ? " (the system's)" : "", (long long)ran, (unsigned long long)((xb_uptime_ns() - t1) / 1000000));
 	/* After a queue's reset the scheduler has the job again, and may have freed it by now. After the end of its waves, and when nothing
 	 * helped, amdgpu leaves it off the list, and nobody would free it */
@@ -828,6 +846,7 @@ xkpi_ring_done(struct amdgpu_ring *ring)
 	}
 	xkpi_wipe_unknown(ring);
 	n = xkpi_ring_restart(ring, guilty);
+	xkpi_wipe_made_up(ring);
 	if (n != 0)
 		printf("AnathemaRadeon: %s: %d jobs of other programs run again after the queue's reset\n", ring->name, n);
 }

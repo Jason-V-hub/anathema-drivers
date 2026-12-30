@@ -79,6 +79,10 @@ void xkpi_wipe_unknown(struct amdgpu_ring *ring);
 void xkpi_wipe_back(struct amdgpu_ring *ring);
 void xkpi_wipe_made_up(struct amdgpu_ring *ring);
 void xkpi_wipe_gone(u32 pasid);
+int xkpi_wipe_hung(void);		/* the wipe that began last does not end */
+void xkpi_wipe_note(struct amdgpu_ring *ring);
+int xkpi_wipe_again(struct amdgpu_device *adev);
+void xkpi_units_stand(struct amdgpu_device *adev, u64 code);	/* xkpi_block.c */
 void xkpi_wipe_long(u32 pasid, u64 ms);	/* its job has run so long, and others wait */
 int xkpi_apps_use(uint64_t *v);	/* connections of programs, their bytes, of the system, its bytes, closed ones with buffers left, jobs ended (left behind, hung), resets */
 void xkpi_gate_shut(void);		/* xkpi_gate.c: no new connection, no new work */

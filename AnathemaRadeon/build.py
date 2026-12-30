@@ -135,6 +135,8 @@ def fbsd_flags(obj, sysdir, shim):
          '-include', f'{sysdir}/compat/linuxkpi/common/include/linux/compiler_types.h',
          '-include', f'{sysdir}/compat/linuxkpi/common/include/linux/kconfig.h']
     f += ['-DCONFIG_' + k for k in KCONFIG]
+    if os.environ.get('RADEON_WIPE_TRIAL'):     # the round that finds out which wipe the chip hangs on (xkpi_wipe.c, radeonwipetry=1): never to be shipped
+        f.append('-DXKPI_WIPE_TRIAL')
     return f + ['-MD', '-ivfsoverlay', overlay(shim)]
 
 
@@ -365,7 +367,7 @@ def host_test(out, chip=False):
     os.makedirs(hdir, exist_ok=True)
     hbase = [x for x in base if x not in ('-mkernel',)]
     hbase[hbase.index('-target') + 1] = 'x86_64-unknown-linux-gnu'
-    hbase += ['-fno-pic', '-g', '-U__linux__', '-U__linux', '-Ulinux', '-U__gnu_linux__']  # FreeBSD kernel code
+    hbase += ['-DXKPI_WIPE_TRIAL', '-fno-pic', '-g', '-U__linux__', '-U__linux', '-Ulinux', '-U__gnu_linux__']  # FreeBSD kernel code
     srcs = layer_sources(sysdir, tests=True)
     jobs = [(s, os.path.join(hdir, n + '.o'), []) for s, n in srcs]
     bad = compile_all(jobs, lambda src: layer_flags(hbase, sysdir, src) if src else hbase, 'host', hdir,
