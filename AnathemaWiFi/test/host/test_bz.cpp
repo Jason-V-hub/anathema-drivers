@@ -250,16 +250,35 @@ static void whole(const char *name, const iwl_pci_dev &d, uint32_t hwRev, uint32
 	uint64_t ms = msOf(stop, b);
 	NEED(!chip.stopSeen && ms < 100, "%s: a stop after a power loss: %llu ms", name, (unsigned long long)ms);
 	NEED(start(b), "%s: no start after a power loss", name);
+	/* a healthy card whose link to the PC recovers answers ones for a moment, and under load the looks come within microseconds of each
+	 * other: 0.4 s of that is no reason to start it anew, nor is one register read wrong. What it reported meanwhile is seen afterwards */
+	{
+		b->events = 0; b->fwDead = false; irq(b);
+		const uint64_t from = nowMs();
+		chip.fault = GONE;
+		while (nowMs() - from < 400) { for (int i = 0; i < 50; i++) irq(b); IOSleep(20); }
+		chip.fault = NONE;
+		NEED(!b->fwDead && !(b->events & EV_FW_ERROR), "%s: taken for dead after a hole of 0.4 s", name);
+		for (uint32_t reg : { 0x2800u, 0x2808u }) {
+			const uint32_t had = R(reg); R(reg) = 0xffffffff; irq(b); R(reg) = had;
+			NEED(!b->fwDead && !(b->events & (EV_FW_ERROR | EV_RF_KILL | EV_CT_KILL)), "%s: one wrong answer of 0x%x taken for causes", name, reg);
+			b->fwDead = false; b->events = 0;
+		}
+		irq(b); IOSleep(1000);
+		chip.fault = GONE; irq(b); chip.fault = NONE;
+		NEED(!b->fwDead, "%s: a second odd answer much later taken for the end", name);
+		irq(b);
+	}
 	/* gone while it runs, and nothing goes on: a card without power interrupts nobody. The look every 100 ms sees it */
 	chip.fault = GONE;
 	{
 		auto *was = b->irq; bool on = b->irqOn; IOInterruptEventSource quiet;
 		b->irq = &quiet; b->irqOn = true; b->events = 0; ms = 0;
-		for (; ms < 60000 && !(b->events & EV_FW_ERROR); ms += 100) b->pollTick(b->poller);
+		for (; ms < 60000 && !(b->events & EV_FW_ERROR); ms += 100) { b->pollTick(b->poller); IOSleep(100); }
 		NEED(b->events & EV_FW_ERROR && ms <= 1000, "%s: gone on a quiet link, %s after %llu ms", name, b->events & EV_FW_ERROR ? "noticed" : "not noticed", (unsigned long long)ms);
 		b->irq = was; b->irqOn = on; b->fwDead = false;
 	}
-	b->events = 0; irq(b);
+	b->events = 0; irq(b); IOSleep(600); irq(b);
 	NEED(b->events & EV_FW_ERROR, "%s: gone, not noticed", name);
 	b->fwDead = false;                      /* (and as if it had not been) */
 	ms = msOf(stop, b);

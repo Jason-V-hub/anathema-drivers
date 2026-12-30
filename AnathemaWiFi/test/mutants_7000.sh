@@ -36,6 +36,7 @@ try $I ' && rd(CSR_HW_REV); }' '; }'
 try $G $'		busOn();                                /* (the others: in confMsix()) */\n' ''
 try $E 'return f8000 ? rd(CSR_INT) & intMask : IwlBackend::causesWait();' 'return IwlBackend::causesWait();'
 RUN="storm"
+try $E 'gone = cardSilent(&silentAt, none, nowMs())' 'gone = none'
 try $E 'if (count > 0 && irqOn &&' 'if (false &&'
 try $E '(rxRead - before) & (kRxQueueSize - 1)' '0'
 try $E '		poller->setTimeoutMS(1);' ''

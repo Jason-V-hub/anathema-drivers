@@ -35,6 +35,7 @@
 #include "qwx_glue.h"
 #include "qwxreg.h"
 #include "qwxvar.h"
+#include "../mlme/card_silent.h"
 
 int	qwx_core_init(struct qwx_softc *);
 int	qwx_qmi_event_server_arrive(struct qwx_softc *);
@@ -348,8 +349,7 @@ qwx_card_timeouts(struct qwx_softc *sc, uint64_t now)
 	if (sc->sc_running)
 		qwx_dp_rx_refill_missing(sc);
 	/* Without power the card interrupts no more, and on a quiet link no frame waits for the watchdog below */
-	sc->sc_ones = sc->sc_running && qwx_pci_gone(sc) ? sc->sc_ones + 1 : 0;
-	if (sc->sc_ones >= 2 && !qwx_card_is_dead(sc)) {
+	if (cardSilent(&sc->sc_ones_at, sc->sc_running && qwx_pci_gone(sc), now) && !qwx_card_is_dead(sc)) {
 		printf("%s: it answers nothing but ones: the card is gone or has no power\n", sc->sc_dev.dv_xname);
 		qwx_card_dead(sc);
 		qwx_glue_fw_crash(sc->sc_os);

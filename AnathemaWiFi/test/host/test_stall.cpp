@@ -88,6 +88,19 @@ static void inTheDark()
 	memset(regs, 0xff, sizeof regs);
 	if (t >= lookAt) { lookAt = t + 100; dark->b->pollTick(dark->b->poller); }
 }
+/* a healthy card whose link to the PC recovers answers ones for a moment; under load, two looks come within microseconds of each other */
+static void hole(const char *name, uint64_t len)
+{
+	Card c;
+	const uint64_t from = nowMs();
+	memset(regs, 0xff, sizeof regs);
+	while (nowMs() - from < len) { for (int i = 0; i < 50; i++) c.b->look(); memset(regs, 0xff, sizeof regs); IOSleep(20); }
+	memset(regs, 0, sizeof regs); c.b->look();
+	IOSleep(1000); memset(regs, 0xff, sizeof regs); c.b->look();	/* a second one much later */
+	memset(regs, 0, sizeof regs); c.b->look();
+	T(!(c.b->events & EV_FW_ERROR), "a healthy card was given up");
+	printf("%-52s %s\n", name, c.b->events & EV_FW_ERROR ? "GIVEN UP" : "goes on");
+}
 static void power(const char *name, uint64_t to)
 {
 	Card c; OSObject o;
@@ -109,6 +122,7 @@ int main()
 	auto traffic = [](Card &c) { c.load = true; c.usPerFrame = 2000; c.b->txMeter.limit = 64; };
 
 	power("no power in the middle of a scan", 1000);
+	hole("answers nothing but ones for 0.4 s", 400);
 	for (uint64_t ms : { 2500, 8000, 9000, 20000, 60000, 600000 }) {
 		char n[80];
 		snprintf(n, sizeof n, "stands still for %llu ms", (unsigned long long)ms);

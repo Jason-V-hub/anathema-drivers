@@ -81,6 +81,10 @@ int main(void)
 		sc->sc_running = 1; sc->sc_joined = 3; crashed = 0;
 		for (i = 0; i < 40; i++, now += 100) { ones = i % 4 == 3; qwx_card_timeouts(sc, now); }
 		if (crashed) { bad++; printf("FAIL given up after one odd answer\n"); }
+		crashed = 0; ones = true;		/* under traffic it is looked at with every interrupt: 0.4 s of ones, 50 looks in each 20 ms */
+		for (i = 0; i < 1000; i++, now += i % 50 ? 0 : 20) qwx_card_timeouts(sc, now);
+		ones = false; qwx_card_timeouts(sc, now);
+		if (crashed) { bad++; printf("FAIL given up after a hole of 0.4 s\n"); }
 		crashed = 0; ones = true;
 		for (; ms < 60000 && !crashed; ms += 100, now += 100) qwx_card_timeouts(sc, now);
 		if (!crashed || ms > 1000) { bad++; printf("FAIL no power on a quiet link: %s after %u ms\n", crashed ? "noticed" : "not noticed", ms); }

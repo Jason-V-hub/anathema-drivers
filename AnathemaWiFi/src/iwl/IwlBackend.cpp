@@ -61,6 +61,7 @@ typedef uint64_t IOPMDriverAssertionID;
 #include "../../../shared/thread_end.h"
 #include "../mlme/tx_meter.h"
 #include "../mlme/card_back.h"
+#include "../mlme/card_silent.h"
 #include "../mlme/join_tries.h"
 #include "../mlme/start_gate.h"
 #include "../wpa/wpa.h"
@@ -343,6 +344,7 @@ public:
 
 	/* trouble */
 	volatile bool inReset = false;        /* the registers take no writes for 5 ms */
+	uint64_t silentAt = 0;                /* since when the card has answered nothing but ones (card_silent.h) */
 	volatile bool fwDead = false;         /* no answer will come any more: waits end at once */
 	volatile uint64_t txProgressMs = 0;
 	volatile bool txClosed = true;        /* (txLock) no data frames: not joined yet, or leaving */
@@ -1298,6 +1300,7 @@ bool IwlBackend::transInit()
 		return false;
 	}
 	fwDead = false;
+	silentAt = 0;
 	confMsix(MSIX_FH_INT_CAUSES_Q0 | MSIX_FH_INT_CAUSES_FH_ERR, MSIX_HW_INT_CAUSES_REG_ALIVE |
 	    MSIX_HW_INT_CAUSES_REG_CT_KILL | MSIX_HW_INT_CAUSES_REG_RF_KILL | (gen3 ? MSIX_HW_INT_CAUSES_REG_RESET_DONE : 0));
 	readMac();
@@ -1519,10 +1522,12 @@ void IwlBackend::interrupt(IOInterruptEventSource *, int count)
 	uint32_t fh = rd(CSR_MSIX_FH_INT_CAUSES_AD), hw = rd(CSR_MSIX_HW_INT_CAUSES_AD);
 	if (irq)
 		irqCount++;
-	if (fh == 0xffffffff && hw == 0xffffffff) {
-		/* no card answers (pulled, or without power): these are no causes, and too hot or RF-kill would be read
-		 * out of them. One end for all; pollTick() comes by every 5 ms until the control thread has acted on it */
-		if (!fwDead) {
+	const bool ones = fh == 0xffffffff || hw == 0xffffffff;
+	const bool gone = cardSilent(&silentAt, ones, nowMs());
+	if (ones) {
+		/* no answer: these are no causes, and a firmware error, too hot or RF-kill would be read out of them. For good (pulled,
+		 * or without power), that is the end. For a moment, the causes still wait: pollTick() finds them at its next look */
+		if (gone && !fwDead) {
 			LOG("the card does not answer (all ones)");
 			fwDead = true;
 			post(EV_FW_ERROR);

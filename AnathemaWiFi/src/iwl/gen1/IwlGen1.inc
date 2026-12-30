@@ -411,6 +411,7 @@ bool IwlGen1Backend::nicInit()
 	if (f7000)
 		apmgStart();
 	fwDead = false;
+	silentAt = 0;
 	if (f8000) {
 		busOn();                                /* (the others: in confMsix()) */
 		setIntMask(CSR_INT_BIT_RF_KILL);        /* iwm_enable_rfkill_int */

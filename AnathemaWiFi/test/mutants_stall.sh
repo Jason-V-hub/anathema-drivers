@@ -25,7 +25,8 @@ try 'the firmware is believed after a stand' 'const uint64_t heard = silence();'
 try 'the firmware is always believed' 'heard > kBeaconLossMs / 2;' 'true;'
 try 'the firmware is never believed' '(got & EV_BEACON_LOSS) &&' 'false &&'
 try 'a new key gets no time after a stand' 'nowMs() - now > kStandMs && !again' 'false'
-try 'a card without power is not looked for' 'ones = sta == ~0u ? ones + 1 : 0;' 'ones = 0;'
+try 'a card without power is not looked for' 'cardSilent(&silentAt, sta == ~0u, nowMs())' 'false'
+try 'a moment of ones is enough' 'cardSilent(&silentAt, sta == ~0u, nowMs())' 'sta == ~0u'
 try 'a scan does not hear that the card is gone' 'waitScan(EV_SCAN_DONE | EV_FW_ERROR | EV_QUIT' 'waitScan(EV_SCAN_DONE | EV_QUIT'
 [ $bad = 0 ] && echo "mutants_stall: $n of $n caught"
 exit $bad

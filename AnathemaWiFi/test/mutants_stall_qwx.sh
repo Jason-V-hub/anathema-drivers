@@ -32,7 +32,7 @@ try qwx_xnu.c 'the watchdog counts the stand' 'sc->sc_tx_done_at += now - sc->sc
 try qwx_xnu.c 'every look starts the time anew' 'now - sc->sc_looked_at > 1000' '1'
 try qwx_xnu.c 'overtaken frames are taken back at once' 'sc->sc_tx_look_at = now + 1000;		/* (nor' '/* (nor'
 try qwx_xnu.c 'a card without power is not looked for' 'sc->sc_running && qwx_pci_gone(sc)' '0'
-try qwx_xnu.c 'one answer of ones is enough' 'sc->sc_ones >= 2' 'sc->sc_ones >= 1'
+try qwx_xnu.c 'a moment of ones is enough' 'cardSilent(&sc->sc_ones_at, sc->sc_running && qwx_pci_gone(sc), now)' '(sc->sc_running && qwx_pci_gone(sc))'
 try QwxBackend.cpp 'who waits is not told that the card is dead' 'qwx_os_wakeup(n->chan);' ';'
 try QwxBackend.cpp 'a dead card is asked again' 'answer && be->up && qwx_card_is_dead(be->card)' 'false'
 try QwxBackend.cpp 'a start does not ask whether the firmware failed' 'if (!r && qwx_card_is_dead(card)) {' 'if (false) {'

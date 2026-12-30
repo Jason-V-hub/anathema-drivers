@@ -231,7 +231,7 @@ static void realFiles()
 int main(int argc, char **argv)
 {
 	static const struct { const char *name; void (*fn)(); } all[] = {
-		{ "wholeWay", wholeWay }, { "noMessages", noMessages }, { "goneAtStart", goneAtStart }, { "beaconFirst", beaconFirst }, { "groupRefused", groupRefused }, { "storm", storm }, { "pairRefused", pairRefused }, { "chunk", chunk }, { "silent", silent }, { "nvm", nvm }, { "gone", gone },
+		{ "wholeWay", wholeWay }, { "noMessages", noMessages }, { "goneAtStart", goneAtStart }, { "aMoment", aMoment }, { "beaconFirst", beaconFirst }, { "groupRefused", groupRefused }, { "storm", storm }, { "pairRefused", pairRefused }, { "chunk", chunk }, { "silent", silent }, { "nvm", nvm }, { "gone", gone },
 		{ "fwError", fwError }, { "radioSwitch", radioSwitch }, { "longFrame", longFrame }, { "noMemory", noMemory },
 		{ "softCcmp", softCcmp }, { "theLoop", theLoop }, { "groupCard", groupCard }, { "groupLeft", groupLeft }, { "groupSoft", groupSoft },
 		{ "wpa2", wpa2 }, { "wpa2Stripped", wpa2Stripped }, { "wrongPassword", wrongPassword }, { "msg1Twice", msg1Twice },

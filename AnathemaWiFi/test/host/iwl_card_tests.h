@@ -289,6 +289,22 @@ static void goneAtStart()
 	Card c CARD; if (!c.b) { T(false, "no card"); return; }
 	c.hw.setRfKill(true); int r = c.b->powerOn(); T(r == kWiFiErrRadioOff && c.b->blocked == kRadioSwitchedOff, "the switch: %d", r);
 }
+/* joined, and the card answers nothing but ones: for 0.4 s, looked at as often as under traffic, it is healthy and stays joined; for good, it is gone */
+static void aMoment()
+{
+	what = "ones for a moment";
+	Card c CARD; if (!c.b || c.b->powerOn() || c.scan() || c.join()) { T(false, "no link"); return; }
+	c.idle(5);
+	c.hw.goneReads = 0xffffffffu; c.hw.cardGone = true;
+	for (int k = 0; k < 20; k++) { for (int i = 0; i < 50; i++) c.b->interrupt(nullptr, 1); c.idle(20); }
+	c.hw.cardGone = false; c.idle(5); c.b->pollTick(c.b->poller); c.idle(5);
+	T(!c.b->fwDead && !(c.b->events & EV_FW_ERROR), "a healthy card given up");
+	T(!c.scan(), "no scan after it");
+	c.hw.cardGone = true;
+	int ms = 0; for (; ms < 5000 && !c.b->fwDead; ms += 100) { c.b->pollTick(c.b->poller); c.idle(100); }
+	T(c.b->fwDead && ms <= 1000, "gone for good: %s after %d ms", c.b->fwDead ? "noticed" : "not noticed", ms);
+	c.hw.cardGone = false; c.b->powerOff();
+}
 static void noMemory()
 {
 	what = "no memory";

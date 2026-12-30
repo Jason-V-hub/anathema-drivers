@@ -56,6 +56,7 @@ typedef uint64_t IOPMDriverAssertionID;
 #include "mt76_clear.h"
 #include "../mlme/tx_meter.h"
 #include "../mlme/card_back.h"
+#include "../mlme/card_silent.h"
 #include "../mlme/join_tries.h"
 #include "../mlme/start_gate.h"
 #include "../wpa/pmf.h"
@@ -269,7 +270,7 @@ public:
 	bool dmaOn = false;
 	/* a dead interrupt would only make everything slower, for the poll beside it finds the work: count both */
 	uint32_t irqCount = 0, irqSeen = 0, pollFound = 0, pollOnly = 0, pollSoon = 0;
-	uint32_t ones = 0;              /* look(): times in a row that the card answered nothing but ones */
+	uint64_t silentAt = 0;          /* look(): since when the card has answered nothing but ones (card_silent.h) */
 	uint32_t rxHoles = 0;
 	bool irqDead = false;
 
@@ -936,6 +937,7 @@ void Mt76Backend::dmaEnable()
 	    MT_WFDMA0_GLO_CFG_CLK_GAT_DIS | MT_WFDMA0_GLO_CFG_OMIT_TX_INFO | MT_PREP(MT_WFDMA0_GLO_CFG_DMA_SIZE, 3) |
 	    MT_WFDMA0_GLO_CFG_FIFO_DIS_CHECK | MT_WFDMA0_GLO_CFG_RX_WB_DDONE |
 	    MT_WFDMA0_GLO_CFG_CSR_DISP_BASE_PTR_CHAIN_EN | MT_WFDMA0_GLO_CFG_OMIT_RX_INFO_PFET2);
+	silentAt = 0;
 	dmaOn = true;
 	rmw(MT_WFDMA0_GLO_CFG, 0, MT_WFDMA0_GLO_CFG_TX_DMA_EN | MT_WFDMA0_GLO_CFG_RX_DMA_EN);
 	rmw(MT_WFDMA_DUMMY_CR, 0, MT_WFDMA_NEED_REINIT);
@@ -969,10 +971,9 @@ uint32_t Mt76Backend::look()
 	/* quiet while we work: the enable afterwards interrupts again for anything that came meanwhile */
 	wr(MT_WFDMA0_HOST_INT_ENA, 0);
 	uint32_t sta = rd(MT_WFDMA0_HOST_INT_STA);
-	/* nothing but ones, and at the next look again: the card is gone or has no power. The next command would notice it too,
+	/* nothing but ones, for half a second: the card is gone or has no power. The next command would notice it too,
 	 * but a scan sends none for up to 15 s */
-	ones = sta == ~0u ? ones + 1 : 0;
-	if (ones >= 2 && up)
+	if (cardSilent(&silentAt, sta == ~0u, nowMs()) && up)
 		post(EV_FW_ERROR);
 	sta &= irqMask;
 	wr(MT_WFDMA0_HOST_INT_STA, sta);

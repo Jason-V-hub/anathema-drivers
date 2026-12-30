@@ -58,4 +58,6 @@ for k in 1 2 3; do try $I 'bzero(&phy, sizeof phy);' 'memset(&phy, 0x55, sizeof 
 try $I '|| !on) {' '&& !on) {'
 try $I 'if (d->flags & IWL_DEV_BZ) {' 'if (false) {'
 try $I '(fh & hw) == 0xffffffff ||' ''	# the look does not see a card without power
+try $I 'gone = cardSilent(&silentAt, ones, nowMs())' 'gone = ones'	# one look at a healthy card is enough to give it up
+try $I 'fh == 0xffffffff || hw == 0xffffffff;' 'fh == 0xffffffff && hw == 0xffffffff;'	# one register read wrong is taken for causes
 echo "mutants_bz: $n tried"; exit $bad

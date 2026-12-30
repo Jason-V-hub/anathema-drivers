@@ -167,9 +167,12 @@ void IwlGen1Backend::legacyCauses()
 		return;
 	wr(CSR_INT_MASK, 0);
 	uint32_t r1 = rd(CSR_INT), r2 = rd(CSR_FH_INT_STATUS);
-	if (r1 == 0xffffffff || (r1 & 0xfffffff0) == 0xa5a5a5a0) {
-		/* gone or without power: it stays masked, and the control thread hears of it, as with the MSI-X cards */
-		if (!fwDead) {
+	const bool none = r1 == 0xffffffff || (r1 & 0xfffffff0) == 0xa5a5a5a0;
+	const bool gone = cardSilent(&silentAt, none, nowMs());
+	if (none) {
+		/* gone or without power: it stays masked, and the control thread hears of it, as with the MSI-X cards. For a moment
+		 * only: pollTick() finds the causes, and opens the mask again */
+		if (gone && !fwDead) {
 			LOG("the card does not answer (0x%08x)", r1);
 			fwDead = true;
 			post(EV_FW_ERROR);
