@@ -24,7 +24,8 @@ static struct {
     volatile NvU32 rm_what, rm_status, us, looks, naps;
     volatile NvU64 rm_at;
     mk_timer *watch;
-    unsigned times;                     /* the watch's own */
+    unsigned times;                     /* the watch's own, like the next */
+    NvU64 next;                         /* the next lines about this holder once somebody has waited this long */
 } kms_held;
 
 static void kms_watch_arm(NvU64 ns) { mk_timer_arm(kms_held.watch, ns / 1000 + 1); }
@@ -95,12 +96,16 @@ static void kms_watch(void *arg)
         int off = 0;
         if (kms_held.waiting && wanted) {
             const NvU64 waited = now > wanted ? now - wanted : 0;
-            if (kms_held.told != kms_held.serial) kms_held.times = 0;
-            if (waited < KMS_LONG_NS) { kms_watch_arm(KMS_LONG_NS - waited); return; }
-            kms_tell(waited);
-            /* again after 4, 8, 16 ... s, at last once a minute: where he is then tells a loop from a call that hangs */
-            if (kms_held.times < 5) kms_held.times++;
-            kms_watch_arm(kms_held.times < 5 ? KMS_LONG_NS << kms_held.times : 60000000000ULL);
+            NvU64 rest;
+            if (kms_held.told != kms_held.serial) { kms_held.times = 0; kms_held.next = KMS_LONG_NS; }
+            if (waited >= kms_held.next) {
+                kms_tell(waited);
+                /* again after 4, 8, 16 ... s, at last once a minute: where he is then tells a loop from a call that hangs */
+                if (kms_held.times < 5) kms_held.times++;
+                kms_held.next = waited + (kms_held.times < 5 ? KMS_LONG_NS << kms_held.times : 60000000000ULL);
+            }
+            rest = kms_held.next - waited;
+            kms_watch_arm(rest < KMS_LONG_NS ? rest : KMS_LONG_NS);     /* never longer: there may be another holder by then */
             return;
         }
         __atomic_store_n(&kms_held.armed, 0, __ATOMIC_SEQ_CST);

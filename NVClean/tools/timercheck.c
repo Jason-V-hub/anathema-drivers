@@ -163,6 +163,14 @@ static void order_and_delays(void)
         IS(late >= 0, 1); UNDER(late, 600);             /* a loaded machine is late; early is wrong */
         nvkms_free_timer(t[i]);
     }
+    /* one that is due before the one the thread sleeps for */
+    started("a sooner one");
+    t[0] = nvkms_alloc_timer(note, &one, 0, 1500000);
+    nap(200);
+    t[1] = nvkms_alloc_timer(note, &one, 1, 100000);
+    nap(700); IS(ran, 1); IS(ran_no[0], 1);
+    WITHIN(ran == 2, 3000);
+    nvkms_free_timer(t[0]); nvkms_free_timer(t[1]);
 }
 
 int main(int argc, char **argv)
@@ -216,6 +224,19 @@ int main(int argc, char **argv)
         started("a busy lock");
         for (i = 0; i < 5; i++) { nvkms_event_queue_changed(cl->p, NV_TRUE); hold_on(); nvkms_event_queue_changed(cl->p, NV_TRUE); nap(1000); let_go(); }
         IS(found, 0);
+    }
+    {   /* two wait already when the lock goes from one to the next, and that one keeps it */
+        pthread_t two[2];
+        started("the second one keeps it");
+        mk_mutex_lock(kms_lock);
+        hold = 1;
+        for (i = 0; i < 2; i++) pthread_create(&two[i], NULL, ioctl6, NULL);
+        nap(1000);
+        kms_give();
+        nap(1000); IS(found, 0);                        /* he has it for a second only */
+        nap(2000); IS(found, 1);
+        hold = 0;
+        for (i = 0; i < 2; i++) pthread_join(two[i], NULL);
         look_for = look_way = look_text = NULL;
     }
 
@@ -238,6 +259,16 @@ int main(int argc, char **argv)
             t = nvkms_alloc_timer(note, (void *)&gone, 1, 0);
             nap(200);
             nvkms_free_timer(t);
+            mk_mutex_unlock(kms_lock);
+            nap(200);
+            IS(ran, 0); IS(pieces, base);
+        }
+        {   /* its object goes while it waits: not called, and nothing stays */
+            struct nvkms_ref_ptr *ref = nvkms_alloc_ref_ptr(&one);
+            mk_mutex_lock(kms_lock);
+            nvkms_alloc_timer_with_ref_ptr(note, ref, 1, 0);
+            nap(200);
+            nvkms_free_ref_ptr(ref);
             mk_mutex_unlock(kms_lock);
             nap(200);
             IS(ran, 0); IS(pieces, base);
@@ -302,6 +333,17 @@ int main(int argc, char **argv)
             WITHIN(ran == 300, 3000); nap(50); IS(ran, 300);
             for (i = 0; i < 300; i++) if (ran_no[i] != (NvU32)i) { printf("timercheck: after the wake number %u ran as the %dth\n", ran_no[i], i); bad++; break; }
         }
+        /* the one that is due is taken away in between: the next one keeps its time */
+        ran = 0;
+        IS(nvc_display_rest(), 0);
+        some[0] = nvkms_alloc_timer(note, &one, 0, 0);
+        some[1] = nvkms_alloc_timer(note, &one, 1, 1500000);
+        nap(200);
+        nvkms_free_timer(some[0]);
+        IS(nvc_display_wake(), 0);
+        nap(500); IS(ran, 0);
+        WITHIN(ran == 1, 3000); nap(50);
+        nvkms_free_timer(some[1]);
         IS(pieces, base + 1);
         /* the card does not come back: nothing runs any more, nothing stays */
         ran = 0;
