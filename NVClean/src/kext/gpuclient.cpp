@@ -149,6 +149,7 @@ struct Chan {
     bool good;                  // it finished a job WindowServer didn't wait for, and none since that it did
     uint8_t suspect;            // it takes turns only until it has finished so many more
     uint64_t dearAt;            // its program's last long job
+    uint64_t heldAt, heldJob;   // when it last let others in after a while on the card, and how many jobs it had done then
 };
 
 static IOLock *pollLock;
@@ -331,6 +332,8 @@ static void finishedLocked(Chan *c, uint64_t ns)
     const uint64_t now = mk_now_ns();
     if (slowPrograms.add(c->program.id, now)) lostTime.add(c->uid, ns / 4, now);
 }
+// At work again and still at the job it had when others got in between: that job has several pieces. One that was just ending has said so by then
+static bool samePiecesLocked(const Chan *c, uint64_t now) { return c->heldAt && c->heldJob == c->jobDone && now >= c->heldAt + 20 * kMsec; }
 // the card has finished a job, at end. ended: the only channel but WindowServer's that did, if it was only one
 static void holdOver(uint64_t end, Chan *ended)
 {
@@ -349,6 +352,13 @@ static void holdOver(uint64_t end, Chan *ended)
         }
     }
     heldTill = mk_now_ns();
+    Chan *in = holdSure ? holder : nullptr;     // who had the card. Not known on this card: it is the one past its gate, if there is only one
+    if (!holdSure && holdBlind && gates()) {
+        int n = 0;
+        for (Chan *x = liveChans; x; x = x->nextLive) if (x->uid != kWindowServer && !x->lost && !x->cut && workOut(x) && nvc_accel_chan_inside(x->nv)) { in = x; n++; }
+        if (n != 1) in = nullptr;
+    }
+    if (in && !in->lost && workOut(in) && cardAt > holdFrom) { in->heldAt = heldTill; in->heldJob = in->jobDone; }
     holdFrom = 0; holder = nullptr; holderSeen = 0; holdSure = holdBlind = holdMany = looked = false;
 }
 static uint64_t limitNs(void) { return (limitNow ? limitNow : nvc_accel_limit_ms()) * 1000000ull; }
@@ -562,7 +572,7 @@ static void shareThread(void *)
             if (!x->off) return false;
             if (x->cut) return true;
             if (!nvc_accel_chan_inside(x->nv)) { x->pieces = false; return false; }
-            if (x == holder) return aside && x->pieces;
+            if (x == holder) return aside && (x->pieces || samePiecesLocked(x, now));
             return aside || now < offUntil;
         };
         for (c = liveChans; c; c = c->nextLive) if (!c->yielding && !c->lost && !c->leaving && c->cut != cut(c) && now >= c->runAt) break;
@@ -578,10 +588,12 @@ static void shareThread(void *)
                 if (first) for (Chan *x = liveChans; x; x = x->nextLive)
                     if (x != c && x->uid != kWindowServer && !x->cut && nvc_accel_chan_inside(x->nv) && nvc_accel_chan_since(x->nv) < nvc_accel_chan_since(c->nv)) first = false;
                 // At work, or its job is just ending and says so itself then
-                if ((atWork || first || (on < 0 && !holdFrom)) && (holdFrom || now < heldTill + 20 * kMsec)) { c->runAt = now + 5 * kMsec; continue; }
+                // Seen in time only between two waits of WindowServer's, which are few ms apart when it draws at once: else by the job it is still at
+                const bool again = !holdFrom || ((atWork || first) && samePiecesLocked(c, now));
+                if ((atWork || first || (on < 0 && !holdFrom)) && (!again || now < heldTill + 20 * kMsec)) { c->runAt = now + 5 * kMsec; continue; }
                 // Neither: it waits behind the one at work, and goes. With nobody at work it has only to tell that it's done
                 if (!on && !holdFrom) { c->runAt = now + 5 * kMsec; continue; }
-                if ((atWork || on < 0) && !holdFrom) c->pieces = true;
+                if ((atWork || on < 0) && again) c->pieces = true;
             }
             if (!shareAsk(c, !off)) c->cut = off;
             else c->runAt = mk_now_ns() + 100 * kMsec;      // RM refused: the others first, or none behind it came back
