@@ -46,8 +46,10 @@ inline bool matchApuPrimary(const xkpi_fbguard_in &guard, const ApuConsole &cons
     auto sameAddress = [&](uint32_t lo, uint32_t hi) {
         return !(hi & 0xf0000000u) && (uint64_t(hi & 0xffff) << 32 | lo) == p.addr;
     };
-    if (!sameAddress(w[P::Earliest],w[P::EarliestHi]) || !sameAddress(w[P::InUse],w[P::InUseHi]))
-        return false;
+    if (!sameAddress(w[P::Earliest],w[P::EarliestHi])) return false;
+    // Cezanne firmware can leave both INUSE words zero before a flip.
+    // Both reads are still required. Any reported value must agree.
+    if ((w[P::InUse] || w[P::InUseHi]) && !sameAddress(w[P::InUse],w[P::InUseHi])) return false;
 
     // Do not combine an older reservation with a different pipe or picture.
     xkpi_fbguard_in observed = guard;

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// One synthetic console on each possible pipe. No hardware access.
+// Console comparisons on all four pipes. No hardware access.
 #include <cassert>
 #include <cstdio>
 #include <initializer_list>
@@ -93,8 +93,74 @@ static void compare(unsigned n, bool bar)
     g.gop_addr += 4; refuse();
 }
 
+// Cezanne 1002:1638, firmware picture before the first flip (PR #90).
+// The console and guard are synthetic. In s, Control and Cursor are
+// synthetic zeros. The remaining words are from the laptop report.
+static void cezanne()
+{
+    const ApuConsole c{0,1920,1200,7680,32};
+    const uint64_t bytes = uint64_t(c.rowBytes)*c.height;
+    xkpi_fbguard_in g{};
+    g.fb_base_mc = 0xf400000000;
+    g.aper_base = g.gop_addr = 8ULL << 30;
+    g.vram_size = 512ULL << 20;
+    g.bar0_base = 32ULL << 30;
+    g.bar0_size = 256ULL << 20;
+    g.gop_size = bytes;
+    for (auto &p : g.pipe) p.hubp_blank = 1;
+    g.pipe[0] = {1,0,0xf400000000,1921,1920,1200,8};
+    P s{0,(1u << P::Count)-1,{
+        0x000f0002,0x000f001b,0x000f002b,0x000f003b, // HUBP
+        0x80011301,0x80000300,0x80000300,0x80000300, // OTG
+        8,0x80,0,0,0x04b00780,0x780,                // Config through Pitch
+        0,0xf4,0,0xf4,0,0,                           // requested, earliest, in use
+        0x04100000,0,0                               // Flip, Vmid, Cursor
+    }};
+    ApuPicture picture{};
+    assert(matchApuConsole(g,c,picture));
+    assert(matchApuPrimary(g,c,s,picture));
+    assert(!picture.pipe && !picture.offset && picture.bytes == bytes);
+    // The guard still reserves for all 1921 decoded pixels per row.
+    assert(picture.reserveEnd == bytes+8192);
+
+    const P good = s;
+    auto &w = s.word;
+    auto refuse = [&] {
+        picture = {1,2,3,4};
+        assert(!matchApuPrimary(g,c,s,picture));
+        assert(!picture.offset && !picture.bytes && !picture.reserveEnd && !picture.pipe);
+        s = good;
+    };
+    for (auto field : {P::InUse,P::InUseHi}) {
+        s.present ^= 1u << field; refuse();
+    }
+    w[P::EarliestHi] = 0; refuse();
+    w[P::Earliest] = 4; refuse();
+    w[P::Flip] |= 0x100; refuse();
+    w[P::InUse] = 4; refuse();
+    w[P::InUseHi] = 0xf5; refuse();
+    w[P::InUseHi] = 1u << 28; refuse();
+    w[P::InUseHi] = 0xf4;
+    assert(matchApuPrimary(g,c,s,picture));
+    s = good;
+    // Both pitch encodings produce the same console stride, but the
+    // observed pitch must still match the guard's sample exactly.
+    w[P::Pitch] = 0x77f; refuse();
+    g.pipe[0].pitch = 1920;
+    refuse();
+    w[P::Pitch] = 0x77f;
+    assert(matchApuPrimary(g,c,s,picture) && picture.reserveEnd == bytes);
+    // Last pixel count in the same 64-pixel group and the first outside.
+    g.pipe[0].pitch = 1983;
+    w[P::Pitch] = 1982;
+    assert(matchApuPrimary(g,c,s,picture) && picture.bytes == bytes);
+    g.pipe[0].pitch = 1984;
+    w[P::Pitch] = 1983; refuse();
+}
+
 int main()
 {
+    cezanne();
     for (unsigned n=0; n<4; ++n) for (bool bar : {false,true}) compare(n,bar);
     puts("APU primary and console comparison passed");
 }
