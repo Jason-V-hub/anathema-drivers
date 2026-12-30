@@ -62,8 +62,16 @@ void rtw88_given_up(struct ieee80211_hw *hw)
 	rtw88_lose_station(dev);
 	mutex_unlock(&dev->mutex);
 }
+/* every second. A card that lost its power, or that was pulled, answers every read with ones, long before four commands have failed.
+ * This register lies in the part that is never switched off, so a card that sleeps answers too; the caller believes nothing it hears
+ * only once (as rtw89_watch.c) */
 bool rtw_firmware_silent(struct ieee80211_hw *hw)
 {
+	struct rtw_dev *dev = hw->priv;
+	if (rtw_hci_type(dev) == RTW_HCI_TYPE_PCIE && rtw_read32(dev, REG_SYS_CFG1) == ~0u) {
+		rtw_os_log(RTW_LOG_NAME ": it answers nothing but ones: the card is gone or has no power\n");
+		return true;
+	}
 	return W.failed >= COMMANDS_MIN && rtw_os_now_ns() - W.since >= SILENT_NS;
 }
 

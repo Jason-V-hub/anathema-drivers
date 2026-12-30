@@ -1054,6 +1054,20 @@ static void test_hang(void)
 	OK(died == 1);
 	hung = false;
 }
+/* The card loses its power on a quiet link: every read says ones, and no interrupt comes to tell. Two looks notice it, and one bad read is nothing */
+static void test_no_power(void)
+{
+	int seconds;
+	OK(!died); host_quiet = 1;
+	rtw_os_lock(); absent = true; rtw_os_unlock(); second(); rtw_os_lock(); absent = false; rtw_os_unlock();
+	for (int i = 0; i < 3; i++) second();
+	OK(!died);
+	rtw_os_lock(); absent = true; rtw_os_unlock();
+	for (seconds = 0; seconds < 120 && !died; seconds++) second();
+	printf("  without power: noticed after %d s\n", seconds);
+	OK(died == 1 && seconds <= 3);
+	rtw_os_lock(); absent = false; rtw_os_unlock(); host_quiet = 0;
+}
 /* the firmware answers, the rings stand still: the station code gives up by itself, without asking the driver */
 static void test_stuck(void)
 {
@@ -1128,7 +1142,7 @@ int main(void)
 			for (int i = 0; i < 256; i += 8) found |= !memcmp(&cam[i + 2], key, 16) && (cam[i] >> 16 | cam[i + 1] << 16) == get_unaligned_le32(ap);
 			OK(n.cam > before && found);
 			if (round == 2) { test_transmit(); test_scan(true); test_receive(); { u8 f[1640] = { 0x88, 0x42, 0, 0, 0x00, 0xe0, 0x4c, 0x12, 0x34, 0x56, 2, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 9 }; memcpy(f + 34, "\xaa\xaa\x03\0\0\0\x08\0", 8); old_frames_again(f); } test_interrupts_lost(); test_places_lost(); test_ap_silent(); test_hang(); }
-			else if (round == 3) test_session();
+			else if (round == 3) { test_session(); test_no_power(); }
 			else if (round == 4) test_stuck();
 			else stuck = true;
 			lose = true;					/* and out of the middle of it all */
