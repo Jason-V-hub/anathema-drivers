@@ -233,9 +233,9 @@ bool AnathemaRadeonP0::start(IOService *provider)
 	if (st || !vfct) LOG("VFCT: no table (ACPI status 0x%x)", st);
 	else {
 		uint32_t tlen; memcpy(&tlen, (uint8_t *)vfct + 4, 4);
-		const uint8_t *img; uint32_t len;
+		const uint8_t *img = nullptr; uint32_t len = 0;
 		int v = rp_vfct_find((const uint8_t *)vfct, tlen, bus, dev, fn, vendor, device, &img, &len);
-		if (v) LOG("VFCT: %u bytes, no image for this function (%d)", tlen, v);
+		if (v) LOG("VFCT: %u bytes, %s (%d)", tlen, v == -2 ? "no image for this function" : "invalid or ambiguous table", v);
 		else {
 			snprintf(s, sizeof(s), "VFCT %u bytes, ATOM %s, fnv1a 0x%08x", len, rp_atom_valid(img, len) ? "ok" : "INVALID", rp_fnv1a(img, len));
 			LOG("VBIOS: %s", s);

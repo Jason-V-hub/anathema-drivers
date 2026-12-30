@@ -2,6 +2,7 @@
 // See radeon_probe.h. Everything here only reads the buffers it is given and checks every offset against their length,
 // which amdgpu does not do (it trusts the table in VRAM); a broken table must not take the kernel down.
 #include "radeon_probe.h"
+#include "xtx_vbios.h"
 
 #ifndef __packed
 #define __packed __attribute__((packed))
@@ -189,33 +190,32 @@ int rp_firmware(const struct rp_result *r, rp_fw_fn fn, void *ctx)
 }
 
 // UEFI_ACPI_VFCT (atombios.h): 36-byte ACPI header, UUID, VBIOSImageOffset at 0x34; then VFCT_IMAGE_HEADER (0x1c bytes)
-// + image, repeated. Same walk as amdgpu_acpi_vfct_bios.
+// + image, repeated. Walks the entire table so trailing truncation, duplicate matches, and conflicting PCI IDs at the
+// same (bus, dev, fn) are always rejected.
 int rp_vfct_find(const uint8_t *tbl, size_t len, unsigned bus, unsigned dev, unsigned fn, unsigned vendor, unsigned device,
                  const uint8_t **img, uint32_t *imglen)
 {
-	if (len < 0x4c || rd32(tbl) != 0x54434656 /* "VFCT" */) return -2;
-	if (rd32(tbl + 4) < len) len = rd32(tbl + 4);
-	size_t off = rd32(tbl + 0x34);
-	while (off < len) {
-		const uint8_t *h = tbl + off;
-		if (off + 0x1c > len) return -22;
-		uint32_t n = rd32(h + 0x18);
-		off += 0x1c;
-		if (n > len - off) return -22;
-		off += n;
-		if (n && rd32(h) == bus && rd32(h + 4) == dev && rd32(h + 8) == fn && rd16(h + 12) == vendor && rd16(h + 14) == device) {
-			*img = h + 0x1c; *imglen = n;
-			return 0;
-		}
+	// Keep the probe and the offline decoder on the same full-table walk.
+	if (vendor > 0xffffu || device > 0xffffu) {
+		if (img) *img = 0;
+		if (imglen) *imglen = 0;
+		return -22;
 	}
-	return -2;
+	const struct xtx_vfct_query q = {
+		.bus = bus, .dev = dev, .fn = fn, .vendor = (uint16_t)vendor, .device = (uint16_t)device
+	};
+	enum xtx_vbios_status st = xtx_vbios_find_vfct(tbl, len, &q, img, imglen, NULL);
+	if (st == XTX_VBIOS_ERR_NOT_FOUND) return -2;
+	return st == XTX_VBIOS_OK ? 0 : -22;
 }
 
 int rp_atom_valid(const uint8_t *b, size_t len)
 {
-	if (len < 0x4a || b[0] != 0x55 || b[1] != 0xaa) return 0;
+	if (!b || len < 0x4a || b[0] != 0x55 || b[1] != 0xaa) return 0;
 	size_t h = rd16(b + 0x48);
-	if (!h || h + 8 > len) return 0;
+	if (h < 0x4a || h > len || len - h < 0x22) return 0;
+	uint16_t sz = rd16(b + h);
+	if (sz < 0x22 || sz > len - h) return 0;
 	const uint8_t *s = b + h + 4;
 	return (s[0] == 'A' && s[1] == 'T' && s[2] == 'O' && s[3] == 'M') || (s[0] == 'M' && s[1] == 'O' && s[2] == 'T' && s[3] == 'A');
 }
@@ -230,6 +230,10 @@ uint32_t rp_fnv1a(const uint8_t *p, size_t len)
 int rp_read_discovery(const struct rp_mmio *m, uint8_t *buf, size_t len, uint32_t *vram_mb, uint32_t *c2pmsg33,
                       char *err, size_t errlen)
 {
+	if (!m || !m->rd || !m->sleep_ms || !buf || !vram_mb || !c2pmsg33) {
+		say(err, errlen, "invalid discovery arguments");
+		return -22;
+	}
 	uint32_t msg = 0;
 	for (int i = 0; i < 1000; i++) {  // IFWI init done; long finished after the firmware booted
 		msg = m->rd(m->ctx, RP_mmMP0_SMN_C2PMSG_33);
