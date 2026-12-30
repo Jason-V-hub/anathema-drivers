@@ -132,6 +132,9 @@ and SMU 12 entries with Cezanne. [The PCI match](Info.plist) has Cezanne and the
 
 ## Sleep (`radeonsleep=<n>`, off by default)
 
+**On the 860M sleep is untested: don't let the PC sleep in a start with `radeon=` set** (close no lid, turn off automatic sleep). This driver
+isn't told about sleep there, and nothing stops the programs' jobs first. The rest of this section is about Cezanne.
+
 Without it macOS refuses to sleep with this GPU, as before. `radeonsleep=1` lets it sleep where the platform keeps the devices' power
 (`AnathemaIdleSleep`, laptops without S3); `radeonsleep=2` also in S3, for a VM that keeps the chip's power. Going down (`xkpi_sleep.c`):
 programs' calls wait, the jobs on the chip end (a hung one is ended as ever), the interrupts stop, AnathemaFB darkens the panel. No SMU
