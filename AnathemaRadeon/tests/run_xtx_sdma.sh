@@ -8,6 +8,10 @@ cleanup() {
     for file in "$tmp"/*; do
         if [[ -f $file ]]; then unlink "$file"; fi
     done
+    if [[ -d "$tmp/IOKit" ]]; then
+        rm -f "$tmp/IOKit/IOReturn.h"
+        rmdir "$tmp/IOKit"
+    fi
     rmdir "$tmp"
 }
 trap cleanup EXIT
@@ -46,3 +50,14 @@ fi
 grep -Fxq 'No AnathemaRadeon service. No GPU submission.' "$tmp/diagnostics"
 grep -Fxq 'Ambiguous Radeon services.' "$tmp/diagnostics"
 [[ $(grep -Fxc 'Unexpected PCI identity or gate ABI.' "$tmp/diagnostics") == 7 ]]
+
+# Compare the actual client IB to both discovery-based plans at identical VAs.
+mkdir "$tmp/IOKit"
+echo 'typedef int IOReturn;' > "$tmp/IOKit/IOReturn.h"
+"$cc" -std=gnu11 "${flags[@]}" -c probe/radeon_probe.c -o "$tmp/probe.o"
+"$cxx" -std=gnu++17 "${flags[@]}" tests/radeon_copy_test.cpp "$tmp/probe.o" -o "$tmp/emit"
+"$tmp/emit" --emit-apu > "$tmp/apu"
+"$tmp/emit" --emit-xtx > "$tmp/xtx"
+"$cc" -std=gnu11 "${flags[@]}" -c tests/xtx/dual_transport.c -o "$tmp/dual.o"
+"$cxx" -std=gnu++17 "${flags[@]}" tests/xtx/dual_replay.cpp "$tmp/dual.o" "$tmp/packet.o" "$tmp/probe.o" -o "$tmp/dual"
+"$tmp/dual" "$tmp/apu" "$tmp/xtx"
