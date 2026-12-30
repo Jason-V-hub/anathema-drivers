@@ -44,10 +44,10 @@ VERIFY(SYSTEM_APERTURE_HIGH_ADDR,0x8f2);
 
 int main(void)
 {
-	const uint32_t regs[4][7] = { PIPE(0), PIPE(1), PIPE(2), PIPE(3) };
-	const uint32_t first[7] = { 0x5f3,0x5e5,0x5ea,0x607,0x60a,0x60b,0x1b41 };
+	const uint32_t regs[4][8] = { PIPE(0), PIPE(1), PIPE(2), PIPE(3) };
+	const uint32_t first[8] = { 0x5f3,0x5e5,0x5ea,0x607,0x60a,0x60b,0x1b41,0x5e9 };
 	for (unsigned p=0;p<4;++p)
-		for (unsigned i=0;i<7;++i)
+		for (unsigned i=0;i<8;++i)
 			assert(regs[p][i] == first[i] + p * (i==6 ? 0x80 : 0xdc));
 	return 0;
 }
