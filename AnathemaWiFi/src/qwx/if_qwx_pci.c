@@ -1861,6 +1861,13 @@ qwx_mhi_flush_mhi_event_rings(struct qwx_pci_softc *psc)
 	qwx_pci_intr_data_event(psc, &psc->event_rings[1], 1);
 }
 
+/* the card is off the bus or has no power (this register can be read whatever the card is doing) */
+int
+qwx_pci_gone(struct qwx_softc *sc)
+{
+	return qwx_pci_read(sc, MHI_STATUS) == 0xffffffff;
+}
+
 void
 qwx_pci_power_down(struct qwx_softc *sc)
 {

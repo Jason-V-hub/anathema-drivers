@@ -16,7 +16,8 @@
 #undef snprintf
 #include <stdio.h>
 
-static int bad, crashed; static uint64_t now = 100000;
+static int bad, crashed; static uint64_t now = 100000; static bool ones;
+int qwx_pci_gone(struct qwx_softc *sc) { return ones; }
 void qwx_os_printf(const char *f, ...) { }
 void qwx_os_pool_lock(void) { }
 void qwx_os_pool_unlock(void) { }
@@ -73,6 +74,17 @@ int main(void)
 		for (i = 0; i < 10; i++, now += 100) { sc->sc_tx_done++; qwx_card_timeouts(sc, now); }
 		late = sc->dp.tx_ring[0].queued;
 		if (early != 1 || late != 0) { bad++; printf("FAIL overtaken: %d, then %d\n", early, late); }
+	}
+	{	/* the card's power goes on a quiet link, no frame on its way: every register reads as ones. One such answer is no proof */
+		struct qwx_softc *sc = calloc(1, sizeof *sc); unsigned ms = 0;
+
+		sc->sc_running = 1; sc->sc_joined = 3; crashed = 0;
+		for (i = 0; i < 40; i++, now += 100) { ones = i % 4 == 3; qwx_card_timeouts(sc, now); }
+		if (crashed) { bad++; printf("FAIL given up after one odd answer\n"); }
+		crashed = 0; ones = true;
+		for (; ms < 60000 && !crashed; ms += 100, now += 100) qwx_card_timeouts(sc, now);
+		if (!crashed || ms > 1000) { bad++; printf("FAIL no power on a quiet link: %s after %u ms\n", crashed ? "noticed" : "not noticed", ms); }
+		ones = false; free(sc);
 	}
 	printf(bad ? "%d FAILED\n" : "test_stall_qwx (watchdog): ok\n", bad);
 	return bad != 0;
