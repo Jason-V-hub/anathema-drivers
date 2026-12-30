@@ -6,6 +6,9 @@
  *   queue the pipeline sync does that. While it waits, no other job gets past it, so nobody can keep it out by sending more.
  * - before its commands, outside of them and in the kernel's address space, the driver's shaders overwrite all three in every unit, and the
  *   queue waits for their end. The number of the wipe goes to memory then; the other queues' jobs of the same program wait for that number.
+ * - on each queue the first commands of a program are preceded by zeros for the start values of all kinds of shaders (SPI_SHADER_USER_DATA_*,
+ *   COMPUTE_USER_DATA_*): registers of the queue that keep what was set last, and a shader may ask for more of them than its program has set.
+ *   Mesa puts addresses and a program's small constants there.
  * - after a reset of a queue or of the block, and when a program has ended (its number is given to the next one), the units count as unknown:
  *   the next job wipes, whoever sends it.
  * - the wipe is tried by itself on both kinds of queue before the first program is let in, and its cover is measured there: the driver fills
@@ -34,11 +37,11 @@
 
 enum { NOBODY = 0, UNKNOWN = ~0u };	/* beside the pasids */
 /* the buffer's parts, bytes. IBS: the wipe for each kind of queue, and one of a test */
-enum { SEQ = 0, BEGUN = 64, STUCK = 1024, CODE = 4096, CODE_BYTES = 4096, IBS = CODE + WIPE_CODES * CODE_BYTES, IB_BYTES = 12288,
+enum { SEQ = 0, BEGUN = 64, STUCK = 1024, VALUES = 2048, VALUES_BYTES = 1024, CODE = 4096, CODE_BYTES = 4096, IBS = CODE + WIPE_CODES * CODE_BYTES, IB_BYTES = 12288,
     HERE = IBS + 3 * IB_BYTES, FOUND_S = HERE + (WIPE_UNITS << HERE_UNIT), FOUND_V = FOUND_S + (WIPE_UNITS << HERE_UNIT),
     SIZE = FOUND_V + (WIPE_UNITS << FOUND_UNIT) };
 enum { COMPUTE = 1 << 1 };		/* a packet header's bit: this is for a compute shader. The graphics queue wants it */
-enum { MORE = 40 };			/* dwords on a ring: sync, two numbers, command buffer, wait */
+enum { MORE = 48 };			/* dwords on a ring: sync, two numbers, two command buffers, wait */
 enum { TIME = 200 };			/* ms a wipe may take. It is far below one */
 enum { HANGS = 3 };			/* so many wipes that hung, and the card is not used any more */
 
@@ -46,7 +49,7 @@ static DEFINE_SPINLOCK(lock);
 static struct amdgpu_bo *bo;
 static u64 bo_gpu;
 static u32 *bo_cpu;
-static u32 ib_len[2];
+static u32 ib_len[2], values_len[2];
 static u32 owner = UNKNOWN;		/* who may send jobs */
 static u32 on_chip = UNKNOWN;		/* whose job went to a queue last */
 static u32 number;			/* of the last wipe that went to a queue */
@@ -532,6 +535,16 @@ wipe(struct amdgpu_ring *ring, int sync)
 	xkpi_wipes++;
 }
 
+/* the start values to 0, in front of a program's first commands on this queue since another one had the units */
+static void
+no_values(struct amdgpu_ring *ring)
+{
+	const int comp = ring->funcs->type == AMDGPU_RING_TYPE_COMPUTE;
+	struct amdgpu_ib ib = { .gpu_addr = bo_gpu + VALUES + comp * VALUES_BYTES, .length_dw = values_len[comp] };
+
+	ring->funcs->emit_ib(ring, NULL, &ib, 0);
+}
+
 static void
 start(struct amdgpu_ring *ring)
 {
@@ -548,7 +561,10 @@ start(struct amdgpu_ring *ring)
 #ifdef XKPI_WIPE_TRIAL
 		if (!xkpi_wipe_off)
 #endif
-		wipe(ring, 1);
+		{
+			wipe(ring, 1);
+			no_values(ring);
+		}
 		on_chip = job->pasid;
 		keep(&before, f);
 	} else if (seen[ring->idx] != number) {
@@ -559,6 +575,7 @@ start(struct amdgpu_ring *ring)
 		amdgpu_ring_write(ring, number);
 		amdgpu_ring_write(ring, 0xffffffff);
 		amdgpu_ring_write(ring, 4);
+		no_values(ring);
 		seen[ring->idx] = number;
 	}
 	spin_unlock_irqrestore(&lock, flags);
@@ -678,6 +695,22 @@ set(u32 *ib, u32 n, int comp, u32 reg, const u32 *v, int count)
 	ib[n++] = reg;
 	for (i = 0; i < count; i++)
 		ib[n++] = v[i];
+	return (n);
+}
+
+static u32
+zero_values(u32 *ib, int comp)
+{
+	static const u16 stage[][2] = { { 0x0c, 32 }, { 0x4c, 32 }, { 0x82, 2 }, { 0xcc, 32 }, { 0x102, 2 }, { 0x10c, 32 } };	/* PS, VS, GS, ES, HS, LS */
+	static const u32 zero[32];
+	u32 n = 0;
+	int i;
+
+	for (i = 0; !comp && i < ARRAY_SIZE(stage); i++)
+		n = set(ib, n, 1, stage[i][0], zero, stage[i][1]);	/* 1: these are not for a compute shader, on whatever queue */
+	n = set(ib, n, comp, 0x240, zero, 16);
+	while (n & 7)
+		ib[n++] = PACKET3(PACKET3_NOP, 0x3fff);
 	return (n);
 }
 
@@ -1103,6 +1136,8 @@ xkpi_wipe_init(struct amdgpu_device *adev)
 		    &(struct wipe_at){ .number = bo_gpu + BEGUN, .here = bo_gpu + HERE, .found_s = bo_gpu + FOUND_S, .found_v = bo_gpu + FOUND_V });
 	for (i = 0; i < 2; i++)
 		ib_len[i] = commands(adev, bo_cpu + (IBS + i * IB_BYTES) / 4, i, (const struct job[]){ { WIPE_V }, { WIPE_S } }, 2);
+	for (i = 0; i < 2; i++)
+		values_len[i] = zero_values(bo_cpu + (VALUES + i * VALUES_BYTES) / 4, i);
 #ifdef XKPI_WIPE_TRIAL
 	{
 		const u64 never = bo_gpu + STUCK + 32;
