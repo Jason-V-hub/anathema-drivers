@@ -174,19 +174,30 @@ static void lastRow(const ProbeRecord &record)
         if (!emits) {
             for (auto word:out) assert(word==UINT32_MAX);
         } else {
-            assert(out[1]+1==20 && out[3]==124 && out[4]==1 && out[5]==144 && out[6]==3 && !out[7]);
+            assert(rows.count==1 && out[1]+1==20 && !out[7]);
+            assert(out[3]==12+28*rows.first && out[4]==1);
+            assert(out[5]==36*rows.first && out[6]==3);
         }
     };
     const CopyRows last{4,1};
     check(last,true,true);
     for (CopyRows rows: {CopyRows{0,0},{5,1},{4,2},{4,UINT32_MAX},{UINT32_MAX,2}})
         check(rows,false,false);
-    head.storage.bytes--;
-    check({0,1},false,false); // missing the very end of the original picture
-    head.storage.bytes++;
-    input.bytes--;
-    check({0,1},false,false);
-    input.bytes++;
+    // Both selected rows still fit locally when the final pixel is missing.
+    // Keep the short source aligned to test coverage independently of alignment.
+    for (CopyRows rows: {CopyRows{0,1},{2,1}}) {
+        check(rows,true,true);
+        input.bytes=140;
+        check(rows,false,false);
+        input.bytes=145; // covers all pixels but is not a whole number of words
+        check(rows,false,false);
+        input.bytes=144;
+        head.storage.bytes=163;
+        check(rows,false,false);
+        head.storage.bytes=165; // destination extent is in bytes
+        check(rows,true,true);
+        head.storage.bytes=164;
+    }
     input.va=head.storage.va;
     check(last,false,false); // source ends at the start of the last target row
     input.va=1ULL<<32;

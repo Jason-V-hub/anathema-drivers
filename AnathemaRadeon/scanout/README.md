@@ -65,16 +65,20 @@ the nonzero byte count from the fresh plan. A shorter plan can leave old
 commands beyond that length.
 
 The same 16-page example fits a 64 KiB command buffer in two parts.
-The first 1,920 rows take 65,536 bytes and the last 240 take 8,224 bytes
-including their own padding. Pass the original frame, head and mappings
+The first 1,920 rows take 65,536 bytes and the last 240 take 8,224 bytes.
+Padding each part separately brings the total to 73,760 bytes, 32 more
+than the unsplit command. Pass the original frame, head and mappings
 to `measureDiscoveredRows` and `planDiscoveredRows` with `CopyRows{0,1920}`
 then `CopyRows{1920,240}`. The fields are the zero-based first row and
-the number of complete rows. Each call checks the original picture and
-all declared mapping extents before advancing by the source stride and
-destination pitch. A manually cropped head loses the original prefix.
+the number of complete rows. Both helpers return padded **bytes**.
+The output capacity for `planDiscoveredRows` is in **32-bit words**.
+Each call checks the original picture and all declared mapping extents
+before advancing by the source stride and destination pitch.
+A manually cropped head loses the original prefix.
 
 The limit applies to each command. A valid row range can fit even if
-the entire picture needs more than one command. The caller still owns
+the entire picture needs more than one command. Keep each command
+unchanged until its consumer has finished with it. The caller still owns
 the snapshot, reserves the entire destination until completion and
 discards a partial picture if any part fails or its mappings change.
 
