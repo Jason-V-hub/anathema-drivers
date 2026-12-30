@@ -172,6 +172,7 @@ class AnathemaFB : public IOFramebuffer {
 	// Intel Gen12 with anametal: the display pipe copies frames into these system pages (the family can wire them; the
 	// firmware surface is memory behind the aperture), and flush copies them to the screen
 	IOBufferMemoryDescriptor *shadow;
+	void gen12Shadow();
 	uint32_t wsaa;                 // the last state accepted (kIOWSAA_*, with kIOWSAA_Transactional)
 	volatile uint32_t curLogN, curLogDone;
 	// virtio-gpu outputs 1..n-1: framebuffers this one (output 0) makes and attaches to the same PCI device, so
@@ -420,23 +421,28 @@ void AnathemaFB::startHeads(IOService *provider)
 	FB_LOG("%u of %u outputs have a framebuffer", headCount + 1, n);
 }
 
+// the pages the display pipe copies Metal's frames into; without them the screen stays processor-drawn
+void AnathemaFB::gen12Shadow()
+{
+	if (!hw.surfMax) return;
+	shadow = IOBufferMemoryDescriptor::withOptions(kIODirectionInOut, round_page(hw.surfMax), page_size);
+	if (shadow) bzero(shadow->getBytesNoCopy(), (size_t)shadow->getLength());
+	if (shadow && !hw.apertureMap) {
+		IODeviceMemory *d = IODeviceMemory::withRange(hw.apertureBase + hw.surfOffset, (IOPhysicalLength)hw.surfMax);
+		if (d) { hw.apertureMap = d->map(kIOMapWriteCombineCache); d->release(); }
+	}
+	if (!hw.apertureMap) OSSafeReleaseNULL(shadow);
+	if (shadow && !gMarksLock) gMarksLock = IOLockAlloc();
+	FB_LOG("intel: display path for Metal: %s (%llu bytes)", shadow ? "ready" : "no memory", (unsigned long long)hw.surfMax);
+}
+
 bool AnathemaFB::start(IOService *provider)
 {
 	// setCursorImage is called holding a spin lock: its memory must be there before
 	if (hw.intel && !cursorPlane && !(cursorPlane = IONew(uint32_t, FB_CURSOR_DIM * FB_CURSOR_DIM))) hw.flags |= kANFBNoCursor;
 	bool ok = hw.kind == kFBBochs ? bochsStart(&hw) : hw.kind == kFBVirtio ? virtioStart(&hw) :
 	          hw.kind == kFBSvga ? svgaStart(&hw) : hw.kind == kFBAmd ? amdStart(&hw) : hw.kind == kFBIntelGen12 ? gen12Start(&hw) : intelStart(&hw);
-	// Intel Gen12: taken only with anametal (fbIsGen12)
-	if (ok && hw.kind == kFBIntelGen12 && hw.surfMax) {
-		shadow = IOBufferMemoryDescriptor::withOptions(kIODirectionInOut, round_page(hw.surfMax), page_size);
-		if (shadow) bzero(shadow->getBytesNoCopy(), (size_t)shadow->getLength());
-		if (shadow && !hw.apertureMap) {
-			IODeviceMemory *d = IODeviceMemory::withRange(hw.apertureBase + hw.surfOffset, (IOPhysicalLength)hw.surfMax);
-			if (d) { hw.apertureMap = d->map(kIOMapWriteCombineCache); d->release(); }
-		}
-		if (!hw.apertureMap) OSSafeReleaseNULL(shadow);
-		FB_LOG("intel: display path for Metal: %s (%llu bytes)", shadow ? "ready" : "no memory", (unsigned long long)hw.surfMax);
-	}
+	if (ok && hw.kind == kFBIntelGen12) gen12Shadow();
 	if (ok && hw.kind == kFBVirtio && hw.hwCursor) {
 		cursorTmp = IONew(uint32_t, kIOFBMaxCursorWidth * kIOFBMaxCursorWidth);
 		cursorPlane = IONew(uint32_t, FB_CURSOR_DIM * FB_CURSOR_DIM);
@@ -465,7 +471,6 @@ bool AnathemaFB::start(IOService *provider)
 	if (hw.intel) light = panelLightStart(this, &hw, intelPanelIO(&hw));       // before the family asks for "backlight"
 	hw.powerGoes = radeonMaySleep() && radeonSleepsOff();
 	hw.powerStays = radeonMaySleep() && !hw.powerGoes;
-	if (shadow && !gMarksLock) gMarksLock = IOLockAlloc();
 	if (!IOFramebuffer::start(provider)) {
 		FB_LOG("IOFramebuffer::start failed");
 		panelLightStop(light);
