@@ -35,7 +35,9 @@ static int xkpi_present_bind(const uint64_t *, uint32_t, void **c) { binds++; if
 static void xkpi_present_unbind(void *) { bound--; }
 static int xkpi_present_copy(void *, uint64_t, uint32_t, uint32_t, uint32_t, uint64_t) { return 0; }
 static void xkpi_thread_release() {}
+static int xkpi_awake_call(int (*f)(void *), void *p, int) { return f(p); }
 static int xb_guarded_call(int (*f)(void *), void *p, int *aborted);
+#include "../present_pages.h"
 #include "present_part.inc"
 static int
 xb_guarded_call(int (*f)(void *), void *p, int *aborted)
