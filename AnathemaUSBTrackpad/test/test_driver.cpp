@@ -155,6 +155,8 @@ struct Rig {
     bool say(std::vector<uint8_t> r, IOReturn s = 0) { const bool ok = u->pipe->say(r, s); pass(8); return ok; }
     // what Apple's driver was told last: button, touches
     bool button() { return t()->last.size() > 1 && t()->last[1] & 1; }
+    // Apple's driver makes the click from this alone and passes over the button (macOS 27.3 in a VM, both ways round)
+    bool pressed() { const auto &o = t()->last; for (size_t i = 12; i + 9 <= o.size(); i += 9) if (o[i + 7] >= 100) return true; return false; }
     int fingers() { return t()->last.size() < 12 ? 0 : ((int)t()->last.size() - 12) / 9; }
     void finish(bool pulled, int stops = 1) {
         if (runs) {
@@ -203,7 +205,7 @@ static int recording(const char *file) {
         CHECK((int)v.size() == len && len > 23); if ((int)v.size() != len || len <= 23) break;
         if (was && at > was) r.pass((uint32_t)((at - was) * 1000)); was = at;
         const unsigned got = r.t()->got; CHECK(r.u->pipe->say(v, 0)); r.pass(1); n++;
-        const auto &o = r.t()->last; const bool in = v[23] & 1; silent += r.t()->got == got; wrongly += r.button() != in;
+        const auto &o = r.t()->last; const bool in = v[23] & 1; silent += r.t()->got == got; wrongly += r.button() != in || (r.fingers() && r.pressed() != in);
         if (in != held) { held = in; presses += in; printf("  report %d, button %d in: report %d button byte %d state %d, %d touches", n, in, o[0], o[1], o[7], r.fingers());
             for (int i = 0; i < r.fingers(); i++) printf(", id %d state %d size %d %d %d pressure %d", (o[12 + 9 * i + 8] & 15), o[12 + 9 * i + 3] >> 4 & 15, o[12 + 9 * i + 4], o[12 + 9 * i + 5], o[12 + 9 * i + 6], o[12 + 9 * i + 7]); printf("\n"); }
     }
@@ -220,7 +222,7 @@ int main(int argc, char **argv) {
     { Rig r; CHECK(make(r)); CHECK(r.d->size == 512); r.multitouch(true);
       for (int i = 0; i < 30; i++) CHECK(r.say(real({{3, 4, -1000, 3000 - 30 * i, 150}, {4, 4, 900, 3100 - 30 * i, 150}})));
       CHECK(r.fingers() == 2 && r.t()->track.mask == 3); r.say(real({{3, 7, -1000, 2100, 0}, {4, 4, 900, 2200, 150}})); CHECK(r.fingers() >= 1 && r.t()->track.mask == 2);
-      r.say(real({{4, 4, 900, 2200, 200}}, true)); CHECK(r.button()); r.say(real({{4, 0, 900, 2200, 0}})); CHECK(!r.button() && !r.t()->touched());
+      r.say(real({{4, 4, 900, 2200, 200}}, true)); CHECK(r.button() && r.pressed()); r.say(real({{4, 0, 900, 2200, 0}})); CHECK(!r.button() && !r.pressed() && !r.t()->touched());
       std::vector<Finger> all; for (uint8_t i = 1; i <= 16; i++) all.push_back({i, 4, -4000 + 500 * i, 3000, 150});
       r.say(real(all)); CHECK(r.t()->track.down() && !r.d->strange); r.say({2, 0}); r.say({2, 1, 5, 5, 0, 0, 0, 0}); CHECK(r.t()->track.down()); r.say(real({})); CHECK(!r.t()->track.down());
       IOUSBHostInterface *u = r.u; u->retain(); r.finish(false); CHECK(!u->requests); u->release(); }
@@ -263,8 +265,8 @@ int main(int argc, char **argv) {
         r.multitouch(true); auto id = [&](int n) { return numbered ? n : 0; };
         for (int i = 0; i < 20; i++) CHECK(r.say(frame({{id(700), 3000 + i * 20, 3000}, {id(9), 6000 + i * 20, 3000}})));
         CHECK(r.fingers() == 2 && !r.button() && r.t()->track.mask == 3);
-        r.say(frame({{id(700), 3400, 3000}, {id(9), 6400, 3000}}, true)); CHECK(r.button());
-        r.say(frame({{id(9), 6400, 3000}})); CHECK(!r.button() && r.t()->track.mask == 2);
+        r.say(frame({{id(700), 3400, 3000}, {id(9), 6400, 3000}}, true)); CHECK(r.button() && r.pressed());
+        r.say(frame({{id(9), 6400, 3000}})); CHECK(!r.button() && !r.pressed() && r.t()->track.mask == 2);
         r.say(frame({})); CHECK(!r.t()->track.down());
         CHECK(r.u->requests == 2);
         r.finish(false); leaks("unload");
