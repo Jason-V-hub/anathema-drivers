@@ -25,6 +25,7 @@ struct Amd {
 	uint64_t said, softNS;                          // softNS: when WindowServer said that software draws now
 	uint32_t row, from, to;                         // the copy into the screen shown (amdLook)
 	IOService *engine;                              // AnathemaRadeon, whose copy engine takes the frames to the screens
+	uint32_t scrBase;                               // start of the mapping, even after a screen is retired
 	uint64_t engineNS;                              // not asked again before then
 	struct { uint64_t frames, engine, waitNS, copyNS, worstNS, saidNS, said; } n;   // kFlipsKey
 	bool dark, due;                                 // the screen is to be off; due: the chip gave no sense when it was to go off or on, amdLook does the rest
@@ -121,6 +122,7 @@ static bool screens(FBHW *h)
 		return false;
 	}
 	if (!(a->scrMap = window(h, s.off, 3 * s.room))) { a->p.n = 0; FB_LOG("radeon: the screens can't be mapped"); return false; }
+	a->scrBase = a->p.scr[0];
 	FB_LOG("radeon: 3 screens of %llu KB for the display pipe at 0x%llx", h->surfMax >> 10, s.off);
 	return true;
 }
@@ -128,19 +130,21 @@ static bool screens(FBHW *h)
 static uint8_t *at(FBHW *h, uint32_t off)
 {
 	Amd *a = A(h);
-	return off == a->p.home ? (uint8_t *)a->homeMap->getVirtualAddress() : (uint8_t *)a->scrMap->getVirtualAddress() + (off - a->p.scr[0]);
+	return off == a->p.home ? (uint8_t *)a->homeMap->getVirtualAddress() : (uint8_t *)a->scrMap->getVirtualAddress() + (off - a->scrBase);
 }
 
 struct Surface { IOMemoryDescriptor *md; uint64_t base; };
 static bool readSurface(void *c, uint64_t from, void *to, uint32_t n) { Surface *s = (Surface *)c; return s->md->readBytes(s->base + from, to, n) == n; }
 
-// lock held. A whole frame by the card's copy engine; false: the processor copies it. The processor reads a surface that is write combined
+// Lock held. Ask the copy engine for a whole frame. The processor reads a surface that is write combined
 // far slower than the engine does.
-static bool engineCopy(FBHW *h, const AnaScanoutFrame *f, uint32_t to)
+static IOReturn engineCopy(FBHW *h, const AnaScanoutFrame *f, uint32_t to)
 {
 	Amd *a = A(h);
 	const FBMode *m = &h->modes[0];
-	if (to == a->p.home || f->stride != h->stride || f->w != m->srcW || f->h != m->srcH || nowNS() < a->engineNS) return false;
+	// Only a hidden spare can be retired if the device never signals.
+	if (a->p.n != 3 || a->p.stuck || a->p.off || to == a->p.newest) return kIOReturnNotReady;
+	if (to == a->p.home || f->stride != h->stride || f->w != m->srcW || f->h != m->srcH || nowNS() < a->engineNS) return kIOReturnNotReady;
 	if (!a->engine) {
 		OSIterator *it = h->pci->getClientIterator();
 		while (OSObject *o = it ? it->getNextObject() : nullptr)
@@ -152,7 +156,7 @@ static bool engineCopy(FBHW *h, const AnaScanoutFrame *f, uint32_t to)
 	                              (void *)((uint64_t)to << 32 | f->stride), (void *)((uint64_t)f->h << 32 | f->w)) : kIOReturnNotReady;
 	OSSafeReleaseNULL(call);
 	if (r != kIOReturnSuccess) a->engineNS = nowNS() + kBackNS;     // asking costs time too
-	return r == kIOReturnSuccess;
+	return r;
 }
 
 static APDone look(Amd *a)       // lock held
@@ -189,9 +193,18 @@ static bool put(FBHW *h, const FlipSource *from, uint32_t stride, uint32_t w, ui
 	const uint64_t t1 = nowNS();
 	bool engine = false;
 	// a card that is gone takes frames and shows none: nothing waits for it
-	for (int i = 0; i < 2 && (apTarget(&a->p, &to) || apSpare(&a->p, &to)); i++) {
+	for (int i = 0; i < 2; i++) {
+		if (!apTarget(&a->p, &to) && !apSpare(&a->p, &to)) return a->p.d.dead;
 		bool busy;
-		engine = f && format == 1 && !a->p.d.dead && engineCopy(h, f, to);   // no order to a card that gives no sense
+		const IOReturn r = f && format == 1 && !a->p.d.dead ? engineCopy(h, f, to) : kIOReturnNotReady;
+		engine = r == kIOReturnSuccess;
+		// AnathemaRadeon reports a timed-out fence as a general error.
+		// Its last write may still arrive. Leave that screen mapped and
+		// use the other two for this and all subsequent CPU copies.
+		if (r == kIOReturnError || r == kIOReturnTimeout) {
+			apRetire(&a->p, to);
+			if (!apTarget(&a->p, &to) && !apSpare(&a->p, &to)) return false;
+		}
 		if (!engine && !flipCopy(at(h, to), h->stride, h->modes[0].srcW, h->modes[0].srcH, from, stride, w, rows, format, a->line)) return false;
 		__asm__ volatile("sfence" ::: "memory");
 		*seq = apShow(&a->p, to, nowNS(), &busy);

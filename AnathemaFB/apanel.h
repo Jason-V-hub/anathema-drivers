@@ -8,7 +8,7 @@ struct APanel {
 	ADisp d;
 	uint64_t vram;            // where the card's memory begins, as the display block counts it
 	uint32_t scr[3], home;    // offsets from there: ours, and the firmware's screen
-	int n;                    // 3, or 0: none (AnathemaRadeon hasn't given any)
+	int n;                    // 3, 2 after retiring a copy target, or 0 before the screens arrive
 	int front;                // the one asked for last, -1: the firmware's
 	uint64_t seq;             // the last frame
 	uint64_t lookNS, waitNS;  // the last look at the flip under way, and how long it has been watched (apLook)
@@ -62,7 +62,20 @@ static inline bool apScreens(APanel *p, uint64_t off, uint64_t room, uint64_t ne
 	return true;
 }
 
-// The offset the next frame is drawn at. false: the card is gone, there is nothing to draw on
+// A timed-out engine may still write this hidden screen. The caller has
+// selected a target distinct from the displayed and requested screens.
+static inline void apRetire(APanel *p, uint32_t at)
+{
+	for (int i = 0; i < p->n; i++) {
+		if (p->scr[i] != at) continue;
+		for (int j = i + 1; j < p->n; j++) p->scr[j - 1] = p->scr[j];
+		if (p->front > i) p->front--;
+		p->n--;
+		return;
+	}
+}
+
+// The offset the next frame is drawn at. False if the card is gone or no spare is free.
 static inline bool apTarget(APanel *p, uint32_t *at)
 {
 	ADState s;
@@ -70,6 +83,7 @@ static inline bool apTarget(APanel *p, uint32_t *at)
 	if (!p->stuck && p->n) {
 		for (int i = 0; i < p->n; i++)
 			if (i != p->front && s.inUse != p->vram + p->scr[i]) { *at = p->scr[i]; return true; }
+		return false;       // the two remaining screens can both be busy
 	}
 	*at = p->home;                                              // stuck: whatever the chip shows, if it is ours to draw in
 	for (int i = 0; i < p->n; i++)
