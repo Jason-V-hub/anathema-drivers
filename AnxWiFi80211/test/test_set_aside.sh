@@ -46,7 +46,7 @@ macOS's end of the join does not count|S|s/\tsetAside\(false, 0\);\n/\t;\n/
 the card's end does not count|S|s/\t\t\tsetAside\(true, reason\);\n//
 the answer comes before the request returns|S|s/joinTimer->setTimeoutMS\(20\);[^\n]*/joinTimeoutGated();/
 the card is told to leave what it never joined|S|s/\tif \(passing && phase == kJoining\) \{     \/\*/\tif (false) { \/*/
-a move goes to one set aside|S|s/\tif \(!aside\.has\(r\.bssid, clockMs\(\)\)\)\n\t//
+a move goes to one set aside|S|s/silent = aside\.has\(r\.bssid, clockMs\(\)\)/silent = false/
 the end of one that Wi-Fi off ended long ago counts|S|s/if \(!passing && \(phase == kJoining \|\| phase == kAssociated\)\)[^\n]*\n\t//
 sleep does not count|S|s/clockMs\(\)/uptimeMs()/g
 an older password keeps from a move|R|s/ && x\.key == now_\.key && sameName\(x, now_\)//
