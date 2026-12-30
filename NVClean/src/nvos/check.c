@@ -223,6 +223,14 @@ static void say_link(const nvidia_kernel_rmapi_ops_t *o, NvU32 st)
     }
 }
 
+const char *nvc_rmapi_name(void *ops, NvU32 *what)
+{
+    const nvidia_kernel_rmapi_ops_t *o = ops;
+    *what = op_what(o);
+    return op_name(o->op);
+}
+NvU32 nvc_rmapi_status(void *ops) { return op_status(ops); }
+
 /* The modesetting core's RM calls (and ours). The line goes out before the call, so in the synchronous window the
  * record names the call the machine was in; a second line says that it came back. */
 void nvc_rmapi_op(void *ops)

@@ -17,9 +17,9 @@ int nvc_display_rest(void)
         if (!nvc_gate_shut(&kms_gate, 2000, nvc_gate_nap)) { DFAIL("sleep: a timer of the display's does not end"); bad = -1; }
         else {
             nvKmsKapiSuspendResume(NV_TRUE);
-            mk_mutex_lock(kms_lock);
+            kms_take("sleep", 0, "suspend");
             nvKmsSuspend(nvc_the_dev->nv.gpu_id);
-            mk_mutex_unlock(kms_lock);
+            kms_give();
         }
     }
     for (hs = heads; hs < heads + heads_n; hs++) {
@@ -84,9 +84,9 @@ int nvc_display_wake(void)
     while (!mk_mutex_trylock(plug_lock)) mk_sleep_ms(1);    /* whoever has it gives it back at once: plug_take */
     plug_since = mk_now_ns();
     if (kdev) {
-        mk_mutex_lock(kms_lock);
+        kms_take("sleep", 0, "resume");
         nvKmsResume(nvc_the_dev->nv.gpu_id);
-        mk_mutex_unlock(kms_lock);
+        kms_give();
         nvKmsKapiSuspendResume(NV_FALSE);
         nvc_gate_set(&kms_gate, NVC_GATE_OPEN);
     }

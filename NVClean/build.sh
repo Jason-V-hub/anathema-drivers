@@ -69,6 +69,8 @@ cc -std=gnu11 -O1 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recov
 "$W/pmcheck"
 cc -std=gnu11 -O1 -Wall -Wextra -o "$W/modescheck" "$HERE/tools/modescheck.c"
 "$W/modescheck"
+make -s -f "$HERE/build/nvos.mk" NV="$W/ogkm" OUT="$W/out/nvos" "$W/out/nvos/timercheck"
+"$W/out/nvos/timercheck"
 make -s -f "$HERE/build/nvos.mk" NV="$W/ogkm" OUT="$W/out/nvos" "$W/out/nvos/plugsim"
 "$W/out/nvos/plugsim"
 make -s -f "$HERE/build/nvos.mk" NV="$W/ogkm" OUT="$W/out/nvos" "$W/out/nvos/swapsim"

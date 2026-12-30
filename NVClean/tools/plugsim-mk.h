@@ -1,40 +1,57 @@
 /* plugsim-mk.h: the kernel's and the resource manager's side for plugsim.c, as far as kms.c asks. SPDX-License-Identifier: MIT */
 #include <sched.h>
 
-struct mk_mutex { pthread_mutex_t m; pthread_cond_t c; };
+struct mk_mutex { pthread_mutex_t m; };
 static int talk;                                /* a word on the command line: the driver's own lines too */
 static nvc_dev the_dev = { .bar1_ok = 1 };
 nvc_dev *nvc_the_dev = &the_dev;
-static struct mk_mutex *sleeping;
 
 uint64_t mk_now_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return ((uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec) * SPEED; }
-void *mk_alloc(size_t n) { return calloc(1, n); }
-void mk_free(void *p, size_t n) { (void)n; free(p); }
+static volatile int pieces;                      /* of memory that somebody has */
+void *mk_alloc(size_t n) { __sync_fetch_and_add(&pieces, 1); return calloc(1, n); }
+void mk_free(void *p, size_t n) { (void)n; if (p) __sync_fetch_and_sub(&pieces, 1); free(p); }
 void *mk_memcpy(void *d, const void *s, size_t n) { return memcpy(d, s, n); }
 void *mk_memmove(void *d, const void *s, size_t n) { return memmove(d, s, n); }
 void *mk_memset(void *d, int c, size_t n) { return memset(d, c, n); }
 int mk_memcmp(const void *a, const void *b, size_t n) { return memcmp(a, b, n); }
 int mk_vsnprintf(char *b, size_t n, const char *f, va_list ap) { return vsnprintf(b, n, f, ap); }
-mk_mutex *mk_mutex_alloc(void) { mk_mutex *m = calloc(1, sizeof(*m)); pthread_mutex_init(&m->m, NULL); pthread_cond_init(&m->c, NULL); return m; }
+mk_mutex *mk_mutex_alloc(void) { mk_mutex *m = calloc(1, sizeof(*m)); pthread_mutex_init(&m->m, NULL); return m; }
 void mk_mutex_free(mk_mutex *m) { free(m); }
 void mk_mutex_lock(mk_mutex *m) { pthread_mutex_lock(&m->m); }
 int mk_mutex_trylock(mk_mutex *m) { return !pthread_mutex_trylock(&m->m); }
 void mk_mutex_unlock(mk_mutex *m) { pthread_mutex_unlock(&m->m); }
-/* as in the kernel a wake-up that comes before the wait is lost, and the lock isn't needed to send one */
+/* as in the kernel: a wake-up goes to those who sleep on that event, one that comes before the wait is lost, and the lock isn't needed to send one */
+struct sleeper { struct sleeper *next; void *ev; int up; pthread_cond_t c; };
+static struct sleeper *sleepers;
+static pthread_mutex_t sleepers_m = PTHREAD_MUTEX_INITIALIZER;
 int mk_mutex_sleep(mk_mutex *m, void *ev, uint64_t us)
 {
+    struct sleeper me = { .ev = ev }, **p;
     struct timespec t;
-    int r;
-    (void)ev;
+    int r = 0;
     if (us) us = us / SPEED + 1;
     clock_gettime(CLOCK_REALTIME, &t);
     t.tv_sec += (time_t)(us / 1000000); t.tv_nsec += (long)(us % 1000000) * 1000;
     if (t.tv_nsec >= 1000000000) { t.tv_sec++; t.tv_nsec -= 1000000000; }
-    sleeping = m;
-    r = us ? pthread_cond_timedwait(&m->c, &m->m, &t) : pthread_cond_wait(&m->c, &m->m);
-    return r == 0;
+    pthread_cond_init(&me.c, NULL);
+    pthread_mutex_lock(&sleepers_m);
+    me.next = sleepers; sleepers = &me;
+    pthread_mutex_unlock(&m->m);
+    while (!me.up && !r) r = us ? pthread_cond_timedwait(&me.c, &sleepers_m, &t) : pthread_cond_wait(&me.c, &sleepers_m);
+    for (p = &sleepers; *p != &me; p = &(*p)->next) { }
+    *p = me.next;
+    pthread_mutex_unlock(&sleepers_m);
+    pthread_cond_destroy(&me.c);
+    pthread_mutex_lock(&m->m);
+    return me.up;
 }
-void mk_wakeup(void *ev, int all) { (void)ev; (void)all; if (sleeping) pthread_cond_broadcast(&sleeping->c); }
+void mk_wakeup(void *ev, int all)
+{
+    struct sleeper *s;
+    pthread_mutex_lock(&sleepers_m);
+    for (s = sleepers; s; s = s->next) if (s->ev == ev && !s->up) { s->up = 1; pthread_cond_signal(&s->c); if (!all) break; }
+    pthread_mutex_unlock(&sleepers_m);
+}
 void mk_sleep_ms(uint32_t ms) { nap((int)ms); }
 void mk_delay_us(uint64_t us) { (void)us; }
 void mk_yield(void) { sched_yield(); }
@@ -66,6 +83,8 @@ void mk_picture_off(void) {}
 uint32_t mk_stack_low(void) { return 0; }
 void mk_stack_mark(void) {}
 void mk_stack_probe(const char *w) { (void)w; }
+void mk_stack_run(int kind, mk_thread_fn *fn, void *arg) { (void)kind; fn(arg); }
+uint64_t mk_thread_id(void) { return (uint64_t)pthread_self(); }
 void mk_trace_sync(int a, int b) { (void)a; (void)b; }
 #define SAY(f) void f(const char *fmt, ...) { va_list ap; if (!talk) return; va_start(ap, fmt); printf("%8.3f ", (double)(mk_now_ns() / 1000000 % 10000000) / 1000); vprintf(fmt, ap); va_end(ap); putchar('\n'); }
 /* the driver's log; the test counts the lines that have `look_for` in them */
@@ -84,12 +103,14 @@ void mk_log(const char *fmt, ...)
 }
 SAY(mk_trace) SAY(mk_trace_all) SAY(mk_trace_error) SAY(mk_trace_pin) SAY(mk_trace_pin_error)
 
+#ifndef SIM_TIMERS              /* timercheck.c has some that run */
 struct mk_timer { int x; };
 mk_timer *mk_timer_alloc(mk_thread_fn *f, void *a) { (void)f; (void)a; return calloc(1, sizeof(struct mk_timer)); }
 void mk_timer_arm(mk_timer *t, uint64_t us) { (void)t; (void)us; }
 int mk_timer_cancel(mk_timer *t) { (void)t; return 0; }
 void mk_timer_cancel_wait(mk_timer *t) { (void)t; }
 void mk_timer_free(mk_timer *t) { free(t); }
+#endif
 
 int nvc_card_given_up(void) { return 0; }
 void nvc_display_failed(void) {}
@@ -103,6 +124,8 @@ int nvc_mock_at(const char *s) { (void)s; return 0; }
 int nvc_mock_injected(const char *s) { (void)s; return 0; }
 int nvc_open_gpu(NvU32 id) { (void)id; return 0; }
 void nvc_rmapi_op(void *o) { (void)o; }
+const char *nvc_rmapi_name(void *o, NvU32 *what) { (void)o; *what = 0x730291; return "control"; }
+NvU32 nvc_rmapi_status(void *o) { (void)o; return 0x31; }
 void nvc_stage(const char *s) { (void)s; }
 int nvc_start_done(void) { return 1; }
 int nvc_start_late(void) { return 0; }
@@ -111,6 +134,7 @@ void nvc_steps_end(void) {}
 int nvc_steps_stage(const char *n) { (void)n; return 0; }
 int nvc_sync_lines(void) { return 0; }
 
+#ifndef SIM_TIMERS
 NvBool nvKmsModuleLoad(void) { return 1; }
 void *nvKmsOpen(NvU32 pid, enum NvKmsClientType t, nvkms_per_open_handle_t *p) { (void)pid; (void)t; return p; }
 void nvKmsClose(void *p) { (void)p; }
@@ -135,6 +159,7 @@ NvBool nvKmsIoctl(void *p, NvU32 c, NvU64 a, const size_t n)
     return 1;
 }
 void nvKmsKapiHandleEventQueueChange(struct NvKmsKapiDevice *d) { (void)d; }
+#endif
 NvS32 os_string_compare(const char *a, const char *b) { return strcmp(a, b); }
 
 struct run { mk_thread_fn *fn; void *arg; };

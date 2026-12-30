@@ -3,7 +3,7 @@
  * through its kernel API (KAPI, nvkms-kapi.h), the interface NVIDIA's own DRM driver uses.
  *
  * nvkms is single-threaded: every entry into it (ioctls, timers, event delivery) holds kms_lock, as nvkms_lock on
- * Linux. Timers and event callbacks run on threads.
+ * Linux. Timers and event callbacks run on one thread, one after the other (kmsq.h).
  *
  * SPDX-License-Identifier: MIT
  */
@@ -26,7 +26,10 @@ NvU32 nvc_enumerate_gpus(nv_gpu_info_t *info);
 int nvc_open_gpu(NvU32 gpu_id);
 void nvc_rmapi_op(void *ops);
 
-static mk_mutex *kms_lock;
+/* NVKMS's own timers and events over a sleep, as nvkms_pm_lock on Linux: they wait from before its suspend until after its resume. */
+static struct nvc_gate kms_gate;
+static NvU32 kmsq_length(void);
+#include "kmsq.h"
 static int kms_loaded;
 
 /* ---- options (NVIDIA's module parameter defaults) ----------------------------------------------------------- */
@@ -55,10 +58,22 @@ void *nvkms_get_per_open_data(int fd) { return NULL; }
 /* ---- basics ------------------------------------------------------------------------------------------------ */
 #ifdef NVC_TEST_MONITOR
 static void testmon_saw(void *ops);
-void nvkms_call_rm(void *ops) { testmon_saw(ops); nvc_rmapi_op(ops); }
-#else
-void nvkms_call_rm(void *ops) { nvc_rmapi_op(ops); }
 #endif
+void nvkms_call_rm(void *ops)
+{
+    const int mine = kms_mine();
+#ifdef NVC_TEST_MONITOR
+    testmon_saw(ops);
+#endif
+    if (mine) {
+        kms_held.rm_op = nvc_rmapi_name(ops, (NvU32 *)&kms_held.rm_what);
+        kms_held.rm_status = 0xffffffffu;       /* not back yet */
+        kms_held.rm_at = mk_now_ns(); kms_held.looks = kms_held.naps = 0;
+        kms_held.step = KMS_RM;
+    }
+    nvc_rmapi_op(ops);
+    if (mine) { kms_held.rm_status = nvc_rmapi_status(ops); kms_held.rm_at = mk_now_ns(); kms_held.step = KMS_OWN; }
+}
 void *nvkms_alloc(size_t size, NvBool zero) { return mk_alloc(size ? size : 1); }  /* always zeroed */
 void nvkms_free(void *p, size_t size) { if (p) mk_free(p, size ? size : 1); }
 void *nvkms_memset(void *p, NvU8 c, size_t n) { return mk_memset(p, c, n); }
@@ -67,9 +82,15 @@ void *nvkms_memmove(void *d, const void *s, size_t n) { return mk_memmove(d, s, 
 int nvkms_memcmp(const void *a, const void *b, size_t n) { return mk_memcmp(a, b, n); }
 size_t nvkms_strlen(const char *s) { size_t n = 0; while (s[n]) n++; return n; }
 int nvkms_strcmp(const char *a, const char *b) { return os_string_compare(a, b); }
-void nvkms_usleep(NvU64 us) { mk_delay_us(us); }
-NvU64 nvkms_get_usec(void) { mk_stack_probe("kms time"); return mk_now_ns() / 1000; }
-void nvkms_yield(void) { mk_yield(); }
+void nvkms_usleep(NvU64 us)
+{
+    const int mine = kms_mine();
+    if (mine) { kms_held.naps++; kms_held.step = KMS_SLEEPS; }
+    mk_delay_us(us);
+    if (mine) kms_held.step = KMS_OWN;
+}
+NvU64 nvkms_get_usec(void) { mk_stack_probe("kms time"); if (kms_mine()) kms_held.looks++; return mk_now_ns() / 1000; }
+void nvkms_yield(void) { if (kms_mine()) kms_held.naps++; mk_yield(); }
 void nvkms_dump_stack(void) { mk_backtrace(); }
 /* kernel clients only: "user" addresses are kernel addresses */
 int nvkms_copyin(void *k, NvU64 u, size_t n) { mk_memcpy(k, (const void *)(NvUPtr)u, n); return 0; }
@@ -109,14 +130,20 @@ void nvkms_free_ref_ptr(struct nvkms_ref_ptr *r) { if (r) { r->ptr = NULL; nvkms
 /* ---- semaphores (binary, as Linux's nvkms_sema) ------------------------------------------------------------- */
 nvkms_sema_handle_t *nvkms_sema_alloc(void) { return (nvkms_sema_handle_t *)mk_mutex_alloc(); }
 void nvkms_sema_free(nvkms_sema_handle_t *s) { if (s) mk_mutex_free((mk_mutex *)s); }
-void nvkms_sema_down(nvkms_sema_handle_t *s) { mk_mutex_lock((mk_mutex *)s); }
+void nvkms_sema_down(nvkms_sema_handle_t *s)
+{
+    const int mine = kms_mine();
+    if (mine) kms_held.step = KMS_SEMA;
+    mk_mutex_lock((mk_mutex *)s);
+    if (mine) kms_held.step = KMS_OWN;
+}
 void nvkms_sema_up(nvkms_sema_handle_t *s) { mk_mutex_unlock((mk_mutex *)s); }
 
 /* ---- timers ------------------------------------------------------------------------------------------------ */
-/* The callback takes kms_lock. nvkms frees timers with kms_lock held, so a free never waits for a callback: one that
- * already fired finds the cancel mark under the lock and frees itself. */
+/* The callback runs on the worker, under kms_lock. nvkms frees timers with kms_lock held, so a free never waits for a callback: one that the worker
+ * has already taken out of the list finds the cancel mark under the lock and is freed there. */
 struct nvkms_timer_t {
-    mk_timer *t;
+    struct kmsq_item item;                  /* first: timer_run */
     nvkms_timer_proc_t *proc;
     void *data; NvU32 data32;
     struct nvkms_ref_ptr *ref;
@@ -126,19 +153,14 @@ struct nvkms_timer_t {
 static void timer_free(struct nvkms_timer_t *t)
 {
     if (t->ref) nvkms_dec_ref(t->ref);
-    mk_timer_free(t->t);
     mk_free(t, sizeof(*t));
 }
 
-/* NVKMS's own timers and events over a sleep, as nvkms_pm_lock on Linux: they wait from before its suspend until after its resume. */
-static struct nvc_gate kms_gate;
-
-static void timer_fire(void *arg)
+static void timer_run(struct kmsq_item *i, int go)
 {
-    struct nvkms_timer_t *t = arg;
+    struct nvkms_timer_t *t = (struct nvkms_timer_t *)i;
     int free_it;
-    const int go = nvc_gate_enter(&kms_gate, 1, nvc_gate_nap);
-    mk_mutex_lock(kms_lock);
+    kms_take("a timer", (NvU32)((NvUPtr)t->proc - (NvUPtr)&nvkms_alloc_timer), "bytes from nvkms_alloc_timer to its code");
     if (go && !t->cancelled) {
         void *data = t->data;
         if (t->ref) data = t->ref->ptr;     /* NULL once the object is gone */
@@ -148,8 +170,7 @@ static void timer_fire(void *arg)
      * (cancelled); timers made with a ref pointer have no handle and are freed here. */
     free_it = t->ref || t->cancelled;
     if (!free_it) t->cancelled = -1;        /* ran: nvkms_free_timer frees it */
-    mk_mutex_unlock(kms_lock);
-    if (go) nvc_gate_leave(&kms_gate);
+    kms_give();
     if (free_it) timer_free(t);
 }
 
@@ -158,10 +179,9 @@ static struct nvkms_timer_t *timer_new(nvkms_timer_proc_t *proc, void *data, NvU
     struct nvkms_timer_t *t = mk_alloc(sizeof(*t));
     if (!t) return NULL;
     t->proc = proc; t->data = data; t->data32 = d32; t->ref = ref;
-    t->t = mk_timer_alloc(timer_fire, t);
-    if (!t->t) { mk_free(t, sizeof(*t)); return NULL; }
+    t->item.run = timer_run;
     if (ref) nvkms_inc_ref(ref);
-    mk_timer_arm(t->t, us);
+    kmsq_add(&t->item, us);
     return t;
 }
 
@@ -176,20 +196,16 @@ NvBool nvkms_alloc_timer_with_ref_ptr(nvkms_timer_proc_t *proc, struct nvkms_ref
 void nvkms_free_timer(nvkms_timer_handle_t *t)
 {
     if (!t) return;
-    if (t->cancelled == -1) { timer_free(t); return; }     /* already ran */
-    if (mk_timer_cancel(t->t)) { timer_free(t); return; }  /* never ran */
-    t->cancelled = 1;                                       /* running, waiting for kms_lock: it frees itself */
+    if (t->cancelled == -1 || kmsq_cancel(&t->item)) { timer_free(t); return; }     /* already ran, or never will */
+    t->cancelled = 1;                       /* the worker has it and waits for kms_lock: freed there */
 }
 
 /* ---- clients ----------------------------------------------------------------------------------------------- */
-struct nvkms_per_open { void *data; struct NvKmsKapiDevice *device; mk_timer *event; };
+struct nvkms_per_open { struct kmsq_item event; /* first: event_run */ void *data; struct NvKmsKapiDevice *device; };
 
-static void event_fire(void *arg)
+static void event_run(struct kmsq_item *i, int go)
 {
-    struct nvkms_per_open *p = arg;
-    if (!nvc_gate_enter(&kms_gate, 1, nvc_gate_nap)) return;
-    nvKmsKapiHandleEventQueueChange(p->device);     /* takes kms_lock itself, through ioctls */
-    nvc_gate_leave(&kms_gate);
+    if (go) nvKmsKapiHandleEventQueueChange(((struct nvkms_per_open *)i)->device);  /* takes kms_lock itself, through ioctls */
 }
 
 struct nvkms_per_open *nvkms_open_from_kapi(struct NvKmsKapiDevice *device)
@@ -197,20 +213,20 @@ struct nvkms_per_open *nvkms_open_from_kapi(struct NvKmsKapiDevice *device)
     struct nvkms_per_open *p = mk_alloc(sizeof(*p));
     if (!p) return NULL;
     p->device = device;
-    p->event = mk_timer_alloc(event_fire, p);
-    mk_mutex_lock(kms_lock);
+    p->event.run = event_run;
+    kms_take("client", 0, "open");
     p->data = nvKmsOpen(0, NVKMS_CLIENT_KERNEL_SPACE, p);
-    mk_mutex_unlock(kms_lock);
-    if (!p->data) { if (p->event) mk_timer_free(p->event); mk_free(p, sizeof(*p)); return NULL; }
+    kms_give();
+    if (!p->data) { kmsq_drop(&p->event); mk_free(p, sizeof(*p)); return NULL; }
     return p;
 }
 void nvkms_close_from_kapi(struct nvkms_per_open *p)
 {
     if (!p) return;
-    mk_mutex_lock(kms_lock);
+    kms_take("client", 0, "close");
     nvKmsClose(p->data);
-    mk_mutex_unlock(kms_lock);
-    if (p->event) { mk_timer_cancel_wait(p->event); mk_timer_free(p->event); }  /* event_fire uses p; no lock held here */
+    kms_give();
+    kmsq_drop(&p->event);                   /* event_run uses p; no lock held here */
     mk_free(p, sizeof(*p));
 }
 static const char *ioctl_name(NvU32 cmd)
@@ -283,10 +299,10 @@ NvBool nvkms_ioctl_from_kapi(struct nvkms_per_open *p, NvU32 cmd, void *params, 
     /* before the call, so that the synchronous record names the call the machine was in (numbers: nvkms-api.h) */
     if (cmd == NVKMS_IOCTL_GET_NEXT_EVENT) mk_trace("nvkms: next event");
     else mk_trace_all("nvkms ioctl %u (%s)", cmd, ioctl_name(cmd));
-    mk_mutex_lock(kms_lock);
+    kms_take("nvkms ioctl", cmd, ioctl_name(cmd));
     r = nvKmsIoctl(p->data, cmd, (NvU64)(NvUPtr)params, size);
     if (r && cmd == NVKMS_IOCTL_QUERY_DPY_DYNAMIC_DATA && size == sizeof(struct NvKmsQueryDpyDynamicDataParams)) note_limit(params);
-    mk_mutex_unlock(kms_lock);
+    kms_give();
     if (cmd != NVKMS_IOCTL_GET_NEXT_EVENT) mk_trace_all("nvkms ioctl %u (%s) -> %s", cmd, ioctl_name(cmd), r ? "ok" : "FAILED");
     return r;
 }
@@ -296,7 +312,7 @@ NvBool nvkms_ioctl_from_kapi_try_pmlock(struct nvkms_per_open *p, NvU32 cmd, voi
 }
 void nvkms_event_queue_changed(nvkms_per_open_handle_t *p, NvBool available)
 {
-    if (available && p && p->event) mk_timer_arm(p->event, 0);
+    if (available && p) kmsq_add(&p->event, 0);
 }
 
 /* ---- the GPU, through gpu.c ------------------------------------------------------------------------------- */
@@ -433,11 +449,10 @@ static int kms_start(void)
 {
     NvBool ok;
     if (kms_loaded) return 1;
-    if (!kms_lock) kms_lock = mk_mutex_alloc();
-    if (!kms_lock) return 0;
-    mk_mutex_lock(kms_lock);
+    if (!kmsq_start()) return 0;
+    kms_take("start", 0, "module load");
     ok = nvKmsModuleLoad();
-    mk_mutex_unlock(kms_lock);
+    kms_give();
     if (!ok) { mk_log("nvKmsModuleLoad failed"); return 0; }
     if (!nvKmsKapiGetFunctionsTableInternal(&kapi)) { mk_log("KAPI version mismatch (%s)", kapi.versionString); return 0; }
     kms_loaded = 1;
