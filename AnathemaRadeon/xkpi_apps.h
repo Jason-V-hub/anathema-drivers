@@ -23,6 +23,10 @@ struct xkpi_app {
 	int pid;
 	int out;			/* its job hung: no work is taken any more */
 	int closing;
+	uint64_t born, long_at, asked;	/* xkpi_wipe.c: opened, its last long job others waited for, held back since; ns */
+	uint64_t went;			/* xkpi_wipe.c: its first job since it stood back went to the units; ns */
+	int shown;			/* xkpi_wipe.c: and it wasn't a long one */
+	uint64_t called;		/* xkpi_wipe.c: another one stood aside for it, and it hasn't come yet; ns */
 	int busy;			/* its fpriv is in use by the time-out code; xkpi_app_close waits */
 	uint64_t bytes;
 	int ctxs, lists, syncs;
@@ -37,6 +41,8 @@ struct xkpi_app *xkpi_app_new(struct amdgpu_fpriv *fpriv, int pid, int system);	
 void xkpi_app_close(struct amdgpu_device *adev, struct xkpi_app *a);	/* ends its jobs; before drm_release */
 void xkpi_app_gone(struct xkpi_app *a);					/* after it */
 extern int xkpi_ended_left, xkpi_ended_hung;	/* xkpi_sched.c: jobs the driver ended, of closed programs and of others */
+int xkpi_is_system(u32 pasid);
+void xkpi_look(struct amdgpu_device *adev);	/* a job goes to a ring: does it take long while others wait? */
 extern int xkpi_block_resets;			/* xkpi_block.c */
 /* around every call of a program's: whose thread this is */
 struct xkpi_app_call { struct list_head link; uint64_t thread; struct xkpi_app *app; };
@@ -73,6 +79,7 @@ void xkpi_wipe_unknown(struct amdgpu_ring *ring);
 void xkpi_wipe_back(struct amdgpu_ring *ring);
 void xkpi_wipe_made_up(struct amdgpu_ring *ring);
 void xkpi_wipe_gone(u32 pasid);
+void xkpi_wipe_long(u32 pasid, u64 ms);	/* its job has run so long, and others wait */
 int xkpi_apps_use(uint64_t *v);	/* connections of programs, their bytes, of the system, its bytes, closed ones with buffers left, jobs ended (left behind, hung), resets */
 void xkpi_gate_shut(void);		/* xkpi_gate.c: no new connection, no new work */
 

@@ -66,7 +66,7 @@ RENAMES = {
     'amdgpu_job.c': {'amdgpu_device_gpu_recover': 'xkpi_gpu_lost', 'drm_sched_stop': 'xkpi_sched_stop',
                      'drm_sched_entity_error': 'xkpi_entity_error',
                      'amdgpu_fence_driver_force_completion': 'xkpi_ring_done'},
-    'sched_entity.c': {'drm_sched_rq_update_fifo_locked': 'xkpi_rq_update_fifo'},
+    'sched_entity.c': {'drm_sched_rq_update_fifo_locked': 'xkpi_rq_update_fifo', 'drm_sched_fence_finished': 'xkpi_killed'},
     'amdgpu_ctx.c': {'drm_sched_entity_error': 'xkpi_entity_error', 'drm_sched_entity_fini': 'xkpi_entity_fini',
                      'drm_sched_entity_destroy': 'xkpi_entity_destroy'},
     'amdgpu_cs.c': {'amdgpu_ctx_get_entity': 'xkpi_ctx_get_entity',

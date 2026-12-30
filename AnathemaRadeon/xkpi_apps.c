@@ -355,11 +355,16 @@ xkpi_app_new(struct amdgpu_fpriv *fpriv, int pid, int system)
 	a->fpriv = fpriv;
 	a->pid = pid;
 	a->system = system;
+	a->born = xb_uptime_ns();
 	a->refs = 1;
 	spin_lock_irqsave(&xkpi_apps_lock, f);
 	list_for_each_entry(o, &xkpi_apps, link) {
 		all += !o->system;
 		mine += !o->system && o->pid == pid;
+		if (!system && !o->system && o->pid == pid) {	/* one more connection of a program that is there: as old, and as guilty */
+			a->born = min(a->born, o->born);
+			a->long_at = max(a->long_at, o->long_at);
+		}
 	}
 	no = !system && (mine >= PER_PROGRAM || all >= ALL || xkpi_struck(pid, 0) >= STRIKES);
 	if (!no)

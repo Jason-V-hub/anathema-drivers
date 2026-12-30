@@ -38,6 +38,8 @@ static u32 owner = UNKNOWN;		/* who may send jobs */
 static u32 on_chip = UNKNOWN;		/* whose job went to a queue last */
 static u32 number;			/* of the last wipe that went to a queue */
 static struct dma_fence *turn;		/* the job the units go over to: its "scheduled" */
+static int turn_system;			/* it is WindowServer's or root's */
+int xkpi_wipe_system_first = 1;		/* the tests switch it off */
 static struct dma_fence *before;	/* what stood in front of the last wipe on its queue */
 static struct dma_fence *passed[AMDGPU_MAX_RINGS];	/* "scheduled" of each queue's last job that was let through: it may be on its way */
 static u32 seen[AMDGPU_MAX_RINGS];	/* the wipe a queue has waited for */
@@ -101,30 +103,360 @@ others_work(struct amdgpu_ring *ring)
 	return (NULL);
 }
 
+/* ---- a pause after long jobs ----
+ * The time limit (xkpi_sched.c) bounds one wait, not how often: a program whose jobs end just before it would leave the others a moment
+ * between two of them. So after a job that ran for W while others waited, its program gets nothing onto the units for 4 x W (several that
+ * follow each other add up, six seconds at most), and then one job
+ * at a time, when nobody else has them. A submission for both queues at once waits for the pause's end, too, but takes normal turns then.
+ * Programs opened since the trouble began count as such too: else one would just come back as another. But only until a job of theirs has gone
+ * by that wasn't long: else a harmless program opened beside a hostile one would draw one picture per pause for as long as that one runs.
+ * A program is a process, with all its connections (xkpi_app_new). Many that were there before, or have shown a short job, could take a
+ * long one each, one after another: from the fourth on, all but the desktop stand back. It is over ten seconds after the last such job. */
+#define TROUBLE		10000000000ull	/* ns */
+#define SHARE		4
+#define LONGEST		6000000000ull
+#define MANY		4
+#define SHOWN		300000000ull	/* ns, by then xkpi_sched.c has reported a long job (LONG, and its look every 50 ms) */
+#define STARVED		2000000000ull	/* held back for so long after a pause, by programs that never leave the units free: it takes turns again */
+int xkpi_wipe_shown = 1;		/* the tests switch it off */
+int xkpi_wipe_pauses = 1;		/* the tests switch it off */
+static u64 trouble_from, trouble_last, pause_until;	/* under lock */
+static u64 paid_to;				/* the time up to here is in pause_until: jobs side by side count once */
+static int trouble_by;				/* so many programs from before it had long jobs. Under xkpi_apps_lock */
+static struct dma_fence *pause_now;		/* signaled when it is over */
+static DEFINE_SPINLOCK(pause_lock);
+static const char *pause_name(struct dma_fence *f) { return ("pause"); }
+static const struct dma_fence_ops pause_ops = { .get_driver_name = pause_name, .get_timeline_name = pause_name };
+static void pause_over(struct work_struct *w);
+static DECLARE_DELAYED_WORK(pause_work, pause_over);
+
+static void
+pause_over(struct work_struct *w)
+{
+	struct dma_fence *f = NULL;
+	u64 now_ns = xb_uptime_ns(), left = 0;
+	unsigned long flags;
+
+	spin_lock_irqsave(&lock, flags);
+	if (now_ns < pause_until)
+		left = pause_until - now_ns;
+	else
+		f = pause_now, pause_now = NULL;
+	spin_unlock_irqrestore(&lock, flags);
+	if (left != 0)
+		schedule_delayed_work(&pause_work, msecs_to_jiffies(left / 1000000 + 1));
+	else if (f != NULL) {
+		dma_fence_signal(f);
+		dma_fence_put(f);
+	}
+}
+
+void
+xkpi_wipe_long(u32 pasid, u64 ms)
+{
+	struct dma_fence *f;
+	struct xkpi_app *a;
+	unsigned long flags;
+	u64 t = xb_uptime_ns(), from;
+	int pid = 0, found = 0, first = 0, begins;
+
+	if (!xkpi_wipe_pauses || bo == NULL || (f = kzalloc(sizeof(*f), GFP_KERNEL)) == NULL)
+		return;
+	dma_fence_init(f, &pause_ops, &pause_lock, dma_fence_context_alloc(1), 1);
+	spin_lock_irqsave(&lock, flags);
+	begins = trouble_last == 0 || t - trouble_last > TROUBLE;
+	if (begins)
+		trouble_from = t;
+	from = trouble_from;
+	spin_unlock_irqrestore(&lock, flags);
+	spin_lock_irqsave(&xkpi_apps_lock, flags);
+	if (begins)
+		trouble_by = 0;
+	list_for_each_entry(a, &xkpi_apps, link)
+		if (a->fpriv != NULL && a->fpriv->vm.pasid == pasid)
+			found = 1, pid = a->pid, first = a->long_at < from && (a->born < from || a->shown);
+	list_for_each_entry(a, &xkpi_apps, link)
+		if (found && !a->system && a->pid == pid)
+			a->long_at = t;
+	trouble_by += first;
+	spin_unlock_irqrestore(&xkpi_apps_lock, flags);
+	spin_lock_irqsave(&lock, flags);
+	trouble_last = t;
+	from = max(paid_to, t - ms * 1000000);
+	pause_until = min(max(pause_until, from) + (SHARE + 1) * (t - from), t + LONGEST);
+	paid_to = t;
+	if (pause_now == NULL)
+		pause_now = f, f = NULL;
+	spin_unlock_irqrestore(&lock, flags);
+	if (f != NULL) {
+		dma_fence_signal(f);
+		dma_fence_put(f);
+	} else
+		schedule_delayed_work(&pause_work, msecs_to_jiffies(SHARE * ms + 1));
+}
+
+/* must this program stand back? *starved: it has for long enough */
+static int
+stands_back(u32 pasid, int *starved)
+{
+	struct xkpi_app *a;
+	unsigned long flags;
+	u64 t, from, last, until;
+	int r = 0;
+
+	*starved = 0;
+	spin_lock_irqsave(&lock, flags);
+	from = trouble_from, last = trouble_last, until = pause_until;
+	spin_unlock_irqrestore(&lock, flags);
+	t = xb_uptime_ns();
+	if (!xkpi_wipe_pauses || last == 0 || (t > last && t - last > TROUBLE))
+		return (0);
+	spin_lock_irqsave(&xkpi_apps_lock, flags);
+	list_for_each_entry(a, &xkpi_apps, link)
+		if (a->fpriv != NULL && a->fpriv->vm.pasid == pasid) {
+			if (xkpi_wipe_shown && a->went != 0 && t > a->went + SHOWN && a->long_at < a->went)
+				a->shown = 1;
+			r = !a->system && (a->long_at >= from || (a->born >= from && !a->shown) || trouble_by >= MANY);
+			if (r && a->asked == 0)
+				a->asked = t;
+			a->called = 0;
+			*starved = r && t > max(a->asked, until) + STARVED;
+			break;
+		}
+	spin_unlock_irqrestore(&xkpi_apps_lock, flags);
+	return (r);
+}
+
+static void
+let_through(u32 pasid)
+{
+	struct xkpi_app *a;
+	unsigned long flags;
+
+	spin_lock_irqsave(&xkpi_apps_lock, flags);
+	list_for_each_entry(a, &xkpi_apps, link)
+		if (a->fpriv != NULL && a->fpriv->vm.pasid == pasid)
+			a->asked = 0, a->went = a->went != 0 ? a->went : xb_uptime_ns();
+	spin_unlock_irqrestore(&xkpi_apps_lock, flags);
+}
+
+/* When the pause is over, those who stand back would race for the units, and one could win every time. So they stand in line: a program
+ * whose jobs haven't been long comes first, then a new one of which nothing is known, then the one whose last long job is the longest ago;
+ * among equals, who asked first.
+ * One that is called and doesn't come (its context has gone, its job waits for something else) holds up the line for NO_SHOW at most, so
+ * nobody can wait for one that waits for him. The others look again when somebody has gone, and every AGAIN */
+#define NO_SHOW		100000000ull	/* ns */
+#define AGAIN		20		/* ms */
+int xkpi_wipe_line = 1;			/* the tests switch it off */
+static struct dma_fence *line_now;	/* under lock */
+static const void *gang_goes;		/* the submission for more queues whose first part has gone. Only compared */
+static const char *line_name(struct dma_fence *f) { return ("line"); }
+static const struct dma_fence_ops line_ops = { .get_driver_name = line_name, .get_timeline_name = line_name };
+
+static void
+line_moves(struct work_struct *w)
+{
+	struct dma_fence *f;
+	unsigned long flags;
+
+	spin_lock_irqsave(&lock, flags);
+	f = line_now, line_now = NULL;
+	spin_unlock_irqrestore(&lock, flags);
+	if (f != NULL) {
+		dma_fence_signal(f);
+		dma_fence_put(f);
+	}
+}
+static DECLARE_DELAYED_WORK(line_work, line_moves);
+
+static u64
+place(const struct xkpi_app *a, u64 from)
+{
+	return (a->long_at >= from ? a->long_at : a->born >= from && !a->shown);
+}
+
+/* what one waits for who isn't the first in line, or NULL. Under lock */
+static struct dma_fence *
+line_waits(u32 pasid)
+{
+	struct xkpi_app *a, *me = NULL;
+	struct dma_fence *f;
+	unsigned long flags;
+	const u64 t = xb_uptime_ns(), from = trouble_from;
+	int others = 0;
+
+	if (!xkpi_wipe_line)
+		return (NULL);
+	spin_lock_irqsave(&xkpi_apps_lock, flags);
+	list_for_each_entry(a, &xkpi_apps, link)
+		if (a->fpriv != NULL && a->fpriv->vm.pasid == pasid)
+			me = a;
+	if (me != NULL)
+		list_for_each_entry(a, &xkpi_apps, link) {
+			const u64 his = place(a, from), mine = place(me, from);
+
+			if (a == me || a->fpriv == NULL || a->system || a->out || a->asked == 0 || his > mine || (his == mine && a->asked >= me->asked))
+				continue;
+			if (a->called == 0)
+				a->called = t;
+			others |= t <= a->called + NO_SHOW;
+		}
+	spin_unlock_irqrestore(&xkpi_apps_lock, flags);
+	if (!others)
+		return (NULL);
+	if (line_now == NULL) {
+		if ((f = kzalloc(sizeof(*f), GFP_ATOMIC)) == NULL)
+			return (NULL);
+		dma_fence_init(f, &line_ops, &pause_lock, dma_fence_context_alloc(1), 1);
+		line_now = f;
+		schedule_delayed_work(&line_work, msecs_to_jiffies(AGAIN));
+	}
+	return (dma_fence_get(line_now));
+}
+
+/* what a program that stands back has to wait for, or NULL. Under lock */
+static struct dma_fence *
+back_waits(struct amdgpu_ring *ring, struct amdgpu_job *job, u32 pasid, int starved)
+{
+	struct dma_fence *f;
+
+	if (pause_now != NULL)
+		return (dma_fence_get(pause_now));
+	if (job->gang_submit != NULL)	/* its parts run side by side: one that waited for the others' end would never go. They take normal turns, */
+		return (job->gang_submit == gang_goes || starved ? NULL : line_waits(pasid));	/* but its first part stands in line */
+	if (open_yet(turn))
+		return (dma_fence_get(turn));
+	if (open_yet(passed[ring->idx]))
+		return (dma_fence_get(passed[ring->idx]));
+	if ((f = newest(ring)) == NULL && !starved && (f = others_work(ring)) == NULL)
+		f = line_waits(pasid);
+	return (f);
+}
+
+/* A job gets one of the chip's seven address spaces (VMID) in amdgpu's prepare_job, and keeps it while it waits here. Seven waiting programs
+ * would have them all, and the desktop would get none before one of them had run, after the pause. So a program's job that has none yet does
+ * its waiting before that, and HOLDERS of them at most go on to get one; when one of those is on its way the next one follows. Two and the
+ * parts of a submission for more queues (four at most; amdgpu lets one such submission at a time get theirs) leave one free. Those are not
+ * counted: they wait for each other, and a place taken by one could be what the other needs. Those who stand back can sit in both places for
+ * a whole pause, so there is one more for a job that needn't stand back: that one goes at its next turn, and is soon out of it */
+enum { HOLDERS = 2 };
+int xkpi_wipe_third = 1;		/* the tests switch it off */
+int xkpi_wipe_holders = 1;		/* the tests switch it off */
+static struct dma_fence *holds[HOLDERS + 1];
+
+static struct dma_fence *
+before_vmid(struct drm_sched_job *sj, struct amdgpu_ring *ring)
+{
+	struct amdgpu_job *job = to_amdgpu_job(sj);
+	struct dma_fence *mine = &sj->s_fence->scheduled, *dep = NULL;
+	const u32 pasid = job->vm->pasid;
+	unsigned long f;
+	int back, starved, i, k = -1, places;
+
+	if (!xkpi_wipe_holders || xkpi_is_system(pasid))
+		return (NULL);
+	back = stands_back(pasid, &starved);
+	places = HOLDERS + (!back && xkpi_wipe_third);
+	spin_lock_irqsave(&lock, f);
+	if (turn != mine) {
+		if (back)
+			dep = back_waits(ring, job, pasid, starved);
+		if (dep == NULL && job->gang_submit == NULL && open_yet(turn))
+			dep = dma_fence_get(turn);
+	}
+	if (dep == NULL && job->gang_submit == NULL) {
+		for (i = 0; i < places && k != -2; i++)
+			if (holds[i] == mine)
+				k = -2;
+			else if (!open_yet(holds[i]))
+				k = i;
+		if (k >= 0)
+			keep(&holds[k], mine);
+		else if (k == -1)
+			dep = dma_fence_get(holds[places == HOLDERS ? 0 : HOLDERS]);
+	}
+	spin_unlock_irqrestore(&lock, f);
+	return (dep);
+}
+
+/* A ring takes two jobs, and the scheduler looks at the next one when the first of them has ended. A job of the desktop that stands before a
+ * full ring can't take the turn, so the program that has the units could go on filling its other queue all the while: the desktop then waited
+ * for three jobs in a row, not two. So nothing more of that program goes on while such a job stands there: it waits for the end of what is on
+ * that ring now. That is on the chip already and needs nothing from the one held back; the parts of a submission for more queues do need each
+ * other, and aren't held. A job of the desktop that waits for something itself isn't "ready", and holds up nobody. NULL: no such job */
+int xkpi_wipe_yields = 1;		/* the tests switch it off */
+static struct dma_fence *
+desktop_waits(struct amdgpu_ring *ring)
+{
+	struct amdgpu_device *adev = ring->adev;
+	struct drm_sched_entity *e;
+	struct drm_sched_rq *rq;
+	struct dma_fence *f;
+	int i, ready;
+
+	for (i = 0; i < adev->num_rings; i++) {
+		if (adev->rings[i] == ring || !shares_units(adev->rings[i]) || !adev->rings[i]->sched.ready ||
+		    adev->rings[i]->sched.num_rqs <= DRM_SCHED_PRIORITY_HIGH)
+			continue;
+		rq = adev->rings[i]->sched.sched_rq[DRM_SCHED_PRIORITY_HIGH];	/* only the system's contexts: xkpi_gate.c */
+		ready = 0;
+		spin_lock(&rq->lock);
+		list_for_each_entry(e, &rq->entities, list)
+			ready |= spsc_queue_count(&e->job_queue) != 0 && READ_ONCE(e->dependency) == NULL;
+		spin_unlock(&rq->lock);
+		if (ready && (f = newest(adev->rings[i])) != NULL)
+			return (f);
+	}
+	return (NULL);
+}
+
 /* the scheduler asks again and again until there is nothing to wait for; then the job goes to the ring at once */
 struct dma_fence *
 xkpi_wipe_prepare(struct drm_sched_job *sj, struct drm_sched_entity *entity)
 {
-	struct dma_fence *dep = amdgpu_sched_ops.prepare_job(sj, entity), *mine = &sj->s_fence->scheduled;
+	struct dma_fence *dep = NULL, *mine = &sj->s_fence->scheduled;
 	struct amdgpu_ring *ring = to_amdgpu_ring(entity->rq->sched);
 	struct amdgpu_job *job = to_amdgpu_job(sj);
+	const int ours = bo != NULL && shares_units(ring);
 	unsigned long f;
+	int system, back, starved;
 
-	if (dep != NULL || bo == NULL || job->vmid == 0 || sj->s_fence->finished.error != 0 || !shares_units(ring))
+	if (ours && job->vm != NULL && job->vmid == 0 && sj->s_fence->finished.error == 0 && drm_sched_entity_error(entity) == 0 &&
+	    (dep = before_vmid(sj, ring)) != NULL)
+		return (dep);
+	dep = amdgpu_sched_ops.prepare_job(sj, entity);
+	if (dep != NULL || !ours || job->vmid == 0 || sj->s_fence->finished.error != 0)
+		return (dep);
+	system = xkpi_is_system(job->pasid);
+	back = !system && stands_back(job->pasid, &starved);
+	if (!system && xkpi_wipe_yields && job->gang_submit == NULL && READ_ONCE(turn) != mine && (dep = desktop_waits(ring)) != NULL)
 		return (dep);
 	spin_lock_irqsave(&lock, f);
-	if (turn != mine && open_yet(turn))
+	if (back && turn != mine && (dep = back_waits(ring, job, job->pasid, starved)) != NULL) {	/* who has the turn goes on: others wait for that job to go */
+		spin_unlock_irqrestore(&lock, f);
+		return (dep);
+	}
+	/* The desktop goes before all who only wait: many programs in line would hold it up for as long as all their jobs take. The one it goes
+	 * before is asked again, and waits for the desktop's then. One already let through (passed) is waited for as before */
+	if (turn != mine && open_yet(turn) && !(system && !turn_system && xkpi_wipe_system_first))
 		dep = dma_fence_get(turn);
 	else if (turn == mine || owner != job->pasid || on_chip != job->pasid) {
 		if (turn != mine)
-			keep(&turn, mine);
+			keep(&turn, mine), turn_system = system;
 		owner = job->pasid;
 		dep = others_work(ring);
 	} else if (seen[ring->idx] != number && open_yet(before))
 		dep = dma_fence_get(before);	/* its time on the ring must not begin while another program's job holds up the wipe */
-	if (dep == NULL)
+	if (dep == NULL) {
 		keep(&passed[ring->idx], mine);
+		if (back)
+			gang_goes = job->gang_submit;
+	}
 	spin_unlock_irqrestore(&lock, f);
+	if (back && dep == NULL) {
+		let_through(job->pasid);
+		line_moves(NULL);
+	}
 	return (dep);
 }
 
@@ -186,6 +518,8 @@ xkpi_wipe_run(struct drm_sched_job *sj)
 	unsigned long flags;
 	int i, refuse = 0;
 
+	if (shares_units(ring) && job->vmid != 0)
+		xkpi_look(ring->adev);
 	if (!shares_units(ring) || bo == NULL || job->vmid == 0)
 		return (amdgpu_sched_ops.run_job(sj));
 	/* the rule once more, where it counts: jobs that run again after a reset come here without having been asked */

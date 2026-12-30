@@ -369,6 +369,15 @@ xkpi_gate_ioctl(void *cookie, unsigned int cmd, void *data)
 		memcpy(data, &s->cs, sizeof(s->cs));
 		kfree(s);
 	}
+	if (r == 0 && (cmd & 0xff) == 0x42 && n > 0 && c->app->system) {
+		/* the desktop's jobs come first in every queue. A queue is chosen with the context's first job, so this is in time */
+		struct amdgpu_ctx *ctx = amdgpu_ctx_get(c->app->fpriv, ((union drm_amdgpu_ctx *)data)->out.alloc.ctx_id);
+
+		if (ctx != NULL) {
+			ctx->init_priority = AMDGPU_CTX_PRIORITY_HIGH;
+			amdgpu_ctx_put(ctx);
+		}
+	}
 	if ((n > 0 && r < 0) || (n < 0 && r == 0))
 		atomic_dec((atomic_t *)count);
 	if (r == -ERESTARTSYS)

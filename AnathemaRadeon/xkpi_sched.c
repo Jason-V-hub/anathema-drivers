@@ -148,6 +148,15 @@ xkpi_is_out(u32 pasid)
 	return (whose(pasid, 0, &pid, &system) == 2);
 }
 
+int
+xkpi_is_system(u32 pasid)
+{
+	int pid, system = 0;
+
+	whose(pasid, 0, &pid, &system);
+	return (system);
+}
+
 /* every context of the connection: what waits in its queues is dropped (sched_entity.c), and amdgpu_cs takes nothing more */
 static void
 mark_guilty(struct amdgpu_fpriv *fpriv)
@@ -171,6 +180,34 @@ settle(struct work_struct *w)
 
 	if (q != NULL)
 		flush_workqueue(q);
+}
+
+/* the connection with this address space, unless it is closing. It stays until app_drop() */
+static struct xkpi_app *
+app_hold(u32 pasid)
+{
+	struct xkpi_app *a, *r = NULL;
+	unsigned long f;
+
+	spin_lock_irqsave(&xkpi_apps_lock, f);
+	list_for_each_entry(a, &xkpi_apps, link)
+		if (a->fpriv != NULL && pasid == a->fpriv->vm.pasid && !a->closing) {
+			a->busy++;
+			r = a;
+			break;
+		}
+	spin_unlock_irqrestore(&xkpi_apps_lock, f);
+	return (r);
+}
+
+static void
+app_drop(struct xkpi_app *a)
+{
+	unsigned long f;
+
+	spin_lock_irqsave(&xkpi_apps_lock, f);
+	a->busy--;
+	spin_unlock_irqrestore(&xkpi_apps_lock, f);
 }
 
 /* what is known about the jobs of a connection that do not come back, for the log */
@@ -310,6 +347,144 @@ kill_scan(struct work_struct *w)
 	scans = 0;
 }
 
+/* ---- a long job, and somebody who waits for it ---- */
+
+/* One program at a time has the shader units (xkpi_wipe.c), so a long job of one holds up the pictures of all. It may take the full five
+ * seconds while nobody else wants the units, and xkpi_patience as soon as somebody does. Two jobs are on a ring at most: two seconds in all */
+int xkpi_patience = 900;		/* ms */
+#define LONG		100		/* from here on it costs its program a pause (xkpi_wipe_long) */
+#define LOOK		50
+static struct { u32 seq; uint64_t since; int waits; } head[AMDGPU_MAX_RINGS];
+static void look(struct work_struct *w);
+static DECLARE_DELAYED_WORK(look_work, look);
+int xkpi_impatient = 1;			/* the tests switch it off */
+
+static int
+shader_ring(struct amdgpu_ring *ring)
+{
+	return (ring != NULL && !ring->no_scheduler && ring->sched.ready &&
+	    (ring->funcs->type == AMDGPU_RING_TYPE_GFX || ring->funcs->type == AMDGPU_RING_TYPE_COMPUTE));
+}
+
+/* a job goes to a ring */
+void
+xkpi_look(struct amdgpu_device *adev)
+{
+	if (xkpi_chip->gc != XKPI_GC9)
+		return;
+	the_dev = adev;
+	schedule_delayed_work(&look_work, msecs_to_jiffies(LOOK));	/* nothing when it is due already */
+}
+
+/* jobs that wait for a place on a ring with shaders: of all programs, or of one */
+static u32
+queued(struct amdgpu_device *adev, struct amdgpu_fpriv *of)
+{
+	u32 n = 0;
+	int i, k;
+
+	if (of != NULL) {
+		static const int ip[] = { AMDGPU_HW_IP_GFX, AMDGPU_HW_IP_COMPUTE };
+		struct amdgpu_ctx *ctx;
+		uint32_t id;
+
+		mutex_lock(&of->ctx_mgr.lock);
+		idr_for_each_entry(&of->ctx_mgr.ctx_handles, ctx, id)
+			for (i = 0; i < 2; i++)
+				for (k = 0; k < amdgpu_ctx_num_entities[ip[i]]; k++) {
+					struct amdgpu_ctx_entity *e = READ_ONCE(ctx->entities[ip[i]][k]);
+
+					n += e != NULL ? spsc_queue_count(&e->entity.job_queue) : 0;
+				}
+		mutex_unlock(&of->ctx_mgr.lock);
+		return (n);
+	}
+	for (i = 0; i < adev->num_rings; i++) {
+		if (!shader_ring(adev->rings[i]))
+			continue;
+		for (k = 0; k < adev->rings[i]->sched.num_rqs; k++) {
+			struct drm_sched_rq *rq = adev->rings[i]->sched.sched_rq[k];
+			struct drm_sched_entity *e;
+
+			spin_lock(&rq->lock);
+			list_for_each_entry(e, &rq->entities, list)
+				n += spsc_queue_count(&e->job_queue);
+			spin_unlock(&rq->lock);
+		}
+	}
+	return (n);
+}
+
+static void
+look(struct work_struct *w)
+{
+	struct amdgpu_device *adev = the_dev;
+	int i, busy = 0, struck = 0;
+
+	if (adev == NULL || lost)
+		return;
+	for (i = 0; i < adev->num_rings; i++) {
+		struct amdgpu_ring *ring = adev->rings[i];
+		struct drm_sched_job *j;
+		struct xkpi_app *a;
+		u32 pasid = 0, seq = 0, own;
+		u64 age;
+		int found = 0, foreign = 0, pid = 0, system = 0;
+
+		if (!shader_ring(ring))
+			continue;
+		spin_lock(&ring->sched.job_list_lock);
+		list_for_each_entry(j, &ring->sched.pending_list, list) {
+			struct amdgpu_job *job = to_amdgpu_job(j);
+
+			if (dma_fence_is_signaled(&j->s_fence->finished) || (j->s_fence->parent != NULL && dma_fence_is_signaled(j->s_fence->parent)))
+				continue;
+			if (!found)
+				found = 1, pasid = job->pasid, seq = (u32)job->hw_fence.seqno;
+			else
+				foreign |= job->pasid != pasid;
+		}
+		spin_unlock(&ring->sched.job_list_lock);
+		if (!found) {
+			head[i].since = 0;
+			continue;
+		}
+		busy = 1;
+		if (head[i].since == 0 || head[i].seq != seq) {
+			head[i].seq = seq, head[i].since = xb_uptime_ns(), head[i].waits = 0;
+			continue;
+		}
+		a = app_hold(pasid);
+		if (a == NULL)
+			continue;
+		if (!a->system && !a->out) {
+			/* its own are counted before and after: one that comes or goes meanwhile is nobody else's. And it takes two looks */
+			own = queued(adev, a->fpriv);
+			if (!foreign) {
+				u32 all = queued(adev, NULL);
+
+				own = max(own, queued(adev, a->fpriv));
+				foreign = all > own;
+			}
+			head[i].waits = foreign ? head[i].waits + 1 : 0;
+			age = (xb_uptime_ns() - head[i].since) / 1000000;
+			if (head[i].waits >= 2 && age >= LONG)
+				xkpi_wipe_long(pasid, age);
+			if (xkpi_impatient && head[i].waits >= 2 && age >= (u64)xkpi_patience && whose(pasid, 1, &pid, &system) == 1) {
+				printf("AnathemaRadeon: a job of process %d on %s takes more than %d ms and others wait: the program's connection is out\n",
+				    pid, ring->name, xkpi_patience);
+				mark_guilty(a->fpriv);
+				struck = 1;
+			}
+		}
+		app_drop(a);
+	}
+	if (struck)
+		schedule_delayed_work(&kill_work, msecs_to_jiffies(1));
+	if (busy)
+		schedule_delayed_work(&look_work, msecs_to_jiffies(LOOK));
+}
+
 /* back on the scheduler's list: a job that did end is freed from there, and one we leave alone goes on (its first lines take it off) */
 static void
 put_back(struct drm_sched_job *s_job)
@@ -345,9 +520,7 @@ job_timedout(struct drm_sched_job *s_job)
 	struct amdgpu_job *job = to_amdgpu_job(s_job);
 	enum drm_gpu_sched_stat r;
 	struct xkpi_app *a;
-	struct amdgpu_fpriv *fpriv = NULL;
 	struct dma_fence *parent;
-	unsigned long f;
 	int called = was_called(ring, s_job), pid = 0, system = 0, who;
 	u32 pasid = job->pasid, by = 0;
 	int refused = xkpi_fault_of(ring, &by);
@@ -390,19 +563,10 @@ job_timedout(struct drm_sched_job *s_job)
 	}
 	if (who == 1 && !system) {
 		printf("AnathemaRadeon: a job of process %d on %s has not ended in time: the program's connection is out\n", pid, ring->name);
-		spin_lock_irqsave(&xkpi_apps_lock, f);
-		list_for_each_entry(a, &xkpi_apps, link)
-			if (a->fpriv != NULL && pasid == a->fpriv->vm.pasid && !a->closing) {
-				fpriv = a->fpriv;
-				a->busy++;
-				break;
-			}
-		spin_unlock_irqrestore(&xkpi_apps_lock, f);
-		if (fpriv != NULL) {
-			mark_guilty(fpriv);
-			spin_lock_irqsave(&xkpi_apps_lock, f);
-			a->busy--;
-			spin_unlock_irqrestore(&xkpi_apps_lock, f);
+		a = app_hold(pasid);
+		if (a != NULL) {
+			mark_guilty(a->fpriv);
+			app_drop(a);
 		}
 	}
 	clear_bit(ring->idx, &stopped);
@@ -426,6 +590,18 @@ job_timedout(struct drm_sched_job *s_job)
 	the_dev = ring->adev;
 	schedule_delayed_work(&kill_work, msecs_to_jiffies(1));	/* its next one may be first in line now */
 	return (r);
+}
+
+/* sched_entity.c calls this for the jobs of a program that has gone, which never ran. It tells only those who wait for "finished". Another
+ * program's job may wait for "scheduled" (the turn in xkpi_wipe.c): it would wait for ever, and all behind it. As in sched_main.c, both */
+int xkpi_tell_killed = 1;		/* the tests switch it off */
+void xkpi_killed(struct drm_sched_fence *fence, int result);
+void
+xkpi_killed(struct drm_sched_fence *fence, int result)
+{
+	drm_sched_fence_finished(fence, result);	/* first: who is woken by the other finds the error */
+	if (xkpi_tell_killed)
+		drm_sched_fence_scheduled(fence, NULL);
 }
 
 /* The graphics ring's reset (CP_VMID_RESET). On a real Cezanne (2026-12-27) it frees the ring from a job that waits for ever, but passes over
