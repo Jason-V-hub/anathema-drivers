@@ -1,6 +1,6 @@
 # later.sh, sourced by run.sh after red.sh: the lists of planted faults take most of the time and share no file they write, so they are
 # gathered and run at the end, one per processor.	later MAKER COMMAND...	MAKER: iwl, mt76, qwx or all.
-# LISTS_AT_ONCE=n: that many. MAKERS="iwl qwx": only those makers' lists and those of all; every other list is named as NOT RUN
+# LISTS_PART=2/3: every third list from the second on, the rest on other computers.	LISTS_AT_ONCE=n: that many. MAKERS="iwl qwx": only those makers' lists and those of all; every other list is named as NOT RUN
 LATER=() NOT_RUN=()
 later() {
 	local m=$1; shift
@@ -20,6 +20,11 @@ run_one() {	# NUMBER COMMAND
 }
 run_later() {
 	local n=0 c k at=${LISTS_AT_ONCE:-$(nproc 2> /dev/null || getconf _NPROCESSORS_ONLN)}
+	if [ -n "${LISTS_PART:-}" ]; then
+		local all=("${LATER[@]}") i of=${LISTS_PART#*/}; LATER=()
+		for i in "${!all[@]}"; do [ $((i % of + 1)) != "${LISTS_PART%/*}" ] || LATER+=("${all[i]}"); done
+		echo "LISTS_PART=$LISTS_PART: ${#LATER[@]} of ${#all[@]} lists"
+	fi
 	for c in "${LATER[@]}"; do
 		while [ "$(jobs -rp | wc -l)" -ge "$at" ]; do wait -n || :; done
 		n=$((n + 1)); run_one $n "$c" &
