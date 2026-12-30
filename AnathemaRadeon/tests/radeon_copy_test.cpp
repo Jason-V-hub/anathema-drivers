@@ -89,6 +89,15 @@ static void run(bool discrete, bool emit=false)
     space.adapter=a.space.adapter=b.space.adapter=owner.adapter;
     assert(!bound({owner,nullptr,sizeof buf},owner) && !table.count);
     assert(!bound({owner,buf,sizeof buf-1},owner) && !table.count);
+    // Keep the complete binary and both checksums valid. Shorten only the
+    // IP table through its header, die, GC, SDMA and final register base.
+    for (size_t length=8;length<sizeof(buf)-96;++length) {
+        put(t+6,length); put(buf+16,length);
+        put(buf+14,sum(t,length)); put(buf+8,sum(buf+10,sizeof(buf)-10));
+        assert(!bound(record,owner) && !table.count);
+    }
+    put(t+6,sizeof(buf)-96); put(buf+16,sizeof(buf)-96);
+    put(buf+14,sum(t,sizeof(buf)-96)); put(buf+8,sum(buf+10,sizeof(buf)-10));
     a.space.generation++;
     assert(!bound(record,owner));
     a.space.generation--;
