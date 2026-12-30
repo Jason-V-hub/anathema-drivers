@@ -269,6 +269,7 @@ public:
 	bool dmaOn = false;
 	/* a dead interrupt would only make everything slower, for the poll beside it finds the work: count both */
 	uint32_t irqCount = 0, irqSeen = 0, pollFound = 0, pollOnly = 0, pollSoon = 0;
+	uint32_t ones = 0;              /* look(): times in a row that the card answered nothing but ones */
 	uint32_t rxHoles = 0;
 	bool irqDead = false;
 
@@ -967,7 +968,13 @@ uint32_t Mt76Backend::look()
 {
 	/* quiet while we work: the enable afterwards interrupts again for anything that came meanwhile */
 	wr(MT_WFDMA0_HOST_INT_ENA, 0);
-	uint32_t sta = rd(MT_WFDMA0_HOST_INT_STA) & irqMask;
+	uint32_t sta = rd(MT_WFDMA0_HOST_INT_STA);
+	/* nothing but ones, and at the next look again: the card is gone or has no power. The next command would notice it too,
+	 * but a scan sends none for up to 15 s */
+	ones = sta == ~0u ? ones + 1 : 0;
+	if (ones >= 2 && up)
+		post(EV_FW_ERROR);
+	sta &= irqMask;
 	wr(MT_WFDMA0_HOST_INT_STA, sta);
 	if (sta & MT_INT_MCU_CMD) {
 		uint32_t c = rd(MT_MCU_CMD);
@@ -3227,8 +3234,11 @@ bool Mt76Backend::hwScan(const uint8_t *chans, unsigned n, bool passive, const W
 	IOLockUnlock(evLock);
 	if (mcu(MCU_CE_CMD(MCU_CE_CMD_START_HW_SCAN), &s, sizeof s, false))
 		return false;
-	if (waitScan(EV_SCAN_DONE | EV_QUIT, 15000) & EV_SCAN_DONE)
-		return true;
+	uint32_t got = waitScan(EV_SCAN_DONE | EV_FW_ERROR | EV_QUIT, 15000);
+	if (got & EV_FW_ERROR)
+		post(EV_FW_ERROR);              /* the control loop's */
+	if (got & (EV_SCAN_DONE | EV_FW_ERROR))
+		return got & EV_SCAN_DONE;
 	struct { uint8_t seq, ext, rsv[2]; } MT_PACKED ca = { scanSeq, 0, {} };
 	mcu(MCU_CE_CMD(MCU_CE_CMD_CANCEL_HW_SCAN), &ca, sizeof ca, false);
 	LOG("scan %u: no completion from the firmware", scanSeq);

@@ -78,11 +78,37 @@ static void ends(const char *name, Air a, uint64_t from, uint64_t to, std::funct
 }
 #define UNTIL(ms) [](uint64_t t) { return t < (ms); }
 
+/* the card's power goes while a scan runs: every register reads as ones, and nobody tells of the scan's end. The control loop,
+ * whose next command would notice it, waits for that end */
+static Card *dark; static uint64_t darkAt, lookAt;
+static void inTheDark()
+{
+	uint64_t t = nowMs();
+	if (!darkAt || t < darkAt) { dark->tick(); return; }
+	memset(regs, 0xff, sizeof regs);
+	if (t >= lookAt) { lookAt = t + 100; dark->b->pollTick(dark->b->poller); }
+}
+static void power(const char *name, uint64_t to)
+{
+	Card c; OSObject o;
+	c.b->poller = IOTimerEventSource::timerEventSource(&o, [](OSObject *, IOTimerEventSource *) {});
+	c.b->phyCap.hw_path = 3;
+	dark = &c; darkAt = nowMs() + 300; lookAt = 0;
+	kitOnSleep = inTheDark;
+	WiFiScanRequest q = {}; c.b->doScan(q);
+	uint64_t end = nowMs();
+	bool told = c.b->events & EV_FW_ERROR;
+	T(told && end - darkAt <= to, "%s after %llu ms, %llu ms allowed", told ? "noticed" : "not noticed", (unsigned long long)(end - darkAt), (unsigned long long)to);
+	printf("%-52s %s after %llu ms\n", name, told ? "noticed" : "NOT NOTICED", (unsigned long long)(end - darkAt));
+	memset(regs, 0, sizeof regs);
+}
+
 int main()
 {
 	kitQuiet = !getenv("LOUD");
 	auto traffic = [](Card &c) { c.load = true; c.usPerFrame = 2000; c.b->txMeter.limit = 64; };
 
+	power("no power in the middle of a scan", 1000);
 	for (uint64_t ms : { 2500, 8000, 9000, 20000, 60000, 600000 }) {
 		char n[80];
 		snprintf(n, sizeof n, "stands still for %llu ms", (unsigned long long)ms);
