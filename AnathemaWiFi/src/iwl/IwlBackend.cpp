@@ -984,8 +984,10 @@ bool IwlBackend::allocDma(DmaBlock &b, size_t len)
 		if (b.md && b.md->prepare() != kIOReturnSuccess)
 			OSSafeReleaseNULL(b.md);
 	}
-	if (!b.md)
+	if (!b.md) {
+		LOG("no contiguous memory for %u bytes", (uint32_t)len);
 		return false;
+	}
 	UInt64 off = 0;
 	IODMACommand::Segment64 seg;
 	UInt32 n = 1;
