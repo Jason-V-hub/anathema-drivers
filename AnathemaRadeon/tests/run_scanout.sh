@@ -1,6 +1,11 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
 set -euo pipefail
+# A misspelled selector must not pass after checking only the built-in fixtures.
+if (( $# > 1 )) || [[ $# == 1 && $1 != --610m-stdin && $1 != --xtx-stdin ]]; then
+    echo "usage: $0 [--610m-stdin | --xtx-stdin]" >&2
+    exit 2
+fi
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 mkdir "$tmp/IOKit" "$tmp/sys" "$tmp/linux"
@@ -14,17 +19,29 @@ for test in sdma scanout mapped dual_radeon radeon_copy present_pages; do
     "$tmp/test"
     if [[ $test == radeon_copy ]]; then
         "${CXX:-c++}" -std=gnu++17 "${flags[@]}" tests/xtx_replay.cpp "$tmp/probe.o" -o "$tmp/replay"
+        expect_refusal() {
+            local want=$1 result rc=0
+            shift
+            result=$("$tmp/replay" "$@" 2>&1) || rc=$?
+            if [[ $rc != 1 || $result != "$want" ]]; then
+                echo "unexpected replay result ($rc): $result" >&2
+                exit 1
+            fi
+        }
+        echo "Synthetic XTX and 610M discovery fixtures"
         "$tmp/test" --emit-xtx | "$tmp/replay"
-        status=0
         "$tmp/test" --emit-apu > "$tmp/apu"
-        "$tmp/replay" < "$tmp/apu" || status=$?
-        [[ $status == 1 ]] || { echo "unexpected APU replay status $status" >&2; exit 1; }
+        expect_refusal "XTX rejected IP table v3 (1 die, 2 records, GC 10.3.0, SDMA 5.2.0)" < "$tmp/apu"
         "$tmp/replay" --610m < "$tmp/apu"
-        status=0
-        "$tmp/test" --emit-xtx | "$tmp/replay" --610m || status=$?
-        [[ $status == 1 ]] || { echo "unexpected XTX replay status $status" >&2; exit 1; }
-        if [[ ${1:-} == --610m-stdin ]]; then "$tmp/replay" --610m; fi
-        if [[ ${1:-} == --xtx-stdin ]]; then "$tmp/replay"; fi
+        "$tmp/test" --emit-xtx | expect_refusal "610M rejected IP table v3 (1 die, 2 records, GC 11.0.0, SDMA 6.0.0)" --610m
+        printf 'not a discovery table' | expect_refusal "610M: no usable IP records" --610m
+        if (( $# )); then
+            case $1 in
+                --610m-stdin) echo "Supplied 610M discovery record"; "$tmp/replay" --610m ;;
+                --xtx-stdin)  echo "Supplied XTX discovery record"; "$tmp/replay" ;;
+            esac
+            echo "Supplied record passed CPU replay"
+        fi
     fi
 done
 # Only standard C types, formatting and page rounding are needed by the planner.
