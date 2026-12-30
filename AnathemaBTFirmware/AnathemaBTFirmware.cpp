@@ -1090,8 +1090,9 @@ static bool bluetoothFirst(IOUSBHostDevice *d)
 static bool saysMediaTek(IOUSBHostDevice *d)
 {
 	bool is = false;
-	for (const char *key : { "USB Vendor Name", "kUSBVendorString" }) {
-		OSObject *o = d->copyProperty(key);
+	static const char *const keys[2] = { "USB Vendor Name", "kUSBVendorString" };
+	for (unsigned i = 0; i < 2; i++) {
+		OSObject *o = d->copyProperty(keys[i]);
 		OSString *s = OSDynamicCast(OSString, o);
 		is = is || (s && btid_mediatek(s->getCStringNoCopy()));
 		OSSafeReleaseNULL(o);
