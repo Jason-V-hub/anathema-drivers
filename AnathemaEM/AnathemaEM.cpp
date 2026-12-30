@@ -310,6 +310,8 @@ private:
     void rest(const char *why);
     void cardLost();
     void tellStall();
+    bool queuesAre(bool on);
+    void queuesOff();
     void watchdog();
     bool hwInit();
     void bringUp();
@@ -552,6 +554,28 @@ void AnathemaEM::initTransmitUnit() {
     }
 }
 
+/* The 82575 family: do both queues say that they are on, or off? It may take the chip a moment; 10 ms at most, less if it is gone */
+bool AnathemaEM::queuesAre(bool on) {
+    struct em_hw *hw = &sc.hw;
+    for (int i = 0;; i++) {
+        uint32_t t = E1000_READ_REG(hw, TXDCTL(0)), r = E1000_READ_REG(hw, RXDCTL(0));
+        if (t == 0xFFFFFFFF || r == 0xFFFFFFFF) return false;   /* gone: that is no "on" */
+        if (!!(t & E1000_TXDCTL_QUEUE_ENABLE) == on && !!(r & E1000_RXDCTL_QUEUE_ENABLE) == on) return true;
+        if (i == 10 || !anaInTime(&card)) return false;
+        anaWait(&card, 1000);
+    }
+}
+
+/* Queue 0 is on after a reset, and its ring may only be set while it is off (I210 datasheet 3.7, 4.5.9, 4.5.10, 8.12.10) */
+void AnathemaEM::queuesOff() {
+    struct em_hw *hw = &sc.hw;
+    uint32_t t = E1000_READ_SET(hw, TXDCTL(0)), r = E1000_READ_SET(hw, RXDCTL(0));
+    if (t == 0xFFFFFFFF || r == 0xFFFFFFFF) return;
+    E1000_WRITE_REG(hw, TXDCTL(0), t & ~E1000_TXDCTL_QUEUE_ENABLE);
+    E1000_WRITE_REG(hw, RXDCTL(0), r & ~E1000_RXDCTL_QUEUE_ENABLE);
+    queuesAre(false);   /* if not, we go on: the look at the end of the setup counts */
+}
+
 /* em_initialize_receive_unit, for queue 0 and 2 KB buffers */
 void AnathemaEM::initReceiveUnit() {
     struct em_hw *hw = &sc.hw;
@@ -733,6 +757,7 @@ bool AnathemaEM::hwInit() {
     struct em_hw *hw = &sc.hw;
     if (!anaBegin(&card, 4000)) { enabled = false; return false; }
     hwStop();
+    if (igbFamily(hw->mac_type)) queuesOff();
     E1000_WRITE_REG(hw, TDLEN(0), 0);
     if (holdsRings()) return false;   /* it takes nothing from us: old values, and we would build on them */
 
@@ -780,11 +805,12 @@ bool AnathemaEM::hwInit() {
     activeIphlen = 0;
     /*
      * The I210 resets its queues while it may not transfer, and wants them set up after bus mastering came on (datasheet
-     * 3.7, 4.3.1.1): one enabled before that need not fetch anything. So our ring addresses go in first, then bus mastering
-     * on, then the queues; the same for its relatives, whose queues are enabled the same way. The chip was just reset: both
-     * units are off and the rings have no length.
+     * 3.7, 4.3.1.1; the I350's says the same): one enabled before that need not fetch anything. Bus mastering in turn waits
+     * for our ring addresses. So: queues off, addresses in, bus mastering on, queues off once more in case the chip did not
+     * take it before (only going from off to on starts a queue), then the setup. The 82576's are enabled the same way.
      */
     if (igbFamily(hw->mac_type)) {
+        queuesOff();
         E1000_WRITE_REG(hw, TDBAH(0), (uint32_t)(txRing.pa >> 32));
         E1000_WRITE_REG(hw, TDBAL(0), (uint32_t)txRing.pa);
         E1000_WRITE_REG(hw, RDBAH(0), (uint32_t)(rxRing.pa >> 32));
@@ -792,6 +818,7 @@ bool AnathemaEM::hwInit() {
         if (E1000_READ_REG(hw, TDBAL(0)) != (uint32_t)txRing.pa || E1000_READ_REG(hw, RDBAL(0)) != (uint32_t)rxRing.pa)
             return false;
         anaPCIMaster(pci, true);
+        queuesOff();
     }
     initTransmitUnit();
 
@@ -803,6 +830,9 @@ bool AnathemaEM::hwInit() {
     rxAsmLen = 0;
     initReceiveUnit();
 
+    /* the tails may not be moved before both are on. If one never says so we try all the same: the watchdog finds out */
+    bool on = !igbFamily(hw->mac_type) || queuesAre(true);
+
     setupQueuesMsix();
     iff();
     em_clear_hw_cntrs(hw);
@@ -810,6 +840,8 @@ bool AnathemaEM::hwInit() {
         if (!keepsMaster()) anaPCIQuiet(pci);
         return false;
     }
+    if (!on && !stallTold)
+        LOG("a queue does not come on: TXDCTL %08x RXDCTL %08x", E1000_READ_REG(hw, TXDCTL(0)), E1000_READ_REG(hw, RXDCTL(0)));
 
     anaPCIMaster(pci, true);   /* the chip was reset and holds our ring addresses */
 

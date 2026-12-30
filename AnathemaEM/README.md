@@ -84,6 +84,9 @@ reset, not a fault of its own. The first time after a start two lines `stall:` f
 | RDH not 0 | receiving works, so transfers do: the cause is in the transmit part |
 | all of it as it should be, TDH 0 | the queue is dead although it says it is enabled |
 
+`a queue does not come on` at a start (I210, I350, 82576): bit 25 of TXDCTL or RXDCTL stayed 0 for 10 ms after we set it.
+The driver goes on all the same.
+
 PICAUSE bit 4 only says that bus mastering was off once, which this driver does itself.
 
 ## Tested (QEMU models only, 2026-12-15)
@@ -119,8 +122,8 @@ transfers, down/ups, no model warnings). Models: QEMU's `e1000`, `e1000e`, `igb`
 | I350 | 1521 | `i210,device-id=0x1521` | not run | pass, MSI-X | not run |
 | 82576 | 10c9 | `igb` | not run | pass, MSI-X | not run |
 
-`tests/net/i210.py` runs the driver on an I210 made up from the datasheet, which resets its queues while bus mastering is
-off; QEMU's models don't.
+`tests/net/i210.py` runs the driver on an I210 made up from the datasheet: it resets its queues while bus mastering is off,
+which QEMU's models don't, and a queue starts only when it goes from off to on.
 
 Also: the I219 (15bb) on macOS 27.3 build 26C62, reboot included; the 82540, 82574 and I219 (15bb) again on a QEMU build with the
 e1000 I/O BAR window and the e1000e FCS fix, Linux first. Without an ME and with the PHY in ULP at boot, one run
