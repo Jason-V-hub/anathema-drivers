@@ -7,8 +7,8 @@
 #include <strings.h>
 extern "C" {
 #include "../xb/xb.h"
-#include "../lkpi/xkpi_fbguard.h"
 }
+#include "../scanout/apu_console.h"
 
 // Only field values matter here. This does not model the platform ABI.
 struct PE_Video {
@@ -20,8 +20,118 @@ uint64_t xb_vtophys(const void *) { assert(false); return 0; }
 
 #include "boot_console.inc"
 
+// A reservation may protect several possible pictures. Check the exact one.
+static void apuConsole()
+{
+    using namespace AnaSDMA;
+    constexpr uint64_t mib = 1ULL << 20;
+    for (bool bar : {false,true}) for (unsigned i=0; i<XKPI_FBGUARD_PIPES; ++i) {
+        xkpi_fbguard_in in{};
+        in.vram_size = 512*mib;
+        in.bar0_base = 8ULL << 30;
+        in.bar0_size = 256*mib;
+        in.aper_base = 32ULL << 30;
+        in.fb_base_mc = 512ULL << 30;
+        for (auto &p : in.pipe) p.hubp_blank = 1;
+        const uint64_t base = bar ? in.bar0_base : in.aper_base;
+        // Flags on the console base, a page before the first pixel, padded rows
+        // and an allocation larger than the picture.
+        picture = {base+8*mib+1,4608,1024,768,32,4096,4*mib};
+        ApuConsole c{picture.v_offset,0,0,0,0};
+        assert(xb_boot_fb(&in.gop_addr,&in.gop_size,&c.width,&c.height,&c.rowBytes,&c.depth)==0);
+        const uint64_t offset = 8*mib+c.offset, addr = in.fb_base_mc+offset;
+        auto &p = in.pipe[i];
+        p = xkpi_fbguard_decode(i<<4,8,768<<16|1024,1151,uint32_t(addr),uint32_t(addr>>32),1);
+        ApuPicture found{};
+        assert(matchApuConsole(in,c,found) && found.pipe==i && found.offset==offset);
+        assert(found.bytes==4608*768 && found.reserveEnd==offset+4*mib);
+        const auto expected = found;
+        const auto original = in;
+        const auto console = c;
+        auto refuse = [&] {
+            found = {1,2,3,4};
+            assert(!matchApuConsole(in,c,found));
+            assert(!found.offset && !found.bytes && !found.reserveEnd && !found.pipe);
+            in = original;
+            c = console;
+        };
+        auto sameReservation = [&] {
+            xkpi_fbguard_out plan{};
+            assert(xkpi_fbguard_plan(&in,&plan) && plan.gop_counted && plan.scanning==1);
+            assert(plan.reserve_end==expected.reserveEnd);
+            refuse();
+        };
+        p.addr -= c.offset;
+        sameReservation();
+        p.addr += 4096;
+        sameReservation();
+        p.addr = 0x20000000;
+        sameReservation();
+        p.pitch = 1024;
+        sameReservation();
+        p.format = 9;
+        sameReservation();
+        p.width--;
+        sameReservation();
+        p.height--;
+        sameReservation();
+        auto &other = in.pipe[(i+1)%XKPI_FBGUARD_PIPES];
+        other.hubp_blank = 0;
+        sameReservation();
+        other.otg_enabled = 1;
+        sameReservation();
+        other = p;
+        refuse();
+        p.hubp_blank = 1;
+        refuse();
+        in.aper_base = in.bar0_base;
+        refuse();
+        in.gop_size = c.offset+expected.bytes-1;
+        refuse();
+        in.gop_addr = base+in.bar0_size;
+        refuse();
+        c.offset -= 4;
+        sameReservation();
+        c.depth = 24;
+        refuse();
+        c.rowBytes--;
+        refuse();
+        in.fb_base_mc++;
+        p.addr++;
+        refuse();
+        c.offset = UINT64_MAX-3;
+        refuse();
+
+        // Compare the first pixel separately from the rounded end, including
+        // the common zero-offset console and a prefix smaller than a page.
+        for (uint64_t prefix : {0u,128u}) {
+            picture.v_offset = c.offset = prefix;
+            picture.v_length = 0;
+            assert(xb_boot_fb(&in.gop_addr,&in.gop_size,&c.width,&c.height,&c.rowBytes,&c.depth)==0);
+            p.addr = in.fb_base_mc+8*mib+prefix;
+            assert(matchApuConsole(in,c,found) && found.offset==8*mib+prefix);
+            assert(found.reserveEnd==8*mib+expected.bytes+(prefix ? 4096 : 0));
+        }
+        in = original;
+        c = console;
+        // Adjacent windows fit in either order. Overlap makes the map ambiguous.
+        if (bar) {
+            in.aper_base = in.bar0_base-in.vram_size;
+            assert(matchApuConsole(in,c,found));
+            in.aper_base += 4096;
+        } else {
+            in.bar0_base = in.aper_base-in.bar0_size;
+            assert(matchApuConsole(in,c,found));
+            in.bar0_size += 4096;
+        }
+        refuse();
+    }
+    picture = {};
+}
+
 int main()
 {
+    apuConsole();
     constexpr uint64_t mib = 1ULL << 20, base = 0x900000000ULL;
     xkpi_fbguard_in in{};
     xkpi_fbguard_out out{};
