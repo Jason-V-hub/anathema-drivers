@@ -3648,7 +3648,7 @@ int Mt76Backend::joinOnce(const WiFiJoinParams &p)
 		return kWiFiOK;
 	}
 
-	uint64_t deadline = nowMs() + kWiFiHandshakeMs;
+	uint64_t deadline = nowMs() + 5000;
 	while (nowMs() < deadline && !wpa.done && !joinCancelled()) {       /* (sleep too: it waits for this join) */
 		uint32_t got = waitEvents(EV_EAPOL | EV_DEAUTH | EV_FW_ERROR | EV_QUIT, 100);       /* so soon is a leave noticed */
 		if (got & (EV_DEAUTH | EV_QUIT | EV_FW_ERROR)) {

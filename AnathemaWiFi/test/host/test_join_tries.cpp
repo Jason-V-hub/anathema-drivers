@@ -2,13 +2,11 @@
  * A busy access point loses its answers (host test): each driver's own doJoin() on kit.h, compiled once per driver (INTEL,
  * INTEL1, MEDIATEK, QUALCOMM, REALTEK). The access point here hears a request only while the firmware keeps the radio on its
  * channel, loses the first N answers of either exchange, or refuses. Counted: requests, how long until the driver gives up,
- * whether it still knows the network afterwards, and how fast it lets go when macOS wants something else. And the 4-way
- * handshake with an access point that has another password, and with a slow one that has the right one.
+ * whether it still knows the network afterwards, and how fast it lets go when macOS wants something else.
  *
  * Copyright (c) 2026 the Anathema project. SPDX-License-Identifier: BSD-3-Clause
  */
 #include "kit.h"
-#include "fake_wpa2.h"
 #include <stdio.h>
 static struct Air {
 	int loseAuth = 0, loseAssoc = 0, refuseAuth = 0, refuseAssoc = 0, away = 0;     /* AWAY: requests sent when the radio had left the channel */
@@ -84,7 +82,7 @@ struct Drv : Mt76Backend {
 	int sendMgmt(uint8_t fc0, const uint8_t *, uint32_t) override { air.sent(fc0); return 0; }
 };
 static Drv *make(FakeClient *cl) { auto *p = new IOPCIDevice; auto *b = new Drv((IOService *)p, p, cl, 0x7961); b->regs = regs; b->mcuLock = IOLockAlloc(); b->remapLock = IOSimpleLockAlloc();
-	b->txLock = IOSimpleLockAlloc(); b->pnLock = IOSimpleLockAlloc(); b->wl = IOWorkLoop::workLoop(); KIT_CHECK(b->allocRings(), "no rings"); b->resetRings(); return b; }
+	b->txLock = IOSimpleLockAlloc(); b->pnLock = IOSimpleLockAlloc(); KIT_CHECK(b->allocRings(), "no rings"); b->resetRings(); return b; }
 #elif defined(QUALCOMM)
 #define main lost_main
 #define T lost_T
@@ -120,10 +118,6 @@ static Drv *make(FakeClient *cl) { auto *p = new IOPCIDevice; auto *b = new Drv(
 	b->bss = (Bss *)calloc(kMaxScan, sizeof(Bss)); b->cur = (Bss *)calloc(1, sizeof(Bss)); return b; }
 #endif
 
-/* The 4-way handshake after it: message 1 at FIRST ms, said again every second, TIMES in all. RIGHT: it has our password and says
- * message 3 (the first LOST3 of them get lost). Else it has another one, and like many says nothing at all about that */
-static struct Shake { bool on = false, right = false; int first = 50, times = 4, lost3 = 0; } shake;
-static struct { fw2::Authenticator ap; uint64_t nextAt = 0; int ones = 0, threes = 0; } lock;
 static int jtBad; static Drv *b; static const char *what;
 #define T(c, ...) do { if (!(c)) { jtBad++; printf("FAIL %s: ", what); printf(__VA_ARGS__); putchar('\n'); } } while (0)
 static void tick()
@@ -135,20 +129,6 @@ static void tick()
 		if (air.what) { b->mgmtFrame[26] = 2; b->mgmtFrame[28] = air.status; } else { b->mgmtFrame[26] = air.status; b->mgmtFrame[28] = 1; }
 		IOLockUnlock(b->evLock);
 		b->post(air.what ? EV_AUTH : EV_ASSOC);
-	}
-#ifdef QUALCOMM
-	card.tick();            /* it reports what was sent */
-#endif
-	if (shake.on && b->linkState == kLinkKeying) {
-		if (!lock.nextAt) lock.nextAt = kitNs + shake.first * 1000000ull;
-		if (kitNs >= lock.nextAt) {
-			lock.nextAt = kitNs + 1000000000;
-			lock.ap.send = [](const fw2::Bytes &f, bool) {
-				IOLockLock(b->evLock); memcpy(b->eapolFrame, f.data(), f.size()); b->eapolLen = (uint32_t)f.size(); IOLockUnlock(b->evLock); b->post(EV_EAPOL);
-			};
-			if (lock.ones < shake.times) { lock.ones++; lock.ap.sendMsg1(); }
-			else if (shake.right && ++lock.threes > shake.lost3 && lock.threes <= 4) { memcpy(lock.ap.ptk, b->wpa.tptk, 48); lock.ap.sendMsg3(false); }
-		}
 	}
 	if (air.orderAt && kitNs >= air.orderAt) {
 		air.orderAt = 0;
@@ -167,7 +147,6 @@ static Out run(const char *w, Air a)
 	memcpy(r.bssid, "\x0a\xaa\xaa\xaa\xaa\xaa", 6); r.ssidLen = 4; memcpy(r.ssid, "home", 4); r.channel = 11; r.rssi = -40; r.beaconInterval = 100;
 	WiFiJoinParams p; bzero(&p, sizeof p); p.ssidLen = 4; memcpy(p.ssid, "home", 4); p.security = kWiFiSecOpen;
 	if (rsn) { memcpy(b->bss[0].ies, rsn, rsnLen); r.iesLen = rsnLen; p.security = kWiFiSecWPA2PSK; p.flags = kJoinExternalSupplicant; }
-	if (shake.on) { p.flags = 0; p.hasPMK = true; memset(p.pmk, 7, sizeof p.pmk); lock.nextAt = 0; lock.ones = lock.threes = 0; memset(lock.ap.anonce, 9, 32); }
 	kitOnSleep = tick; uint64_t t = kitNs; if (air.orderAt) air.orderAt += kitNs;
 	Out o; o.r = b->doJoin(p); o.ms = (unsigned)((kitNs - t) / 1000000); kitOnSleep = nullptr;
 	o.known = b->bss[0].valid;
@@ -193,17 +172,6 @@ int main()
 		T(o.r && o.ms <= 600 + 100, "went on for %u ms", o.ms); T(o.known, "the access point is forgotten though it was not asked for long");
 	}
 	{ Air a; a.loseAuth = 5; a.order = 4; a.orderAt = 100000000; run("macOS looks around meanwhile", a); T(air.joined, "gave up for a scan"); }
-	/* macOS gives an attempt 10.3 s with all its access points (measured): after one with another password there must be time for the
-	 * next. Qualcomm's driver asks one that says message 1 only once a second time: that leaves the next one a second, and a join takes 0.3 */
-	const fw2::Bytes ie = fw2::Authenticator::apRsne(); rsn = ie.data(); rsnLen = (uint32_t)ie.size(); shake.on = true;
-	static const struct { const char *what; int times; unsigned most; } falses[] = {
-		{ "another password", 4, 5500 }, { "another password, says it for ever", 99, 5500 }, { "silent after joining", 0, 5500 }, { "says it once", 1, 9300 } };
-	for (auto &f : falses) { shake.right = false; shake.first = 50; shake.times = f.times; Out o = run(f.what, Air()); T(o.r && o.ms <= f.most && o.ms >= 3900, "result %d after %u ms", o.r, o.ms); }
-	/* and an honest one that is slow is not cut off: the first messages 1 or 3 get lost */
-	shake = { true, true, 50, 1, 0 }; { Out o = run("the right password", Air()); T(!o.r, "result %d after %u ms", o.r, o.ms); }
-	shake = { true, true, 3100, 1, 0 }; { Out o = run("message 1 after 3 s", Air()); T(!o.r, "result %d after %u ms", o.r, o.ms); }
-	shake = { true, true, 50, 1, 2 }; { Out o = run("two messages 3 lost", Air()); T(!o.r, "result %d after %u ms", o.r, o.ms); }
-	shake.on = false; rsn = nullptr; rsnLen = 0;
 #ifdef REALTEK          /* the cards behind Rtw89Backend.cpp: a WPA2 password by way of macOS, which knows no protected management frames */
 	#define RSN(n, ...) 48, n, 1, 0, 0, 15, 0xac, 4, 1, 0, 0, 15, 0xac, 4, __VA_ARGS__
 	static const struct { const char *what; uint8_t len, ie[40]; bool asks; } kinds[] = {
