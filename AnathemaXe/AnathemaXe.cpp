@@ -666,8 +666,10 @@ XeChan *AnathemaXe::chanNew(XeVM *vm, uint32_t e) {
 }
 
 void AnathemaXe::refuse(const char *why, uint32_t a, uint32_t b) {
+    // a program that keeps asking for nonsense must not fill the system's log: after 200 only each power of two is written
+    if (++refusalN > 200 && (refusalN & (refusalN - 1))) return;
     char line[200];
-    snprintf(line, sizeof line, "#%u %s %08x %08x; ", ++refusalN, why, a, b);
+    snprintf(line, sizeof line, "#%u %s %08x %08x; ", refusalN, why, a, b);
     IOLog("AnathemaXe: refused: %s\n", line);
     size_t have = strlen(refusals), add = strlen(line);
     if (have + add + 1 > sizeof refusals) {              // keep the first half (how it began), drop the oldest of the rest
