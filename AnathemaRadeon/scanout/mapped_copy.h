@@ -93,10 +93,9 @@ inline size_t mappedWords(const Discovery &ip, AnaScanoutFrame f,
                 const uint64_t n = left < room ? left : room;
                 const uint32_t chunk = uint32_t(n < limit ? n : limit);
                 if (capacity-used < words) return 0;
-                if (pass) {
-                    Surface a{m.va+offset,chunk,chunk}, b{target,chunk,chunk};
-                    if (!copy32(ip.engine,a,b,chunk/4,1,out+used,words)) return 0;
-                }
+                // Both mappings were checked above. This chunk fits the
+                // current run and cannot extend into row padding.
+                if (pass) writeLinearPacket(out+used,m.va+offset,target,chunk);
                 used += words;
                 offset += chunk;
                 target += chunk;
