@@ -848,7 +848,9 @@ t_hog(void)
 /* the graphics memory is full to the brim, and the driver looks for something to move out while it holds the lock of the very buffers it finds
  * there: it passes those over, as Linux does (lkpi/bsd_lock.c, a try at a lock of one's own), and everybody's work goes on. All of it comes back; a
  * desktop beside it goes on making small buffers meanwhile (real chip, 2026-12-29: 32 KB), so there 1 MiB more is no fault. CEZ_DESK=n: a system
- * program that makes n of them. One idle buffer of its is enough for TTM to look for a place to swap it to, for ever (CEZ_SWAP=1: it may) */
+ * program that makes n of them. One idle buffer of its is enough for TTM to look for a place to swap it to, for ever (CEZ_SWAP=1: it may).
+ * TTM looks for that only above its limit, half of the memory at the driver's start; room() stops the system just below the same half. With 64 MiB
+ * more since the start the system's buffers get over it (CEZ_SWAP=1 has to fail at that: run.sh, brimswap) */
 extern int xkpi_swap, xkpi_swap_refused;
 static void *
 swap_watch(void *arg)
@@ -876,6 +878,7 @@ t_brim(void)
 	int c, desk = getenv("CEZ_DESK") != NULL ? atoi(getenv("CEZ_DESK")) : 0;
 
 	xkpi_swap = getenv("CEZ_SWAP") != NULL;
+	cez_more_mem = 64;
 	CHECK(pthread_create(&watch, NULL, swap_watch, NULL) == 0);
 	next_system = desk > 0;
 	CHECK(desk == 0 || prog_open(&w) == 0);

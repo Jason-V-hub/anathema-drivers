@@ -13,6 +13,7 @@ unsigned int cez_host_errors(void);
 int cez_host_software(void);		/* 1: the desktop was sent back to software drawing */
 uint64_t cez_host_vram(void);		/* where the processor sees the chip's memory */
 uint64_t cez_host_mem(void);		/* the machine's memory, in MiB */
+extern uint64_t cez_more_mem;		/* so much more of it since the driver's start, in MiB (the pretend chip only) */
 extern int cez_host_scatter;		/* 1: no page of a buffer made now lies behind the one before it, as often in macOS */
 extern int cez_host_slow;		/* 1: now and then the thread that ends an invalidation is held up for 100 ms before it tells amdgpu */
 unsigned int cez_host_late(void);	/* pieces of memory written to after they were given back, so far (macOS panics) */

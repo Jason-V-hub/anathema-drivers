@@ -69,7 +69,7 @@
 #define VMAPS	0x4000000000ull
 #define USERS	0x5000000000ull
 #define SCATTER	0x6000000000ull		/* the driver's view of a scattered allocation */
-enum { RAM_PAGES = 1 << 19, NVMAP = 4096 };	/* 2 GiB */
+enum { RAM_PAGES = (4096 + 64) << 8, NVMAP = 4096 };	/* what xb_mem_bytes says, with t_brim's 64 MiB: with less, TTM never gets over its limit */
 
 static int ram_fd, vram_fd;
 static uint8_t used[RAM_PAGES];		/* 1: the driver's, 2: given back, but a program still maps it */
@@ -398,7 +398,8 @@ xb_vunmap(void *handle)
 	pthread_mutex_unlock(&mem_lock);
 }
 
-uint64_t xb_mem_bytes(void) { return (4ull << 30); }
+uint64_t cez_more_mem;
+uint64_t xb_mem_bytes(void) { return ((4096 + cez_more_mem) << 20); }
 
 /* CEZ_CPUS: fewer processors than the PC has; the layer makes as many worker threads */
 int
@@ -412,7 +413,7 @@ xb_ncpus(void)
 }
 
 int xb_cpu(void) { return (theirs_cpu() % xb_ncpus()); }
-uint64_t cez_host_mem(void) { return (4096); }
+uint64_t cez_host_mem(void) { return (4096 + cez_more_mem); }
 
 /* ---- programs ---- */
 
