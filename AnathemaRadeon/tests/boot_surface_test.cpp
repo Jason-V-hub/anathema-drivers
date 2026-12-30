@@ -49,6 +49,9 @@ int main()
     }
 
     memset(packets,0xff,sizeof(packets));
+    // A supported integrated copy format still cannot use this boot path.
+    const Discovery apu{{10,3,0},{5,2,0},Engine::V52};
+    assert(!planBootCopy(apu,f,boot,bar,space,src,spans,2,dst,packets,3*words));
     assert(!plan(3*words-1));
     const Mapping alias[]={{dst.gpu.va,8},spans[1]};
     assert(!planBootCopy(ip,f,boot,bar,space,src,alias,2,dst,packets,3*words));

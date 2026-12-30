@@ -74,8 +74,8 @@ inline size_t planBootCopy(const Discovery &ip, const AnaScanoutFrame &frame,
                            const PinnedSurface &dst, uint32_t *out, size_t capacity)
 {
     Head head{};
-    if (ip.engine != Engine::V60 || !ip.graphics.matches(11,0) ||
-        !ip.sdma.matches(6,0) || !bootHead(boot,now,vramBytes,active,dst,head)) return 0;
+    if (ip.engine != Engine::V60 || !ip.matchesEngine() ||
+        !bootHead(boot,now,vramBytes,active,dst,head)) return 0;
     // Reject aliasing anywhere in the reserved object, including padding
     // before the visible surface. planMapped checks the visible range.
     if (!spans) return 0;
