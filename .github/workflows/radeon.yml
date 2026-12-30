@@ -35,6 +35,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Reject invalid replay selectors before running fixtures
+        working-directory: AnathemaRadeon
+        run: |
+          expect_usage() {
+            local result rc=0
+            result=$(bash tests/run_scanout.sh "$@" </dev/null 2>&1) || rc=$?
+            [[ $rc == 2 && $result == 'usage: tests/run_scanout.sh [--610m-stdin | --xtx-stdin]' ]] ||
+              { echo "unexpected replay result ($rc): $result" >&2; exit 1; }
+          }
+          expect_usage --610-stdin
+          expect_usage ''
+          expect_usage --610m-stdin --610m-stdin
+          expect_usage --xtx-stdin --610m-stdin
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/radeon-src

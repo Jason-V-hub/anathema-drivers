@@ -5,6 +5,8 @@ on:
   push:
     branches: [main]
     paths: &paths
+      - AnathemaACPIPlatform/wake_light.h
+      - AnathemaACPIPlatform/tests/wake_light_test.cpp
       - AnathemaFB/**
       - AnathemaAccel/**
       - AnathemaMetalNub/Info.plist
@@ -35,6 +37,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: ACPI display wake policy
+        run: |
+          "$CXX" -std=gnu++17 -Wall -Wextra -Werror -pthread -O1 -g \
+            -fsanitize=address,undefined -fno-sanitize-recover=all \
+            AnathemaACPIPlatform/tests/wake_light_test.cpp -o "$RUNNER_TEMP/display-wake"
+          "$RUNNER_TEMP/display-wake"
       - name: Display pipe fault tests
         working-directory: AnathemaAccel
         run: |

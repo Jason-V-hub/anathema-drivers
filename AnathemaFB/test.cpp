@@ -18,6 +18,15 @@ static void paceTest()
 	assert(p.sleepUS(true, 1000) == 15667);                                // and fast again at once
 	assert(p.sleepUS(true, 12000) == 12000);                               // slow memory: at most half of the time
 	assert(p.sleepUS(true, 40000) == 40000);
+
+	// VirtIO rebuilds its timings with whole kHz clocks. A listed 720p24 can become 23999 mHz,
+	// and 324x200 at 23 Hz can become 22988 mHz. Keep the measured period even when still.
+	p.rate(23999); assert(1000 + p.sleepUS(true, 1000) == 41668);
+	p.rate(23976); assert(1000 + p.sleepUS(true, 1000) == 41708);
+	p.rate(22988); assert(1000 + p.sleepUS(true, 1000) == 43500);
+	for (int i = 0; i < 30; i++) assert(1000 + p.sleepUS(false, 1000) == 43500);
+	p.rate(20000); assert(1000 + p.sleepUS(true, 1000) == 50000);
+	p.rate(19999); assert(1000 + p.sleepUS(true, 1000) == 16667);   // below the EDID floor
 }
 
 int main()

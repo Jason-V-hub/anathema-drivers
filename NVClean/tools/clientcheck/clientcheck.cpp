@@ -2567,6 +2567,27 @@ static void account(int)
 }
 
 #if LIMITS
+// One job still queued after a hold. Did this channel finish, or did WindowServer get in between?
+static void heldJobEnds(int)
+{
+    IOLockLock(pollLock);
+    for (bool finished : {false, true}) {
+        Chan c{};
+        c.busyFrom = kMsec; c.submitted = 3; c.jobDone = 2;
+        c.heldAt = kMsec; c.heldJob = 1;           // an older hold must not count for this job
+        holdFrom = 100 * kMsec; holder = &c; holdSure = true;
+        holderFrom = 140 * kMsec; cardAt = 150 * kMsec;    // only ten ms attributed to c
+        c.jobSince = finished ? cardAt : holdFrom;
+        holdOver(cardAt, finished ? &c : nullptr);
+        const uint64_t at = heldTill + 20 * kMsec;
+        CHECK(!samePiecesLocked(&c, at - 1));
+        CHECK(samePiecesLocked(&c, at) == !finished);
+        ++c.jobDone;
+        CHECK(!samePiecesLocked(&c, at));
+    }
+    IOLockUnlock(pollLock);
+}
+
 // ---- the limits from the boot line: in MiB for memory, counts for the rest; past one, kIOReturnNoResources
 static void limitArgs(int)
 {
@@ -2950,6 +2971,7 @@ int main(int argc, char **argv)
         { "a long job's channel ends", longJobEnds, 0 }, { "a program's first long job", longJobFirst, 0 }, { "a long job with little video memory", longJobFull, 0 }, { "a long job beside thirty programs", longJobMany, 0 }, { "jobs that can't be interrupted", solidJobs, 1 }, { "four such programs each get their turn", solidFair, 0 }, { "four such programs come at once", solidNew, 4 }, { "sixteen such programs come at once", solidNew, 16 }, { "such programs come back as others", solidBack, 0 }, { "such programs with a short job first", solidTrick, 12 }, { "another program is opened beside such a one", solidGuest, 0 }, { "eight programs are opened beside such a one", solidGuests, 0 }, { "a harmless program and whose long job it is", solidBlame, 0 }, { "a channel that does not come back on the runlist", solidRefused, 0 }, { "the trouble is over", solidOver, 0 }, { "one long job counts once", solidOnce, 0 }, { "one program with many channels and a short job first in each", solidTrick, -6 }, { "buffers from the start while others have the card", solidEarly, 0 }, { "a program is opened beside jobs near the limit", solidGuest, 1800 }, { "such jobs again and again", solidOften, 0 }, { "three programs with such jobs", solidJobs, 3 }, { "such jobs are all done", solidDone, 0 }, { "such a channel ends", solidEnds, 0 }, 
         { "several first programs at once", firstOpens, 0 }, { "one that ends while it frees a channel", endsInFree, 0 }, { "one that waits while the culprit ends", waits, 0 }, { "one that waits and ends", waits, 1 }, { "one that waits beside long jobs", waits, 2 }, { "the account of lost time", account, 0 },
 #if LIMITS
+        { "whose job ended a hold", heldJobEnds, 0 },
         { "who may open", access, 0 }, { "the limits from the boot line", limitArgs, 0 }, { "the limits' edges", edges, 0 },
         { "limit 0", quotas, 0 }, { "limit 1", quotas, 1 }, { "limit 2", quotas, 2 }, { "limit 3", quotas, 3 }, { "limit 4", quotas, 4 }, { "limit 5", quotas, 5 },
         { "limit 6", quotas, 6 }, { "limit 7", quotas, 7 },

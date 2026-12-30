@@ -126,19 +126,27 @@ and a synthetic padded surface. It interprets the emitted copies in host
 memory to check pixel contents and untouched padding. It does not establish
 an active physical display or GPU fence completion.
 
-### Offscreen discovery replay for 1002:744c
+### Offscreen discovery replay for the 610M and XTX
 
-Run `bash tests/run_scanout.sh` from AnathemaRadeon. The default run
-generates synthetic discovery records for both desktop adapters. The XTX
-replay must accept the discrete fixture and reject the APU fixture.
+Run `bash tests/run_scanout.sh` from AnathemaRadeon. With no arguments the
+script checks synthetic records only. Each fixture has to pass under its own
+profile and fail under the other. The two expected refusals are checked
+silently.
 
-To check a locally supplied AMD IP discovery table from a known 1002:744c
-device, pipe its binary bytes to `bash tests/run_scanout.sh --xtx-stdin`.
-This test assumes the PCI identity and accepts up to 10 KiB. It does not
-access a device, read a ROM, or save the input. Keep raw tables private.
-The synthetic runs print first, followed by the supplied record.
+To also check one locally supplied discovery table, select the known adapter
+with `--610m-stdin` (1002:13c0) or `--xtx-stdin` (1002:744c). The script
+accepts up to 10 KiB of binary input and labels the supplied record.
+Look for `Supplied record passed CPU replay` to distinguish its result
+from those of the fixtures. No selector identifies the physical device.
+Keep raw tables private.
 
-The test plans linear BGRA transfers at 1280×800 and 3840×2160 using
+Unknown or extra arguments and empty, unreadable or oversized input return
+status 2. A rejected record returns 1. When P0 retained records, the
+diagnostic lists the table version, die count and the first GC and SDMA
+versions reported for die zero, instance zero. Matching versions alone do not
+establish a usable block.
+
+The test plans linear BGRA transfers at 1024×768, 1280×800 and 3840×2160 using
 fictional GPU virtual mappings. It checks each packet and the total byte
 range on the CPU. It requires no GOP or monitor. A pass establishes
 compatibility with the planner only. Hardware execution still requires
