@@ -4,6 +4,8 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+#include <algorithm>
+#include <utility>
 #include <vector>
 using namespace AnaSDMA;
 
@@ -123,6 +125,72 @@ static void commandSize(const ProbeRecord &record)
     assert(!size(stale,16));
 }
 
+// Equal measured lengths need not describe the same copy. Fourteen source
+// pages form seven pairs. Reversing the first pair adds a packet in place of NOPs.
+static void remappedRows(const ProbeRecord &record)
+{
+    constexpr unsigned rows=14, page=4096;
+    constexpr uint64_t base=1ULL<<32;
+    rp_result scratch{};
+    Space vm{record.owner.adapter,1,2,1ULL<<48};
+    Binding src{vm,1,true,true,false}, dst{vm,2,true,false,true};
+    AnaScanoutFrame f{};
+    f.w=page/4; f.h=rows; f.stride=page; f.format=0x42475241; f.need=rows*page;
+    const Head head{{2*base,f.need},f.w,f.h,page,f.format};
+    Mapping spans[rows];
+    for (unsigned y=0;y<rows;++y) spans[y]={base+y*page,page};
+    auto measure=[&] {
+        return measureDiscoveredIB(record,record.owner,scratch,f,vm,src,spans,rows,dst,head,32);
+    };
+    IndirectBuffer ib{{vm,3,true,true,false},{3*base,measure()},256,32};
+    std::vector<uint32_t> out(ib.storage.bytes/4,UINT32_MAX);
+    auto plan=[&] {
+        return planDiscoveredIB(record,record.owner,scratch,f,vm,src,spans,rows,dst,head,ib,out.data(),out.size());
+    };
+    assert(ib.storage.bytes==32 && plan()==32);
+    const auto compact=out;
+    for (unsigned y=0;y<rows;++y) spans[y].va+=y/2*page;
+    ++vm.generation; src.space=dst.space=ib.binding.space=vm;
+    assert(!plan() && out==compact);
+    ib.storage.bytes=measure();
+    out.assign(ib.storage.bytes/4,UINT32_MAX);
+    assert(ib.storage.bytes==224 && plan()==224);
+    const auto seven=out;
+    std::swap(spans[0],spans[1]);
+    ++vm.generation; src.space=dst.space=vm;
+    assert(measure()==224 && !plan() && out==seven); // command binding still old
+    ib.binding.space=vm;
+    assert(plan()==224);
+
+    // Read both commands against the new map. All old addresses still exist.
+    std::vector<uint8_t> memory(21*page), expected(f.need);
+    for (unsigned i=0;i<f.need;++i)
+        memory[spans[i/page].va-base+i%page]=expected[i]=uint8_t(i/page+i);
+    auto replay=[&](const std::vector<uint32_t> &cmd,unsigned packets) {
+        std::vector<uint8_t> picture(f.need);
+        for (unsigned i=0;i<packets;++i) {
+            const auto *p=cmd.data()+i*words;
+            const uint64_t n=uint64_t(p[1])+1;
+            assert(p[0]==1 && !p[2] && p[4]==1 && p[6]==2);
+            assert(p[3]+n<=memory.size() && p[5]+n<=picture.size());
+            memcpy(picture.data()+p[5],memory.data()+p[3],n);
+        }
+        for (size_t i=packets*words;i<cmd.size();++i) assert(!cmd[i]);
+        return picture;
+    };
+    assert(replay(out,8)==expected);
+    std::swap_ranges(expected.begin(),expected.begin()+page,expected.begin()+page);
+    assert(replay(seven,7)==expected);
+
+    // Shrinking the command need not clear the remaining bytes of the IB.
+    const auto eight=out;
+    for (unsigned y=0;y<rows;++y) spans[y].va=base+y*page;
+    ++vm.generation; src.space=dst.space=ib.binding.space=vm;
+    assert(measure()==32 && plan()==32);
+    assert(std::equal(compact.begin(),compact.end(),out.begin()));
+    assert(std::equal(eight.begin()+compact.size(),eight.end(),out.begin()+compact.size()));
+}
+
 // Two synthetic P0 records followed through to the actual display frame ABI.
 static void run(bool discrete, bool emit=false)
 {
@@ -168,6 +236,7 @@ static void run(bool discrete, bool emit=false)
     };
     indirect(record);
     commandSize(record);
+    remappedRows(record);
     assert(!planMapped(ip,f,space,a,spans,2,b,head,nullptr,56));
     assert(measureDiscoveredIB(record,owner,table,f,space,a,spans,2,b,head,32)==224);
     assert(bound(record,owner)==56);

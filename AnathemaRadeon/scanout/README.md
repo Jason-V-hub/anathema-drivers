@@ -60,6 +60,9 @@ invalid input or an oversized command. For a padded 4K target, changing
 source runs from 15 to 16 pages can increase the size from 60,480 to
 73,728 bytes because more breaks fall inside rows. Rerun the full planner
 with the actual IB binding and current inputs before using any result.
+After a remap, different commands can have the same padded size. Use only
+the nonzero byte count from the fresh plan. A shorter plan can leave old
+commands beyond that length.
 
 The host tests compare both profiles with the raw plans, including
 short buffers and padding. No allocation, queue or device is opened.
