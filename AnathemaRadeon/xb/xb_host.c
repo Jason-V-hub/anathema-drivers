@@ -378,6 +378,7 @@ xb_boot_arg(const char *name, char *buffer, size_t len)
 	return (int)strlen(buffer);
 }
 
+int xb_boot_console(struct xb_boot_snapshot *out) { memset(out, 0, sizeof(*out)); return -1; }
 int xb_boot_fb(uint64_t *phys, uint64_t *size, uint32_t *w, uint32_t *h, uint32_t *row, uint32_t *depth) { return -1; }
 
 /* AppleACPIPlatform's AcpiGetTable on XNU; the host has no tables (AE_NOT_FOUND) */
