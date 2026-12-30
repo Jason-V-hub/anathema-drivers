@@ -52,6 +52,7 @@ typedef uint64_t IOPMDriverAssertionID;
 #include "bss_params.h"
 #include "rx_frame.h"
 #include "../wpa/pmf.h"
+#include "../wpa/btm_link.h"
 #include "gen3/iwl_gen3.h"
 #include "gen3/iwl_mld.h"
 #include "amrr.h"
@@ -154,6 +155,7 @@ enum : uint32_t {
 	EV_SA_REPLY = 1u << 18,   /* the access point asks whether we are there, in a protected frame */
 	EV_SA_ASK = 1u << 19,     /* a deauthentication that anybody can have written: ask the access point */
 	EV_SILENT = 1u << 20,     /* the firmware misses the access point's beacons */
+	EV_ACTION = 1u << 21,     /* actionOut has something to send */
 	EV_QUIT = 1u << 31,
 };
 
@@ -209,6 +211,7 @@ public:
 	int setMacAddress(const uint8_t m[6]) override;
 	int setCountry(const char cc[2]) override;
 	int disconnect(uint16_t reason) override;
+	int sendAction(const uint8_t *body, size_t len) override;
 	int setKey(const WiFiKey &k) override;
 	int tx(const void *frame, size_t len) override;
 	void getLinkInfo(WiFiLinkInfo *info) const override;
@@ -418,7 +421,9 @@ public:
 	void pmfStart(bool on);
 	bool pmfOn() const { return pmf.on && pmf.keyed; }      /* for the control thread, which alone changes them */
 	void pmfWork();
-	int sendAction(const uint8_t *body, uint32_t len);
+	int sendRobust(const uint8_t *body, uint32_t len, bool seal);
+	AnxActionOut actionOut = {};            /* evLock: for actionWork() */
+	void actionWork();
 	void installIgtk();
 	virtual int installMgmtKey(uint8_t idx, const uint8_t key[16], const uint8_t ipn[6]);
 	uint8_t mgmtFrame[512];
@@ -2116,6 +2121,8 @@ void IwlBackend::handleMgmt(const uint8_t *f, uint32_t len, int8_t rssi, uint8_t
 		anx_bss_params p;
 		anx_bss_params_parse(&p, f + 26, len - 26, 0, channel);
 		announceSwitch(p);
+	} else if (linkState == kLinkUp && anxBtmFrame(f, len, mac, cur.r.bssid)) {
+		client->wifiMoveAsked(f + 24, len - 24, pmfOn());
 	}
 }
 
@@ -3315,18 +3322,30 @@ void IwlBackend::pmfStart(bool on)
 	IOLockLock(evLock);
 	anx_pmf_start(&pmf, mac, cur.r.bssid, on);
 	saReplyDue = saAskDue = false;
-	events &= ~(EV_SA_REPLY | EV_SA_ASK);
+	actionOut.drop();
+	events &= ~(EV_SA_REPLY | EV_SA_ASK | EV_ACTION);
 	IOLockUnlock(evLock);
 }
 
-/* a protected action frame to the access point */
-int IwlBackend::sendAction(const uint8_t *body, uint32_t len)
+/* an action frame to the access point. SEAL: the link has protected management frames */
+int IwlBackend::sendRobust(const uint8_t *body, uint32_t len, bool seal)
 {
-	uint8_t hdr[24] = { 0xd0, 0x40 };
+	uint8_t hdr[24] = { 0xd0, (uint8_t)(seal ? 0x40 : 0) };
 	memcpy(hdr + 4, cur.r.bssid, 6);
 	memcpy(hdr + 10, mac, 6);
 	memcpy(hdr + 16, cur.r.bssid, 6);
-	return sendFrame(hdr, sizeof hdr, body, len, true, true);
+	return sendFrame(hdr, sizeof hdr, body, len, seal, true);
+}
+
+/* the control thread's: what sendAction() left. Before a disconnect() asked for after it */
+void IwlBackend::actionWork()
+{
+	uint8_t body[sizeof actionOut.body];
+	IOLockLock(evLock);
+	const uint32_t n = actionOut.take(body);
+	IOLockUnlock(evLock);
+	if (n && linkState == kLinkUp && sendRobust(body, n, pmfOn()) != kWiFiOK)
+		LOG("no room for the answer to the access point's request to move");      /* it asks again, or puts us out */
 }
 
 /* what the RX path left to say, and the repeats of a question that has no answer yet */
@@ -3342,9 +3361,9 @@ void IwlBackend::pmfWork()
 	saReplyDue = saAskDue = false;
 	const enum anx_pmf_tick t = a ? ANX_PMF_SEND : anx_pmf_poll(&pmf, nowMs(), ask);
 	IOLockUnlock(evLock);
-	if (r && sendAction(reply, 4) != kWiFiOK)
+	if (r && sendRobust(reply, 4, true) != kWiFiOK)
 		LOG("no room to tell the access point that we are here");      /* it asks again */
-	if (t == ANX_PMF_SEND && sendAction(ask, 4) != kWiFiOK) {
+	if (t == ANX_PMF_SEND && sendRobust(ask, 4, true) != kWiFiOK) {
 		IOLockLock(evLock);
 		pmf.asked--;                            /* what was never sent has no answer */
 		IOLockUnlock(evLock);
@@ -3556,6 +3575,8 @@ int IwlBackend::sendAssoc(const WiFiJoinParams &p)
 	if (p.security != kWiFiSecOpen && !(p.flags & kJoinExternalSupplicant)) {
 		memcpy(body + o, wpa.ie, wpa.ie_len); o += wpa.ie_len;
 	}
+	if (p.flags & kJoinMoves)
+		o += (uint32_t)anx_btm_cap(body + o, sizeof body - o, 1, cur.ies, cur.r.iesLen);
 	if (p.extraIEs && p.extraIEsLen && o + p.extraIEsLen <= sizeof body) {
 		memcpy(body + o, p.extraIEs, p.extraIEsLen); o += p.extraIEsLen;
 	}
@@ -4446,7 +4467,7 @@ void IwlBackend::ctlLoop()
 		if ((pmf.query || asking) && wait > 50)
 			wait = 50;
 		uint32_t got = waitEvents(EV_REQUEST | EV_DEAUTH | EV_NUMBERS | EV_FW_ERROR | EV_QUIT | EV_EAPOL | EV_BSS_CHANGED | EV_RF_KILL |
-		    EV_CT_KILL | EV_COUNTRY | EV_WOKE | EV_SA_REPLY | EV_SA_ASK | EV_SILENT, wait);
+		    EV_CT_KILL | EV_COUNTRY | EV_WOKE | EV_SA_REPLY | EV_SA_ASK | EV_SILENT | EV_ACTION, wait);
 		const uint64_t took = nowMs() - now;
 		if (quitting || (got & EV_QUIT))
 			break;
@@ -4511,6 +4532,8 @@ void IwlBackend::ctlLoop()
 		if ((got & EV_EAPOL) && linkState == kLinkUp && keysSet && !externalSupplicant)
 			groupRekey();
 		pmfWork();
+		if (got & EV_ACTION)
+			actionWork();
 		if (got & EV_BSS_CHANGED)
 			followBeacon();
 		if (csaAt && nowMs() >= csaAt)
@@ -4724,6 +4747,19 @@ int IwlBackend::join(const WiFiJoinParams &p)
 	IOLockWakeup(evLock, &events, false);
 	IOLockUnlock(evLock);
 	return kWiFiOK;
+}
+
+int IwlBackend::sendAction(const uint8_t *body, size_t len)
+{
+	if (!up || linkState != kLinkUp) return kWiFiErrNotUp;
+	IOLockLock(evLock);
+	const bool ok = actionOut.put(body, len);
+	if (ok) {
+		events |= EV_ACTION;
+		IOLockWakeup(evLock, &events, false);
+	}
+	IOLockUnlock(evLock);
+	return ok ? kWiFiOK : kWiFiErrInval;
 }
 
 int IwlBackend::disconnect(uint16_t reason)

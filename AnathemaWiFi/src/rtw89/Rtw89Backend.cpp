@@ -35,6 +35,7 @@ typedef uint64_t IOPMDriverAssertionID;
 #include "rtw89_xnu.h"
 #include "rtw89_cards.h"
 #include "../wpa/wpa.h"
+#include "../wpa/btm_link.h"
 #include "../iwl/bss_params.h"
 #include "../mlme/ap_life.h"
 #include "../mlme/card_back.h"
@@ -91,6 +92,7 @@ enum : uint32_t {
 	EV_WOKE = 1u << 11,       /* the machine slept, and the card with it */
 	EV_FORGOTTEN = 1u << 12,  /* protected management frames: the AP does not know us any more */
 	EV_AP_HERE = 1u << 13,    /* followAp(): the AP was heard on its new channel */
+	EV_ACTION = 1u << 14,     /* actionOut has something to send */
 	EV_QUIT = 1u << 31,
 };
 
@@ -216,6 +218,7 @@ public:
 	int abortScan() override;
 	int join(const WiFiJoinParams &p) override;
 	int disconnect(uint16_t reason) override;
+	int sendAction(const uint8_t *body, size_t len) override;
 	int setKey(const WiFiKey &k) override;
 	int setMacAddress(const uint8_t m[6]) override;
 	int tx(const void *frame, size_t len) override;
@@ -292,6 +295,8 @@ private:
 
 	Bss *bss = nullptr;
 	Bss *cur = nullptr;
+	AnxActionOut actionOut = {};            /* evLock: for actionWork() */
+	void actionWork();
 	volatile bool scanning = false;
 	uint8_t mac[6] = {}, permMac[6] = {}, userMac[6] = {};
 	bool userMacSet = false, macDirty = false;
@@ -611,6 +616,8 @@ void Rtw89Backend::handleMgmt(const uint8_t *f, uint32_t len, int rssi, uint8_t 
 		} else if (f[24] == 4 && f[25] == 4 && len >= 30) {
 			uint8_t e[6] = { 60, 4, f[26], f[27], f[28], f[29] };
 			apSays(e, sizeof e);
+		} else if (linkState == kLinkUp && anxBtmFrame(f, len, mac, cur->r.bssid)) {
+			client->wifiMoveAsked(f + 24, len - 24, w3.protect);
 		}
 	}
 }
@@ -1274,7 +1281,8 @@ int Rtw89Backend::joinOnce(const WiFiJoinParams &p)
 	bzero(inUse, sizeof inUse);
 	dropTx();
 	IOLockLock(evLock);
-	events &= ~(EV_AUTH | EV_ASSOC | EV_EAPOL | EV_DEAUTH | EV_BEACON_MISS | EV_CSA | EV_FORGOTTEN);
+	events &= ~(EV_AUTH | EV_ASSOC | EV_EAPOL | EV_DEAUTH | EV_BEACON_MISS | EV_CSA | EV_FORGOTTEN | EV_ACTION);
+	actionOut.drop();
 	csaChannel = moveTo = 0;
 	csaQuiet = csaLeave = false;
 	earlyEapolLen = 0;
@@ -1368,6 +1376,8 @@ int Rtw89Backend::joinOnce(const WiFiJoinParams &p)
 		doDisconnect(1, false);
 		return wifiErr(n);
 	}
+	if (p.flags & kJoinMoves)
+		n += (int)anx_btm_cap(body + n, sizeof body - (size_t)n, 1, cur->ies, cur->r.iesLen);
 	ok = false;
 	int comebacks = 0;
 	for (int attempt = 0; attempt < kJoinTries && !ok && !joinCancelled(); attempt++) {
@@ -1840,6 +1850,17 @@ void Rtw89Backend::ctlMain(void *arg, wait_result_t)
 	thread_terminate(current_thread());
 }
 
+/* the control thread's: what sendAction() left. Before a disconnect() asked for after it */
+void Rtw89Backend::actionWork()
+{
+	uint8_t body[sizeof actionOut.body];
+	IOLockLock(evLock);
+	const uint32_t n = actionOut.take(body);
+	IOLockUnlock(evLock);
+	if (n && linkState == kLinkUp && rtw_sta_tx_mgmt(0x00d0, body, n))
+		LOG("no room for the answer to the access point's request to move");      /* it asks again, or puts us out */
+}
+
 void Rtw89Backend::ctlLoop()
 {
 	while (!quitting) {
@@ -1847,7 +1868,7 @@ void Rtw89Backend::ctlLoop()
 		if (apAskAt && up)
 			ms = apWait(apAskAt, nowMs(), ms);
 		uint32_t got = waitEvents(EV_REQUEST | EV_DEAUTH | EV_FW_ERROR | EV_QUIT | EV_EAPOL | EV_BEACON_MISS | EV_CSA |
-		    EV_RADIO | EV_WOKE | EV_FORGOTTEN, ms);
+		    EV_RADIO | EV_WOKE | EV_FORGOTTEN | EV_ACTION, ms);
 		if (quitting || (got & EV_QUIT))
 			break;
 		/* busy before looking at up, powerOff clears up before waiting for !busy: one of the two sees the other */
@@ -1900,6 +1921,8 @@ void Rtw89Backend::ctlLoop()
 			LOG("the access point does not know us any more: leaving");
 			doDisconnect(2 /* authentication no longer valid */, true);
 		}
+		if (got & EV_ACTION)
+			actionWork();
 		if ((got & EV_CSA) && linkState != kLinkDown && followAp()) {
 			IOLockLock(evLock);
 			if (!csaLeave) {
@@ -2042,6 +2065,19 @@ int Rtw89Backend::join(const WiFiJoinParams &p)
 	IOLockWakeup(evLock, &events, false);
 	IOLockUnlock(evLock);
 	return kWiFiOK;
+}
+
+int Rtw89Backend::sendAction(const uint8_t *body, size_t len)
+{
+	if (!up || linkState != kLinkUp) return kWiFiErrNotUp;
+	IOLockLock(evLock);
+	const bool ok = actionOut.put(body, len);
+	if (ok) {
+		events |= EV_ACTION;
+		IOLockWakeup(evLock, &events, false);
+	}
+	IOLockUnlock(evLock);
+	return ok ? kWiFiOK : kWiFiErrInval;
 }
 
 int Rtw89Backend::disconnect(uint16_t reason)

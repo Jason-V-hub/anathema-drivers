@@ -54,6 +54,7 @@ bash ../AnxWiFi80211/test/test_restart.sh "$t" -fsanitize=address,undefined
 bash ../AnxWiFi80211/test/test_late_down.sh "$t" -fsanitize=address,undefined
 bash ../AnxWiFi80211/test/test_station_mac.sh "$t" -fsanitize=address,undefined
 bash ../AnxWiFi80211/test/test_back.sh "$t" -fsanitize=address,undefined
+bash ../AnxWiFi80211/test/test_btm.sh "$t"
 MUTANTS=1 bash test/test_eth_restart.sh "$t" -fsanitize=address,undefined
 bash ../AnxWiFi80211/test/test_start_again.sh "$t" -fsanitize=address,undefined
 bash ../AnxWiFi80211/test/test_offer_again.sh "$t"
@@ -113,7 +114,8 @@ bash test/test_judge.sh        # what the lists of mutants call caught
 # Realtek; RTW89_FW=directory with rtw8852c_fw-2.bin runs the driver's own code too (test/rtw89/run.sh)
 bash test/rtw89/run.sh
 # its Wi-Fi 5 cards; RTW88_FW=directory with rtw8821c_fw.bin and its like (test/rtw88/run.sh)
-bash test/rtw88/run.sh || { [ $? = 2 ] && [ -z "${RTW88_FW:-}" ]; }	# 2: only compiled, for want of the firmware; it has said so
+r88=0; bash test/rtw88/run.sh || r88=$?
+[ $r88 = 0 ] || [ $r88 = 2 -a -z "${RTW88_FW:-}" ]	# (not in a { && } behind ||: bash calls no ERR trap for that, every failure was lost) 2: only compiled, for want of the firmware; it has said so
 # the gate every frame passes, with real threads
 clang++ -std=gnu++17 -O2 -w -pthread test/host/test_gate.cpp -o "$t/test_gate"
 "$t/test_gate"
@@ -129,6 +131,8 @@ later iwl env OBJS="$O" INC=$t/rekey bash test/mutants_rekey.sh
 clang++ -std=gnu++17 $CF -O1 -w -fno-access-control -I"$t/rekey" -Isrc/crypto -Isrc/iwl test/host/test_pmf_drv.cpp $O -o "$t/test_pmf_drv"
 ASAN_OPTIONS=detect_leaks=0 "$t/test_pmf_drv"
 later iwl env OBJS="$O" INC=$t/rekey bash test/mutants_pmf_drv.sh
+# 802.11v: requests to move (the cases themselves ran above)
+later iwl env OBJS="$O" bash test/mutants_btm.sh iwl
 # the firmware misses beacons: a short silence is no lost link, a dead access point is one after 4 s
 clang++ -std=gnu++17 $CF -O1 -w -fno-access-control -I"$t/rekey" -Isrc/crypto -Isrc/iwl test/host/test_ask_iwl.cpp $O -o "$t/test_ask_iwl"
 ASAN_OPTIONS=detect_leaks=0 "$t/test_ask_iwl"
@@ -149,6 +153,7 @@ later mt76 env OBJS="$O" INC=$t/rekey bash test/mutants_lost.sh
 clang++ -std=gnu++17 $CF -O1 -w -fno-access-control -I"$t/rekey" -Isrc/crypto -Isrc/mt76 test/host/test_wpa3_mt76.cpp $O -o "$t/test_wpa3_mt76"
 ASAN_OPTIONS=detect_leaks=0 "$t/test_wpa3_mt76"
 for p in 1 2 3 4; do later mt76 env OBJS="$O" PART=$p/4 bash test/mutants_wpa3_mt76.sh; done
+later mt76 env OBJS="$O" bash test/mutants_btm.sh mt76
 # the machine stands still for seconds while the link is up: it stays, and an access point that is gone is still noticed
 clang++ -std=gnu++17 $CF -O1 -w -fno-access-control -I"$t/rekey" -Isrc/crypto -Isrc/mt76 test/host/test_stall.cpp $O -o "$t/test_stall"
 ASAN_OPTIONS=detect_leaks=0 "$t/test_stall"
@@ -185,6 +190,7 @@ clang -std=gnu11 $CF -fno-sanitize=alignment -O1 -w -ffunction-sections -fdata-s
 	-no-pie -Wl,--gc-sections -Wl,--unresolved-symbols=ignore-all -o "$t/test_mgmt_qwx"
 ASAN_OPTIONS=detect_leaks=0 "$t/test_mgmt_qwx"
 for p in 1 2 3 4; do later qwx env OBJS="$O" NOINC=$t/noinc PART=$p/4 bash test/mutants_wpa3_qwx.sh; done
+later qwx env OBJS="$O" bash test/mutants_btm.sh qwx
 # an access point that loses its answers: asked again before it is given up, in all four makers' drivers
 later all bash test/join_tries.sh
 # there the machine stands still for seconds in the middle of a wait, and while the watchdog of qwx_xnu.c counts

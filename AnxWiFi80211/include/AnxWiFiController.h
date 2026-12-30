@@ -15,6 +15,7 @@
 #include "anx_scan_plan.h"
 #include "anx_station_mac.h"
 #include "anx_back_to_strong.h"
+#include "anx_btm.h"
 #include "anx_join_trace.h"
 #include "anx_beacon.h"
 #include "anx_restart.h"
@@ -77,6 +78,7 @@ public:
 	void wifiFatalError(int code) override;
 	void wifiRadioBlocked(int why) override;
 	void wifiBeacon(const uint8_t *frame, size_t len) override;
+	void wifiMoveAsked(const uint8_t *body, size_t len, bool sealed) override;
 };
 
 class AnxWiFiController : public IO80211Controller {
@@ -126,7 +128,7 @@ public:
 
 private:
 	/* events from the backend threads */
-	enum EvKind : uint8_t { kEvqScanResult, kEvqScanDone, kEvqLink, kEvqRx, kEvqFatal, kEvqBlocked, kEvqBeacon };
+	enum EvKind : uint8_t { kEvqScanResult, kEvqScanDone, kEvqLink, kEvqRx, kEvqFatal, kEvqBlocked, kEvqBeacon, kEvqMove };
 	struct EvSlot {
 		uint8_t kind;
 		int32_t a;
@@ -149,6 +151,11 @@ private:
 	void joinBegins();
 	void backLook();
 	void backMove();
+	void onMoveAsked(const uint8_t *body, size_t len, bool sealed);
+	void moveLook();
+	bool moveDecide();
+	void moveTick(IOTimerEventSource *);
+	void moveEnds();
 	void joinTimeout(IOTimerEventSource *);
 	void testJoin(IOTimerEventSource *);
 	void lqmTick(IOTimerEventSource *);
@@ -182,6 +189,7 @@ private:
 	IO80211FaultReporter *faultWrapper = nullptr;
 	IOInterruptEventSource *evSource = nullptr;
 	IOTimerEventSource *joinTimer = nullptr;
+	IOTimerEventSource *moveTimer = nullptr;
 	/* event 39 every 5 s while connected (03 §3.15, 05 §4.2): without it WCL declares missed beacons after 60 s */
 	IOTimerEventSource *lqmTimer = nullptr;
 	IOTimerEventSource *restartTimer = nullptr;
@@ -223,6 +231,11 @@ private:
 	bool scanWaits = false;              /* with scanActive: it starts when our own look has ended */
 	/* back to the stronger access point (anx_back_to_strong.h): our own scan runs; the link is being given up for it */
 	AnxBackToStrong back;
+	AnxBtm btm;
+	bool btmLooking = false;        /* the scan that runs is for a request to move */
+	bool btmCut = false;            /* ... and was told to end */
+	bool btmGoing = false;          /* the answer is on its way, then we go */
+	uint64_t btmSaidMs = 0;         /* the last line about a refusal: anybody may send requests, the log is not theirs */
 	AnxJoinTrace trace;
 	void say(const char *line);
 	bool looking = false, moving = false;
