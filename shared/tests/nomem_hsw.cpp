@@ -22,7 +22,7 @@ static void simDelay(uint64_t us) { chipOps.delay(chip, (uint32_t)us); }
 typedef void *thread_t; typedef int wait_result_t, kern_return_t, boolean_t, proc_t, kauth_cred_t, task_t; typedef uint64_t AbsoluteTime; typedef uint32_t ppnum_t, u_int;
 typedef uint64_t IOByteCount; typedef int32_t SInt32; typedef int64_t SInt64; typedef void *thread_call_param_t; typedef void (*thread_call_func_t)(void *, void *);
 typedef long clock_sec_t; typedef int clock_usec_t;
-enum { KERN_SUCCESS = 0, THREAD_UNINT = 0, kMillisecondScale = 1000000, kMicrosecondScale = 1000, kIOPMAckImplied = 0, IOPMPowerOn = 2, kIOPCIConfigDeviceID = 2, kIOPCIConfigBaseAddress2 = 0x18,
+struct kmod_info_t; enum { KERN_SUCCESS = 0, KERN_FAILURE = 5, THREAD_UNINT = 0, kMillisecondScale = 1000000, kMicrosecondScale = 1000, kIOPMAckImplied = 0, IOPMPowerOn = 2, kIOPCIConfigDeviceID = 2, kIOPCIConfigBaseAddress2 = 0x18,
        kIOMemoryMapperNone = 0x800, kernel_task = 0, kIOReturnNoResources = 90, kIOReturnNotPrivileged };
 static std::vector<std::function<void()>> threads;
 static int kernel_thread_start(void (*f)(void *, wait_result_t), void *a, thread_t *t) { if (refused()) return 5; *t = nullptr; threads.push_back([=] { f(a, 0); }); return KERN_SUCCESS; }
