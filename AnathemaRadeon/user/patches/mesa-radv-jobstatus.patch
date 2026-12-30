@@ -17,7 +17,7 @@ RADV: the Metal layer can ask how the work behind a timeline semaphore's value e
 +
 +/* AnathemaRadeon, for the Metal layer: did the work behind this value of a timeline semaphore end well? vkWaitSemaphores can't tell, and
 + * the loss of the device only shows at the next submission. Works on a lost device, too, and says nothing about work that wasn't taken.
-+ * 0: yes. ETIME: still at work after the timeout. ENODATA: cut off. ECANCELED: never ran. ENOENT: nothing is known about it.
++ * 0: yes. ETIME: still at work after the timeout. ENODATA: cut off. ECANCELED: never ran, or thrown out by a reset. ENOENT: nothing is known about it.
 + */
 +PUBLIC int vk_icdAnathemaJobStatus(VkDevice _device, VkSemaphore _semaphore, uint64_t value, uint64_t timeout_ns);
 +
@@ -89,7 +89,7 @@ RADV: the Metal layer can ask how the work behind a timeline semaphore's value e
 +   mtx_unlock(&ctx->jobs_lock);
 +}
 +
-+/* 0: ended well. ETIME: still at work after the timeout. ENODATA: cut off. ECANCELED: never ran. ENOENT: not known here. */
++/* 0: ended well. ETIME: still at work after the timeout. ENODATA: cut off. ECANCELED: never ran, or thrown out by a reset. ENOENT: not known here. */
 +static int
 +radv_amdgpu_ctx_job_status(struct radeon_winsys_ctx *rwctx, const struct vk_sync *sync, uint64_t point,
 +                           uint64_t timeout_ns)

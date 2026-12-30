@@ -3,6 +3,7 @@
  * vk_icdAnathemaJobStatus must not (patches/mesa-radv-jobstatus.patch).
  *   jobtold [--library PATH] cut          a good job, one that never ends (it waits for an event nobody sets, no shader), a good one behind it
  *   jobtold [--library PATH] good SECONDS a neighbour: its jobs all end well and must all be called good
+ * The endless one is cut off (ENODATA); when the driver had to reset the block for it, it is thrown out with all that was on the ring (ECANCELED).
  * Each good job leaves its number in memory, so "ended well" is checked against what is really there.
  * Exit code: 0 right, 1 wrong, 2 not tested.
  */
@@ -88,7 +89,7 @@ int main(int argc, char **argv)
 	for (uint32_t i = 0; i < 3; i++) {
 		VkMemoryBarrier mb = { .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, .dstAccessMask = VK_ACCESS_HOST_READ_BIT };
 		check(vkBeginCommandBuffer(cb[i], &(VkCommandBufferBeginInfo){ .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO }), "vkBeginCommandBuffer");
-		if (i == 1) vkCmdWaitEvents(cb[i], 1, &never, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, NULL, 0, NULL, 0, NULL);
+		if (i == 1) vkCmdWaitEvents(cb[i], 1, &never, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, NULL, 0, NULL, 0, NULL);
 		vkCmdFillBuffer(cb[i], buf, 64 * i, 64, i + 1);
 		vkCmdPipelineBarrier(cb[i], VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
 		check(vkEndCommandBuffer(cb[i]), "vkEndCommandBuffer");
@@ -101,27 +102,27 @@ int main(int argc, char **argv)
 	uint64_t jobs = 0, bad = 0;
 	VkResult sent[4] = { 0 };
 	do {
-		for (uint64_t v = jobs + 1; v <= jobs + (cut ? 3 : 1); v++) {
+		const uint64_t from = jobs + 1, to = jobs + (cut ? 3 : 1);
+		for (uint64_t v = from; v <= to; v++) {
 			seen[16 * ((v - 1) % 3)] = 0;
 			sent[(v - 1) % 3] = vkQueueSubmit(q, 1, &(VkSubmitInfo){ .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
 				.pNext = &(VkTimelineSemaphoreSubmitInfo){ .sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO, .signalSemaphoreValueCount = 1, .pSignalSemaphoreValues = &v },
 				.commandBufferCount = 1, .pCommandBuffers = &cb[cut ? v - 1 : 0], .signalSemaphoreCount = 1, .pSignalSemaphores = &line }, VK_NULL_HANDLE);
-			if (!cut) jobs = v;
 		}
-		for (uint64_t v = cut ? 1 : jobs; v <= (cut ? 3 : jobs); v++) {
+		for (uint64_t v = from; v <= to; v++) {
 			if (sent[(v - 1) % 3]) { printf("jobtold: job %d not taken (%d)\n", (int)v, (int)sent[(v - 1) % 3]); bad += !cut || v < 3; continue; }
 			VkResult w = vkWaitSemaphores(dev, &(VkSemaphoreWaitInfo){ .sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, .semaphoreCount = 1, .pSemaphores = &line, .pValues = &v }, 20000000000ull);
 			int s = told ? told(dev, line, v, 20000000000ull) : 0;	/* a driver that can't be asked: all there is is vkWaitSemaphores */
 			if (!told && w) s = EIO;
 			int there = seen[16 * (cut ? v - 1 : 0)] == (cut ? v : 1);
-			int right = cut && v == 2 ? !there && s == ENODATA : there ? s == 0 : cut && s == ECANCELED;
+			int right = cut && v == 2 ? !there && (s == ENODATA || s == ECANCELED) : there ? s == 0 : cut && s == ECANCELED;
 			bad += !right;
 			if (cut || !right) printf("jobtold: job %d: vkWaitSemaphores %d, its result %s, the driver says %s%s\n", (int)v, (int)w, there ? "is there" : "is NOT there",
-				s == 0 ? "good" : s == ENODATA ? "cut off" : s == ECANCELED ? "never ran" : s == ETIME ? "still at work" : s == ENOENT ? "unknown" : "lost", right ? "" : "  WRONG");
+				s == 0 ? "good" : s == ENODATA ? "cut off" : s == ECANCELED ? "never ran, or thrown out by a reset" : s == ETIME ? "still at work" : s == ENOENT ? "unknown" : "lost", right ? "" : "  WRONG");
 		}
-		if (!cut) for (int i = 0; i < 3; i++) sent[i] = 0;
+		jobs = to;
 		if (!cut) memset((void *)seen, 0, 4096);
 	} while (!cut && !bad && time(NULL) < end);
-	printf("jobtold: %s: %d wrong of %d jobs\n", bad ? "FAIL" : "ok", (int)bad, cut ? 3 : (int)jobs);
+	printf("jobtold: %s: %d wrong of %d jobs\n", bad ? "FAIL" : "ok", (int)bad, (int)jobs);
 	return bad != 0;
 }
