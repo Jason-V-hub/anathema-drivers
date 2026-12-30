@@ -356,7 +356,7 @@ static void marks(bool taken, bool hole = false)
 }
 #endif
 #ifdef HGT_MARKS_TEST_NEVER_SHIP
-// What the kext's test build does with a real chip, line for line (hgt_marks.h), after the same probe for read-only pages as there. HGT_CLEAR_PROVEN is 0, as in the kext
+// What the kext's test build does with a real chip, line for line (hgt_marks.h), after the same probe for read-only pages as there. HGT_CLEAR_PROVEN is 0, as in the build that ran on the chip
 static int keeps;
 static void driversMarks(void (*plant)(Sim &), int want, std::vector<const char *> says)
 {

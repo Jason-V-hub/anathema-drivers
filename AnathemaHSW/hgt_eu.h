@@ -6,9 +6,9 @@
 #if HGT_GEN == 8
 enum { EU_PAGES = 5, EU_THREADS = 336, EU_SLMS = 6, EU_MARKS = 0x3000 };       // GT3: 2 slices of 3 subslices of 8 units of 7 threads (Mesa, intel_device_info.c)
 #ifndef HGT_CLEAR_PROVEN
-#define HGT_CLEAR_PROVEN 0              // 1 only once the job has been seen to clear a real Broadwell: until then the engine is for one program (hgtOpen). Host tests set it
-#elif HGT_CLEAR_PROVEN && defined(KERNEL)
-#error "nobody has seen the clearing job work on a real Broadwell yet"
+// Seen on a real HD 6000 (MacBookAir7,2, 2026-12-30, test build AnathemaBDW-MARKS-TEST-NEVER-SHIP): without the job a second client found 42000 registers in 336 threads and
+// 98304 dwords of local memory of the first, with it none. 0: the engine is for one program (hgtOpen), host tests still build that
+#define HGT_CLEAR_PROVEN 1
 #endif
 #else
 enum { EU_PAGES = 4, EU_THREADS = 140, EU_SLMS = 2, EU_MARKS = 0x3000 };

@@ -669,7 +669,7 @@ void dirEntry(Hgt *h, HgtSpace *s, uint32_t n, uint64_t bus)
 // the marks' value and table. Before: the ring is disabled and nobody's registers are live. After: the same.
 // tries: 1 the first time. A hardware thread that isn't reached has something of the client on it that didn't end with its job (never seen
 // on a real chip in 4 million clearings): the caller resets the engine, which ends it
-// Broadwell (never on a chip yet, HGT_CLEAR_PROVEN): a thread's stack pointer register isn't cleared: the chip writes it whenever it loads a thread (PRM vol 7, "Stack Pointer Register"), so a client reads its own.
+// Broadwell (seen on a chip, HGT_CLEAR_PROVEN): a thread's stack pointer register isn't cleared: the chip writes it whenever it loads a thread (PRM vol 7, "Stack Pointer Register"), so a client reads its own.
 // Scratch memory isn't either: it lies in the client's own space, and only its page tables keep it there.
 bool clearEU(Hgt *h, uint32_t tries)
 {
