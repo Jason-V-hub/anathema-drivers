@@ -258,13 +258,13 @@ int main()
 	}
 	// Barcelo shares the Cezanne display registers. It still needs its own panel test before taking the desktop.
 	const struct { uint16_t vendor, device; bool panel; } cases[] = {
-		{0x1002, 0x1638, true}, {0x1002, 0x15e7, false}, {0x1002, 0x1637, false}, {0x8086, 0x1638, false},
+		{0x1002, 0x1638, true}, {0x1002, 0x15e7, false}, {0x1002, 0x1637, false}, {0x1002, 0x1114, false}, {0x8086, 0x1638, false},
 	};
 	auto checkPanel = [](uint16_t vendor, uint16_t device, bool panel) {
 		CHECK(radeonPanelChip(vendor, device) == panel);
 		CHECK(radeonDeskDefault(vendor, device) == panel);
 		for (uint32_t apps = 0; apps <= 3; ++apps)
-			CHECK(radeonDeskAsked(vendor, device, apps) == (panel && (apps == 1 || apps == 2)));
+			CHECK(radeonDeskAsked(vendor, device, apps) == ((panel || (vendor == 0x1002 && device == 0x1114)) && (apps == 1 || apps == 2)));   // the 860M: programs only
 	};
 	for (auto c : cases) checkPanel(c.vendor, c.device, c.panel);
 	// The 610M and RX 7900 XTX copy tests say nothing about the panel.
