@@ -14,7 +14,7 @@ sys.path.insert(0, str(RADEON))
 import fetch_firmware
 
 # PCI device: the set of firmware files amdgpu asks for on it
-FIRMWARE = {0x1638: "green_sardine", 0x1114: "krackan"}
+FIRMWARE = {0x1638: "green_sardine", 0x15E7: "green_sardine", 0x1114: "krackan"}
 
 
 class ShippedFirmware(unittest.TestCase):
@@ -24,7 +24,7 @@ class ShippedFirmware(unittest.TestCase):
     def test_every_chip_of_the_plist_has_its_firmware(self):
         plist = plistlib.loads((RADEON / "Info.plist").read_bytes())
         ids = {int(i, 16) for p in plist["IOKitPersonalities"].values() for i in p.get("IOPCIMatch", "").split()}
-        self.assertTrue(ids)
+        self.assertEqual({i >> 16 for i in ids}, set(FIRMWARE))
         self.assertEqual({i & 0xffff for i in ids}, {0x1002})
         self.assertEqual(sorted(self.shipped), sorted({FIRMWARE[i >> 16] for i in ids}))
 

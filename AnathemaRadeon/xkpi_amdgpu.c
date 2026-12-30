@@ -31,7 +31,7 @@ struct pci_dev *xkpi_pci_attached(void);
  * sdma_v6_0) and the same DCN 3.5 / MMHUB 3.3 registers the display guard reads; only the firmware names differ.
  * The Vega APUs share soc15, gmc_v9_0, vega10_ih, gfx_v9_0 and sdma_v4_0. Raven and Picasso (PSP and SMU 10, DCN 1.0) have no IP
  * discovery table, amdgpu knows their blocks by heart; Renoir to Barcelo (PSP and SMU 12, DCN 2.1) have one.
- * None of the Vega ones has run on the hardware. */
+ * Of the Vega ones only Cezanne has run on the hardware. Barcelo differs from it in nothing but the PCI id, as far as amdgpu knows. */
 static const struct xkpi_chip chips[] = {
 	{ 0x1114, XKPI_GC115, "Krackan (Radeon 860M)", &xkpi_regs_dcn35, NULL },
 	{ 0x150E, XKPI_GC115, "Strix Point (Radeon 880M/890M)", &xkpi_regs_dcn35, NULL },	/* Zenbook S16: 1043:1df3 */
