@@ -1100,6 +1100,11 @@ IOService *AnathemaBTFirmware::probe(IOService *provider, SInt32 *score)
 		if (given)
 			return nullptr; /* offered again after settleNow() */
 	}
+	int more = 0;
+	if (getProperty("AnathemaUntested") && !(PE_parse_boot_argn("anx_btmore", &more, sizeof more) && more == 1)) {
+		LOG("%04x:%04x: untested, left alone without anx_btmore=1", OSSwapLittleToHostInt16(dd->idVendor), OSSwapLittleToHostInt16(dd->idProduct));
+		return nullptr;
+	}
 	/* the personalities for a class are there for Realtek's and MediaTek's own ids, the others have one each */
 	uint16_t vendor = OSSwapLittleToHostInt16(dd->idVendor);
 	if (getProperty("AnathemaOwnIdsOnly") && vendor != kVendorRealtek && vendor != kVendorMediaTek) {
@@ -1687,11 +1692,11 @@ void AnathemaBTFirmware::work()
 	enum btfw_state st = btfw_identify(&core);
 	int r = st == BTFW_NEEDS ? btfw_load(&core) : -1;
 	quiet();
-	bool leaves = !r && core.maker == BTFW_QUALCOMM;        /* the bus by itself, now or in a moment */
+	bool leaves = !r && core.maker == BTFW_QUALCOMM && !core.stays;        /* the bus by itself, now or in a moment */
 	if (gone && !leaves)
 		return;                 /* unplugged, or asleep: whoever comes next starts from the beginning */
-	if (r == BTFW_NOT_NEEDED || (!r && core.maker == BTFW_MEDIATEK)) {
-		/* MediaTek: a reset might switch it off again, and its own driver elsewhere sends none: hand it over as it is */
+	if (r == BTFW_NOT_NEEDED || (!r && (core.maker == BTFW_MEDIATEK || core.stays))) {
+		/* MediaTek, and Qualcomm's that stays: a reset might switch it off again, and its own driver elsewhere sends none: hand it over as it is */
 		if (!r)
 			LOG("%s loaded in %llu ms", core.files[0], nowMs() - t);
 		remember({ location, ids, 0, 0, 0 });

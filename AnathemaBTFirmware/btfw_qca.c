@@ -33,6 +33,37 @@
  * the rest over the bulk pipe, into memory that is empty again without power. Told to be the finished device it leaves the
  * bus and comes back with a release number above 1.
  * Unlike there: every answer is checked, and asked for until two are the same, since the wrong file for a chip is worse than none.
+ *
+ * QCA6174 and QCA9377 ("Rome") are asked with the same requests and tell a small number as their ROM (0x200 to 0x302). What
+ * they get, and when, is that of Fuchsia's bt-hci-atheros (device.cc, commit 28998e617c60):
+ *
+ * Copyright 2018 The Fuchsia Authors. All rights reserved.
+ * Copyright 2019 The Fuchsia Authors.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions are
+ * met:
+ *
+ *    * Redistributions of source code must retain the above copyright
+ * notice, this list of conditions and the following disclaimer.
+ *    * Redistributions in binary form must reproduce the above
+ * copyright notice, this list of conditions and the following disclaimer
+ * in the documentation and/or other materials provided with the
+ * distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+ * "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+ * LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+ * A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+ * OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+ * SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+ * LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+ * DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+ * THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ *
+ * They stay on the bus: with both files in, the chip answers HCI commands, and nobody resets it.
  */
 #include "btfw.h"
 #ifdef KERNEL
@@ -44,7 +75,8 @@
 
 enum {
 	REQ_DOWNLOAD = 1, REQ_STATE = 5, REQ_NORMAL = 7, REQ_VERSION = 9, REQ_FINISH = 10,
-	STATE_MODE = 0x3f, STATE_NORMAL = 0x0e, STATE_PATCHED = 0x80,
+	STATE_MODE = 0x3f, STATE_NORMAL = 0x0e, STATE_PATCHED = 0x80, STATE_SETTINGS = 0x40,
+	ROME_LAST = 0xffff, ROME_PATCH_HEAD = 28, ROME_SETTINGS_HEAD = 4,
 	HEAD = 20, PIECE = 4096, VERSION = 20, VERSION_CLOCK = 12, MS = 1000,
 };
 
@@ -83,8 +115,19 @@ enum btfw_state btfw_qca_identify(struct btfw *b)
 	uint8_t clock = v[VERSION_CLOCK] < sizeof mhz ? mhz[v[VERSION_CLOCK]] : 0;
 	b->chip = btfw_le32(v);
 	b->build = btfw_le32(v + 4);
-	snprintf(b->files[0], BTFW_NAME_MAX, "AthrBT_0x%08x.dfu", (unsigned)b->chip);
-	snprintf(b->files[1], BTFW_NAME_MAX, "ramps_0x%08x_%u.dfu", (unsigned)b->chip, clock);
+	b->stays = b->chip && b->chip <= ROME_LAST;
+	if (b->stays) {
+		if ((state & (STATE_PATCHED | STATE_SETTINGS)) == (STATE_PATCHED | STATE_SETTINGS))
+			return BTFW_RUNNING;
+		char n[BTFW_NAME_MAX];
+		for (int i = 0; i < 2; i++) {
+			snprintf(n, sizeof n, "%s_usb_%08X.bin", i ? "nvm" : "rampatch", (unsigned)b->chip);
+			snprintf(b->files[i], BTFW_NAME_MAX, "%s", btfw_real_name(n));
+		}
+	} else {
+		snprintf(b->files[0], BTFW_NAME_MAX, "AthrBT_0x%08x.dfu", (unsigned)b->chip);
+		snprintf(b->files[1], BTFW_NAME_MAX, "ramps_0x%08x_%u.dfu", (unsigned)b->chip, clock);
+	}
 	b->nfiles = 2;
 	if (b->ops->known(b->ctx, b->files[0]) && b->ops->known(b->ctx, b->files[1]))
 		return BTFW_NEEDS;
@@ -93,13 +136,13 @@ enum btfw_state btfw_qca_identify(struct btfw *b)
 	return BTFW_REFUSED;
 }
 
-static int send(struct btfw *b, const char *name, const uint8_t *p, size_t len)
+static int send(struct btfw *b, const char *name, const uint8_t *p, size_t len, uint32_t first)
 {
-	uint8_t head[HEAD];
-	memcpy(head, p, HEAD);
-	size_t at = HEAD, l = 0;
-	int n = b->ops->setup(b->ctx, 0x40, REQ_DOWNLOAD, 0, 0, head, HEAD, MS);
-	if (n == HEAD)
+	uint8_t head[ROME_PATCH_HEAD];
+	memcpy(head, p, first);
+	size_t at = first, l = 0;
+	int n = b->ops->setup(b->ctx, 0x40, REQ_DOWNLOAD, 0, 0, head, first, MS);
+	if (n == (int)first)
 		do {
 			l = len - at < PIECE ? len - at : PIECE;
 			n = b->ops->bulk_out(b->ctx, p + at, (uint32_t)l, MS);
@@ -111,8 +154,33 @@ static int send(struct btfw *b, const char *name, const uint8_t *p, size_t len)
 	return -1;
 }
 
+static int rome_load(struct btfw *b)
+{
+	const uint8_t *patch, *settings;
+	size_t plen, slen;
+	uint8_t state;
+	if (!b->ops->file(b->ctx, b->files[0], &patch, &plen) || !b->ops->file(b->ctx, b->files[1], &settings, &slen) || plen <= ROME_PATCH_HEAD || slen <= ROME_SETTINGS_HEAD) {
+		btfw_say(b, "%s or %s is no firmware", b->files[0], b->files[1]);
+		return -1;
+	}
+	if (ask(b, REQ_STATE, &state, 1))
+		return -1;
+	if (!(state & STATE_PATCHED) && send(b, b->files[0], patch, plen, ROME_PATCH_HEAD))
+		return -1;
+	if (!(state & STATE_SETTINGS) && send(b, b->files[1], settings, slen, ROME_SETTINGS_HEAD))
+		return -1;
+	/* It has no request for "done": that it answers as a controller is the only sign */
+	if (btfw_settle(b)) {
+		btfw_say(b, "no answer to a reset after %s", b->files[1]);
+		return -1;
+	}
+	return 0;
+}
+
 int btfw_qca_load(struct btfw *b)
 {
+	if (b->stays)
+		return rome_load(b);
 	const uint8_t *patch, *settings;
 	size_t plen, slen;
 	uint8_t state;
@@ -132,10 +200,10 @@ int btfw_qca_load(struct btfw *b)
 			btfw_say(b, "the chip's own build %x is not older than build %x of %s", (unsigned)b->build, (unsigned)build, b->files[0]);
 			return BTFW_NOT_NEEDED;
 		}
-		if (send(b, b->files[0], patch, plen))
+		if (send(b, b->files[0], patch, plen, HEAD))
 			return -1;
 	}
-	if (send(b, b->files[1], settings, slen))
+	if (send(b, b->files[1], settings, slen, HEAD))
 		return -1;
 	/* From here on it has all it needs, and may leave the bus at any time: no answer is no fault any more. If it does not
 	 * come back as the finished device, it is asked, and counted, from the beginning. */

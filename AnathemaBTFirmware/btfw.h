@@ -57,6 +57,7 @@ struct btfw {
 	uint16_t lmp_subversion;
 	uint32_t chip, sent;                    /* MediaTek; Qualcomm: the version of its ROM */
 	uint32_t build;                         /* Qualcomm: how new its ROM is */
+	bool stays;                             /* Qualcomm: runs on where it is once it has its files, needs no new start */
 	uint16_t release;                       /* Qualcomm: bcdDevice, to be filled in after btfw_init() */
 	/* the event being read */
 	uint8_t evt[2 + 255];
@@ -73,7 +74,7 @@ enum btfw_state btfw_identify(struct btfw *b);
 int btfw_settle(struct btfw *b);
 int btfw_settle_soon(struct btfw *b);   /* the same in 2.6 s at most, usually 10 ms */
 /* after BTFW_NEEDS, with all files there. 0: loaded; the device wants a USB reset now, MediaTek's must not get one,
- * and Qualcomm's starts anew by itself. BTFW_NOT_NEEDED: nothing sent, what the chip has is as new */
+ * and Qualcomm's starts anew by itself, or wants no reset either if b->stays. BTFW_NOT_NEEDED: nothing sent, what the chip has is as new */
 #define BTFW_NOT_NEEDED 1
 int btfw_load(struct btfw *b);
 

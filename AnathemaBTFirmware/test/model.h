@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
 /* A Bluetooth controller waiting for its firmware, as strict as we can make it: what a real one would not take, or what makes
  * no sense, is a "violation". Written from what FreeBSD's iwmbtfw, rtlbtfw and ath3kfw send and accept (oracle/ runs them, unchanged,
- * against it). No operating system, no clock of its own: used by the host test, the oracle and the QEMU device. */
+ * against it), Rome from what Fuchsia's bt-hci-atheros sends. No operating system, no clock of its own: used by the host test, the oracle and the QEMU device. */
 #ifndef BTFW_MODEL_H
 #define BTFW_MODEL_H
 #include <stdbool.h>
@@ -35,6 +35,7 @@ struct model {
 	bool stubborn;                  /* takes the firmware, and is the same as before afterwards */
 	int lose, bad, junk, gone;      /* the n-th answer: missing, with an error, with bytes too many; the n-th transfer: unplugged */
 	uint32_t chip, revision, flavor;        /* MediaTek: the three registers */
+	bool rome;                      /* Qualcomm: QCA6174 and alike, kind "rome" */
 	bool forget;                    /* Qualcomm: a USB reset costs it the patch it has already */
 	bool eager;                     /* Qualcomm: leaves the bus at "normal mode", before it is told to */
 	int busy;                       /* so many times "being loaded" before it says "not there" */

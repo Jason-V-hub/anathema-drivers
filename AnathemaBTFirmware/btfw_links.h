@@ -47,3 +47,5 @@
 { "rtl8852cu_config.bin", "rtl8761bu_config.bin" },
 { "rtl8851bu_config.bin", "rtl8761bu_config.bin" },
 { "rtl8852btu_config.bin", "rtl8761bu_config.bin" },
+{ "rampatch_usb_00000201.bin", "rampatch_usb_00000200.bin" },
+{ "nvm_usb_00000201.bin", "nvm_usb_00000200.bin" },

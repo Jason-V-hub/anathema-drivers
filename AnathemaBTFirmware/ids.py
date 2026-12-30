@@ -24,6 +24,11 @@ QUALCOMM = {0x0489: [0xe04e, 0xe04d, 0xe056, 0xe057, 0xe05f, 0xe036, 0xe03c], 0x
     0x0930: [0x0219, 0x0220], 0x0b05: [0x17d0], 0x0cf3: [0x0036, 0x3004, 0x3005, 0x3008, 0x311d, 0x311e, 0x311f, 0x3121, 0x817a, 0xe004, 0xe005,
     0xe006, 0xe003], 0x13d3: [0x3362, 0x3375, 0x3393, 0x3402]}
 
+# QCA6174 and QCA9377: 0cf3:e300 is Fuchsia's (bt-hci-atheros, BSD-3-Clause), 0cf3:9378, 04ca:3014, 04ca:3015 and 0b05:1825 are named in
+# usb.ids. The others are Qualcomm's by number and by name only, which chip they are nobody has told us: the driver asks the chip.
+# UNTESTED, no real one has been seen: taken only with the boot argument anx_btmore=1
+QUALCOMM_UNTESTED = {0x04ca: [0x3014, 0x3015, 0x3016], 0x0b05: [0x1825], 0x0cf3: [0x9378, 0xe007, 0xe009, 0xe300, 0xe500]}
+
 
 def plist():
     def row(**k):
@@ -43,6 +48,7 @@ def plist():
     rows('Realtek', REALTEK)
     rows('MediaTek', mtk, AnathemaMediaTek=True)
     rows('Qualcomm', QUALCOMM, AnathemaQualcomm=True)
+    rows('Qualcomm untested', QUALCOMM_UNTESTED, AnathemaQualcomm=True, AnathemaUntested=True)
     p['Realtek and MediaTek Bluetooth class'] = row(bDeviceClass=0xe0, bDeviceSubClass=1, bDeviceProtocol=1, AnathemaOwnIdsOnly=True)
     # a row with idVendor and a class is never matched (26C62), so probe() looks at the vendor
     p['MediaTek, class told by the interfaces'] = row(bDeviceClass=0xef, bDeviceSubClass=2, bDeviceProtocol=1, AnathemaLookInside=True)
@@ -59,6 +65,7 @@ if __name__ == '__main__':
             print(k, *(f'8087:{i:04x}' for i in v))
         print('mediatek 0e8d:0000-ffff', *MEDIATEK)
         print('qualcomm', *(f'{v:04x}:{i:04x}' for v, l in QUALCOMM.items() for i in l))
+        print('qualcomm, untested', *(f'{v:04x}:{i:04x}' for v, l in QUALCOMM_UNTESTED.items() for i in l))
         print('realtek 0bda:0000-ffff', *(f'{v:04x}:{i:04x}' for v, l in sorted(REALTEK.items()) for i in l))
     else:
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'Info.plist'), 'wb') as f:

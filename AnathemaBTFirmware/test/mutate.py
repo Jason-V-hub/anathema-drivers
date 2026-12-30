@@ -93,22 +93,38 @@ M = [
     (Q, ' && b->ops->known(b->ctx, b->files[1])', ''),
     (Q, 'btfw_le32(v + 4)', 'btfw_le32(v + 8)'),
     (Q, '\t\t} while (n == (int)l && at < len);', '\t\t} while (at < len);'),
-    (Q, 'if (n == HEAD)\n', ''),
+    (Q, 'if (n == (int)first)\n', ''),
     (Q, 'if (l && n == (int)l)', 'if (1)'),
     (Q, 'len - at < PIECE ? len - at : PIECE', 'len - at < PIECE + 4 ? len - at : PIECE + 4'),
     (Q, 'plen <= HEAD + 8', 'plen <= HEAD - 8'),
     (Q, 'slen <= HEAD)', 'slen < HEAD)'),
     (Q, 'if (rom != b->chip)', 'if (0)'),
     (Q, 'build <= b->build', 'build < b->build'),
-    (Q, 'if (!(state & STATE_PATCHED))', 'if (1)'),
-    (Q, 'if (send(b, b->files[0], patch, plen))', 'if (send(b, b->files[0], patch, plen) == 7)'),
-    (Q, 'if (send(b, b->files[1], settings, slen))', 'if (send(b, b->files[1], settings, slen) == 7)'),
+    (Q, 'if (!(state & STATE_PATCHED)) {', 'if (1) {'),
+    (Q, 'if (send(b, b->files[0], patch, plen, HEAD))', 'if (send(b, b->files[0], patch, plen, HEAD) == 7)'),
+    (Q, 'if (send(b, b->files[1], settings, slen, HEAD))', 'if (send(b, b->files[1], settings, slen, HEAD) == 7)'),
     (Q, '(state & STATE_MODE) == STATE_NORMAL || ', ''),
     (Q, 'STATE_MODE = 0x3f', 'STATE_MODE = 0x7f'),
     (Q, 'if (tell(b, REQ_FINISH) < 0)', 'if (0)'),
     (Q, '!ready && i < 3', '!ready && i < 1'),
+    (Q, 'b->chip && b->chip <= ROME_LAST', 'b->chip <= ROME_LAST'),
+    (Q, 'ROME_LAST = 0xffff', 'ROME_LAST = 0x2fffff'),
+    (Q, 'ROME_LAST = 0xffff', 'ROME_LAST = 0x301'),
+    (Q, '(state & (STATE_PATCHED | STATE_SETTINGS)) == (STATE_PATCHED | STATE_SETTINGS)', 'state & STATE_PATCHED'),
+    (Q, '(state & (STATE_PATCHED | STATE_SETTINGS)) == (STATE_PATCHED | STATE_SETTINGS)', '0'),
+    (Q, 'plen <= ROME_PATCH_HEAD', 'plen < ROME_PATCH_HEAD'),
+    (Q, 'slen <= ROME_SETTINGS_HEAD', 'slen < ROME_SETTINGS_HEAD'),
+    (Q, 'ROME_PATCH_HEAD = 28', 'ROME_PATCH_HEAD = 20'),
+    (Q, 'ROME_SETTINGS_HEAD = 4', 'ROME_SETTINGS_HEAD = 20'),
+    (Q, '!(state & STATE_PATCHED) && send', 'send'),
+    (Q, 'patch, plen, ROME_PATCH_HEAD))', 'patch, plen, ROME_PATCH_HEAD) == 7)'),
+    (Q, 'settings, slen, ROME_SETTINGS_HEAD))', 'settings, slen, ROME_SETTINGS_HEAD) == 7)'),
+    (Q, 'if (btfw_settle(b)) {', 'if (0) {'),
+    (Q, 'BTFW_NAME_MAX, "%s", btfw_real_name(n));', 'BTFW_NAME_MAX, "%s", n);'),
+    (Q, 'if (b->stays)\n\t\treturn rome_load', 'if (0)\n\t\treturn rome_load'),
 ]
-ONLY = [i for i, m in enumerate(M) if os.environ.get('ONLY', '') in ('', m[0][5:8])]
+# PICK=text: only the mutants whose old text has it
+ONLY = [i for i, m in enumerate(M) if os.environ.get('ONLY', '') in ('', m[0][5:8]) and os.environ.get('PICK', '') in m[1]]
 
 def one(i):
     f, a, b = M[i]

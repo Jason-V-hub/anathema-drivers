@@ -53,7 +53,8 @@ bool model_set(struct model *m, const char *k, const char *s)
 #define IS(x) (!strcmp(k, #x))
 #define NUM(x) if (IS(x)) { m->x = (__typeof__(m->x))v; return true; }
 	if (IS(kind)) {
-		m->kind = !strcmp(s, "7260") ? M_7260 : !strcmp(s, "8260") ? M_8260 : !strcmp(s, "tlv") ? M_TLV : !strcmp(s, "mtk") ? M_MTK : !strcmp(s, "qca") ? M_QCA : M_RTL;
+		m->rome = !strcmp(s, "rome");
+		m->kind = !strcmp(s, "7260") ? M_7260 : !strcmp(s, "8260") ? M_8260 : !strcmp(s, "tlv") ? M_TLV : !strcmp(s, "mtk") ? M_MTK : !strcmp(s, "qca") || m->rome ? M_QCA : M_RTL;
 		return true;
 	}
 	if (IS(version)) { hex(m->version, 10, s); return true; }
@@ -373,13 +374,15 @@ static void mediatek(struct model *m, uint16_t op, const uint8_t *cmd, uint32_t 
 
 /* Qualcomm Atheros AR3012. Its own requests, all of them without value and index: 1 the first 20 bytes of a file (the rest comes on
  * the bulk pipe), 5 the state, 7 "normal mode", 9 the versions, 10 "be the finished device": it leaves the bus and comes back. */
-enum { Q_PATCH = 0x80, Q_SETTINGS = 0x40, Q_MODE = 0x3f, Q_NORMAL = 0x0e, Q_HEAD = 20 };
+enum { Q_PATCH = 0x80, Q_SETTINGS = 0x40, Q_MODE = 0x3f, Q_NORMAL = 0x0e, Q_HEAD = 20, ROME_HEAD = 28, ROME_HEAD2 = 4 };
 
 static int qualcomm(struct model *m, uint8_t type, uint8_t request, uint16_t value, uint16_t index, uint8_t *buf, uint32_t len)
 {
 	static const struct { uint8_t type, len; } form[11] = { [1] = { 0x40, Q_HEAD }, [5] = { 0xc0, 1 }, [7] = { 0x40, 0 }, [9] = { 0xc0, 20 }, [10] = { 0x40, 0 } };
 	int n = (int)++m->answers;
-	if (value || index || request > 10 || !form[request].type || form[request].type != type || form[request].len != len) {
+	uint32_t head = !m->rome ? Q_HEAD : m->state & Q_PATCH ? ROME_HEAD2 : ROME_HEAD;
+	if (value || index || request > (m->rome ? 9 : 10) || !form[request].type || form[request].type != type || (request == 1 ? head : form[request].len) != len ||
+	    (m->rome && request == 7)) {
 		violation(m, "request %02x %02x %04x %04x, %u bytes", type, request, value, index, len);
 		return M_STALL;
 	}
@@ -390,7 +393,7 @@ static int qualcomm(struct model *m, uint8_t type, uint8_t request, uint16_t val
 	if (type == 0x40 && n == m->bad)
 		return M_STALL;
 	if (request == 5)
-		buf[0] = m->running ? Q_PATCH | Q_SETTINGS | Q_NORMAL : m->state;
+		buf[0] = m->running ? Q_PATCH | Q_SETTINGS | (m->rome ? 0 : Q_NORMAL) : m->state;
 	else if (request == 9) {
 		memset(buf, 0, 20);
 		put32(buf, m->chip);
@@ -404,8 +407,8 @@ static int qualcomm(struct model *m, uint8_t type, uint8_t request, uint16_t val
 		const uint8_t *f = second ? m->fw2 : m->fw;
 		size_t fl = second ? m->fw2_len : m->fw_len;
 		trace(m, 'q', buf, len);
-		m->want = le32(buf + 8);
-		if (f && (memcmp(buf, f, Q_HEAD) || m->want != fl - Q_HEAD))
+		m->want = m->rome ? (uint32_t)(fl - head) : le32(buf + 8);         /* Rome's files: how it knows the end isn't known */
+		if (f && (memcmp(buf, f, head) || m->want != fl - head))
 			violation(m, "not the head of the %s", second ? "settings" : "patch");
 		m->down = true;
 		m->hole = false;
@@ -443,7 +446,7 @@ static int qualcomm_data(struct model *m, const uint8_t *d, uint32_t len)
 		return M_TIMEOUT;
 	if (n == m->bad)
 		return M_STALL;
-	if (f && !m->hole && memcmp(f + Q_HEAD + m->got, d, len))
+	if (f && !m->hole && memcmp(f + (!m->rome ? Q_HEAD : second ? ROME_HEAD2 : ROME_HEAD) + m->got, d, len))
 		violation(m, "wrong bytes from %zu", m->got);
 	trace(m, 'b', d, len);
 	if (n == m->junk) {
@@ -455,6 +458,8 @@ static int qualcomm_data(struct model *m, const uint8_t *d, uint32_t len)
 	if (m->got == m->want) {
 		m->down = false;
 		m->state |= second ? Q_SETTINGS : Q_PATCH;
+		if (m->rome && second)
+			m->running = !m->stubborn && !m->hole;  /* a controller at once, still on the bus */
 	}
 	return (int)len;
 }
@@ -522,6 +527,8 @@ int model_control(struct model *m, const uint8_t *cmd, uint32_t len)
 	if (m->kind == M_QCA) {
 		if (m->running)
 			status(m, op, op != 0x0c03);
+		else if (m->rome && m->state & Q_PATCH && m->state & Q_SETTINGS)
+			return (int)len;                /* took both files, and is silent */
 		else
 			violation(m, "command %04x to the ROM", op);
 		return m->running ? (int)len : M_STALL;
@@ -654,8 +661,11 @@ void model_usb_reset(struct model *m)
 	m->resets++;
 	m->nev = m->nin = 0;
 	m->away = m->down = false;
-	if (m->forget)
+	if (m->forget) {
 		m->state = m->mode;
+		if (m->rome)
+			m->running = false;
+	}
 	if (m->running)
 		return;
 	/* half a firmware is none */
