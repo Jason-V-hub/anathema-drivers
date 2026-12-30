@@ -119,6 +119,35 @@ static void heldFrames()
 	anaFrameDrop(h, e);
 }
 
+static void replacedFlip()
+{
+	AnaFlip flip{};
+	assert(!flip.live());
+	flip.sent(51, 100);
+	flip.waiting();
+	const uint64_t old = flip.ticket();
+	assert(flip.live() == 51 && flip.since() == 100 && flip.didWait(old));
+	// A reply to the old poll arrives after another frame was handed over.
+	flip.sent(52, 100 + kAnaFlipMaxNs);
+	assert(!flip.retire(old));
+	assert(flip.live() == 52 && !flip.didWait(flip.ticket()));
+	assert(!anaFlipOver(false, 101 + kAnaFlipMaxNs, flip.since()));
+	// Another flip can even have the same provider number and timestamp.
+	const uint64_t replaced = flip.ticket();
+	flip.sent(52, 100 + kAnaFlipMaxNs);
+	assert(!flip.retire(replaced) && flip.live() == 52);
+	const uint64_t current = flip.ticket();
+	// Only one of the two callers can retire it.
+	std::atomic<int> finished{0};
+	auto finish = [&] { if (flip.retire(current)) finished++; };
+	std::thread poll(finish);
+	finish();
+	poll.join();
+	assert(finished == 1 && !flip.live());
+	flip.sent(0, 200 + kAnaFlipMaxNs);
+	assert(!flip.live() && !flip.ticket());
+}
+
 static void frameNeverDone()
 {
 	const uint64_t at = 5000000000ull;
@@ -206,6 +235,7 @@ int main()
 	unloadRefused();
 	failedInit();
 	heldFrames();
+	replacedFlip();
 	frameNeverDone();
 	sizes();
 	pipeEnds();

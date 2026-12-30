@@ -56,6 +56,31 @@ template <class Surface, class Env> static inline void anaFrameDrop(AnaHeld<Surf
 	if (s) s->release();
 }
 
+// The framebuffer event, family and timer can observe or finish a flip from different threads.
+// Publish a local number last. Even a reused framebuffer sequence with the same timestamp is a
+// different flip. A delayed reply may retire only the flip it asked about. Wait counts are advisory.
+struct AnaFlip {
+	uint64_t issued, active, seq, at, waited;
+
+	void sent(uint64_t id, uint64_t when)   // one writer under the show lock, or just the family
+	{
+		if (++issued == 0) ++issued;       // zero means no outstanding flip
+		__atomic_store_n(&at, when, __ATOMIC_RELAXED);
+		__atomic_store_n(&seq, id, __ATOMIC_RELAXED);
+		__atomic_store_n(&active, id ? issued : 0, __ATOMIC_RELEASE);
+	}
+	uint64_t ticket() const { return __atomic_load_n(&active, __ATOMIC_ACQUIRE); }
+	uint64_t sequence() const { return __atomic_load_n(&seq, __ATOMIC_RELAXED); }
+	uint64_t live() const { return ticket() ? sequence() : 0; }
+	uint64_t since() const { return __atomic_load_n(&at, __ATOMIC_RELAXED); }
+	void waiting() { __atomic_store_n(&waited, ticket(), __ATOMIC_RELAXED); }
+	bool didWait(uint64_t number) const { return __atomic_load_n(&waited, __ATOMIC_RELAXED) == number; }
+	bool retire(uint64_t number)
+	{
+		return number && __atomic_compare_exchange_n(&active, &number, 0, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+	}
+};
+
 // A frame the framebuffer never says is shown: after this long it counts as shown, else our poll would ask 2000 times a second
 // for ever. Our framebuffers give up by themselves before (500 ms). now may be a little older than at: another thread's clock.
 static const uint64_t kAnaFlipMaxNs = 1000000000ull;

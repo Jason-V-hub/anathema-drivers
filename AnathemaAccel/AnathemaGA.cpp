@@ -140,9 +140,7 @@ struct DPState {
 	const AnaScanoutOps *ops;       // the framebuffer's contract (AnaScanout.h), or legacyOps for one without it
 	bool contract;                  // ops came from the framebuffer
 	AnaScanout sc;                  // CPU mapping of the scan-out memory, for frames the framebuffer does not take
-	uint64_t flipSeq;               // the live transaction's frame, until the framebuffer says it is shown (0: none)
-	uint64_t flipAt;                // when that frame was handed over
-	bool flipWaited;                // it was not done yet when the family first asked
+	AnaFlip flip;                   // the live frame until the framebuffer says it is shown
 	uint64_t perfAt;                // performTransaction of the live transaction
 	AnaHeld<OSObject> held;         // the live transaction's surface, held back while the GPU still draws it (dp_showHeld)
 	IOLock *showLock;               // one thread at a time shows a frame here (null, no memory: no frame is held)
@@ -1323,9 +1321,7 @@ static bool dp_flip(DPState &p, void *sfc, IOMemoryDescriptor *md, uint32_t off,
 	// the transaction completes once the framebuffer says the frame is shown (virtio: the host has taken the flip, its
 	// fenced flush answered; NVIDIA: the display engine latched it): until then the buffer it replaces may still be
 	// read, and CoreDisplay would draw into it again (isTransactionComplete)
-	p.flipAt = mach_absolute_time();
-	p.flipWaited = false;
-	p.flipSeq = f.seq;
+	p.flip.sent(f.seq, mach_absolute_time());
 	gFlips++;
 	uint64_t t1 = mach_absolute_time();
 	gFlipNs += t1 - t0;
@@ -1571,22 +1567,30 @@ static bool dp_showHeld(void *pipe)
 // gives once the answer is there
 static bool dp_flipDone(DPState &p)
 {
-	uint64_t seq = p.flipSeq;
-	if (!seq || !p.fb) return true;
+	const uint64_t ticket = p.flip.ticket();
+	if (!ticket || !p.fb) return true;
+	const uint64_t seq = p.flip.sequence(), start = p.flip.since();
+	const uint64_t current = p.flip.ticket();
+	if (!seq || current != ticket) return !current;
 	// (AnathemaFB says done as well when the host leaves the flip unanswered for 400 ms: vgPipeDone; AnathemaNouveau
 	// when the display engine has not latched it in 500 ms)
-	if (p.ops->done && !p.ops->done(p.fb, seq)) {
+	const bool pending = p.ops->done && !p.ops->done(p.fb, seq);
+	if (pending) {
 		uint64_t now, at;
 		absolutetime_to_nanoseconds(mach_absolute_time(), &now);
-		absolutetime_to_nanoseconds(p.flipAt, &at);
+		absolutetime_to_nanoseconds(start, &at);
 		if (!anaFlipOver(false, now, at)) return false;
-		static int never;
-		if (never++ < 8) IOLog("anathema-dp: %s never said that frame %llu is shown: given up\n", p.fb->getName(), seq);
 	}
 	// the family and the poll ask on different threads: only this flip is cleared, not one sent meanwhile
-	if (OSCompareAndSwap64(seq, 0, &p.flipSeq) && p.flipWaited) {
+	if (!p.flip.retire(ticket)) return !p.flip.ticket();    // ask again if another frame replaced this one during done()
+	if (pending) {
+		static uint32_t never;
+		if (__atomic_fetch_add(&never, 1, __ATOMIC_RELAXED) < 8)
+			IOLog("anathema-dp: %s never said that frame %llu is shown: given up\n", p.fb->getName(), seq);
+	}
+	if (p.flip.didWait(ticket)) {
 		uint64_t ns = 0;
-		absolutetime_to_nanoseconds(mach_absolute_time() - p.flipAt, &ns);
+		absolutetime_to_nanoseconds(mach_absolute_time() - start, &ns);
 		gFlipWaits++;
 		gFlipWaitNs += ns;
 	}
@@ -1608,7 +1612,7 @@ static uintptr_t dp_isTransactionComplete(void *self, uintptr_t, uintptr_t, uint
 		}
 		return 1;
 	}
-	p.flipWaited = true;
+	p.flip.waiting();
 	if (p.txPoll) p.txPoll->setTimeoutUS(500);
 	return 0;
 }
@@ -1625,7 +1629,7 @@ static void dp_txPoll(OSObject *pipe, IOTimerEventSource *t)
 static void dp_frameEvent(void *pipe, uint32_t event, uint64_t seq)
 {
 	if (event != kAnaScanoutEventFrameDone || !pipe) return;
-	uint64_t live = dps(pipe).flipSeq;
+	uint64_t live = dps(pipe).flip.live();
 	if (live && seq >= live) fam_pipe_signalTransactionInterrupt(pipe, pipe);
 }
 typedef uintptr_t (*dp_tx_fn)(void *, uintptr_t);
