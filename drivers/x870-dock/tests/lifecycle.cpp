@@ -37,10 +37,12 @@ struct OSNumber : OSObject {
 constexpr int gIOServicePlane = 1;
 struct IOService : OSObject {
     IOService *parent = nullptr;
+    unsigned parentLookups = 0;
     bool asmedia = false, xhcipci = false, inactive = false;
     virtual bool isInactive() { return inactive; }
     IOService *copyParentEntry(int plane) {
         assert(plane == gIOServicePlane && !released);
+        ++parentLookups;
         return parent;
     }
     IOService *metaCast(const char *name) {
@@ -193,12 +195,14 @@ int main() {
     X870HostReadback witness;
     assert(!witness.probe(nullptr, &score));
     for (int i = 0; i < 7; ++i) {
-        IOPCIDevice parent;
+        IOPCIDevice parent, ancestor;
         IOService controller, port;
         IOUSBHostDevice adapter;
         adapter.parent = &port;
         port.parent = &controller;
         controller.parent = &parent;
+        // The first PCI function ends the search even if it does not match.
+        parent.parent = &ancestor;
         controller.asmedia = i == 0;
         controller.xhcipci = i != 2;
         if (i == 3) parent.id = 0x24251b21;
@@ -211,6 +215,7 @@ int main() {
         assert(port.released == (i != 5));
         assert(parent.released == (i != 5 && i != 6));
         assert(parent.reads == (i < 2 ? 2u : i == 3 ? 1u : 0u));
+        assert(!parent.parentLookups && !ancestor.released && !ancestor.reads);
         assert(!adapter.opens && !port.opens && !controller.opens && !parent.opens);
         if (i < 2) {
             const auto expected = i == 0 ? "asmedia=1 xhcipci=1" : "asmedia=0 xhcipci=1";
@@ -224,7 +229,28 @@ int main() {
         IOService layers[28];
         for (unsigned i=0; i<27; ++i) layers[i].parent = layers+i+1;
         assert(!witness.probe(&layers[0], &score));
-        for (unsigned i=0; i<28; ++i) assert(layers[i].released == (i && i <= 24));
+        for (unsigned i=0; i<28; ++i) {
+            assert(layers[i].released == (i && i <= 24));
+            assert(layers[i].parentLookups == (i < 24 ? 1u : 0u));
+        }
+    }
+    // Parent 24 can identify the host. Never fetch parent 25.
+    for (unsigned depth=23; depth<=25; ++depth) {
+        IOService layers[25];
+        IOPCIDevice endpoint;
+        for (unsigned i=1; i<depth; ++i) layers[i-1].parent = &layers[i];
+        layers[depth-1].xhcipci = true;
+        layers[depth-1].parent = &endpoint;
+        const size_t before = logs.size();
+        assert(!witness.probe(&layers[0], &score));
+        const bool seen = depth <= 24;
+        assert(endpoint.reads == (seen ? 2u : 0u));
+        assert(endpoint.released == seen && !endpoint.parentLookups);
+        assert((logs.find("X870Dock host", before) != std::string::npos) == seen);
+        for (unsigned i=0; i<depth; ++i) {
+            assert(layers[i].released == (i != 0));
+            assert(layers[i].parentLookups == (i < 24 ? 1u : 0u));
+        }
     }
     {
         IOPCIDevice pciDev;
