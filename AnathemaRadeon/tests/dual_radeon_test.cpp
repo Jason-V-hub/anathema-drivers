@@ -30,12 +30,15 @@ static void exercise(const Discovery &ip, uint64_t cookie, unsigned width, unsig
         return planMapped(ip,f,vm,read,spans.data(),pages,write,head,out.data(),cap);
     };
     const size_t n=plan(out.size());
-    assert(n && n%words==0);
+    assert(n && n%words==0 && n<=out.size());
+    std::fill(out.begin(),out.end(),poison);
+    assert(plan(n)==n);
+    for (size_t i=n;i<out.size();++i) assert(out[i]==poison);
     // Replay the encoded addresses into separate CPU buffers, including
     // unmapped holes between source runs and guard regions on both sides.
     const size_t guard=4096;
     std::vector<unsigned char> input, output, expected;
-    const bool replay=(!pad && !gap) || (pad==128 && gap==11);
+    const bool replay=!gap || (pad==128 && gap==11);
     if (replay) {
         input.assign(spans.back().va-from+page,0xcc);
         output.assign(guard*2+f.need,0xaa);
@@ -85,7 +88,18 @@ static void exercise(const Discovery &ip, uint64_t cookie, unsigned width, unsig
         const size_t full=f.need/run, tail=f.need%run;
         assert(n/words==full*((run+limit-1)/limit)+(tail+limit-1)/limit);
     }
+    // Translate all runs equally so gaps and packet count stay unchanged.
+    // The last mapping may end at the exclusive VM ceiling, never beyond it.
+    const uint64_t shift=vm.end-(spans.back().va+spans.back().bytes);
+    for (auto &m:spans) m.va+=shift;
+    assert(plan(n)==n);
+    const auto *last=out.data()+n-words;
+    const uint64_t unused=pages*page-(f.mdOffset+f.need);
+    assert(va(last+3)+last[1]+1==vm.end-unused);
     std::fill(out.begin(),out.end(),poison);
+    spans.back().bytes+=4;
+    assert(!plan(out.size()));
+    spans.back().bytes-=4;
     assert(!plan(n-1));
     read.space.adapter=3-cookie;
     assert(!plan(out.size()));
@@ -102,6 +116,7 @@ int main()
                                      : Discovery{{11,0,0},{6,0,0},Engine::V60};
         exercise(ip,cookie,1024,768,0,0);
         exercise(ip,cookie,1920,1080,0,0);
+        exercise(ip,cookie,1920,1080,128,0);
         exercise(ip,cookie,3840,2160,0,0);
         for (unsigned pad:{0,4,128}) for (unsigned gap:{1,2,11,511,1025})
             exercise(ip,cookie,1920,1080,pad,gap);
