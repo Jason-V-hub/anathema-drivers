@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // The rules by which a display pipe shows its frames (AnathemaGA.cpp), apart from the kernel's calls. Header-only so the host
 // test (faulttest.cpp) checks the code the kext runs.
 #pragma once
@@ -9,31 +10,37 @@ static inline bool anaFamilyBool(uintptr_t r) { return (r & 0xff) != 0; }
 // A frame held back while the GPU still draws its surface. Two threads may want to show it: the family's and our poll's. The
 // family drops the transaction it came with whenever it likes (a mode change, sleep, its watchdog), so what is held is the
 // surface, with a reference, never the transaction; and one thread at a time shows anything on a pipe.
-//   Env: lock(), tryLock(), unlock(); show(surface); ready(surface), whether it may be shown now
+// A poll must see the surface, its last submission and its arrival time from the same frame, all under the lock.
+//   Env: lock(), tryLock(), unlock(); show(surface); ready(surface, mark, at), whether it may be shown now
 template <class Surface> struct AnaHeld {
-	Surface *volatile surface;
+	Surface *surface;
+	uint64_t mark, at;
 };
-// a new frame: shown at once, or held (hold). One held before is not shown any more.
-template <class Surface, class Env> static inline void anaFrameComes(AnaHeld<Surface> &h, Env &env, Surface *s, bool hold)
+// a new frame: shown at once (mark zero), or held. One held before is not shown any more.
+template <class Surface, class Env> static inline void anaFrameComes(AnaHeld<Surface> &h, Env &env, Surface *s, uint64_t mark, uint64_t at)
 {
 	env.lock();
 	Surface *const old = h.surface;
-	if (hold) s->retain();
-	h.surface = hold ? s : nullptr;
-	if (!hold) env.show(s);
+	if (mark) {
+		s->retain();
+		h = {s, mark, at};
+	} else {
+		h = {};
+		env.show(s);
+	}
 	env.unlock();
 	if (old) old->release();
 }
 // true once nothing is held any more; false: ask again (it is not ready, or the other thread is showing it)
 template <class Surface, class Env> static inline bool anaFrameTry(AnaHeld<Surface> &h, Env &env)
 {
-	if (!h.surface) return true;
+	// Even an empty slot may mean the other thread is still showing an immediate frame.
 	if (!env.tryLock()) return false;
 	Surface *const s = h.surface;
-	const bool go = s && env.ready(s);
+	const bool go = s && env.ready(s, h.mark, h.at);
 	if (go) {
 		env.show(s);
-		h.surface = nullptr;    // only now: until then the other thread must not take the frame for shown
+		h = {};
 	}
 	env.unlock();
 	if (go) s->release();
@@ -44,7 +51,7 @@ template <class Surface, class Env> static inline void anaFrameDrop(AnaHeld<Surf
 {
 	env.lock();
 	Surface *const s = h.surface;
-	h.surface = nullptr;
+	h = {};
 	env.unlock();
 	if (s) s->release();
 }

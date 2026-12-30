@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // AnathemaGA: a software IOGraphicsAccelerator2 for an unaccelerated framebuffer (QEMU -vga std), so that
 // 27's IOPresentment can create a display pipe. Built with runtime vtables (RuntimeVT.h): only the vendor
 // hooks below are ours. Slot numbers and hook names come from the family vtables in KDK 26B131 and Tahoe's
@@ -145,7 +146,6 @@ struct DPState {
 	uint64_t perfAt;                // performTransaction of the live transaction
 	AnaHeld<OSObject> held;         // the live transaction's surface, held back while the GPU still draws it (dp_showHeld)
 	IOLock *showLock;               // one thread at a time shows a frame here (null, no memory: no frame is held)
-	uint64_t heldMark, heldAt;      // the newest submission into its surface when it came, and when
 	IOWorkLoop *loop;               // the accelerator's, with a reference: the poll is taken off it at the end
 	IOTimerEventSource *txPoll;     // asks done() until the frame is shown (on the accelerator's loop)
 	thread_call_t announce;
@@ -1530,10 +1530,9 @@ struct DPEnv {
 	bool tryLock() { return !p.showLock || IOLockTryLock(p.showLock); }
 	void unlock() { if (p.showLock) IOLockUnlock(p.showLock); }
 	void show(OSObject *sfc) { dp_show(pipe, sfc); }
-	bool ready(OSObject *sfc)
+	bool ready(OSObject *sfc, uint64_t mark, uint64_t at)
 	{
-		absolutetime_to_nanoseconds(mach_absolute_time() - p.heldAt, &ns);
-		uint64_t mark = p.heldMark;
+		absolutetime_to_nanoseconds(mach_absolute_time() - at, &ns);
 		still = mark && dp_surfaceBusy(fam_pipe_getFramebuffer(pipe), sfc, &mark);
 		return !still || ns >= kHoldMaxNs;
 	}
@@ -1547,12 +1546,7 @@ static uintptr_t dp_performTransaction(void *self, uintptr_t tx, uintptr_t, uint
 	uint64_t mark = 0;      // (only work submitted before this frame holds it, not the next frames' into the same surface)
 	DPEnv env{self, p};
 	const bool hold = p.ops && p.showLock && dp_surfaceBusy(fam_pipe_getFramebuffer(self), sfc, &mark) && mark;
-	if (hold) {
-		p.heldAt = p.perfAt;
-		p.heldMark = mark;
-		__sync_synchronize();
-	}
-	anaFrameComes(p.held, env, sfc, hold);
+	anaFrameComes(p.held, env, sfc, hold ? mark : 0, p.perfAt);
 	if (hold && p.txPoll) p.txPoll->setTimeoutUS(500);
 	return kIOReturnSuccess;
 }
@@ -1562,9 +1556,9 @@ static bool dp_showHeld(void *pipe)
 {
 	DPState &p = dps(pipe);
 	DPEnv env{pipe, p};
-	const bool held = p.held.surface != nullptr;
+	if (!p.showLock) return true;           // without a lock this pipe never holds a frame
 	if (!anaFrameTry(p.held, env)) return false;
-	if (!held || !env.ns) return true;      // (nothing was held, or the other thread has shown it)
+	if (!env.ns) return true;      // (nothing was held, or the other thread has shown it)
 	gHeld++;
 	gHeldNs += env.ns;
 	if (env.ns > 100000000ull) gHeldLong++;
