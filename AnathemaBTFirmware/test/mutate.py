@@ -136,7 +136,7 @@ M = [
     (Q, 'board && board != 0xffff && !patch', 'board && board != 0xffff'),
     (Q, '(board == 0x030a || board == 0x030b)', '0'),
     (Q, 'snprintf(to, BTFW_NAME_MAX, "%s", btfw_real_name(n));\n\treturn', 'snprintf(to, BTFW_NAME_MAX, "%s", n);\n\treturn'),
-    (Q, 'if (!btfw_settle_soon(b))\n\t\t\treturn BTFW_RUNNING;', 'return BTFW_RUNNING;'),
+    (Q, 'if (!btfw_settle_soon(b))\n\t\t\treturn wcn_hears(b) ? BTFW_RUNNING : BTFW_REFUSED;', 'return BTFW_RUNNING;'),
     (Q, 'if (ask(b, REQ_STATE, &state, 1) || (state & both) == both)\n\t\t\treturn BTFW_FAILED;', ''),
     (Q, 'other < (state & STATE_PATCHED ? 1 : 2)', 'other < 1'),
     (Q, 'other < (state & STATE_PATCHED ? 1 : 2)', 'other < 2'),
