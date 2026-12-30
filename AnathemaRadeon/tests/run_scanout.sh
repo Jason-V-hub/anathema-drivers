@@ -45,3 +45,8 @@ sed -n '/^read_pipe_reg(/,/^}/p; /^read_pipes(/,/^}/p' xkpi_guard.c | sed 's/^re
 "$tmp/test"
 "${CC:-cc}" -std=gnu11 "${flags[@]}" tests/read_pipes.c lkpi/fbguard.c -o "$tmp/test"
 "$tmp/test"
+
+# Run the XTX transport and identity checks with both P0 build configurations.
+bash tests/run_xtx_aperture.sh
+bash tests/run_xtx_identity.sh
+bash tests/run_xtx_guard.sh

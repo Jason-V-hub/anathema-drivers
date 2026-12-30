@@ -63,6 +63,13 @@ static void check(Discovery ip)
     assert(plan()==3*words && q[1]==limit-1 && q[8]==3 && q[15]==3);
     src[0].bytes=f.need;
     assert(planMapped(ip,f,s,a,src,1,b,d,q,14)==14);
+    // A caller can construct Discovery without going through identify().
+    assert(plan());
+    ip.graphics=ip.engine==Engine::V60 ? Version{10,3,0} : Version{11,0,0};
+    memset(q,0xff,sizeof(q));
+    assert(!planMapped(ip,f,s,a,src,1,b,d,q,14));
+    assert(!plan());
+    for (auto v:q) assert(v==UINT32_MAX);
 }
 int main()
 {
