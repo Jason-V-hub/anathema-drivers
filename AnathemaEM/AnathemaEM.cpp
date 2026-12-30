@@ -157,6 +157,9 @@ static bool advancedTx(em_mac_type t) { return t >= em_82575 && t <= em_i210; }
 /* PCI Express Link Control (OpenBSD's pcireg.h), for em_disable_aspm */
 enum { kPcieLinkControl = 0x10, kPcieAspmL0s = 0x0001, kPcieAspmL1 = 0x0002 };
 
+/* PCIe interrupt cause of the 82575 family (I210 datasheet 8.8.1), not in the shared code */
+enum { kPicause = 0x5B88 };
+
 /* a physically contiguous, device-visible block */
 struct DmaBlock {
     IOBufferMemoryDescriptor *md;
@@ -269,6 +272,7 @@ private:
     int intrIndex;
     volatile uint32_t pendingIcr;
     uint32_t watchdogEvents;
+    bool stallTold;          /* tellStall() has said it once since start() */
 
     bool linkActive;
     uint16_t linkSpeed, linkDuplex;
@@ -305,6 +309,7 @@ private:
     void irqOn(bool on);
     void rest(const char *why);
     void cardLost();
+    void tellStall();
     void watchdog();
     bool hwInit();
     void bringUp();
@@ -696,11 +701,28 @@ void AnathemaEM::readCounters() {
     estats->dot3RxExtraEntry.resourceErrors += rnbc;
 }
 
+/* What tells the causes of a dead transmitter apart (README.md, "When the watchdog speaks"). Before the reset, which wipes it */
+void AnathemaEM::tellStall() {
+    struct em_hw *hw = &sc.hw;
+    IOService *nub = pci->getProvider();
+    IOPCIDevice *bridge = nub ? OSDynamicCast(IOPCIDevice, nub->getProvider()) : NULL;
+    LOG("stall: PCI command %04x status %04x, bridge command %04x, CTRL %08x STATUS %08x EECD %08x PICAUSE %02x",
+        pci->configRead16(kIOPCIConfigCommand), pci->configRead16(kIOPCIConfigStatus),
+        bridge ? bridge->configRead16(kIOPCIConfigCommand) : 0xffff, E1000_READ_REG(hw, CTRL), E1000_READ_REG(hw, STATUS),
+        E1000_READ_REG(hw, EECD), igbFamily(hw->mac_type) ? EM_READ_REG(hw, kPicause) : 0);
+    LOG("stall: TCTL %08x TXDCTL %08x TDBA %08x:%08x (ours %08x) TDLEN %x, RCTL %08x RXDCTL %08x RDH %u RDT %u, frames received %u",
+        E1000_READ_REG(hw, TCTL), E1000_READ_REG(hw, TXDCTL(0)), E1000_READ_REG(hw, TDBAH(0)), E1000_READ_REG(hw, TDBAL(0)),
+        (uint32_t)txRing.pa, E1000_READ_REG(hw, TDLEN(0)), E1000_READ_REG(hw, RCTL), E1000_READ_REG(hw, RXDCTL(0)),
+        E1000_READ_REG(hw, RDH(0)), E1000_READ_REG(hw, RDT(0)), E1000_READ_REG(hw, GPRC));
+}
+
 /* em_watchdog: the transmit unit made no progress for ANA_TX_TIMEOUT seconds */
 void AnathemaEM::watchdog() {
     struct em_hw *hw = &sc.hw;
     LOG("watchdog: head %u tail %u TDH %u TDT %u", txProd, txCons, E1000_READ_REG(hw, TDH(0)),
         E1000_READ_REG(hw, TDT(0)));
+    if (!stallTold) tellStall();
+    stallTold = true;
     watchdogEvents++;
     if (estats) estats->dot3TxExtraEntry.resets++;
     bringUp();

@@ -60,6 +60,29 @@ builds AnathemaGbE instead, never both, since they match the same cards. The Mac
 AnathemaGbE. Tested only in QEMU, no real card yet (below). The third-party AppleIGB (`M27_NET_3P`) matches the
 I210/I350/82576 IDs: do not build both.
 
+## When the watchdog speaks
+
+`watchdog: head 9 tail 0 TDH 0 TDT 9` says that frames wait and none left for 5 s or more; the chip is then reset, the link
+goes down for some seconds, and `ifconfig` shows "inactive" and "<unknown type>" until it is back: that is a result of the
+reset, not a fault of its own. The first time after a start two lines `stall:` follow, read before the reset. On the I210:
+
+| Value | Means |
+|---|---|
+| PCI command, bit 2 (`4`) clear | bus mastering is off at the card |
+| bridge command, bit 2 clear (`ffff`: no bridge found) | the bridge above it lets no transfer through |
+| PCI status, bit 12 or 13 set, or PICAUSE bit 5 (`20`) set | a transfer was refused: a wrong address, or an IOMMU. The chip then stops all transfers until its reset |
+| CTRL bit 2 set, or STATUS bit 19 clear | the chip was told to transfer nothing (GIO master disable) |
+| STATUS bit 21 or EECD bit 9 clear | its reset, or loading its settings, is not done |
+| EECD bit 19 clear | no flash: the settings come from the chip's own memory (iNVM) |
+| TXDCTL bit 25 clear | the transmit queue is not enabled |
+| TCTL bit 1 clear | the transmitter is off |
+| TDBA not `0:ours`, TDLEN not `1000` | the ring's address or length was lost |
+| "frames received" not 0, RDH 0 | receiving fails too: the cause is common to all transfers |
+| RDH not 0 | receiving works, so transfers do: the cause is in the transmit part |
+| all of it as it should be, TDH 0 | the queue is dead although it says it is enabled |
+
+PICAUSE bit 4 only says that bus mastering was off once, which this driver does itself.
+
 ## Tested (QEMU models only, 2026-12-15)
 
 macOS 27.3 (26C5056a) headless guest, 3 GB, `-netdev user`. Each macOS run: the driver attaches (`AnathemaEM: <part>
