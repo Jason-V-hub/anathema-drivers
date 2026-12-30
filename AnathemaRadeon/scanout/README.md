@@ -118,6 +118,19 @@ This checks geometry only. Verify the adapter, timing selection, complete
 display route, uncompressed layout, viewport origin and in-use surface
 independently. The helper performs no device access, allocation or copy.
 
+For a stronger host comparison, `matchApuPrimary` in `apu_primary.h`
+takes the same inputs plus both controls on all four pipes and the
+named pipe’s surface words. Mark only successfully observed words as
+present. A missing or all-ones word refuses the whole comparison.
+
+The sole unblanked pipe must select its own running timing generator.
+The check requires a linear, unrotated, unmirrored primary at origin
+zero with compression and cursor disabled. With no pending flip, the
+requested, earliest in-use and current addresses must agree in VMID 0.
+The decoded picture must still match the guard and console. This is
+a consistency check on supplied values. Verify the adapter, revision,
+complete unscaled route and stability separately.
+
 ## XTX boot framebuffer handoff
 
 Use `planBootCopy` only after discovery and independent confirmation of the

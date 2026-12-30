@@ -10,6 +10,31 @@
 #define R_(x) reg##x
 #include "../xkpi_regs_dcn.h"
 
+/* Additional fields consumed from supplied words in scanout/apu_primary.h.
+ * No offsets or chip assignments needed for the offline comparison. */
+#define APU_FIELD(reg, field, mask) _Static_assert(reg##__##field##_MASK == (mask), #reg " " #field)
+#define APU_PRIMARY(n) \
+	APU_FIELD(HUBP##n##_DCHUBP_CNTL, HUBP_VTG_SEL, 0xf0); \
+	APU_FIELD(HUBP##n##_DCSURF_SURFACE_CONFIG, ROTATION_ANGLE, 0x300); \
+	APU_FIELD(HUBP##n##_DCSURF_SURFACE_CONFIG, H_MIRROR_EN, 0x400); \
+	APU_FIELD(HUBP##n##_DCSURF_TILING_CONFIG, SW_MODE, 0x1f); \
+	APU_FIELD(HUBP##n##_DCSURF_PRI_VIEWPORT_START, PRI_VIEWPORT_X_START, 0x3fff); \
+	APU_FIELD(HUBP##n##_DCSURF_PRI_VIEWPORT_START, PRI_VIEWPORT_Y_START, 0x3fff0000); \
+	APU_FIELD(HUBPREQ##n##_DCSURF_SURFACE_CONTROL, PRIMARY_SURFACE_DCC_EN, 2); \
+	APU_FIELD(HUBPREQ##n##_VMID_SETTINGS_0, VMID, 0xf); \
+	APU_FIELD(HUBPREQ##n##_DCSURF_FLIP_CONTROL, SURFACE_FLIP_PENDING, 0x100); \
+	APU_FIELD(HUBPREQ##n##_DCSURF_SURFACE_INUSE, SURFACE_INUSE_ADDRESS, 0xffffffffu); \
+	APU_FIELD(HUBPREQ##n##_DCSURF_SURFACE_INUSE_HIGH, SURFACE_INUSE_ADDRESS_HIGH, 0xffff); \
+	APU_FIELD(HUBPREQ##n##_DCSURF_SURFACE_INUSE_HIGH, SURFACE_INUSE_VMID, 0xf0000000u); \
+	APU_FIELD(HUBPREQ##n##_DCSURF_SURFACE_EARLIEST_INUSE, SURFACE_EARLIEST_INUSE_ADDRESS, 0xffffffffu); \
+	APU_FIELD(HUBPREQ##n##_DCSURF_SURFACE_EARLIEST_INUSE_HIGH, SURFACE_EARLIEST_INUSE_ADDRESS_HIGH, 0xffff); \
+	APU_FIELD(HUBPREQ##n##_DCSURF_SURFACE_EARLIEST_INUSE_HIGH, SURFACE_EARLIEST_INUSE_VMID, 0xf0000000u); \
+	APU_FIELD(CURSOR0_##n##_CURSOR_CONTROL, CURSOR_ENABLE, 1)
+APU_PRIMARY(0);
+APU_PRIMARY(1);
+APU_PRIMARY(2);
+APU_PRIMARY(3);
+
 /* The decoder applies the masks checked for pipe 0 in xkpi_regs_dcn.h
  * to every pipe. Check the other three against the same definitions. */
 #define SAME_MASK(unit, field) \
