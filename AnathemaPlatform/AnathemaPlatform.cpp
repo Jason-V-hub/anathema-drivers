@@ -894,7 +894,11 @@ OSDefineMetaClassAndStructors(AnathemaButtons, AnathemaPolled)
 // The slider (and macOS's own answer to a brightness key) comes in two steps, seen in 26C62: corebrightnessd asks with
 // "brightness-probe" = the slider's place, reads "linear-brightness-probe" = the light that would be, and only then sets
 // "linear-brightness" to that. Without an answer it sets nothing and the panel stays. Our two scales are the same one: the
-// firmware's levels are steps for the eye already. A question must not move the panel.
+// firmware's levels are steps for the eye already. A question must not move the panel by itself, but WindowServer only asks
+// when it is told to set (one trace of its threads and 20 moves in 26C62): the light then goes to the display with its next update, and if
+// that update draws a frame the light is dropped for good, at least without a display pipe (no graphics acceleration). A drag
+// at the slider draws all the time. So a question that nobody has followed up after kFollowUp ms is followed up here.
+enum { kFollowUp = 60 };            // macOS's own set comes 3 to 54 ms after the question
 enum { kBrightnessRange = 1024, kBrightnessStep = kBrightnessRange / 16 };
 // The level kept from the last session is never given back darker than this: the login window has to be seen.
 enum { kBrightnessAtLogin = kBrightnessRange / 5 };
@@ -911,6 +915,10 @@ class AnathemaBacklight : public IODisplayParameterHandler {
     size_t count;
     uint32_t value;             // 0..kBrightnessRange, as last set or read
     uint32_t asked;             // the last "brightness-probe"
+    volatile bool open;         // and that light has not been set yet
+    uint32_t followed;          // how often macOS did not
+    IOWorkLoop *loop;
+    IOTimerEventSource *timer;  // may be missing: then as macOS does it
     bool macSets;               // macOS sets the light itself: a key is only passed on
     uint32_t power;             // kIODisplayPowerState...
     bool chosen;                // somebody has set the light since the start: too late to give back the last session's
@@ -1029,6 +1037,15 @@ class AnathemaBacklight : public IODisplayParameterHandler {
         display->setProperty(kIODisplayParametersKey, all);
         all->release();
     }
+    static void unanswered(OSObject *owner, IOTimerEventSource *) {
+        AnathemaBacklight *self = (AnathemaBacklight *)owner;
+        if (!self->open) return;
+        self->open = false;
+        self->macSets = true;
+        self->set(self->asked);
+        self->publish();
+        self->setProperty("AnathemaBrightnessFollowedUp", ++self->followed, 32);
+    }
     void step(int by, uint8_t pressed) {
         if (!display || !macSets || !keys) {
             if (light && power == kIODisplayPowerStateOn) read();       // nobody tells when the firmware has set it
@@ -1064,6 +1081,9 @@ public:
         if (!lock) return false;
         if (!light) count = numbers(output, "_BCL", levels, 103);
         if ((!light && count < 4) || !start(provider)) return false;
+        loop = IOWorkLoop::workLoop();
+        timer = loop ? IOTimerEventSource::timerEventSource(this, unanswered) : nullptr;
+        if (timer && loop->addEventSource(timer) != kIOReturnSuccess) OSSafeReleaseNULL(timer);
         value = kBrightnessRange;
         if (output && output->validateObject("_BQC") == kIOReturnNotFound) {
             auto *adapter = findDevice([](IOACPIPlatformDevice *d) {
@@ -1115,6 +1135,9 @@ public:
         publish();
     }
     void free() override {
+        if (timer) loop->removeEventSource(timer);
+        OSSafeReleaseNULL(timer);
+        OSSafeReleaseNULL(loop);
         OSSafeReleaseNULL(brightnessKey);
         OSSafeReleaseNULL(powerKey);
         OSSafeReleaseNULL(linearKey);
@@ -1143,9 +1166,15 @@ public:
     }
     bool doIntegerSet(OSDictionary *, const OSSymbol *name, UInt32 v) override {
         if (name == powerKey) { power = v; apply(); return true; }
-        if (name == askKey) { asked = v > kBrightnessRange ? kBrightnessRange : v; publish(); return true; }
+        if (name == askKey) {
+            asked = v > kBrightnessRange ? kBrightnessRange : v;
+            publish();
+            if (timer && !open) { open = true; timer->setTimeoutMS(kFollowUp); }      // not put off by the next question: a drag asks all the time
+            return true;
+        }
         if (name != brightnessKey && name != linearKey) return false;
         if (name == linearKey) macSets = true;
+        if (v == asked) open = false;       // another value: an older one, on its way when the last question came
         set(v);
         publish();
         return true;
