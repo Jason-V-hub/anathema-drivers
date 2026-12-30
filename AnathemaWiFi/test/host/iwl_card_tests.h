@@ -28,8 +28,9 @@ static void wholeWay()
 	c.hw.onFrame = [&](const uint8_t *f, uint32_t n) { if ((f[0] & 0x0c) == 8) sent.emplace_back(f, f + n); };
 	uint8_t e[114]; memset(e, 0x42, sizeof e); memset(e, 0xff, 6); memcpy(e + 6, c.b->mac, 6); e[12] = 8; e[13] = 0;
 	unsigned took = 0;
+	const uint64_t until = kitNs + 60000000000ull;
 	for (int i = 0; i < 600; i++) { e[14] = (uint8_t)i; e[15] = (uint8_t)(i >> 8);
-		int x = c.b->tx(e, sizeof e); if (x == kWiFiOK) took++; else c.idle(5); if (x) i--; if (kitNs > 400000000000ull) break; }
+		int x = c.b->tx(e, sizeof e); if (x == kWiFiOK) took++; else c.idle(5); if (x) i--; if (kitNs > until) break; }
 	c.idle(50);
 	T(took == 600 && sent.size() == 600, "%u frames taken, %zu on the air", took, sent.size());
 	bool order = true;
@@ -171,7 +172,8 @@ static void locked(const char *name, bool keepMic)
 	c.plain.clear(); c.air.clear();
 	int before = c.hw.hwEncrypted;
 	uint8_t e[114]; memset(e, 0x42, sizeof e); memset(e, 0xff, 6); memcpy(e + 6, c.b->mac, 6); e[12] = 8; e[13] = 0;
-	for (int i = 0; i < 600 && kitNs < 400000000000ull; ) { e[14] = (uint8_t)i; e[15] = (uint8_t)(i >> 8); if (c.b->tx(e, sizeof e)) c.serve(5); else i++; }
+	uint64_t until = kitNs + 60000000000ull;        /* the clock of all cases together: a limit from here */
+	for (int i = 0; i < 600 && kitNs < until; ) { e[14] = (uint8_t)i; e[15] = (uint8_t)(i >> 8); if (c.b->tx(e, sizeof e)) c.serve(5); else i++; }
 	c.serve(50);
 	T(c.plain.size() == 600 && c.hw.hwEncrypted == before + 600, "%zu read, %d encrypted", c.plain.size(), c.hw.hwEncrypted - before);
 	bool order = true, hidden = true;

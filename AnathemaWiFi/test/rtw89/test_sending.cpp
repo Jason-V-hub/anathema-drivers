@@ -29,7 +29,7 @@ enum { DEVICE = 0xc852 };
 extern "C" {
 extern struct card_counts { unsigned long data, clear, keyless, eapol, bye, early, lost, back, thrown, orphans, open; } card_seen;
 extern unsigned card_asked, card_answers;
-extern void (*card_on_mgmt)(void), card_pull(bool out), (*card_answer)(const uint8_t *f, unsigned len);
+extern void (*card_on_mgmt)(void), card_pull(bool out), card_ones(void (*fatal)(void)), (*card_answer)(const uint8_t *f, unsigned len);
 extern int card_lose, card_dumb, card_stuck, card_has_key, card_slow;
 uint64_t rtw_os_now_ns(void); void host_settle(void); extern void (*host_on_worker_sleep)(void); int card_begin(void); int card_associate(uint8_t bssid[6]); void card_time(unsigned); unsigned card_keeps(void); unsigned card_waiting(void); unsigned card_unreported(void); void card_anew(void);
 void card_second(void); unsigned card_limit(unsigned set); bool card_given_up(void); extern uint64_t (*host_clock)(void); void card_on_sleep(void (*)(void)); void card_commands(unsigned);
@@ -471,6 +471,24 @@ int main()
 		printf("%lu frames at once, then none: sent in %llu ms\n", card_seen.data, (unsigned long long)(nowMs() - since));
 		T(before > 100 && card_seen.data == before, "of %lu frames sent at once only %lu went out", before, card_seen.data);
 		clean("many frames at once, then none");
+	}
+	{     /* the card's power goes in the middle of a scan: nobody waits for the scan's end (40 s) with the new start */
+		joined();
+		load = false; while (card_keeps()) IOSleep(1);
+		WiFiScanRequest q = {};
+		b->events = 0;
+		auto was = kitOnSleep; auto clock = host_clock; kitOnSleep = NULL;
+		static uint64_t t0; static auto real = [] { timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000000000ull + t.tv_nsec; };
+		t0 = real(); host_clock = []() -> uint64_t { return kitNs + (real() - t0); };
+		uint64_t since = nowMs();
+		card_ones([] { b->post(EV_FW_ERROR); });
+		b->doScan(q);
+		since = nowMs() - since;
+		card_ones(NULL);
+		kitNs = host_clock(); kitOnSleep = was; host_clock = clock;
+		T((b->events & EV_FW_ERROR) && since <= 5000, "no power in the middle of a scan: %s after %llu ms", b->events & EV_FW_ERROR ? "noticed" : "not noticed", (unsigned long long)since);
+		b->events = 0;
+		card_anew();
 	}
 	{       /* a scan without an end: nobody knows on which channel the card is now, so the access point is asked. Not when a scan ends well */
 		joined();

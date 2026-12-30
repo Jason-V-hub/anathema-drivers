@@ -41,6 +41,7 @@ int rtw_sta_numbers_lost(void);			/* after rtw_sta_poll(): true once if the link
 uint64_t rtw_sta_ap_quiet_ms(void);			/* since the last frame only our access point can have sent (../mlme/ap_life.h); ~0: none yet */
 int rtw_sta_start_anew(void);			/* true if the driver wants the card started anew, until it is */
 void rtw_sta_poll(void);				/* every second: the radio switch, and whether the firmware lives */
+void rtw_sta_still_there(void);			/* only whether the card is there and answers: every second while a scan runs, when nobody comes to rtw_sta_poll() */
 
 struct rtw_sta_scan {
 	const uint8_t *channels;			/* IEEE numbers, 2.4 and 5 GHz; NCHANNELS 0: all that are allowed */

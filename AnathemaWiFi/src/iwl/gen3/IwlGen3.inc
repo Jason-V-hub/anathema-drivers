@@ -20,7 +20,7 @@
 /* give the device buffer `vid` (1..N) at ring position `slot` */
 void IwlBackend::rxPut(uint32_t slot, uint32_t vid)
 {
-	uint64_t pa = rxBufs.pa + (uint64_t)(vid - 1) * kRbSize;
+	uint64_t pa = rxBufs.pa(vid - 1);
 	if (gen3) {
 		iwl_rx_transfer_desc *d = (iwl_rx_transfer_desc *)rxFree.va + slot;
 		d->rbid = (uint16_t)vid;
@@ -30,7 +30,7 @@ void IwlBackend::rxPut(uint32_t slot, uint32_t vid)
 	}
 	rxGiven[slot] = (uint16_t)vid;
 	/* "nothing here": rxTake() sees by it whether the device has filled the buffer since */
-	*(volatile uint32_t *)(rxBufs.va + (size_t)(vid - 1) * kRbSize) = FH_RSCSR_FRAME_INVALID;
+	*(volatile uint32_t *)rxBufs.va(vid - 1) = FH_RSCSR_FRAME_INVALID;
 }
 
 /* the receive ring as it is before a start: nothing filled, every buffer in its place */

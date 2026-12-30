@@ -27,7 +27,7 @@ int testWpaInput(struct anx_wpa *w, const uint8_t *, size_t, uint8_t *out, size_
 }
 int testWpaWants(const struct anx_wpa *, const uint8_t *, size_t) { return 0; }
 
-struct Q { int id; uint32_t from, to; uint8_t *buf; };
+struct Q { int id; uint32_t from, to; const DmaPool *buf; };
 struct Sending {
 	static Sending *it;
 	FakeClient cl;
@@ -65,9 +65,9 @@ struct Sending {
 		b->txq[0].id = 1; b->txq[1].id = 2;
 		if (gen1()) b->dataQueue = 0;
 #else
-		if (!b->dataBuf.va)
+		if (!b->dataBuf.size)
 			KIT_CHECK(b->allocDma(b->dataTfd, kDataQueueSize * sizeof(iwl_tfh_tfd)) && b->allocDma(b->dataBc, 4096) &&
-			    b->allocDma(b->dataBuf, (size_t)kDataQueueSize * kTxBufSize), "no rings");
+			    b->allocBufs(b->dataBuf, kDataQueueSize, kTxBufSize), "no rings");
 		b->dataQueue = 1;
 #endif
 		b->txClosed = false;
@@ -83,11 +83,11 @@ struct Sending {
 #ifdef HT
 		if (!gen1()) {
 			std::vector<Q> v;
-			for (TxQueue &q : b->txq) if (q.id >= 0) v.push_back({ q.id, q.read, q.write & (kDataQueueSize - 1), q.buf.va });
+			for (TxQueue &q : b->txq) if (q.id >= 0) v.push_back({ q.id, q.read, q.write & (kDataQueueSize - 1), &q.buf });
 			return v;
 		}
 #endif
-		return { { b->dataQueue, b->dataRead, b->dataWrite & (kDataQueueSize - 1), b->dataBuf.va } };
+		return { { b->dataQueue, b->dataRead, b->dataWrite & (kDataQueueSize - 1), &b->dataBuf } };
 	}
 	void look(const uint8_t *c)
 	{
@@ -116,7 +116,7 @@ struct Sending {
 	{
 		if (!atOk || ((at - q.from) & (kDataQueueSize - 1)) > ((q.to - q.from) & (kDataQueueSize - 1))) at = q.from;
 		uint32_t was = at;
-		for (; n && at != q.to; n--, at = (at + 1) & (kDataQueueSize - 1)) look(q.buf + (size_t)at * kTxBufSize);
+		for (; n && at != q.to; n--, at = (at + 1) & (kDataQueueSize - 1)) look(q.buf->va(at));
 		if (at == was) return;
 		atOk = lose(at == q.to);
 		if (atOk) { lost++; return; }
@@ -146,7 +146,7 @@ struct Sending {
 #endif
 		offer(30);
 		if (b->cmdWaiting && !b->fwDead) {
-			const uint8_t *c = b->cmdBuf.va + (size_t)((b->cmdWrite - 1) & (b->cmdQueueSize - 1)) * kCmdBufSize;
+			const uint8_t *c = b->cmdBuf.va((b->cmdWrite - 1) & (b->cmdQueueSize - 1));
 			uint8_t a[16] = { c[0], c[1], c[2], c[3] };
 			uint16_t id = WIDE_ID(c[1], c[0]);
 			if (c[0] == ADD_STA || c[0] == ADD_STA_KEY) a[4] = 1;   /* these say 1 for success */
