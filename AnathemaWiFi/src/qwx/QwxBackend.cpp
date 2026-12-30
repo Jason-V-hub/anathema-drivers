@@ -522,7 +522,7 @@ static DmaMem *takeKept(size_t size, size_t align, bool any)
 		return nullptr;
 	IOSimpleLockLock(poolLock);
 	for (DmaMem **pp = &keptDma; *pp; pp = &(*pp)->next)
-		if (any || ((*pp)->size == size && (*pp)->align == align)) {
+		if (any || ((*pp)->size == size && !((*pp)->pa & (align - 1)))) {
 			d = *pp;
 			*pp = d->next;
 			break;
@@ -592,9 +592,12 @@ static DmaMem *newDma(size_t size, size_t align)
  * and the next load takes it from there. Not when the card stays and didn't confirm
  * that it is off the bus: that piece may be written to. A card that macOS is taking out of its slot never confirms (its
  * configuration space reads as ones from then on), but the next card there comes after a reset, and only a card uses this memory.
+ * Without a reserve (a card that came later) the same goes for the pieces of more than 64 KiB the card was started with: given
+ * back, they are soon in use elsewhere, and the 512 KiB the card's boot loader needs in one piece were not to be had again after
+ * one or two unloads (seen with 4 GB of memory). At most as much as the largest reserve; what was used last comes first.
  */
 static DmaMem *reserve;
-static const char kReserveKey[] = "AnathemaWiFi card memory";
+static const char kReserveKey[] = "AnathemaWiFi card memory", kPiecesKey[] = "AnathemaWiFi card pieces";
 static struct { uint32_t at, len; } reserveUsed[64];       /* sorted by place */
 static uint32_t reserveN;
 
@@ -609,11 +612,9 @@ static void leaveReserve(bool forNext)
 		p->removeProperty(kReserveKey);
 }
 
-/* what an earlier load of this kext left */
-static DmaMem *leftReserve()
+/* the memory of an IODMACommand an earlier load of this kext left. Takes over the count O came with */
+static DmaMem *leftDma(OSObject *o, size_t align)
 {
-	IOService *p = IOService::getPlatform();
-	OSObject *o = p ? p->copyProperty(kReserveKey) : nullptr;
 	IODMACommand *cmd = OSDynamicCast(IODMACommand, o);
 	IOBufferMemoryDescriptor *md = cmd ? OSDynamicCast(IOBufferMemoryDescriptor, cmd->getIOMemoryDescriptor()) : nullptr;
 	IODMACommand::Segment64 seg = {};
@@ -621,19 +622,57 @@ static DmaMem *leftReserve()
 	UInt32 n = 1;
 	DmaMem *d = nullptr;
 	if (md && cmd->gen64IOVMSegments(&off, &seg, &n) == kIOReturnSuccess && n == 1 && seg.fLength >= md->getLength() &&
-	    !(seg.fIOVMAddr & ((8u << 20) - 1)) && (d = (DmaMem *)IOMalloc(sizeof *d))) {
+	    !(seg.fIOVMAddr & (align - 1)) && (d = (DmaMem *)IOMalloc(sizeof *d))) {
 		bzero(d, sizeof *d);
 		md->retain();
 		d->md = md;
-		d->cmd = cmd;                   /* with the count copyProperty() took */
+		d->cmd = cmd;
 		d->size = (size_t)md->getLength();
-		d->align = 8u << 20;
+		d->align = align;
 		d->pa = seg.fIOVMAddr;
-		LOG("the card's memory of the last load is used again");
 		return d;
 	}
 	OSSafeReleaseNULL(o);
 	return nullptr;
+}
+
+static void leavePieces()
+{
+	IOService *p = IOService::getPlatform();
+	OSArray *a = reserve || !p ? nullptr : OSArray::withCapacity(32);
+	size_t sum = 0;
+	while (DmaMem *d = takeKept(0, 0, true)) {
+		if (a && d->size > 65536 && sum + d->size <= 32u << 20 && a->setObject(d->cmd)) {
+			sum += d->size;
+			d->md->release();       /* (the command holds it, prepared as it is) */
+			IOFree(d, sizeof *d);
+		} else {
+			dropDma(d);
+		}
+	}
+	if (a && a->getCount())
+		p->setProperty(kPiecesKey, a);
+	OSSafeReleaseNULL(a);
+}
+
+static uint32_t leftPieces()
+{
+	IOService *p = IOService::getPlatform();
+	OSObject *o = p ? p->copyProperty(kPiecesKey) : nullptr;
+	OSArray *a = OSDynamicCast(OSArray, o);
+	uint32_t n = 0;
+	for (unsigned i = a ? a->getCount() : 0; i-- > 0;) {    /* (from the back: the first is the first to be taken again) */
+		OSObject *c = a->getObject(i);
+		c->retain();
+		if (DmaMem *d = leftDma(c, 4096)) {
+			n++;
+			qwx_os_dma_free(d);
+		}
+	}
+	if (o)
+		p->removeProperty(kPiecesKey);
+	OSSafeReleaseNULL(o);
+	return n;
 }
 
 static void takeReserve()
@@ -645,8 +684,15 @@ static void takeReserve()
 	}
 	if (reserve || !poolLock)
 		return;
-	if ((reserve = leftReserve()))
+	IOService *p = IOService::getPlatform();
+	if ((reserve = leftDma(p ? p->copyProperty(kReserveKey) : nullptr, 8u << 20))) {
+		LOG("the card's memory of the last load is used again");
 		return;
+	}
+	if (uint32_t n = leftPieces()) {
+		LOG("%u pieces of the card's memory of the last load are used again", n);
+		return;
+	}
 	/* (aligned to 8 MiB: the firmware wants its memory aligned to its size) */
 	for (uint32_t mb = 32; mb >= 16 && !reserve; mb -= 8)
 		reserve = newDma((size_t)mb << 20, 8u << 20);
@@ -730,6 +776,16 @@ void *qwx_os_dma_alloc(size_t size, size_t align, uint64_t *paddr, void **handle
 	*paddr = d->pa;
 	*handle = d;
 	return va;
+}
+
+/* Is there so much in one piece in the reserve? (for what is good to have, and must not take the last large pieces of macOS) */
+bool qwx_os_dma_room(size_t size)
+{
+	DmaMem *d = cutReserve((size + 4095) & ~(size_t)4095, 4096);
+	if (!d)
+		return false;
+	giveBack(d);
+	return true;
 }
 
 void qwx_os_dma_free(void *handle)
@@ -1084,8 +1140,7 @@ QwxBackend::~QwxBackend()
 	/* A card that doesn't confirm it is off the bus may still write there: what it was told about stays where it is, until a card
 	 * does confirm it, else until the restart. The reserve and the frames always do */
 	if (!loose)
-		while (DmaMem *d = takeKept(0, 0, true))
-			dropDma(d);
+		leavePieces();
 	else if (uint32_t kept = keptKB())
 		LOG("the card doesn't confirm that it is off the bus: %u KB it could write to are not given back", kept);
 	while (rxHead) {

@@ -114,12 +114,13 @@ int rtw_os_wait(void *chan, uint64_t ns)
 void rtw_os_wake(void *chan) { (void)chan; generation++; resting = 0; pthread_cond_broadcast(&cv); }
 void *rtw_os_self(void) { static __thread char me; return &me; }
 static struct { uint64_t bus; size_t n; char *p; } dma[4096];
+size_t host_dma_max;	/* no piece larger than this, 0: any */
 int host_dma_fail; unsigned host_dma_blocks;		/* FAIL: count down to an allocation that fails, 0 never, -1 all of them */
 void *rtw_os_dma_alloc(size_t n, uint64_t *bus, void **handle)
 {
 	static uint64_t next = 0x10000000;		/* never the same address again: old ones are noticed */
 	unsigned i = 0;
-	if (host_dma_fail < 0 || (host_dma_fail && !--host_dma_fail))
+	if (host_dma_fail < 0 || (host_dma_fail && !--host_dma_fail) || (host_dma_max && n > host_dma_max))
 		return NULL;
 	while (dma[i].p)
 		if (++i == 4096)
