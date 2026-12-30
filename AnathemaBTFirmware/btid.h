@@ -19,5 +19,25 @@ static inline bool btid_plain(uint32_t ids)
 	return btid_untouched(ids >> 16) || ids == 0x0b05190e;
 }
 
+/* a Bluetooth controller by its class and on no list of ours: may it be asked what it is? Not where a loader or Apple's own
+ * driver knows better: Intel's others and Qualcomm's (0cf3) are no use before their firmware, Realtek and MediaTek have rows */
+static inline bool btid_ask(uint32_t ids)
+{
+	uint32_t v = ids >> 16;
+	if (v == 0x8087)
+		return ids == 0x808707da;       /* the 6235's: runs from its ROM */
+	return !btid_untouched(v) && v != 0x05ac && v != 0x0cf3 && v != 0x0bda && v != 0x0e8d;
+}
+
+/* the manufacturer's name in the device itself, "MediaTek Inc." */
+static inline bool btid_mediatek(const char *s)
+{
+	static const char n[] = "mediatek";
+	unsigned i = 0;
+	while (s && n[i] && (s[i] | 0x20) == n[i])
+		i++;
+	return !n[i];
+}
+
 /* what the node should say: its own number when the service takes it for what it is */
 static inline uint32_t btid_shown(uint32_t ids) { return btid_plain(ids) ? ids : (uint32_t)BTID_SHOWN; }

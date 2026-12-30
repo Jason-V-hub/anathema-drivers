@@ -29,6 +29,17 @@ QUALCOMM = {0x0489: [0xe04e, 0xe04d, 0xe056, 0xe057, 0xe05f, 0xe036, 0xe03c], 0x
 # UNTESTED, no real one has been seen: taken only with the boot argument anx_btmore=1
 QUALCOMM_UNTESTED = {0x04ca: [0x3014, 0x3015, 0x3016], 0x0b05: [0x1825], 0x0cf3: [0x9378, 0xe007, 0xe009, 0xe300, 0xe500]}
 
+# Alike by what they say of themselves in the probes of linuxhw/LsUSB (CC-BY-4.0, 193,554 PCs, seen on three or more): class e0/01/01, two
+# interfaces, endpoints 81 82 02, no text at all, release 0.01 or 0.02. All of our known Qualcomm ids look like that and nobody else's does.
+# UNTESTED too. The first ones never show release 0.02, as the QCA6174; the second do, as the AR3012 with its firmware
+QUALCOMM_ALIKE = {0x0489: [0xe092, 0xe09c, 0xe09f, 0xe0a2, 0xe0a3, 0xe0cc, 0xe0d0, 0xe0d6, 0xe0df], 0x04ca: [0x3011, 0x301a, 0x301c, 0x301f],
+    0x0b05: [0x179c, 0x1868], 0x0cf3: [0xe010, 0xe301, 0xe302, 0xe303, 0xe360], 0x13d3: [0x3304, 0x3478, 0x3480, 0x3491, 0x3496, 0x3500, 0x3501, 0x3503, 0x3506]}
+QUALCOMM_ALIKE_AR3012 = {0x0489: [0xe076, 0xe078, 0xe095], 0x04ca: [0x3007, 0x300d, 0x300f, 0x3010, 0x3018], 0x0930: [0x0227],
+    0x13d3: [0x3408, 0x3423, 0x3472, 0x3487, 0x3490]}
+for t in QUALCOMM_ALIKE, QUALCOMM_ALIKE_AR3012:
+    for v, l in t.items():
+        QUALCOMM_UNTESTED[v] = QUALCOMM_UNTESTED.get(v, []) + l
+
 
 def plist():
     def row(**k):
@@ -52,6 +63,8 @@ def plist():
     p['Realtek and MediaTek Bluetooth class'] = row(bDeviceClass=0xe0, bDeviceSubClass=1, bDeviceProtocol=1, AnathemaOwnIdsOnly=True)
     # a row with idVendor and a class is never matched (26C62), so probe() looks at the vendor
     p['MediaTek, class told by the interfaces'] = row(bDeviceClass=0xef, bDeviceSubClass=2, bDeviceProtocol=1, AnathemaLookInside=True)
+    # everybody else's controllers, UNTESTED, only with anx_btmore=1. After all the rows above: a chip that is on a list is that row's
+    p['any Bluetooth controller, untested'] = {**row(bDeviceClass=0xe0, bDeviceSubClass=1, bDeviceProtocol=1, AnathemaAsk=True, AnathemaUntested=True), 'IOProbeScore': 190000}
     lib = {'com.apple.iokit.IOUSBHostFamily': '1.0.1'}
     lib.update({'com.apple.kpi.' + k: '9.0' for k in ('bsd', 'iokit', 'libkern', 'mach', 'unsupported')})
     return {'CFBundleDevelopmentRegion': 'en', 'CFBundleExecutable': 'AnathemaBTFirmware', 'CFBundleIdentifier': ID, 'CFBundleInfoDictionaryVersion': '6.0',
@@ -65,7 +78,7 @@ if __name__ == '__main__':
             print(k, *(f'8087:{i:04x}' for i in v))
         print('mediatek 0e8d:0000-ffff', *MEDIATEK)
         print('qualcomm', *(f'{v:04x}:{i:04x}' for v, l in QUALCOMM.items() for i in l))
-        print('qualcomm, untested', *(f'{v:04x}:{i:04x}' for v, l in QUALCOMM_UNTESTED.items() for i in l))
+        print('qualcomm, untested', *(f'{v:04x}:{i:04x}' for v, l in sorted(QUALCOMM_UNTESTED.items()) for i in l))
         print('realtek 0bda:0000-ffff', *(f'{v:04x}:{i:04x}' for v, l in sorted(REALTEK.items()) for i in l))
     else:
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'Info.plist'), 'wb') as f:

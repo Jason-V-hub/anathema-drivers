@@ -38,6 +38,7 @@ void model_init(struct model *m)
 {
 	memset(m, 0, sizeof *m);
 	m->now = 1000;
+	m->company = 0x5d;
 }
 
 static void hex(uint8_t *p, size_t n, const char *s)
@@ -60,7 +61,7 @@ bool model_set(struct model *m, const char *k, const char *s)
 	if (IS(version)) { hex(m->version, 10, s); return true; }
 	NUM(vid) NUM(pid) NUM(revid) NUM(cnvi_top) NUM(cnvr_top) NUM(cnvi_bt) NUM(sbe) NUM(cce) NUM(lmp) NUM(hci_rev) NUM(hci_ver)
 	NUM(rom) NUM(key) NUM(packet) NUM(delay) NUM(stray) NUM(stubborn) NUM(liar) NUM(lose) NUM(bad) NUM(junk) NUM(gone) NUM(running)
-	NUM(chip) NUM(revision) NUM(flavor) NUM(busy) NUM(empty) NUM(clock) NUM(forget) NUM(eager)
+	NUM(chip) NUM(revision) NUM(flavor) NUM(busy) NUM(empty) NUM(clock) NUM(forget) NUM(eager) NUM(company)
 	if (IS(mode)) { m->mode = m->state = (uint8_t)v; return true; }
 	return false;
 }
@@ -247,10 +248,15 @@ static void realtek(struct model *m, uint16_t op, const uint8_t *cmd, uint32_t l
 		if (m->pieces && !m->last)
 			violation(m, "a question in the middle of the firmware");
 		r[1] = m->hci_ver; r[2] = (uint8_t)rev; r[3] = (uint8_t)(rev >> 8); r[4] = m->hci_ver;
-		r[5] = 0x5d; r[7] = (uint8_t)lmp; r[8] = (uint8_t)(lmp >> 8);
+		r[5] = (uint8_t)m->company; r[6] = (uint8_t)(m->company >> 8); r[7] = (uint8_t)lmp; r[8] = (uint8_t)(lmp >> 8);
 		complete(m, op, r, 9);
 		return;
 	}
+	case 0x0c03:                    /* others run from their ROM; that a Realtek does as well is not ours to say */
+		if (m->company == 0x5d)
+			break;
+		complete(m, op, r, 1);
+		return;
 	case 0xfc6d:
 		r[1] = m->rom;
 		complete(m, op, r, 2);

@@ -282,7 +282,7 @@ static void btfw_realize(USBDevice *dev, Error **errp)
     s->high = s->full;
     s->high.bcdUSB = 0x0200;
     s->high.confs = &config_high;
-    s->desc = (USBDesc) { .id = { .idVendor = s->m.vid, .idProduct = s->m.pid, .bcdDevice = s->m.kind == M_QCA && s->m.running ? 2 : 1, .iManufacturer = 1, .iProduct = 2 },
+    s->desc = (USBDesc) { .id = { .idVendor = s->m.vid, .idProduct = s->m.pid, .bcdDevice = s->m.kind == M_QCA && !s->m.rome && s->m.running ? 2 : 1, .iManufacturer = 1, .iProduct = 2 },
                           .full = &s->full, .high = &s->high, .str = strings };
     dev->usb_desc = &s->desc;
     usb_desc_init(dev);

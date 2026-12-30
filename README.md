@@ -151,6 +151,10 @@ Bluetooth USB class. It is no Bluetooth driver.
   with the real files too, `test/oracle` runs FreeBSD's own programs on the same model, `test/mutate.py` breaks the code in
   100 places and wants every one found, `test/qemu/dev-btfw.c` is the model as a USB device of QEMU.
 - `ids.py` writes the USB ids into Info.plist, one entry a vendor and maker: Realtek's and MediaTek's own by class, all others by id.
+- `anx_btmore=1` (boot argument) takes adapters nobody has tried: Qualcomm's QCA6174 and QCA9377 and the ids beside them in `ids.py`, and any
+  controller of the Bluetooth USB class. That one is asked what it is by commands of the Bluetooth standard: Realtek's and (by the name in the
+  device) MediaTek's get their firmware, all others run from their ROM and are only shown under a number Apple's service takes. Without the
+  argument they are left alone. Not for controllers with a vendor's own USB class (ff), as many of Broadcom's have: not tried, the service wants a Bluetooth class.
 - Unloaded by hand in the middle of a load it finishes the load first; `kmutil unload` is refused for these seconds.
 - Refused with a line in the log: Realtek files with a security key, Intel controllers that want an `-iml` file first.
 - `ioreg -rc AnathemaBTFirmware` shows `AnathemaBTState`; boot argument `anx_off=btfirmware` leaves it out.

@@ -21,7 +21,8 @@ enum btfw_state {
 	BTFW_FAILED,            /* it does not answer as expected */
 };
 
-enum btfw_maker { BTFW_INTEL, BTFW_REALTEK, BTFW_MEDIATEK, BTFW_QUALCOMM };
+enum btfw_maker { BTFW_INTEL, BTFW_REALTEK, BTFW_MEDIATEK, BTFW_QUALCOMM,
+	BTFW_ANY };              /* nobody has told us: the chip is asked, and may turn out to be Realtek's */
 
 /* What the core needs from outside. Numbers of bytes, or < 0 for an error; BTFW_TIMEOUT for that one.
  * event() returns one transfer of the interrupt endpoint, which can be a part of an event. */

@@ -53,7 +53,7 @@ typedef uint32_t IOPMDriverAssertionLevel;
 enum { kBuf = 1024, kIo = 4096, kIn = 512, kVendorIntel = 0x8087, kVendorRealtek = 0x0bda, kVendorMediaTek = 0x0e8d };
 
 /* on the device object: it lives exactly as long as the chip keeps what we gave it */
-static const char kReady[] = "AnathemaBTReady";
+static const char kReady[] = "AnathemaBTReady", kAsked[] = "AnathemaBTAsked";
 /* on it too: the service will be told a board's name for it. The launcher of the service (r273/btstub) looks here */
 static const char kBoard[] = "AnathemaBTBoard";
 
@@ -1087,6 +1087,18 @@ static bool bluetoothFirst(IOUSBHostDevice *d)
 	return false;
 }
 
+static bool saysMediaTek(IOUSBHostDevice *d)
+{
+	bool is = false;
+	for (const char *key : { "USB Vendor Name", "kUSBVendorString" }) {
+		OSObject *o = d->copyProperty(key);
+		OSString *s = OSDynamicCast(OSString, o);
+		is = is || (s && btid_mediatek(s->getCStringNoCopy()));
+		OSSafeReleaseNULL(o);
+	}
+	return is;
+}
+
 IOService *AnathemaBTFirmware::probe(IOService *provider, SInt32 *score)
 {
 	auto *d = OSDynamicCast(IOUSBHostDevice, provider);
@@ -1102,7 +1114,8 @@ IOService *AnathemaBTFirmware::probe(IOService *provider, SInt32 *score)
 	}
 	int more = 0;
 	if (getProperty("AnathemaUntested") && !(PE_parse_boot_argn("anx_btmore", &more, sizeof more) && more == 1)) {
-		LOG("%04x:%04x: untested, left alone without anx_btmore=1", OSSwapLittleToHostInt16(dd->idVendor), OSSwapLittleToHostInt16(dd->idProduct));
+		if (!getProperty("AnathemaAsk"))        /* that one is asked about every Bluetooth adapter, also those of the other rows */
+			LOG("%04x:%04x: untested, left alone without anx_btmore=1", OSSwapLittleToHostInt16(dd->idVendor), OSSwapLittleToHostInt16(dd->idProduct));
 		return nullptr;
 	}
 	/* the personalities for a class are there for Realtek's and MediaTek's own ids, the others have one each */
@@ -1112,8 +1125,13 @@ IOService *AnathemaBTFirmware::probe(IOService *provider, SInt32 *score)
 			given(d, false);
 		return nullptr;
 	}
-	if (getProperty("AnathemaLookInside") && vendor != kVendorMediaTek)
-		return nullptr;         /* this personality is offered every device with several functions, webcams too */
+	uint32_t both = (uint32_t)vendor << 16 | OSSwapLittleToHostInt16(dd->idProduct);
+	if (getProperty("AnathemaAsk") && !btid_ask(both))
+		return nullptr;
+	/* this personality is offered every device with several functions, webcams too */
+	if (getProperty("AnathemaLookInside") && vendor != kVendorMediaTek &&
+	    !(PE_parse_boot_argn("anx_btmore", &more, sizeof more) && more == 1 && btid_ask(both) && saysMediaTek(d)))
+		return nullptr;
 	if (getProperty("AnathemaLookInside") && !bluetoothFirst(d)) {
 		LOG("%04x:%04x is not a Bluetooth controller first of all, left alone", vendor, OSSwapLittleToHostInt16(dd->idProduct));
 		return nullptr;
@@ -1515,7 +1533,8 @@ bool AnathemaBTFirmware::start(IOService *provider)
 {
 	auto *d = OSDynamicCast(IOUSBHostDevice, provider);
 	const StandardUSB::DeviceDescriptor *dd = d ? d->getDeviceDescriptor() : nullptr;
-	if (!dd || !super::start(provider))
+	/* a personality that gives the adapter back is followed by the next one, which was asked before: "any" is not for what a row has seen */
+	if (!dd || (getProperty("AnathemaAsk") && (d->getProperty(kReady) || d->getProperty(kAsked))) || !super::start(provider))
 		return false;
 	uint16_t vendor = OSSwapLittleToHostInt16(dd->idVendor), product = OSSwapLittleToHostInt16(dd->idProduct);
 	ids = (uint32_t)vendor << 16 | product;
@@ -1526,7 +1545,8 @@ bool AnathemaBTFirmware::start(IOService *provider)
 	enum btfw_state st = BTFW_FAILED;
 	if (take(d)) {
 		btfw_init(&core, &ops, this, vendor == kVendorIntel ? BTFW_INTEL : getProperty("AnathemaQualcomm") ? BTFW_QUALCOMM :
-		    getProperty("AnathemaMediaTek") || vendor == kVendorMediaTek ? BTFW_MEDIATEK : BTFW_REALTEK, product);
+		    getProperty("AnathemaMediaTek") || getProperty("AnathemaLookInside") || vendor == kVendorMediaTek ? BTFW_MEDIATEK :
+		    !getProperty("AnathemaAsk") ? BTFW_REALTEK : saysMediaTek(d) ? BTFW_MEDIATEK : BTFW_ANY, product);
 		core.release = OSSwapLittleToHostInt16(dd->bcdDevice);
 		st = btfw_identify(&core);
 		if (st == BTFW_RUNNING && !anxOff("btsettle") && btfw_settle(&core))
@@ -1561,6 +1581,8 @@ bool AnathemaBTFirmware::start(IOService *provider)
 	}
 	if (why) {
 		LOG("%04x:%04x %s", vendor, product, why);
+		if (!getProperty("AnathemaAsk"))
+			dev->setProperty(kAsked, kOSBooleanTrue);
 		if (st != BTFW_FAILED) {
 			remember({ location, ids, 0, 0, 0 });
 			showAs();

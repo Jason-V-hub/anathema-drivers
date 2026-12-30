@@ -22,6 +22,7 @@ struct model {
 	uint8_t sbe, cce;
 	uint16_t lmp, hci_rev;
 	uint8_t hci_ver, rom, key;
+	uint16_t company;               /* Realtek, kind "rtl", as long as nothing else is set */
 	const uint8_t *fw;              /* Intel: the file it must get. Without: takes anything */
 	size_t fw_len;
 	const uint8_t *fw2;             /* Qualcomm: the settings, after the patch in fw */

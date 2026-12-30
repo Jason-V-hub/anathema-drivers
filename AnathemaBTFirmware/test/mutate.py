@@ -122,6 +122,13 @@ M = [
     (Q, 'if (btfw_settle(b)) {', 'if (0) {'),
     (Q, 'BTFW_NAME_MAX, "%s", btfw_real_name(n));', 'BTFW_NAME_MAX, "%s", n);'),
     (Q, 'if (b->stays)\n\t\treturn rome_load', 'if (0)\n\t\treturn rome_load'),
+    (C, 'if (company == 0x005d)', 'if ((company & 0xff) == 0x005d)'),
+    (C, 'if (company == 0x005d)', 'if (company >> 8 == 0x005d || company == 0x005d)'),
+    (C, 'if (company == 0x005d)', 'if (0)'),
+    (C, '{        /* Realtek, in the Bluetooth SIG\'s list of companies */\n\t\tb->maker = BTFW_REALTEK;', '{'),
+    (C, 'if (btfw_command(b, 0x1001, 0, 0, false, &v) != 9 || v[0])\n\t\treturn BTFW_FAILED;\n\tuint16_t company', 'if (btfw_command(b, 0x1001, 0, 0, false, &v) < 0)\n\t\treturn BTFW_RUNNING;\n\tuint16_t company'),
+    (C, 'btfw_le16(v + 5)', 'btfw_le16(v + 6)'),
+    (C, ' || b->maker == BTFW_ANY) &&', ') &&'),
 ]
 # PICK=text: only the mutants whose old text has it
 ONLY = [i for i, m in enumerate(M) if os.environ.get('ONLY', '') in ('', m[0][5:8]) and os.environ.get('PICK', '') in m[1]]

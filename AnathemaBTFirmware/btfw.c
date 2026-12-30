@@ -29,6 +29,21 @@ void btfw_init(struct btfw *b, const struct btfw_ops *ops, void *ctx, enum btfw_
 	b->reset_first = maker == BTFW_INTEL && (product == 0x07dc || product == 0x0a2a || product == 0x0aa7);
 }
 
+/* only what the Bluetooth standard has. Who runs from its ROM needs no more than a number Apple's service takes */
+static enum btfw_state any_identify(struct btfw *b)
+{
+	const uint8_t *v;
+	if (btfw_command(b, 0x1001, 0, 0, false, &v) != 9 || v[0])
+		return BTFW_FAILED;
+	uint16_t company = btfw_le16(v + 5);
+	if (company == 0x005d) {        /* Realtek, in the Bluetooth SIG's list of companies */
+		b->maker = BTFW_REALTEK;
+		return btfw_rtl_identify(b);
+	}
+	btfw_say(b, "controller of company %u, version %x, %04x: nothing to load", company, v[1], btfw_le16(v + 7));
+	return BTFW_RUNNING;
+}
+
 enum btfw_state btfw_identify(struct btfw *b)
 {
 	enum btfw_state st;
@@ -36,12 +51,12 @@ enum btfw_state btfw_identify(struct btfw *b)
 	for (int i = 0;; i++) {
 		b->nfiles = 0;
 		st = b->maker == BTFW_INTEL ? btfw_intel_identify(b) : b->maker == BTFW_REALTEK ? btfw_rtl_identify(b) :
-		    b->maker == BTFW_MEDIATEK ? btfw_mtk_identify(b) : btfw_qca_identify(b);
+		    b->maker == BTFW_MEDIATEK ? btfw_mtk_identify(b) : b->maker == BTFW_QUALCOMM ? btfw_qca_identify(b) : any_identify(b);
 		if (st != BTFW_FAILED || i == 2)
 			return st;
 		/* a late answer is not the next command's. A chip that was left searching never falls silent */
 		uint64_t end = b->ops->now_ms(b->ctx) + 2 * BTFW_CMD_MS;
-		while ((b->maker == BTFW_INTEL || b->maker == BTFW_REALTEK) && b->ops->now_ms(b->ctx) < end && btfw_event(b, 1000) > 0)
+		while ((b->maker == BTFW_INTEL || b->maker == BTFW_REALTEK || b->maker == BTFW_ANY) && b->ops->now_ms(b->ctx) < end && btfw_event(b, 1000) > 0)
 			;
 	}
 }

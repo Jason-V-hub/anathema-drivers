@@ -289,6 +289,38 @@
 			<key>idVendor</key>
 			<integer>5075</integer>
 		</dict>
+		<key>Qualcomm untested 0489</key>
+		<dict>
+			<key>AnathemaQualcomm</key>
+			<true/>
+			<key>AnathemaUntested</key>
+			<true/>
+			<key>CFBundleIdentifier</key>
+			<string>net.summyt.anathema.btfirmware</string>
+			<key>IOClass</key>
+			<string>AnathemaBTFirmware</string>
+			<key>IOProbeScore</key>
+			<integer>200000</integer>
+			<key>IOProviderClass</key>
+			<string>IOUSBHostDevice</string>
+			<key>idProductArray</key>
+			<array>
+				<integer>57490</integer>
+				<integer>57500</integer>
+				<integer>57503</integer>
+				<integer>57506</integer>
+				<integer>57507</integer>
+				<integer>57548</integer>
+				<integer>57552</integer>
+				<integer>57558</integer>
+				<integer>57567</integer>
+				<integer>57462</integer>
+				<integer>57464</integer>
+				<integer>57493</integer>
+			</array>
+			<key>idVendor</key>
+			<integer>1161</integer>
+		</dict>
 		<key>Qualcomm untested 04ca</key>
 		<dict>
 			<key>AnathemaQualcomm</key>
@@ -308,9 +340,39 @@
 				<integer>12308</integer>
 				<integer>12309</integer>
 				<integer>12310</integer>
+				<integer>12305</integer>
+				<integer>12314</integer>
+				<integer>12316</integer>
+				<integer>12319</integer>
+				<integer>12295</integer>
+				<integer>12301</integer>
+				<integer>12303</integer>
+				<integer>12304</integer>
+				<integer>12312</integer>
 			</array>
 			<key>idVendor</key>
 			<integer>1226</integer>
+		</dict>
+		<key>Qualcomm untested 0930</key>
+		<dict>
+			<key>AnathemaQualcomm</key>
+			<true/>
+			<key>AnathemaUntested</key>
+			<true/>
+			<key>CFBundleIdentifier</key>
+			<string>net.summyt.anathema.btfirmware</string>
+			<key>IOClass</key>
+			<string>AnathemaBTFirmware</string>
+			<key>IOProbeScore</key>
+			<integer>200000</integer>
+			<key>IOProviderClass</key>
+			<string>IOUSBHostDevice</string>
+			<key>idProductArray</key>
+			<array>
+				<integer>551</integer>
+			</array>
+			<key>idVendor</key>
+			<integer>2352</integer>
 		</dict>
 		<key>Qualcomm untested 0b05</key>
 		<dict>
@@ -329,6 +391,8 @@
 			<key>idProductArray</key>
 			<array>
 				<integer>6181</integer>
+				<integer>6044</integer>
+				<integer>6248</integer>
 			</array>
 			<key>idVendor</key>
 			<integer>2821</integer>
@@ -354,9 +418,48 @@
 				<integer>57353</integer>
 				<integer>58112</integer>
 				<integer>58624</integer>
+				<integer>57360</integer>
+				<integer>58113</integer>
+				<integer>58114</integer>
+				<integer>58115</integer>
+				<integer>58208</integer>
 			</array>
 			<key>idVendor</key>
 			<integer>3315</integer>
+		</dict>
+		<key>Qualcomm untested 13d3</key>
+		<dict>
+			<key>AnathemaQualcomm</key>
+			<true/>
+			<key>AnathemaUntested</key>
+			<true/>
+			<key>CFBundleIdentifier</key>
+			<string>net.summyt.anathema.btfirmware</string>
+			<key>IOClass</key>
+			<string>AnathemaBTFirmware</string>
+			<key>IOProbeScore</key>
+			<integer>200000</integer>
+			<key>IOProviderClass</key>
+			<string>IOUSBHostDevice</string>
+			<key>idProductArray</key>
+			<array>
+				<integer>13060</integer>
+				<integer>13432</integer>
+				<integer>13440</integer>
+				<integer>13457</integer>
+				<integer>13462</integer>
+				<integer>13568</integer>
+				<integer>13569</integer>
+				<integer>13571</integer>
+				<integer>13574</integer>
+				<integer>13320</integer>
+				<integer>13347</integer>
+				<integer>13426</integer>
+				<integer>13447</integer>
+				<integer>13456</integer>
+			</array>
+			<key>idVendor</key>
+			<integer>5075</integer>
 		</dict>
 		<key>Realtek 0489</key>
 		<dict>
@@ -698,6 +801,27 @@
 			<string>AnathemaBTFirmware</string>
 			<key>IOProbeScore</key>
 			<integer>200000</integer>
+			<key>IOProviderClass</key>
+			<string>IOUSBHostDevice</string>
+			<key>bDeviceClass</key>
+			<integer>224</integer>
+			<key>bDeviceProtocol</key>
+			<integer>1</integer>
+			<key>bDeviceSubClass</key>
+			<integer>1</integer>
+		</dict>
+		<key>any Bluetooth controller, untested</key>
+		<dict>
+			<key>AnathemaAsk</key>
+			<true/>
+			<key>AnathemaUntested</key>
+			<true/>
+			<key>CFBundleIdentifier</key>
+			<string>net.summyt.anathema.btfirmware</string>
+			<key>IOClass</key>
+			<string>AnathemaBTFirmware</string>
+			<key>IOProbeScore</key>
+			<integer>190000</integer>
 			<key>IOProviderClass</key>
 			<string>IOUSBHostDevice</string>
 			<key>bDeviceClass</key>
