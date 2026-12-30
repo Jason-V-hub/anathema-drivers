@@ -254,8 +254,8 @@ void IwlGen1Backend::rxPut(uint32_t slot, uint32_t vid)
 		return;
 	}
 	/* cleared for the next use: nothing an earlier frame's sender chose may read as a packet behind the new ones */
-	bzero(rxBufs.va + (size_t)(vid - 1) * kRbSize, kRbSize);
-	((uint32_t *)rxFree.va)[slot] = (uint32_t)((rxBufs.pa + (uint64_t)(vid - 1) * kRbSize) >> 8);
+	bzero(rxBufs.va(vid - 1), kRbSize);
+	((uint32_t *)rxFree.va)[slot] = (uint32_t)(rxBufs.pa(vid - 1) >> 8);
 	rxGiven[slot] = (uint16_t)vid;
 }
 

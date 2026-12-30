@@ -53,7 +53,7 @@ struct Air {
 			return;
 		busy = true;
 		if (b->cmdWaiting && !b->fwDead) {
-			const uint8_t *c = b->cmdBuf.va + (size_t)((b->cmdWrite - 1) & (b->cmdQueueSize - 1)) * kCmdBufSize;
+			const uint8_t *c = b->cmdBuf.va((b->cmdWrite - 1) & (b->cmdQueueSize - 1));
 			uint8_t a[16] = { c[0], c[1], c[2], c[3] };
 			uint32_t n = 8;
 			if (WIDE_ID(c[1], c[0]) == WIDE_ID(LONG_GROUP, ADD_STA)) a[4] = 1;
@@ -62,7 +62,7 @@ struct Air {
 				b->dataRead = b->dataWrite & (kDataQueueSize - 1);
 			b->wl->closeGate(); b->handlePacket(a, n); b->wl->openGate();
 		} else if (answers && b->dataWrite && b->dataWrite != seen) {
-			const uint8_t *q = b->dataBuf.va + (size_t)((b->dataWrite - 1) & (kDataQueueSize - 1)) * kTxBufSize + 4 +
+			const uint8_t *q = b->dataBuf.va((b->dataWrite - 1) & (kDataQueueSize - 1)) + 4 +
 			    (b->gen3 ? sizeof(iwl_tx_cmd_gen3) : sizeof(iwl_tx_cmd_gen2));
 			seen = b->dataWrite;
 			if (q[0] == 0xb0) {

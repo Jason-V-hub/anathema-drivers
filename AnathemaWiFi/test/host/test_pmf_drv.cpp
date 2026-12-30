@@ -194,7 +194,7 @@ struct Ap {
 	/* ---- the card ---- */
 	void command()
 	{
-		const uint8_t *c = b->cmdBuf.va + (size_t)((b->cmdWrite - 1) & ((gen1 ? (uint32_t)kCmdQueueSize : (uint32_t)b->cmdQueueSize) - 1)) * kCmdBufSize;
+		const uint8_t *c = b->cmdBuf.va((b->cmdWrite - 1) & ((gen1 ? (uint32_t)kCmdQueueSize : (uint32_t)b->cmdQueueSize) - 1));
 		uint16_t id = c[1] == LONG_GROUP ? c[0] : WIDE_ID(c[1], c[0]);
 		uint16_t len; memcpy(&len, c + 4, 2);
 		Bytes body((const char *)c + sizeof(iwl_cmd_header_wide), len);
@@ -218,7 +218,7 @@ struct Ap {
 		const uint32_t mask = (gen1 ? (uint32_t)IwlGen1Backend::kQueueSize : (uint32_t)kDataQueueSize) - 1;
 		if (from == b->dataWrite) return;
 		for (; from != b->dataWrite; from++) {
-			const uint8_t *c = b->dataBuf.va + (size_t)(from & mask) * kTxBufSize + 4, *f;
+			const uint8_t *c = b->dataBuf.va(from & mask) + 4, *f;
 			bool enc;
 			if (gen1) { f = c + sizeof(iwl_tx_cmd_v6); enc = (((const iwl_tx_cmd_v6 *)c)->sec_ctl & 7) == TX_CMD_SEC_CCM; }
 			else if (b->gen3) { f = c + sizeof(iwl_tx_cmd_gen3); enc = !(((const iwl_tx_cmd_gen3 *)c)->flags & IWL_TX_FLAGS_ENCRYPT_DIS); }

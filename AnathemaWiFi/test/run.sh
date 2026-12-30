@@ -71,6 +71,7 @@ for f in src/crypto/{sha1,hmac,aes,key_wrap,pkcs5_pbkdf2,cmac,sha2,ec_p256_m31}.
 clang++ -std=gnu++17 $CF -Wno-format -Wno-mismatched-tags -Wno-unused-function -Wno-inconsistent-missing-override \
 	-fno-access-control -I"$t/inc" -Isrc/crypto -Isrc/iwl test/host/test_alloc.cpp $O -o "$t/test_alloc"
 ASAN_OPTIONS=detect_leaks=0 "$t/test_alloc"
+later iwl env OBJS="$O" INC=$t/inc bash test/mutants_iwl_pieces.sh
 # MediaTek; MT76_FW="patch.bin ram.bin ..." also checks the real firmware files
 clang $CF -Isrc/mt76 test/test_mt76_diag.c -o "$t/test_mt76_diag"
 "$t/test_mt76_diag"
