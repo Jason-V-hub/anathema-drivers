@@ -48,6 +48,8 @@ static const struct anradeon_info board = {
 static struct anradeon_info info;
 static unsigned services, remaining, refs, attempts, denied, opened, closed, requests, retries;
 static unsigned fail_map, map_attempts, lists;
+static enum { NORMAL, FINAL_COPY, FINAL_SHORT, WAIT_ERROR, TIMEOUT_UNMAP } wait_case;
+static unsigned waits, queries, unmap_errors;
 enum { PORT = 7, ITERATOR = 10, TASK = 11 };
 
 static void *match_service(const char *name)
@@ -144,28 +146,83 @@ static int mock_method(uint32_t port, uint32_t sel, const uint64_t *in, uint32_t
     } else if (sel == ANRADEON_MUNMAP) {
         assert(nin == 1 && nout == 1);
         if (drop((void *)(uintptr_t)in[0])) out[0] = EINVAL;
+        if (wait_case == TIMEOUT_UNMAP && released == 1) {
+            ++unmap_errors;
+            out[0] = EINVAL;
+        }
     } else {
         assert(sel == ANRADEON_IOCTL && nin == 2 && nout == 1 && in[0] <= UINT32_MAX);
         unsigned cmd = (unsigned)in[0], size = (cmd >> 16) & 0x1fff;
         void *arg = (void *)(uintptr_t)in[1];
         uint64_t now = andrm_be_kernel_now();
         assert(xkg_check(cmd, arg, size, now, ANRADEON_WAIT_NS));
+        if (cmd == DRM_IOCTL_AMDGPU_CTX &&
+            ((union drm_amdgpu_ctx *)arg)->in.op == AMDGPU_CTX_OP_QUERY_STATE2)
+            ++queries;
         if (cmd == DRM_IOCTL_AMDGPU_BO_LIST) ++lists;
         if (cmd == DRM_IOCTL_AMDGPU_GEM_CREATE)
             assert(((union drm_amdgpu_gem_create *)arg)->in.domain_flags & XKG_ALWAYS_VALID);
         if (cmd == DRM_IOCTL_AMDGPU_WAIT_CS) {
             union drm_amdgpu_wait_cs *w = arg;
+            ++waits;
+            assert(submitted == 1 && queries == 1 && !released && waits <= 2);
+            assert(w->in.ctx_id == 17 && w->in.handle == 42);
+            assert(w->in.ip_type == AMDGPU_HW_IP_DMA && !w->in.ip_instance && !w->in.ring);
             if (test == TIMEOUT && waited) {
-                assert(++retries == 1 && !w->in.timeout && w->in.handle == 42);
+                assert(++retries == 1 && !w->in.timeout);
+                if (wait_case == FINAL_COPY || wait_case == FINAL_SHORT) {
+                    /* Only the last poll makes these bytes visible. */
+                    memcpy(data[DEST] + XTX_GUARD, data[SOURCE] + XTX_GUARD,
+                           XTX_BYTES - (wait_case == FINAL_SHORT));
+                    w->out.status = 0;
+                    return 0;
+                }
                 w->out.status = 1;
                 return 0;
             }
             assert(w->in.timeout == now + ANRADEON_WAIT_NS);
+            if (wait_case == WAIT_ERROR) {
+                w->out.status = 0; /* a failed transport has no usable status */
+                return -1;
+            }
         }
         int rc = cmd == DRM_IOCTL_AMDGPU_CS ? issue_copy(arg) : call(PORT, cmd, arg);
         if (rc) out[0] = EINVAL;
     }
     return 0;
+}
+
+/* Run the same busy-fence fixture with alternative outcomes at the IOKit boundary. */
+static void check_waits(void)
+{
+    test = TIMEOUT;
+    for (wait_case = FINAL_COPY; wait_case <= TIMEOUT_UNMAP; ++wait_case) {
+        unsigned before = closed;
+        created = mapped = released = submitted = waited = retries = 0;
+        queries = waits = unmap_errors = lists = map_attempts = 0;
+        int fd = xtx_open_node();
+        assert(fd >= 0);
+        struct transport t = {fd, andrm_ioctl, map_bo, unmap_bo};
+        const uint32_t seed = 0x729fc3a1u + wait_case;
+        const char *err = run_copy(&t, 1, seed);
+        if (wait_case == FINAL_COPY) {
+            assert(!err && !xtx_verify(data[SOURCE], data[DEST], seed));
+        } else if (wait_case == FINAL_SHORT) {
+            assert(err && !strcmp(err, "readback, source, guard or packet mismatch"));
+        } else {
+            assert(err && !strcmp(err, "fence wait failed or timed out"));
+            assert(!xtx_check(data[SOURCE], data[DEST], seed, 0));
+        }
+        assert(created == NOBJ && map_attempts == NOBJ && mapped == NOBJ);
+        assert(lists == 1 && submitted == 1 && released == NOBJ);
+        assert(waits == (wait_case == WAIT_ERROR ? 1u : 2u));
+        assert(retries == (wait_case != WAIT_ERROR));
+        assert(queries == (wait_case == FINAL_COPY || wait_case == FINAL_SHORT ? 2u : 1u));
+        assert(unmap_errors == (wait_case == TIMEOUT_UNMAP));
+        assert(!andrm_close(fd) && closed == before + 1 && opened == closed);
+    }
+    wait_case = NORMAL;
+    puts("Host only: final poll copy, short copy, wait error and timeout with failed unmap passed");
 }
 
 /* Resolve the native client's entire IOKit surface locally. */
@@ -238,6 +295,7 @@ int main(void)
         if (test == CPU_ALIAS || test == MAP_NULL) continue;
         ++replayed;
         created = mapped = released = submitted = waited = retries = requests = 0;
+        waits = queries = 0;
         int fd = xtx_open_node();
         assert(fd >= 0);
         struct transport t = {fd, andrm_ioctl, map_bo, unmap_bo};
@@ -251,6 +309,7 @@ int main(void)
         assert(!andrm_close(fd) && opened == closed);
     }
     printf("Host only: 10 open refusals and %u XTX-04 scenarios passed via andrm and gate checks\n", (unsigned)replayed);
+    check_waits();
     /* Fail each CPU mapping. andrm returns MAP_FAILED and map_bo returns
      * NULL. The fixture's drop() checks every unique address in order. */
     test = OK;

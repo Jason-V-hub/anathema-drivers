@@ -43,6 +43,11 @@ submission-copy function, gate rules and andrm library with test doubles.
   pointer failures stay in the transport test. The replay separately
   checks 10 service or identity refusals and fails each of the three
   mappings before any submission.
+- Exercise four more fence cases through andrm. A final poll can report
+  completion, but a one-byte short copy must still fail verification.
+  A transport error ends the wait immediately. A timeout remains the
+  reported error even if the first CPU unmap fails. All four cases
+  check that the client attempts every unmap and closes once.
 
 ## Optional client
 
