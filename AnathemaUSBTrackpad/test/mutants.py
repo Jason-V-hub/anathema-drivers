@@ -6,6 +6,9 @@ here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 text = open(here + '/AnathemaUSBTrackpad.cpp').read()
 M = [
  ('cannot be switched off', '!anxOff("usbtrackpad") && ', ''),
+ ('a finger that only comes near is a touch', 'if (p.near && !f.button && !holds(p.id)) continue;', ''),
+ ('a finger that is down leaves when the pad calls it near', ' && !holds(p.id)) continue;', ') continue;'),
+ ('a press by a near finger is lost', 'if (p.near && !f.button &&', 'if (p.near &&'),
  ('silence never lifts', 'const bool quiet = down &&', 'const bool quiet = false && down &&'),
  ('silence lifts at once', 'kQuietMs = 100,', 'kQuietMs = 5,'),
  ("silence by the pad's clock is not seen", 'if (about.timed && (uint16_t)', 'if (0 && (uint16_t)'),

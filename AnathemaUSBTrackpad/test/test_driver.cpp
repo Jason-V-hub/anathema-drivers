@@ -198,7 +198,7 @@ static std::vector<uint8_t> real(std::vector<Finger> f, bool button = false) {
 static int recording(const char *file) {
     FILE *f = fopen(file, "r"); if (!f) { perror(file); return 1; }
     Rig r; r.u->dev->d = {0x05ac, 0x0291}; r.u->i = {2, 3, 1, 2}; r.u->refuses = true; CHECK(r.begin()); r.multitouch(true);
-    static char line[8192]; double was = 0; int n = 0, presses = 0, wrongly = 0, silent = 0; bool held = false;
+    static char line[8192]; double was = 0; int n = 0, presses = 0, wrongly = 0, silent = 0, touches = 0, ghosts = 0; bool held = false, on = false, landed = false;
     while (fgets(line, sizeof line, f)) {
         double at; unsigned ep; int len, k; if (sscanf(line, "%lf ep %x len %d %n", &at, &ep, &len, &k) != 3 || ep != 0x83) continue;
         std::vector<uint8_t> v; unsigned b; for (const char *c = line + k; sscanf(c, "%2x", &b) == 1; c += 2) v.push_back((uint8_t)b);
@@ -206,10 +206,14 @@ static int recording(const char *file) {
         if (was && at > was) r.pass((uint32_t)((at - was) * 1000)); was = at;
         const unsigned got = r.t()->got; CHECK(r.u->pipe->say(v, 0)); r.pass(1); n++;
         const auto &o = r.t()->last; const bool in = v[23] & 1; silent += r.t()->got == got; wrongly += r.button() != in || (r.fingers() && r.pressed() != in);
+        const bool any = r.t()->touched();
+        if (any && !on) { touches++; landed = false; }
+        for (size_t at = 36; at + 28 <= v.size(); at += 28) landed |= v[at + 1] >= 3 && v[at + 1] <= 6;
+        ghosts += !any && on && !landed; on = any;
         if (in != held) { held = in; presses += in; printf("  report %d, button %d in: report %d button byte %d state %d, %d touches", n, in, o[0], o[1], o[7], r.fingers());
             for (int i = 0; i < r.fingers(); i++) printf(", id %d state %d size %d %d %d pressure %d", (o[12 + 9 * i + 8] & 15), o[12 + 9 * i + 3] >> 4 & 15, o[12 + 9 * i + 4], o[12 + 9 * i + 5], o[12 + 9 * i + 6], o[12 + 9 * i + 7]); printf("\n"); }
     }
-    fclose(f); printf("%d reports, %d presses; button told wrongly %d times, nothing told %d times, refused %d\n", n, presses, wrongly, silent, (int)r.d->strange); CHECK(n && !wrongly); r.finish(false);
+    fclose(f); printf("%d reports, %d presses; button told wrongly %d times, nothing told %d times, refused %d; %d touches told, %d of them by fingers that never landed\n", n, presses, wrongly, silent, (int)r.d->strange, touches, ghosts); CHECK(n && !wrongly && !ghosts); r.finish(false);
     return wrong != 0;
 }
 int main(int argc, char **argv) {
@@ -226,6 +230,18 @@ int main(int argc, char **argv) {
       std::vector<Finger> all; for (uint8_t i = 1; i <= 16; i++) all.push_back({i, 4, -4000 + 500 * i, 3000, 150});
       r.say(real(all)); CHECK(r.t()->track.down() && !r.d->strange); r.say({2, 0}); r.say({2, 1, 5, 5, 0, 0, 0, 0}); CHECK(r.t()->track.down()); r.say(real({})); CHECK(!r.t()->track.down());
       IOUSBHostInterface *u = r.u; u->retain(); r.finish(false); CHECK(!u->requests); u->release(); }
+    part("a finger that only comes near is no touch until it lands, and one that is down stays down");
+    for (uint8_t near : {1, 2}) { Rig r; CHECK(make(r)); r.multitouch(true); auto two = [&](uint8_t s, int touch) { return real({{3, s, -1400, 3100, touch}, {4, s, 1390, 3100, touch}}); };
+        const unsigned g = r.t()->got;
+        for (int i = 0; i < 7; i++) { r.say(two(near, 30)); CHECK(!r.t()->touched()); } r.say(two(7, 0)); r.say(two(0, 0)); CHECK(r.t()->got == g);        // grazed: macOS hears nothing
+        r.say(two(near, 40)); r.say(two(3, 90)); CHECK(r.fingers() == 2); const unsigned bare = r.t()->bare;
+        for (int i = 0; i < 5; i++) r.say(two(4, 280)); r.say(two(near, 40)); CHECK(r.fingers() == 2 && r.t()->track.mask == 3); r.say(two(4, 280)); CHECK(r.t()->bare == bare);
+        r.say(real({{3, 4, -1400, 3100, 280}, {4, 4, 1390, 3100, 280}, {5, near, 0, 4000, 30}})); CHECK(r.fingers() == 2);      // a third one beside them
+        r.say(two(5, 40)); r.say(two(6, 20)); CHECK(r.fingers() == 2); r.say(two(7, 0)); CHECK(!r.t()->touched() && r.t()->bare == bare + 1);
+        r.say(two(near, 30)); CHECK(!r.t()->touched()); r.say(real({{3, near, -1400, 3100, 40}}, true)); CHECK(r.button() && r.pressed() && r.fingers() == 1); r.say(real({}));      // a press is a press
+        r.say(two(4, 280)); r.pass(150); CHECK(!r.t()->touched()); r.say(two(near, 30)); CHECK(!r.t()->touched());     // silence was the lift: the old fingers are not "still down"
+        r.finish(false); }
+    leaks("near");
     part("reports longer than expected: each read has room for 512 bytes, one too many is an overrun, and the pad goes on");
     for (uint16_t packet : {8, 16, 32, 64}) { Rig r; r.u->cfg.e[1].wMaxPacketSize = packet; CHECK(make(r)); r.multitouch(true); const uint32_t room = r.u->pipe->room;
         CHECK(room >= 512 && room % packet == 0);

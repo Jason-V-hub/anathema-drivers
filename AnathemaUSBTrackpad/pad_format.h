@@ -14,7 +14,7 @@ namespace padformat {
 enum : size_t { kHeader = 36, kBlock = 28, kTail = 2, kEmpty = kHeader + kTail };
 enum : size_t { kReportId = 0, kClock = 12, kBlockBytes = 20, kBlocks = 22, kButton = 23 };              // in the report
 enum : size_t { kIdentity = 0, kState = 1, kX = 4, kY = 6, kTouchLong = 18, kTouchShort = 20 };          // in a block
-enum : uint8_t { kMouseReport = 2, kGone = 0, kLifted = 7 };
+enum : uint8_t { kMouseReport = 2, kGone = 0, kNear = 2, kLifted = 7 };     // 1 and kNear: before it lands (3)
 // The longest report is 486 bytes. The read has to be a multiple of the 64-byte packets, or a longer transfer overflows [4.1].
 enum : uint16_t { kRead = 512 };
 // The pad's y grows away from the user; the sum of both ends minus y turns it round and keeps the range [5].
@@ -75,6 +75,9 @@ static inline bool pad_decode(const PadAbout &, const uint8_t *report, size_t n,
         to.id = p[kIdentity];
         to.x = clamp(s16(p + kX), kMinX, kMaxX);
         to.y = clamp(kMinY + kMaxY - s16(p + kY), kMinY, kMaxY);
+        // On a real pad (2026-12-29) 3 of 9 touches began so, with a touch of 26 to 88 where one that landed has 150 to 400, and one
+        // of the three left again without ever landing.
+        to.near = p[kState] <= kNear;
         // The "short" axis is often the larger one [4.3].
         const uint16_t l = axis(u16(p + kTouchLong)), s = axis(u16(p + kTouchShort));
         to.major = l > s ? l : s;

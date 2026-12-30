@@ -240,7 +240,7 @@ static void values() {
     for (unsigned state = 0; state < 256; state++) {
         b = header(1); block(b, 0, 1, state, 0, 0, 53, 53);
         PadFrame f;
-        CHECK(decode(b, &f) && f.count == (state != 0 && state != 7));
+        CHECK(decode(b, &f) && f.count == (state != 0 && state != 7) && (!f.count || f.finger[0].near == (state == 1 || state == 2)));
         block(b, 0, 1, state, 0, 0, 0, 53);
         CHECK(decode(b, &f) && f.count == 0);
     }
