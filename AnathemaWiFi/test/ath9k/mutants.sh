@@ -32,8 +32,7 @@ try 'a stuck queue is not noticed' 'if (!q->n || ms_since(q->p[q->head].since) <
 try 'a slow link counts as a card that stands still' '		q->p[q->head].since = rtw_os_now_ns();' '		;'
 try 'never given up' 'if (++A->futile > 4)' 'if (false)'
 try 'a card given up goes on' 'if (!A->gone && a9k_hal_there(A->hal)) {' 'if (false) {'
-try 'a pulled card is not noticed' '	if (!a9k_hal_there(A->hal))
-		return gone("no answer");' ''
+# (a pulled card that is not noticed: 'never given up' in mutants_loss.sh)
 try 'bus mastering stays on' '	if (A->mastered)
 		rtw_os_bus_master(A->pdev->os, false);' ''
 try 'frames stay in the driver when the card is gone' '		while (A->q[ac].n)

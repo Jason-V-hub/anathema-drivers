@@ -27,7 +27,23 @@ static u32 odd, dies_at, nread, faulty_chip;	/* ODD: one answer in so many is no
 static u32 txq[10][8], txn[10], tx_wait, ts_at, rxq[2][256], rxn[2], isr;		/* the queues are first in, first out */
 static struct { u8 d[2400]; u32 len, key, air, aes; bool has_key; } sent[2048]; static u32 nsent, received, no_room;
 static bool answers = true, no_irq, stuck, stuck_for_good, dead; static u32 lose_report, lose_status, lost_reports, seed = 1, slow = 3, pace;	/* PACE: turns per chain */
+/* loss_card.h: the registers are gone. CUT_OLD: chains the card had before; NAKED: frames behind them without a key; GIVEN: chains the card gets while it has none; SET_UP: how often our address was written */
+static u32 dead_skip, dead_reads, own_type;	/* silence.h: only ones for DEAD_READS reads, after DEAD_SKIP more; OWN_TYPE: bits the chip adds to a key entry */
+static void comes_back(int as); static int back_as; static u64 dead_till;	/* the turn at which the card answers again by itself, as BACK_AS */
+static bool cut, key_hidden; static u32 looks_all, looks_key, cut_old, naked, given, set_up, blink, loss_c, loss_right, loss_wrong;
 static u32 rnd(u32 n) { seed = seed * 1103515245 + 12345; return (seed >> 16 & 0x7fff) % n; }
+/* what the card was given it reads when it sends: until then nobody may write there */
+static struct { u32 at, sum; } lent[8192];
+static u32 sum_of(const u32 *d)
+{
+	u32 h = 2166136261u;
+	for (int i = 2; i < 22; i++) h = (h ^ d[i]) * 16777619;
+	for (int i = 0; i < 4; i++) { const u32 l = d[3 + 2 * i] >> 16 & 0xfff; const u8 *b = l ? host_dma(d[2 + 2 * i], l) : NULL; for (u32 k = 0; b && k < l; k++) h = (h ^ b[k]) * 16777619; }
+	return h;
+}
+static void lend(u32 at) { const u32 *d; for (u32 n = 0; at && n < 65 && (d = host_dma(at, 96)); at = d[1], n++) { lent[at / 32 % 8192].at = at; lent[at / 32 % 8192].sum = sum_of(d); } }
+static bool wants_key(u32 at) { const u32 *d; for (u32 n = 0; at && n < 65 && (d = host_dma(at, 96)); at = d[1], n++) if (d[11] >> 30 & 1) return true; return false; }	/* (block ack requests and null frames go out as they are, before a new key too) */
+static bool as_lent(u32 at, const u32 *d) { return lent[at / 32 % 8192].at != at || lent[at / 32 % 8192].sum == sum_of(d); }
 static void give(u32 *q, u32 *n, u32 max, u32 v, const char *what)
 {
 	if (*n == max) { FAULT("%s: one more than it takes", what); return; }
@@ -166,6 +182,7 @@ static void card_tx(void)							/* one chain of the highest queue that has any *
 		const u32 *d = host_dma(at, 96);
 		if (!d || at & 3 || d[0] >> 16 != 0x168c || n > 64) { FAULT("queue %d: no descriptor at %x", q, at); return; }
 		sentLook("descriptor", d, 96);
+		if (!as_lent(at, d)) { FAULT("queue %d: the frame at %x is another one than the card was given", q, at); }
 		u32 len = 0, k = nsent++ % 2048, slot = d[12] >> 13 & 0x7f, word = 0; u8 *f = sent[k].d;
 		for (int i = 0; i < 4; i++) {
 			u32 l = d[3 + 2 * i] >> 16 & 0xfff; const u8 *b = l ? host_dma(d[2 + 2 * i], l) : NULL;
@@ -182,7 +199,7 @@ static void card_tx(void)							/* one chain of the highest queue that has any *
 			const u32 *e = &R(0x8800 + 32 * slot);
 			word = e[0];
 			if ((e[5] & 7) != 6 || !(e[7] & 0x8000) || (e[7] & 0x7fff) != get_unaligned_le16(f + 8) >> 1 || e[6] != (get_unaligned_le32(f + 4) >> 1 | (u32)(f[8] & 1) << 31))
-				FAULT("encrypts with key %u, which is none", slot);
+				{ if (!cut) FAULT("encrypts with key %u, which is none", slot); else naked += !cut_old; }
 		}
 		const bool more = d[12] >> 29 & 1; const u16 sn = get_unaligned_le16(f + 22) >> 4;
 		if (!n) { id = d[10] >> 16; aggr = d[12] >> 30 & 1; claimed = d[17] & 0xffff; first = sn; tid = f[24] & 15; }
@@ -205,6 +222,7 @@ static void card_tx(void)							/* one chain of the highest queue that has any *
 		if (series < 4) taken += ap_takes(f, len, word);
 		{ u32 next = d[1]; if (next) sentLookOver(d, 96); at = next; }		/* the last one's link is still to be written */
 	}
+	if (cut_old) cut_old--;
 	if (aggr) {
 		if (bytes != claimed || !last || parts < 2) FAULT("an aggregate of %u frames, %u bytes, says %u", parts, bytes, claimed);
 		net.aggrs++; net.in_aggrs += parts; if (parts > net.most) net.most = parts;
@@ -255,7 +273,9 @@ u32 host_mmio_read(const volatile void *p, int size)
 {
 	u32 off = (u32)((const char *)p - host_bar);
 	if (size != 4 || off & 3 || off >= sizeof host_bar) { outside++; return ~0u; }
+	looks_all++; looks_key += off == 0x8000 || (off >= 0x8800 && off < 0x9800);
 	if (dies_at && ++nread >= dies_at) dead = true;
+	if (dead_reads && !(dead_skip && dead_skip--)) { if (!--dead_reads) comes_back(back_as); return ~0u; }
 	if (dead) return ~0u;
 	if (odd && rnd(odd) == 0) return rnd(4) ? (u32)rnd(0x8000) << 17 ^ (u32)rnd(0x8000) << 8 ^ rnd(0x8000) : rnd(2) ? 0 : ~0u;
 	switch (off) {
@@ -271,6 +291,9 @@ u32 host_mmio_read(const volatile void *p, int size)
 	case 0xa2c4: return regs[off / 4] & ~3u;
 	case 0xa23c: return regs[0xa238 / 4] & 1;
 	}
+	if (off == 0x8000 && blink) { blink--; return 0; }
+	if (key_hidden && off >= 0x8800 + 32 * 4 && off < 0x8800 + 32 * 5) return 0;
+	if (own_type && off >= 0x8800 && off < 0x9800) return off % 32 == 20 ? regs[off / 4] | own_type : off % 32 == 24 ? 0 : off % 32 == 28 ? regs[off / 4] & 0x8000 : regs[off / 4];
 	if (rom_answers(off)) return rom_word;
 	if (off >= 0xa00 && off < 0xa28) return txn[(off - 0xa00) / 4] ? 1 : 0;		/* chains that wait or go out */
 	return regs[off / 4];
@@ -279,8 +302,9 @@ void host_mmio_write(volatile void *p, int size, u32 v)
 {
 	u32 off = (u32)((char *)p - host_bar);
 	if (size != 4 || off & 3 || off >= sizeof host_bar) { outside++; return; }
-	if (dead) return;
-	if (off >= 0x800 && off < 0x828) { give(txq[(off - 0x800) / 4], &txn[(off - 0x800) / 4], 8, v, "transmit queue"); return; }
+	if (dead || (dead_reads && !dead_skip)) return;
+	given += off >= 0x800 && off < 0x828 && cut && (R(0x8800 + 32 * 4 + 20) & 7) != 6 && wants_key(v);
+	if (off >= 0x800 && off < 0x828) { lend(v); give(txq[(off - 0x800) / 4], &txn[(off - 0x800) / 4], 8, v, "transmit queue"); return; }
 	if (off >= 0xa00 && off < 0xa28) return;
 	switch (off) {
 	case 0x74: give(rxq[1], &rxn[1], 16, v, "receive queue, high"); return;
@@ -292,6 +316,7 @@ void host_mmio_write(volatile void *p, int size, u32 v)
 	case 0x7000: if (v & 1) off_with_you(); break;
 	case 0x7040: if (!(v & 1)) off_with_you(); break;
 	}
+	set_up += off == 0x8000 && v;		/* (the chip's own tables put nought there first) */
 	regs[off / 4] = v;
 }
 static u8 beacon[] = { 0x80, 0, 0, 0, 255, 255, 255, 255, 255, 255, 2, 0, 0, 0, 0, 9, 2, 0, 0, 0, 0, 9, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 100, 0, 1, 0, 0, 4, 't', 'e', 's', 't', 1, 8, 0x8c, 0x12, 0x98, 0x24, 0xb0, 0x48, 0x60, 0x6c,
@@ -321,7 +346,9 @@ static void *irq_thread(void *x)
 		bool work = false;
 		for (int q = 0; q < 10; q++) work |= txn[q] != 0;
 		if (nap && work) { nap = false; rtw_os_unlock(); usleep(200000); rtw_os_lock(); }	/* its thread gets no processor, with chains in hand */
-		if (!dead) {
+		if (dead_reads && !dead_skip) { if (dead_reads > TURN_US) dead_reads -= TURN_US; else comes_back(back_as); }	/* a read takes about a microsecond; time goes on without them too */
+		if (dead && dead_till && turns >= dead_till) comes_back(back_as);
+		if (!dead && !(dead_reads && !dead_skip)) {
 			card_tx();
 			if (net.nowed && round % 4 == 0 && host_master && rxn[0]) { card_rx(net.owed[0].d, net.owed[0].len, 0x0b); memmove(net.owed, net.owed + 1, --net.nowed * sizeof net.owed[0]); }
 			if (feed && round % 16 == 0 && host_master) { if (ht) card_rx(beacon_ht, sizeof beacon_ht, 0x0b); else card_rx(beacon, sizeof beacon, 0x0b); }
@@ -354,7 +381,7 @@ static void ev_data(void *c, const u8 eth[14], const u8 *p, size_t len)
 	rx_wrong += !good; rx_next = i + 1; rx_got++;
 }
 static u32 mgmt_seen;
-static void ev_mgmt(void *c, const u8 *f, size_t len, int sig, int ch) { (void)c; (void)len; (void)sig; (void)ch; mgmt_seen += f[0] == 0x80; }
+static void ev_mgmt(void *c, const u8 *f, size_t len, int sig, int ch) { (void)c; (void)len; (void)sig; mgmt_seen += f[0] == 0x80; if (f[10] == 0x55) *((int)get_unaligned_le32(f + 24) == 2407 + 5 * ch ? &loss_right : &loss_wrong) += 1; }
 static volatile u32 died; static void ev_fatal(void *c) { (void)c; died++; }
 static void ev_space(void *c) { (void)c; }
 static const struct rtw_sta_events ev = { .scan_done = ev_scan, .mgmt = ev_mgmt, .data = ev_data, .tx_space = ev_space, .fatal = ev_fatal };
@@ -796,7 +823,7 @@ static int plug(unsigned c)
 {
 	int r;
 	rtw_os_lock();
-	dead = stuck = stuck_for_good = no_irq = false; lose_report = lose_status = 0; died = 0;
+	dead = stuck = stuck_for_good = no_irq = false; dead_skip = dead_reads = own_type = 0; dead_till = 0; lose_report = lose_status = 0; died = 0;
 	memset(regs, 0, sizeof regs); off_with_you(); srev = say_srev ? say_srev : cards_known[c].srev; rom_burn(cards_known[c].id); master_on = 0; memset(&net, 0, sizeof net);
 	rtw_os_unlock();
 	r = rtw_sta_probe(NULL, 0x168c, cards_known[c].id, 0x168c, cards_known[c].id, &ev, NULL);
@@ -902,7 +929,10 @@ static void test_fatal(void)			/* a chip that reports a fault each time it was s
 }
 static void late(int s) { (void)s; printf("FAIL it stands still, after %s:%d\n", at, at_line); fflush(NULL); _exit(1); }
 extern char *getenv(const char *);
-int main(void)			/* CARDS=n: only the first n cards. STARVED=1: its thread gets no processor for 0.2 s whenever seconds go by with frames under way; nothing may come of it */
+#include "loss_card.h"
+#include "loss_more.h"
+#include "silence.h"
+int main(void)			/* CARDS=n: only the first n cards. CARD=n: from the one with number n on. STARVED=1: its thread gets no processor for 0.2 s whenever seconds go by with frames under way; nothing may come of it */
 {
 	const char *few = getenv("CARDS"); starved = getenv("STARVED") != NULL;
 	setvbuf(stdout, NULL, 2, 0);
@@ -912,8 +942,12 @@ int main(void)			/* CARDS=n: only the first n cards. STARVED=1: its thread gets 
 	host_on_master = on_master; host_clock = card_clock; host_sleeps = card_time;
 	rtw_lnx_start(); host_threads();
 	pthread_create(&t, NULL, irq_thread, NULL);
-	for (unsigned c = 0; c < (few ? (unsigned)(*few - '0') : ARRAY_SIZE(cards_known)); c++) {
+	const char *from = getenv("CARD"), *more = getenv("MORE"); if (from && (*from < '0' || *from > '9')) from = NULL;	/* (unset_c.sh says "-") */
+	for (unsigned c = from ? (unsigned)(*from - '0') : 0; c < (few ? (unsigned)(*few - '0') : ARRAY_SIZE(cards_known)); c++) {
 		signal(14, late); alarm(300);
+		if (getenv("MORE")) { if (found(c)) more_tests(c, *getenv("MORE") - '0'); continue; }
+		if (getenv("SILENT")) { if (found(c)) silence_tests(c, *getenv("SILENT")); continue; }
+		if (getenv("LOSS")) { if (found(c)) loss_tests(c); continue; }	/* these only */
 		test_rom(c); test_no_card(c); test_dies(c); test_odd(c, 40); alarm(300); fflush(NULL);
 		if (!found(c)) continue;
 		{ u8 mac[6]; char fw[32]; unsigned bands; rtw_sta_info(mac, fw, &bands); printf("%s: firmware '%s', bands %u\n", cards_known[c].name, fw, bands); OK(bands); }
@@ -956,8 +990,11 @@ int main(void)			/* CARDS=n: only the first n cards. STARVED=1: its thread gets 
 		if (found(c) && begin()) { test_join(true); test_fatal(); end(); rtw_sta_remove(); gone(__LINE__); }
 		if (found(c) && begin()) { test_join(true); if (joined) test_odd_joined(); end(); rtw_sta_remove(); odd = 0; gone(__LINE__); }
 		host_quiet = 0;
+		alarm(300);
+		if (found(c)) loss_tests(c);
+		if (found(c)) { more_tests(c, 1); if (found(c)) silence_tests(c, 'S'); }
 	}
 	OK(!outside); OK(!faults);
 	printf("ath9k: %d checks, %d failed\n", checks, bad);
-	exit(sentEnd("ath9k unset", 500) || bad);
+	exit(sentEnd("ath9k unset", more && *more == '2' ? 0 : 500) || bad);	/* (part 2: nothing may be sent) */
 }
