@@ -14,9 +14,17 @@ const char *__asan_default_options(void);
 const char *__asan_default_options(void) { return "detect_leaks=0"; }       /* surfaces are kept on purpose: f_surffree */
 
 static int bad;
+#ifdef HEADSIM
+/* headsim.c: the clock is the test's own, so a loaded machine changes nothing. It moves only when somebody waits, and a late report comes when
+ * its time is there. All of it in one thread: the test starts none. */
+static uint64_t sim_ns = 1000000000ULL;
+static void pass(uint64_t ns);
+static void nap(int ms) { pass((uint64_t)ms * 1000000ULL); }
+#else
 /* the driver's clock runs four times as fast as the wall's, nap() and within() count in its milliseconds */
 enum { SPEED = 4 };
 static void nap(int ms) { usleep((useconds_t)(ms * 1000 / SPEED)); }
+#endif
 #define IS(e, want) do { long g_ = (long)(e), w_ = (long)(want); if (g_ != w_) { printf("plugsim:%d: " #e " is %ld, not %ld\n", __LINE__, g_, w_); bad++; } } while (0)
 
 /* ---- the sockets */
@@ -136,7 +144,36 @@ static int f_mode(struct NvKmsKapiDevice *d, NvKmsKapiDisplay x, NvU32 n, struct
 /* a monitor that says nothing of itself takes the standard mode; one that does only its own */
 static NvBool f_valid(struct NvKmsKapiDevice *d, NvKmsKapiDisplay x, const struct NvKmsKapiDisplayMode *m) { (void)d; (void)m; return sock[which(x)].noedid == 1; }
 static volatile int slow_flips;                         /* the report comes 20 ms after the flip */
+#ifdef HEADSIM
+static struct { uint64_t at; struct NvKmsKapiEvent e; } later[16];              /* at 0: free */
+static void report_later(const struct NvKmsKapiEvent *e)
+{
+    for (int i = 0; i < 16; i++) if (!later[i].at) { later[i].at = sim_ns + 20000000ULL; later[i].e = *e; return; }
+    printf("headsim: too many reports under way\n"); bad++;
+}
+/* The reports that are due come on the way, the earliest first. An hour is far more than the whole test takes: then somebody waits for ever. */
+static void pass(uint64_t ns)
+{
+    const uint64_t to = sim_ns + ns;
+    for (;;) {
+        int i, k = -1;
+        for (i = 0; i < 16; i++) if (later[i].at && later[i].at <= to && (k < 0 || later[i].at < later[k].at)) k = i;
+        if (k < 0) break;
+        const struct NvKmsKapiEvent e = later[k].e;
+        sim_ns = later[k].at; later[k].at = 0;
+        if (cb && mask & 1u << e.type) cb(&e);
+    }
+    sim_ns = to;
+    if (sim_ns > 3600000000000ULL) { printf("headsim: FAILED, somebody waits for ever\n"); exit(1); }
+}
+#else
 static void *f_later(void *e) { nap(20); if (mask & 1u << NVKMS_EVENT_TYPE_FLIP_OCCURRED) cb(e); free(e); return NULL; }
+static void report_later(const struct NvKmsKapiEvent *e)
+{
+    pthread_t t; struct NvKmsKapiEvent *x = malloc(sizeof(*e));
+    *x = *e; pthread_create(&t, NULL, f_later, x); pthread_detach(t);
+}
+#endif
 static NvBool f_set(struct NvKmsKapiDevice *d, const struct NvKmsKapiRequestedModeSetConfig *q, struct NvKmsKapiModeSetReplyConfig *r, const NvBool commit)
 {
     NvU32 h = (NvU32)__builtin_ctz(q->headsMask);
@@ -193,7 +230,7 @@ static NvBool f_set(struct NvKmsKapiDevice *d, const struct NvKmsKapiRequestedMo
         return 1;
     }
     { struct NvKmsKapiEvent e; memset(&e, 0, sizeof(e)); e.type = NVKMS_EVENT_TYPE_FLIP_OCCURRED; e.u.flipOccurred.head = h; e.u.flipOccurred.layer = NVKMS_KAPI_LAYER_PRIMARY_IDX;
-      if (slow_flips) { pthread_t t; struct NvKmsKapiEvent *x = malloc(sizeof(e)); *x = e; pthread_create(&t, NULL, f_later, x); pthread_detach(t); }
+      if (slow_flips) report_later(&e);
       else if (on_heads & 1u << h && mask & 1u << e.type && !lose_flips) cb(&e); }
     return 1;
 }
