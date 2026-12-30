@@ -639,6 +639,7 @@ static bool lives(int pid)
 }
 
 static enum btagain_end settleNow(IOUSBHostDevice *d);
+static void configured(IOUSBHostDevice *d);
 enum { kTakes = 10 };                   /* 5 ms apart */
 
 static void numberOf(IOUSBHostDevice *d, uint32_t to)
@@ -667,6 +668,7 @@ static void show(IOUSBHostDevice *d)
 		return;
 	numberOf(d, gShown);
 	gShown = 0;
+	configured(d);
 	if (!d->isInactive())
 		d->registerService();   /* probe() declines, but whoever waits for an adapter looks again */
 }
@@ -1296,6 +1298,33 @@ static enum btagain_end settleNow(IOUSBHostDevice *d)
 	me->giveBack();
 	me->release();
 	return how;
+}
+
+/* settleNow() leaves the adapter without a configuration. The service sets one itself on an adapter that is Bluetooth as a whole.
+ * Where only the interfaces say so (MediaTek's), the system's composite driver has done it, once, and is still there: it doesn't
+ * do it again, and with no interface nothing starts the service (26C62: gone for good after its first restart).
+ * After numberOf(): the interfaces are offered at once */
+static void configured(IOUSBHostDevice *d)
+{
+	const StandardUSB::DeviceDescriptor *dd = d->getDeviceDescriptor();
+	if (!dd || dd->bDeviceClass == 0xe0 || d->isInactive() || d->getConfigurationDescriptor())
+		return;
+	auto *me = new AnathemaBTFirmware;      /* only a name to open it with, as in settleNow() */
+	if (me && me->init(nullptr)) {
+		closing(true);
+		if (d->open(me)) {
+			const StandardUSB::ConfigurationDescriptor *cd = d->getConfigurationDescriptor(0);
+			IOReturn r = cd ? d->setConfiguration(cd->bConfigurationValue, true) : kIOReturnNoDevice;
+			if (r != kIOReturnSuccess && !d->isInactive()) {
+				IOReturn a = d->reset();
+				LOG("its interfaces don't come back (%x), the adapter is enumerated anew: %x", r, a);
+			} else if (r == kIOReturnSuccess)
+				LOG("its interfaces are offered again");
+			d->close(me);
+		}
+		closing(false);
+	}
+	OSSafeReleaseNULL(me);
 }
 
 /* before giveBack(): from then on Apple's service may look. It reads the node's properties, not the descriptor; we, and
