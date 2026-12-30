@@ -167,7 +167,7 @@ static bool step(void *, uint32_t stage, const char *what)
 	HLOG("%s", b);
 	tell(b);
 	keep();
-	if (may) IOSleep(3000);
+	if (may && hswStagePauseMs(hswDesktopWanted())) IOSleep(hswStagePauseMs(hswDesktopWanted()));
 	return may;
 }
 // Our table entries are physical addresses. Behind VT-d the chip would take them for others, and its status unit sits where GFXVTBAR says (Intel's datasheet, MCHBAR 5400h; only read)
@@ -406,7 +406,7 @@ bool AnathemaHSW::startEngine()
 	uint32_t cut = 0;
 #if HGT_GEN == 8
 	if (gStage) {                                           // the desktop, the network and whoever watches come first
-		uint32_t wait = 120;
+		uint32_t wait = hswFirstWaitS(desktop);
 		PE_parse_boot_argn(HSW_ARG "wait", &wait, sizeof wait);
 		clock_sec_t now; clock_usec_t us;
 		clock_get_calendar_microtime(&now, &us);

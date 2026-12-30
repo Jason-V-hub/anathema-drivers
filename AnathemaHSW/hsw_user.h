@@ -16,3 +16,7 @@ enum { HSW_CLIENT_ROOT = 1, HSW_CLIENT_DESKTOP = 2, HSW_CLIENT_ALL = 3 };
 static inline bool hswMayOpen(uint64_t level, uint32_t uid, uint32_t real, uint32_t saved) { return level && (!uid || level == HSW_CLIENT_ALL || (level == HSW_CLIENT_DESKTOP && hswIsDesktop(uid, real, saved))); }
 static inline bool hswDesktopOn(uint64_t level, uint64_t desk) { return level >= HSW_CLIENT_DESKTOP && desk != HSW_DESK_HELD; }
 static inline bool hswMayOpenNow(uint64_t level, uint64_t desk, uint32_t uid, uint32_t real, uint32_t saved) { return hswMayOpen(level, uid, real, saved) && !(desk == HSW_DESK_HELD && hswIsDesktop(uid, real, saved)); }
+// A start in stages (anbdw3dstage) waits, so that somebody can watch it. Not when it draws the desktop: WindowServer waits for the driver's word, and only for
+// kIntelDeskWaitMs, so the desktop would always come too late for the chip
+static inline uint32_t hswFirstWaitS(bool desktop) { return desktop ? 0 : 120; }
+static inline uint32_t hswStagePauseMs(bool desktop) { return desktop ? 0 : 3000; }

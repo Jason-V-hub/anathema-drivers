@@ -131,6 +131,8 @@ int main()
 			for (uint32_t uid : ids) for (uint32_t real : ids) for (uint32_t saved : ids) CHECK(hswMayOpenNow(level, desk, uid, real, saved) == (hswMayOpen(level, uid, real, saved) && !(desk == 2 && uid == 88 && real == saved && (real == 88 || !real)))); } }
 		CHECK(!hswMayOpenNow(3, 2, 88, 0, 0) && !hswMayOpenNow(3, 2, 88, 88, 88) && hswMayOpenNow(3, 2, 501, 501, 501) && hswMayOpenNow(3, 2, 0, 0, 0) && !hswMayOpenNow(1, 2, 501, 501, 501) && hswMayOpenNow(3, 0, 88, 0, 0));
 		CHECK(hswUserId(88, 0, 0) == 88 && hswUserId(88, 501, 0) == 501 && hswUserId(0, 88, 0) == 88 && hswUserId(0, 0, 0) == 0 && hswUserId(0, 501, 0) == 501 && hswUserId(88, 0, 501) == 0);
+		// a start in stages that draws the desktop has its answer within WindowServer's 30 s; one that is only watched keeps its pauses
+		CHECK(hswFirstWaitS(true) * 1000 + 7 * hswStagePauseMs(true) < 15000 && hswFirstWaitS(false) == 120 && hswStagePauseMs(false) == 3000);
 		// the driver stops while both are connected
 		hswLock(); hswAccelUse(nullptr, 0); hgtStop(h); hswUnlock(); h = nullptr;
 		CHECK(a.store(12) == AGPU_ENODEV && nvc_accel_chan_error(a.ch) && !nvc_accel_keep_pages());
