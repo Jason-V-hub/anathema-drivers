@@ -620,7 +620,7 @@ static void test_pieces(void)
 {
 	extern size_t host_dma_max;
 	static const struct { u32 units, size, max; bool good; } w[] = { { 600, 1000, 0, true }, { 600, 1000, 300000, true }, { 600, 1000, 160000, true }, { 601, 1001, 80000, true },
-		{ 1, 600000, 300000, false }, { 6000, 1000, 80000, false }, { 64, 1000, 61440, false } };
+		{ 1, 600000, 300000, false }, { 6000, 1000, 80000, false } };
 	for (u32 i = 0; i < ARRAY_SIZE(w); i++) {
 		u32 whole = w[i].units * ((w[i].size + 3) & ~3u);
 		memset(&card_sw, 0, sizeof card_sw); card_power_on(); limit(60, "pieces");

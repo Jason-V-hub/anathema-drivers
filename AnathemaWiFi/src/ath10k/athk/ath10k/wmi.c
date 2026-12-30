@@ -5431,8 +5431,6 @@ void ath10k_wmi_event_vdev_resume_req(struct ath10k *ar, struct sk_buff *skb)
  * ask for some hundred kilobytes; more than this is no request.
  */
 #define ATH10K_WMI_CHUNK_MAX	(64 * 1024 * 1024)
-/* It is told address and length of every chunk, so a request macOS has no room for in one piece is given in smaller ones; one of this size is not divided any more */
-#define ATH10K_WMI_CHUNK_MIN	(64 * 1024)
 
 static int ath10k_wmi_alloc_chunk(struct ath10k *ar, u32 req_id,
 				  u32 num_units, u32 unit_len)
@@ -5454,12 +5452,15 @@ static int ath10k_wmi_alloc_chunk(struct ath10k *ar, u32 req_id,
 		return -ENOMEM;
 	}
 
+	/* It is told address and length of every chunk, so a request
+	 * macOS has no room for in one piece is given in smaller ones.
+	 */
 	for (;; num_units = (num_units + 1) / 2) {
 		pool_size = num_units * round_up(unit_len, 4);
 		vaddr = dma_alloc_coherent(ar->dev, pool_size, &paddr, GFP_KERNEL);
 		if (vaddr)
 			break;
-		if (num_units < 2 || pool_size <= ATH10K_WMI_CHUNK_MIN) {
+		if (num_units < 2) {
 			ath10k_warn(ar, "no memory for the firmware: %u bytes in one piece\n", pool_size);
 			return -ENOMEM;
 		}
