@@ -28,8 +28,22 @@ static void desktop_pitch(void)
 	assert(!xkpi_fbguard_plan(&in, &out) && !out.ok);
 }
 
+/* Keep the low 32 bits and only the bottom 16 of the high word. */
+static void desktop_address(void)
+{
+	for (unsigned i = 0; i < 64; i++) {
+		uint64_t bit = 1ULL << i;
+		for (unsigned invert = 0; invert < 2; invert++) {
+			uint64_t raw = invert ? ~bit : bit;
+			struct xkpi_pipe p = xkpi_fbguard_decode(0, 8, 0, 0, (uint32_t)raw, (uint32_t)(raw >> 32), 1);
+			assert(p.addr == (raw & 0xffffffffffffULL));
+		}
+	}
+}
+
 int main(void)
 {
+	desktop_address();
 	desktop_pitch();
 	struct xkpi_fbguard_in in = {0};
 	struct xkpi_fbguard_out out;
