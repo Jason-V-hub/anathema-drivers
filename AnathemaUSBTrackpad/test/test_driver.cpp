@@ -191,9 +191,29 @@ static std::vector<uint8_t> real(std::vector<Finger> f, bool button = false) {
     for (Finger &a : f) { p[0] = a.id; p[1] = a.state; int k = 4; for (int v : {a.x, a.y}) { p[k] = (uint8_t)v; p[k + 1] = (uint8_t)(v >> 8); k += 2; } p[17] = 0x40; p[18] = (uint8_t)a.touch; p[20] = (uint8_t)a.touch; p += 28; }
     return r;
 }
+/* RECORDING=FILE: what a real pad said (a line "seconds ep 83 len N HEX" each), with its own pauses, and what Apple's driver is told at
+ * each change of the button. No recording lies here: it is somebody's hand */
+static int recording(const char *file) {
+    FILE *f = fopen(file, "r"); if (!f) { perror(file); return 1; }
+    Rig r; r.u->dev->d = {0x05ac, 0x0291}; r.u->i = {2, 3, 1, 2}; r.u->refuses = true; CHECK(r.begin()); r.multitouch(true);
+    static char line[8192]; double was = 0; int n = 0, presses = 0, wrongly = 0, silent = 0; bool held = false;
+    while (fgets(line, sizeof line, f)) {
+        double at; unsigned ep; int len, k; if (sscanf(line, "%lf ep %x len %d %n", &at, &ep, &len, &k) != 3 || ep != 0x83) continue;
+        std::vector<uint8_t> v; unsigned b; for (const char *c = line + k; sscanf(c, "%2x", &b) == 1; c += 2) v.push_back((uint8_t)b);
+        CHECK((int)v.size() == len && len > 23); if ((int)v.size() != len || len <= 23) break;
+        if (was && at > was) r.pass((uint32_t)((at - was) * 1000)); was = at;
+        const unsigned got = r.t()->got; CHECK(r.u->pipe->say(v, 0)); r.pass(1); n++;
+        const auto &o = r.t()->last; const bool in = v[23] & 1; silent += r.t()->got == got; wrongly += r.button() != in;
+        if (in != held) { held = in; presses += in; printf("  report %d, button %d in: report %d button byte %d state %d, %d touches", n, in, o[0], o[1], o[7], r.fingers());
+            for (int i = 0; i < r.fingers(); i++) printf(", id %d state %d size %d %d %d pressure %d", (o[12 + 9 * i + 8] & 15), o[12 + 9 * i + 3] >> 4 & 15, o[12 + 9 * i + 4], o[12 + 9 * i + 5], o[12 + 9 * i + 6], o[12 + 9 * i + 7]); printf("\n"); }
+    }
+    fclose(f); printf("%d reports, %d presses; button told wrongly %d times, nothing told %d times, refused %d\n", n, presses, wrongly, silent, (int)r.d->strange); CHECK(n && !wrongly); r.finish(false);
+    return wrong != 0;
+}
 int main(int argc, char **argv) {
     loud = argc > 1 && !strcmp(argv[1], "-v");
     clockNs = 5000000000ull;
+    if (const char *file = getenv("RECORDING")) return recording(file);
     part("05ac:0291: its fingers, no request at all");
     auto make = [](Rig &r) { r.u->dev->d = {0x05ac, 0x0291}; r.u->i = {2, 3, 1, 2}; r.u->refuses = true; return r.begin(); };
     { Rig r; r.u->dev->d = {0x05ac, 0x0291}; CHECK(!r.begin() && !r.u->opened); r.finish(false); }      // the keyboard's interface
