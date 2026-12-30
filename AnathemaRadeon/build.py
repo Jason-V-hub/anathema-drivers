@@ -91,6 +91,24 @@ EDITS = {
 			ndw = p->num_dw_left;
 		}
 ''')],
+    # after one failed job the wait answered with the context's error for every job, also for those that had finished before it
+    'amdgpu_cs.c': [('''	r = amdgpu_ctx_get_entity(ctx, wait->in.ip_type, wait->in.ip_instance,
+				  wait->in.ring, &entity);
+''', '''	r = xkpi_ctx_ask_entity(ctx, wait->in.ip_type, wait->in.ip_instance,
+				  wait->in.ring, &entity);
+'''), ('''int amdgpu_cs_wait_ioctl(struct drm_device *dev, void *data,
+''', '''int xkpi_ctx_ask_entity(struct amdgpu_ctx *ctx, u32 hw_ip, u32 instance,
+			u32 ring, struct drm_sched_entity **entity);
+int amdgpu_cs_wait_ioctl(struct drm_device *dev, void *data,
+''')],
+    # a program that had filled its queue behind the job that was put out got one more in, over the only note that it had failed
+    'amdgpu_ctx.c': [('''		DRM_ERROR("Error (%ld) waiting for fence!\\n", r);
+
+''', '''		DRM_ERROR("Error (%ld) waiting for fence!\\n", r);
+	if (r == 0 && other->error)
+		r = atomic_read(&ctx->guilty) ? other->error : drm_sched_entity_error(entity);
+
+''')],
 }
 
 

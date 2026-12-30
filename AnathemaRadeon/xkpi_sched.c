@@ -862,6 +862,18 @@ xkpi_ctx_get_entity(struct amdgpu_ctx *ctx, u32 hw_ip, u32 instance, u32 ring, s
 	return (amdgpu_ctx_get_entity(ctx, hw_ip, instance, ring, entity));
 }
 
+/* amdgpu_cs.c, AMDGPU_WAIT_CS: the queue one of whose jobs is asked for, also when it takes no more: each job answers for itself */
+int xkpi_ctx_ask_entity(struct amdgpu_ctx *ctx, u32 hw_ip, u32 instance, u32 ring, struct drm_sched_entity **entity);
+int
+xkpi_ctx_ask_entity(struct amdgpu_ctx *ctx, u32 hw_ip, u32 instance, u32 ring, struct drm_sched_entity **entity)
+{
+	if (hw_ip < AMDGPU_HW_IP_NUM && instance == 0 && ring < amdgpu_ctx_num_entities[hw_ip] && ctx->entities[hw_ip][ring] != NULL) {
+		*entity = &ctx->entities[hw_ip][ring]->entity;
+		return (0);
+	}
+	return (xkpi_ctx_get_entity(ctx, hw_ip, instance, ring, entity));
+}
+
 /* amdgpu_ctx.c and amdgpu_job.c: a context takes no more jobs after one of them failed. Not when it was lost with somebody else's on a
  * compute queue: that program has been told, and goes on. */
 int xkpi_entity_error(struct drm_sched_entity *entity);

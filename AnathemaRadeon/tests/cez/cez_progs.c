@@ -658,6 +658,82 @@ t_queue(void)
 	xkpi_gate_close(a.cl);
 }
 
+/* A program one of whose jobs was put out asks for each of its jobs afterwards (the Vulkan driver does, for Metal): those that did their work
+ * say 0, the one that was cut off and those that never ran say so, and another program's job behind them is none the worse.
+ * first: jobs before the endless one; behind: jobs handed in after it. A queue remembers 32 */
+struct teller { struct prog *a; struct buf *ib, *d; int ip, first, behind, sent, r; uint64_t seq[80]; };
+static void *
+tell_send(void *x)
+{
+	struct teller *t = x;
+	const struct buf *use[1] = { t->d };
+	int i;
+
+	for (i = 0; i < t->behind && t->r == 0; i++) {
+		struct buf ib = *t->ib;
+		int k = t->first + 1 + i;
+
+		ib.p += 32 * k, ib.va += 128 * (uint64_t)k;
+		t->r = submit(t->a, &ib, put(ib.p, 0, t->d->va + 4 * (uint64_t)k, 0x700u + (uint32_t)k), t->ip, 0, use, 1, &t->seq[k]);
+		if (t->r == 0)
+			t->sent++;
+	}
+	return (NULL);
+}
+
+static void
+tell(int ip, int first, int behind)
+{
+	static struct prog a, b;
+	static struct buf ia, ie, ca, da, ib, db;
+	const struct buf *ua[1] = { &da }, *ub[1] = { &db };
+	struct teller t = { &a, &ia, &da, ip, first, behind, 0, 0, { 0 } };
+	pthread_t th;
+	uint64_t bad_seq, bs;
+	int i, r, good = 0, told = 0, wrong = 0;
+
+	CHECK(prog_open(&a) == 0 && buf_all(&a, &ia, 16384, GTT, VA(1)) == 0 && buf_all(&a, &ca, 4096, GTT, VA(2)) == 0 &&
+	    buf_all(&a, &da, 4096, GTT, VA(3)) == 0 && buf_all(&a, &ie, 4096, GTT, VA(4)) == 0);
+	CHECK(prog_open(&b) == 0 && buf_all(&b, &ib, 4096, GTT, VA(1)) == 0 && buf_all(&b, &db, 4096, GTT, VA(2)) == 0);
+	CHECK(job(&b, &ib, &db, ip, 0, 0, 1) == 0);
+	for (i = 0; i < first; i++) {
+		struct buf one = ia;
+
+		one.p += 32 * i, one.va += 128 * (uint64_t)i;
+		CHECK(submit(&a, &one, put(one.p, 0, da.va + 4 * (uint64_t)i, 0x700u + (uint32_t)i), ip, 0, ua, 1, &t.seq[i]) == 0);
+	}
+	CHECK(first == 0 || wait_for(&a, ip, 0, t.seq[first - 1], 8000) == 0);
+	CHECK(endless(&a, &ie, &ca, ip, 0, &bad_seq) == 0);
+	CHECK(pthread_create(&th, NULL, tell_send, &t) == 0);	/* the 32nd behind it waits for it */
+	usleep(100000);
+	CHECK(submit(&b, &ib, put(ib.p, 0, db.va + 8, 0x600d), ip, 0, ub, 1, &bs) == 0);
+	CHECK(wait_for(&b, ip, 0, bs, 30000) == 0 && db.p[2] == 0x600d);
+	pthread_join(th, NULL);
+	r = wait_for(&a, ip, 0, bad_seq, 8000);
+	for (i = 0; i < first + 1 + t.sent; i++) {
+		int w, ran;
+
+		if (i == first)
+			continue;
+		w = wait_for(&a, ip, 0, t.seq[i], 8000);
+		ran = da.p[i] == 0x700u + (uint32_t)i;
+		good += ran, told += !ran && w != 0 && w != ETIME;
+		if (ran ? w != 0 : w == 0 || w == ETIME)
+			wrong++;
+	}
+	printf("told on %s: %d jobs before the endless one, %d of %d behind it taken (then %d): it says %d; %d ran, %d didn't and say so, %d answers wrong\n",
+	    ip == GFX ? "graphics" : "compute", first, t.sent, behind, t.r, r, good, told, wrong);
+	CHECK(r != 0 && r != ETIME);
+	CHECK(good >= first && wrong == 0);
+	CHECK(job(&b, &ib, &db, ip, 0, 1, 0x77) == 0 && db.p[1] == 0x77);
+	xkpi_gate_close(a.cl);
+	xkpi_gate_close(b.cl);
+}
+static void t_toldgfx(void) { tell(GFX, 3, 3); }
+static void t_toldcomp(void) { tell(COMP, 3, 3); }
+static void t_toldlong(void) { tell(GFX, 40, 4); }	/* the first ones are forgotten: they had ended well */
+static void t_toldfull(void) { tell(GFX, 3, 36); }	/* a full queue: nothing goes in over the note that a job failed */
+
 static void t_endless(void) { hang(0, 0); }
 static void t_stubborn(void) { hang(CEZ_SOFT_FAILS, 0); }
 static void t_stuck(void) { hang(0, 1); }
@@ -3313,6 +3389,10 @@ static const struct { const char *name; void (*fn)(void); } tests[] = {
 	{ "stuck", t_stuck },
 	{ "queue", t_queue },
 	{ "double", t_double },
+	{ "toldgfx", t_toldgfx },
+	{ "toldcomp", t_toldcomp },
+	{ "toldlong", t_toldlong },
+	{ "toldfull", t_toldfull },
 	{ "lost", t_lost },
 	{ "length", t_length },
 	{ "closed", t_closed },
