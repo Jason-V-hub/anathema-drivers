@@ -26,6 +26,7 @@ static void loss_tests(unsigned c)
 	const u32 most = getenv("LOSS_LONG") ? 60000 : 1000;		/* LOSS_LONG: how long a driver without the look takes */
 	for (int k = 0; k < 5; k++) {
 		const bool busy = k & 1 || k == 4;
+		alarm(300);			/* (the PC's time; with other work on it each of these takes minutes) */
 		OK(send_many(200, 5)); OK(drained(3000)); fresh();
 		card_time(12000000); rtw_sta_poll();			/* earlier losses are forgotten */
 		if (k & 1) for (int i = 0; i < 100; i++) send_one(0);
@@ -57,6 +58,7 @@ static void loss_tests(unsigned c)
 		fresh(); OK(send_many(100, 0)); OK(drained(3000)); OK(!net.wrong && net.frames == 100);
 	}
 	/* again and again: that is no card to go on with */
+	alarm(300);
 	card_time(60000000);		/* the losses before are forgotten by then */
 	host_quiet = 1;
 	{
