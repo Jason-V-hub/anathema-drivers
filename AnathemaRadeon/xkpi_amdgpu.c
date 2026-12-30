@@ -46,8 +46,9 @@ const struct xkpi_chip *xkpi_chip;
 
 /* amdgpu's IP block order on Krackan and Strix Point with dc=0 (amdgpu_discovery_set_ip_blocks: common, gmc, ih, psp, smu,
  * [display: none], gfx, sdma, vcn, jpeg, mes, vpe); the discovery stage prints amdgpu's own list to check it */
+enum { MES_SLOT = 9 };
 enum { B_COMMON = 1 << 0, B_GMC = 1 << 1, B_IH = 1 << 2, B_PSP = 1 << 3, B_SMU = 1 << 4, B_GFX = 1 << 5,
-       B_SDMA = 1 << 6, B_VCN = 1 << 7, B_JPEG = 1 << 8, B_MES = 1 << 9, B_VPE = 1 << 10,
+       B_SDMA = 1 << 6, B_VCN = 1 << 7, B_JPEG = 1 << 8, B_MES = 1 << MES_SLOT, B_VPE = 1 << 10,
        /* GC 9: the same order up to SDMA, then VCN and JPEG; no MES, so its bit must not be asked for */
        B_GC9 = B_COMMON | B_GMC | B_IH | B_PSP | B_SMU | B_GFX | B_SDMA };
 
@@ -184,6 +185,15 @@ xkpi_testenv_gate(const char *name)
 		printf("AnathemaRadeon: stage %s stops before any hardware init: the panel would not be protected\n",
 		    active->name);
 		return (1);
+	}
+	if (xkpi_chip->gc == XKPI_GC115 && (active->ip_block_mask & B_MES)) {
+		/* The mask selects by position. If discovery left out VCN or JPEG, MES can move up. */
+		struct amdgpu_device *adev = drm_to_adev(ddev);
+		const struct amdgpu_ip_block *mes = adev->num_ip_blocks > MES_SLOT ? &adev->ip_blocks[MES_SLOT] : NULL;
+		if (!mes || !mes->version || mes->version->type != AMD_IP_BLOCK_TYPE_MES || !mes->status.valid) {
+			printf("AnathemaRadeon: expected enabled MES at block %d, stopping before hardware init\n", MES_SLOT);
+			return (1);
+		}
 	}
 	if (!xkpi_trace_setup(drm_to_adev(ddev), (active->ip_block_mask & B_GFX) != 0, (active->ip_block_mask & B_SDMA) != 0))
 		return (1);
