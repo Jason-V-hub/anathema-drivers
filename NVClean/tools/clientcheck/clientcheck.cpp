@@ -16,6 +16,9 @@
 #include "kern.h"
 #include <atomic>
 #include <errno.h>
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 #include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -918,11 +921,20 @@ static void start(void)
     gpu.up = true;
     pthread_create(&t, nullptr, gpuThread, nullptr);
 }
+static void longChain(int);
 static int inChild(void (*fn)(int), int arg)
 {
     fflush(stdout);
     pid_t p = fork();
-    if (!p) { alarm(120 * patience()); start(); fn(arg); CHECK(within(clean)); fflush(stdout); _exit(fails ? 1 : 0); }
+    if (!p) {
+        alarm(120 * patience());
+#if defined(__GLIBC__) && defined(M_MXFAST)
+        // Keep the cost of freeing transfers in the batches that free them.
+        // Otherwise glibc can consolidate the whole chain in a single free at close.
+        if (fn == longChain) mallopt(M_MXFAST, 0);
+#endif
+        start(); fn(arg); CHECK(within(clean)); fflush(stdout); _exit(fails ? 1 : 0);
+    }
     return (int)p;
 }
 static int result(int pid) { int st = 0; waitpid(pid, &st, 0); return st; }
