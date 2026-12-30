@@ -116,6 +116,8 @@ struct VHead {
 	uint8_t *shadow;                 // what the host was last shown (stride * modeH bytes)
 	uint64_t shadowLen;
 	bool fullNext;                   // the next refresh sends the whole frame (after a mode change)
+	uint32_t owed;                   // what putBack still has to send (OWE_*), under the mode lock
+	uint32_t dropRes;                // OWE_DROP: the resource that is not wanted
 	uint64_t pipeAt;                 // the display pipe's last frame (mach_absolute_time), for the outside-writer check
 	bool pipeCopying;                // the pipe is writing its next frame into the framebuffer (until its flush)
 	uint32_t outsideWrites;          // refresh ticks that found the framebuffer changed while the pipe was presenting
@@ -992,6 +994,7 @@ static void readEdid(FBHW *h)
 static void createBlob(VGPU *g, VHead *v)
 {
 	v->blobRes = v->res = 0;
+	v->owed = 0;                                             // (of a device that has forgotten it all)
 	if (!g->blob) return;
 	ReqCreateBlob b = {};
 	b.h = vgHdr(RES_CREATE_BLOB); b.id = vgNewResourceId(g);
@@ -1187,10 +1190,58 @@ bool virtioStart(FBHW *h)
 	return true;
 }
 
+// A command the host has not answered in time is still on the queue, and it may carry it out seconds later: a scanout that was given up
+// comes onto the screen after all, at the wrong size, and the release of its resource then leaves the screen empty. The queue is worked
+// off in order, so what belongs on the screen goes on it once more behind the late command, and only then the unwanted resource goes.
+// Never waits: what finds no room on the queue stays owed, and the refresh, the next flip or the next mode change sends it first.
+// Under the mode lock. False: something is still owed.
+enum { OWE_SCANOUT = 1, OWE_FLUSH = 2, OWE_DROP = 4 };
+static bool putBack(VGPU *g, VHead *v)
+{
+	const auto send = [&](const void *req, uint32_t len, uint32_t what) {
+		IOLockLock(g->lock);
+		vgReap(g);
+		const bool room = g->numFree >= 2;
+		IOLockUnlock(g->lock);
+		if (!room || !submit(g, req, len)) return false;
+		v->owed &= ~what;
+		return true;
+	};
+	const VScanout &s = v->shown;
+	const uint32_t id = s.res ? s.res : v->res, w = s.res ? s.width : v->modeW, h = s.res ? s.height : v->modeH;
+	if (!id || !h) v->owed &= OWE_DROP;                      // (nothing was shown yet)
+	if (v->owed & OWE_SCANOUT) {
+		if (s.res || v->blobRes) {
+			ReqScanoutBlob b = {};
+			b.h = vgHdr(SET_SCANOUT_BLOB); b.r.w = w; b.r.h = h; b.scanout = v->index; b.id = id;
+			b.width = w; b.height = h; b.format = s.res ? s.format : (uint32_t)FMT_B8G8R8X8;
+			b.strides[0] = s.res ? s.stride : v->stride; b.offsets[0] = s.res ? s.offset : 0;
+			if (!send(&b, sizeof b, OWE_SCANOUT)) return false;
+		} else {
+			ReqScanout b = {};
+			b.h = vgHdr(SET_SCANOUT); b.r.w = w; b.r.h = h; b.scanout = v->index; b.id = id;
+			if (!send(&b, sizeof b, OWE_SCANOUT)) return false;
+		}
+	}
+	if (v->owed & OWE_FLUSH) {
+		ReqFlush f = {};
+		f.h = vgHdr(RES_FLUSH); f.r.w = w; f.r.h = h; f.id = id;
+		if (!send(&f, sizeof f, OWE_FLUSH)) return false;
+		v->fullNext = true;
+	}
+	if (v->owed & OWE_DROP) {
+		ReqResource r = {};
+		r.h = vgHdr(RES_UNREF); r.id = v->dropRes;
+		if (!send(&r, sizeof r, OWE_DROP)) return false;
+	}
+	return true;
+}
+
 // Blob: the same blob, scanned out at the new size and row length. 2D: a new resource of the padded width backed by
 // the framebuffer memory goes on the scanout first, then the old one is released (the refresh takes the resource
 // id under the mode lock, so it never flushes a released resource).
-// A mode the host doesn't take (2D: no memory for it, max_hostmem) changes nothing: the old picture, resource and scanout stay.
+// A mode the host doesn't take (2D: no memory for it, max_hostmem), or doesn't take in time, changes nothing: the old picture, resource
+// and scanout stay (putBack).
 bool virtioSetMode(FBHW *h, uint32_t idx) { return setMode(h, idx, true); }
 
 static bool setMode(FBHW *h, uint32_t idx, bool clear)
@@ -1202,6 +1253,10 @@ static bool setMode(FBHW *h, uint32_t idx, bool clear)
 	uint64_t bytes = (uint64_t)stride * m.srcH;
 	if (bytes > v->fbLen) return false;
 	IOLockLock(v->modeLock);
+	if (!putBack(g, v)) {                                    // (so there is never more than one to put back)
+		IOLockUnlock(v->modeLock);
+		return false;
+	}
 	bool ok = false;
 	uint32_t noBlob = 0;                                     // the blob the device doesn't scan out at this size
 	if (v->blobRes) {
@@ -1216,23 +1271,30 @@ static bool setMode(FBHW *h, uint32_t idx, bool clear)
 			// the device refuses to scan this blob out (seen: virtio-vga-gl answers ERR_UNSPEC where virtio-vga
 			// takes the same request): if it takes a 2D resource over the same memory, the output is one from here on
 			noBlob = v->blobRes;
+		} else if (!got) {
+			v->owed = OWE_SCANOUT | OWE_FLUSH;
+			putBack(g, v);
 		}
 	}
 	if (!v->blobRes || noBlob) {
 		uint32_t id = vgNewResourceId(g), old = v->res;
+		uint32_t got = 0;                                // the last answer; 0: none in time, it may still be carried out
 		bool made = false;
+		const auto ask = [&](const void *req, uint32_t len, const char *what) {
+			return vgCommand(g, req, len, sizeof(Hdr), OK_NODATA, what, nullptr, nullptr, 0, &got);
+		};
 		do {
 			ReqCreate2D c = {};
 			c.h = vgHdr(RES_CREATE_2D); c.id = id; c.format = FMT_B8G8R8X8; c.width = stride / 4; c.height = m.srcH;
-			if (!command(g, &c, sizeof c, sizeof(Hdr), OK_NODATA, "create resource")) break;
-			made = true;
+			made = ask(&c, sizeof c, "create resource");
+			if (!made) { made = !got; break; }
 			ReqAttach a = {};
 			a.h = vgHdr(RES_ATTACH); a.id = id; a.nr = 1; a.addr = v->fbpa; a.len = (uint32_t)round_page(bytes);
-			if (!command(g, &a, sizeof a, sizeof(Hdr), OK_NODATA, "attach backing")) break;
+			if (!ask(&a, sizeof a, "attach backing")) break;
 			ReqScanout s = {};
 			s.h = vgHdr(SET_SCANOUT); s.r.w = m.srcW; s.r.h = m.srcH; s.scanout = v->index; s.id = id;
-			if (!command(g, &s, sizeof s, sizeof(Hdr), OK_NODATA, "set scanout")) break;
-			ok = true;
+			ok = ask(&s, sizeof s, "set scanout");
+			if (!ok && !got) v->owed = OWE_SCANOUT | OWE_FLUSH;
 		} while (0);
 		ReqResource r = {};
 		if (ok) {
@@ -1249,8 +1311,9 @@ static bool setMode(FBHW *h, uint32_t idx, bool clear)
 			r.h = vgHdr(RES_UNREF);
 			if (old) command(g, &r, sizeof r, sizeof(Hdr), OK_NODATA, "unref resource");
 		} else if (made) {                               // else each try would keep some of the host's memory
-			r.h = vgHdr(RES_UNREF); r.id = id;
-			submit(g, &r, sizeof r);                 // (not waited for: the host may be silent)
+			v->owed |= OWE_DROP;
+			v->dropRes = id;
+			putBack(g, v);
 		}
 	}
 	if (ok) {
@@ -1322,6 +1385,7 @@ bool virtioFlush(FBHW *h)
 	if (hostSilent(g)) { v->fullNext = true; return false; }
 	IOLockLock(v->modeLock);
 	bool ok = true;
+	putBack(g, v);
 	if (v->pipeShown) {
 		// the pipe flipped to a blob before and copies this frame: the output's own resource goes back on
 		v->pipeShown = false;
@@ -1366,6 +1430,7 @@ static bool refreshHead(VGPU *g, VHead *v)
 	if (!g || !v || !v->res || g->asleep || g->stopped) return false;
 	if (hostSilent(g)) { v->fullNext = true; return true; }  // the picture stands still; whole again when it answers
 	if (!IOLockTryLock(v->modeLock)) return true;            // a mode change is running: the next tick shows it
+	putBack(g, v);
 	uint32_t res = v->res, mh = v->modeH, stride = v->stride;
 	if (v->shadowStale && mh && stride) {
 		uint64_t since = 0;
@@ -1447,15 +1512,21 @@ static bool refreshHead(VGPU *g, VHead *v)
 // mode lock.
 static bool ownScanout(VGPU *g, VHead *v)
 {
+	const auto own = [&](const void *req, uint32_t len, const char *what) {
+		uint32_t got = 0;
+		const bool ok = vgCommand(g, req, len, sizeof(Hdr), OK_NODATA, what, nullptr, nullptr, 0, &got);
+		if (got == ~0u) v->owed |= OWE_SCANOUT | OWE_FLUSH;      // it never got onto the queue
+		return ok;
+	};
 	if (v->blobRes) {
 		ReqScanoutBlob s = {};
 		s.h = vgHdr(SET_SCANOUT_BLOB); s.r.w = v->modeW; s.r.h = v->modeH; s.scanout = v->index; s.id = v->blobRes;
 		s.width = v->modeW; s.height = v->modeH; s.format = FMT_B8G8R8X8; s.strides[0] = v->stride;
-		return command(g, &s, sizeof s, sizeof(Hdr), OK_NODATA, "set scanout blob");
+		return own(&s, sizeof s, "set scanout blob");
 	}
 	ReqScanout s = {};
 	s.h = vgHdr(SET_SCANOUT); s.r.w = v->modeW; s.r.h = v->modeH; s.scanout = v->index; s.id = v->res;
-	return command(g, &s, sizeof s, sizeof(Hdr), OK_NODATA, "set scanout");
+	return own(&s, sizeof s, "set scanout");
 }
 
 static IOReturn scanoutSet(VGPU *g, VHead *v, uint32_t index, const VScanout &s, uint64_t flipSeq = 0);
@@ -1477,6 +1548,7 @@ IOReturn vgScanoutShow(VGPU *g, uint32_t index, const VScanout &s)
 static IOReturn scanoutSet(VGPU *g, VHead *v, uint32_t index, const VScanout &s, uint64_t flipSeq)
 {
 	IOReturn rc = kIOReturnSuccess;
+	if (!putBack(g, v)) return kIOReturnNotResponding;
 	if (memcmp(&v->shown, &s, sizeof s)) {
 		ReqScanoutBlob b = {};
 		b.h = vgHdr(SET_SCANOUT_BLOB); b.r.w = s.width; b.r.h = s.height; b.scanout = index; b.id = s.res;
@@ -1497,11 +1569,16 @@ static IOReturn scanoutSet(VGPU *g, VHead *v, uint32_t index, const VScanout &s,
 			v->shown = s;
 			v->taken[v->takenNext++ % 16] = s;
 		} else {
-			// refused: the output keeps (or gets back) its own resource
-			if (v->shown.res) ownScanout(g, v);
+			// refused, or no answer in time: the output keeps (or gets back) its own resource
+			const bool refused = got && got != ~0u, had = v->shown.res != 0;
 			v->shown.res = 0;
 			v->fullNext = true;
-			rc = got && got != ~0u ? kIOReturnUnsupported : kIOReturnNotResponding;
+			if (refused && had) ownScanout(g, v);
+			else if (!got || had) {
+				v->owed |= OWE_SCANOUT | OWE_FLUSH;
+				putBack(g, v);
+			}
+			rc = refused ? kIOReturnUnsupported : kIOReturnNotResponding;
 		}
 	}
 	if (!rc) {

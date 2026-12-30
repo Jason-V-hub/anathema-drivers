@@ -9,6 +9,7 @@
 #include <ucontext.h>
 #include <unistd.h>
 #include <functional>
+#include <vector>
 
 namespace kit {
 uint64_t now = 1000000000; int failAt, allocs, live, bad, spin; bool keep; unsigned lines;
@@ -31,9 +32,14 @@ enum { BAR = 0x4000, DEVCFG = 0x1000, ISR = 0x2000, NOTIFY = 0x3000 };
 static uint8_t *bar;
 static volatile bool gone;             // every read is `nobody`, writes go nowhere
 static uint8_t nobody = 0xff;          // (QEMU: a missing card ones, an address nothing is mapped at zeros)
-static bool answers = true, blobs, refuseBlob;
+static bool answers = true, blobs, refuseBlob;    // (refuseBlob: the output's own; a flip's, resource 77, is taken)
+static uint32_t blobOnly;              // not 0: a blob is scanned out at this width only
 static uint32_t maxWidth;              // not 0: the host has no memory for a wider 2D resource
 static uint32_t refuseType;            // commands of this type are refused
+static int refuseTimes;                // not 0: only so many of them
+static uint32_t lateType;              // a command of this type is carried out only after `lateNs`, and what is queued behind it waits
+static int lateTimes;                  // so many of them
+static uint64_t lateNs, lateSince;
 static int resources;                  // that the host keeps
 static uint32_t served, scanouts = 1;
 static EB monitor[2];                  // blocks 0: the device has no EDID
@@ -67,19 +73,86 @@ static VGPU *dev;
 static uint16_t seen;
 static uint32_t gen;
 static volatile uint32_t &reg32(uint32_t at) { return *(volatile uint32_t *)(bar + at); }
+
+// What the host keeps, as QEMU does: resources with their own copy of the picture (blobs: the guest's pages themselves), and which part
+// of which one is on each screen. A resource that is released while it is on a screen leaves that screen empty.
+struct Kept { uint32_t w, h; bool blob; uint8_t *back; std::vector<uint32_t> px; };
+struct Screen { uint32_t id, w, h, stride; };
+static std::map<uint32_t, Kept> kept;
+static Screen screen[2];
+static int emptied;                    // times a screen lost its picture that way
+static void forget() { kept.clear(); screen[0] = screen[1] = Screen{}; }
+static uint32_t carryOut(const Hdr *rq)
+{
+	const auto known = [](uint32_t id) { return kept.count(id) != 0; };
+	switch (rq->type) {
+	case RES_CREATE_2D: {
+		auto *q = (const ReqCreate2D *)rq;
+		if (!q->id || known(q->id)) return ERR_UNSPEC;
+		kept[q->id] = Kept{q->width, q->height, false, nullptr, std::vector<uint32_t>((size_t)q->width * q->height)};
+		break;
+	}
+	case RES_CREATE_BLOB: {
+		auto *q = (const ReqCreateBlob *)rq;
+		if (!q->id || known(q->id)) return ERR_UNSPEC;
+		kept[q->id] = Kept{0, 0, true, (uint8_t *)q->addr, {}};
+		break;
+	}
+	case RES_ATTACH: { auto *q = (const ReqAttach *)rq; if (!known(q->id)) return ERR_UNSPEC; kept[q->id].back = (uint8_t *)q->addr; break; }
+	case RES_DETACH: { auto *q = (const ReqResource *)rq; if (!known(q->id)) return ERR_UNSPEC; kept[q->id].back = nullptr; break; }
+	case RES_UNREF: {
+		const uint32_t id = ((const ReqResource *)rq)->id;
+		if (!known(id)) return ERR_UNSPEC;
+		kept.erase(id);
+		for (auto &s : screen) if (s.id == id) { s = Screen{}; emptied++; }
+		break;
+	}
+	case SET_SCANOUT: {
+		auto *q = (const ReqScanout *)rq;
+		if (q->scanout > 1) return ERR_UNSPEC;
+		if (!q->id) { screen[q->scanout] = Screen{}; break; }
+		if (!known(q->id) || q->r.w > kept[q->id].w || q->r.h > kept[q->id].h) return ERR_UNSPEC;
+		screen[q->scanout] = Screen{q->id, q->r.w, q->r.h, kept[q->id].w * 4};
+		break;
+	}
+	case SET_SCANOUT_BLOB: {
+		auto *q = (const ReqScanoutBlob *)rq;
+		if (q->scanout > 1 || (q->id != 77 && !known(q->id))) return ERR_UNSPEC;
+		screen[q->scanout] = Screen{q->id, q->r.w, q->r.h, q->strides[0]};
+		break;
+	}
+	case XFER_TO_HOST_2D: {
+		auto *q = (const ReqXfer *)rq;
+		if (!known(q->id)) return ERR_UNSPEC;
+		Kept &k = kept[q->id];
+		if (!k.back || q->r.x + q->r.w > k.w || q->r.y + q->r.h > k.h) return ERR_UNSPEC;
+		for (uint32_t y = 0; y < q->r.h; y++)
+			memcpy(&k.px[(size_t)(q->r.y + y) * k.w + q->r.x], k.back + q->offset + (size_t)y * k.w * 4, (size_t)q->r.w * 4);
+		break;
+	}
+	default: break;
+	}
+	return OK_NODATA;
+}
 static void serve()
 {
 	VGPU *g = dev;
 	if (!g || !g->qva || gone || !answers || !(bar[C_STATUS] & ST_DRIVER_OK)) return;
 	volatile uint16_t *a = avail(g);
-	if (g->generation != gen) { gen = g->generation; seen = 0; }     // set up again
+	if (g->generation != gen) { gen = g->generation; seen = 0; forget(); }     // set up again
 	while (seen != a[1]) {
-		uint16_t head = a[2 + seen++ % g->qsize];
+		uint16_t head = a[2 + seen % g->qsize];
 		Desc *t = descs(g), d = t[head];
 		if (d.flags & D_INDIRECT) { t = (Desc *)d.addr; d = t[0]; }
 		Hdr *rq = (Hdr *)d.addr;
 		while (d.flags & D_NEXT) d = t[d.next];
 		Hdr *rs = (Hdr *)d.addr;
+		if (lateTimes && rq->type == lateType) {
+			if (!lateSince) lateSince = kit::now;
+			if (kit::now - lateSince < lateNs) return;
+			lateSince = 0; lateTimes--;
+		}
+		seen++;
 		if (loseType && rq->type == loseType) continue;
 		rs->type = OK_NODATA;
 		if (rq->type == GET_DISPLAY_INFO) {
@@ -103,10 +176,11 @@ static void serve()
 				if (how == 5) rs->type = rnd();
 			}
 		}
-		else if (rq->type == SET_SCANOUT_BLOB && refuseBlob) rs->type = ERR_UNSPEC;
+		else if (rq->type == SET_SCANOUT_BLOB && ((ReqScanoutBlob *)rq)->id != 77 && (refuseBlob || (blobOnly && ((ReqScanoutBlob *)rq)->r.w != blobOnly))) rs->type = ERR_UNSPEC;
 		else if (rq->type == RES_CREATE_2D && maxWidth && ((ReqCreate2D *)rq)->width > maxWidth) rs->type = ERR_UNSPEC;
-		else if (refuseType && rq->type == refuseType) rs->type = ERR_UNSPEC;
-		if (rs->type == OK_NODATA) resources += (rq->type == RES_CREATE_2D || rq->type == RES_CREATE_BLOB) - (rq->type == RES_UNREF);
+		else if (refuseType && rq->type == refuseType) { rs->type = ERR_UNSPEC; if (refuseTimes && !--refuseTimes) refuseType = 0; }
+		if (rs->type == OK_NODATA) rs->type = carryOut(rq);
+		resources = (int)kept.size();
 		volatile uint16_t *ui = usedIdx(g);
 		usedRing(g)[2 * (*ui % g->qsize)] = head;
 		__sync_synchronize();
@@ -147,7 +221,7 @@ static void plug()                      // a fresh device
 		sigaction(SIGSEGV, &sa, nullptr); sigaction(SIGTRAP, &sa, nullptr);
 	}
 	mprotect(bar, BAR, PROT_READ | PROT_WRITE);
-	gone = false; answers = true; refuseBlob = false; maxWidth = refuseType = 0; resources = 0; seen = 0; gen = 0; served = 0;
+	gone = false; answers = true; refuseBlob = false; maxWidth = refuseType = blobOnly = 0; refuseTimes = lateTimes = 0; lateSince = 0; resources = emptied = 0; forget(); seen = 0; gen = 0; served = 0;
 	powerUp();
 	pci = IOPCIDevice{};
 	pci.bar = bar; pci.barLen = BAR; pci.cfg[0x34] = 0x40;
@@ -211,6 +285,7 @@ static void works(bool b)
 	bool sent = false;
 	CHECK(virtioRefresh(&h, &sent) && sent, "refresh");
 	CHECK(h.modeCount > 2 && virtioSetMode(&h, 2) && h.curMode == 2, "mode set");
+	CHECK(!((uint32_t *)headOf(&h)->fbva)[5], "the new mode shows the old picture");
 	virtioSleep(&h);
 	powerUp();
 	CHECK(virtioWake(&h), "wake");
@@ -534,6 +609,178 @@ static void refusedMode(bool b)
 	scanouts = 1; shown[0] = true; shown[1] = false; monitor[0].blocks = monitor[1].blocks = 0;
 }
 
+// ---- what is on the host's screen, not what the driver thinks is there
+static uint32_t dot(uint32_t x, uint32_t y, uint32_t seed) { return 1 + ((x * 7 + y * 131 + seed * 7919) & 0xffffff); }
+static void draw(FBHW &h, uint32_t seed)
+{
+	VHead *v = headOf(&h);
+	for (uint32_t y = 0; y < v->modeH; y++) for (uint32_t x = 0; x < v->modeW; x++) *(uint32_t *)(v->fbva + (size_t)y * v->stride + x * 4) = dot(x, y, seed);
+}
+static void looksRight(FBHW &h, uint32_t seed, const char *what)
+{
+	VHead *v = headOf(&h);
+	const Screen s = screen[v->index];
+	if (!s.id) { CHECK(false, "%s: output %u: the screen is EMPTY", what, v->index); return; }
+	CHECK(s.id == v->res && s.w == v->modeW && s.h == v->modeH && s.stride == v->stride, "%s: output %u: the host shows %ux%u (row %u) of resource %u, the driver has %ux%u (row %u) of %u",
+	      what, v->index, s.w, s.h, s.stride, s.id, v->modeW, v->modeH, v->stride, v->res);
+	if (!kept.count(s.id)) return;
+	uint32_t wrong = 0, black = 0;
+	Kept &k = kept[s.id];
+	for (uint32_t y = 0; y < s.h && y < v->modeH; y++) for (uint32_t x = 0; x < s.w && x < v->modeW; x++) {
+		const uint32_t p = k.blob ? *(uint32_t *)(k.back + (size_t)y * s.stride + x * 4) : k.px[(size_t)y * k.w + x];
+		wrong += p != dot(x, y, seed); black += !p;
+	}
+	CHECK(!wrong, "%s: output %u: %u pixels wrong, %u of them black", what, v->index, wrong, black);
+}
+static void run(std::initializer_list<FBHW *> all, int seconds)
+{
+	for (int i = 0; i < seconds * 10; i++) { for (FBHW *h : all) virtioRefresh(h, nullptr); kit::pass(100000000); }
+}
+static void bothUp(FBHW &h, FBHW &h2, bool b)
+{
+	blobs = b; scanouts = 2; shown[0] = shown[1] = true; plug();
+	h2 = FBHW{};
+	CHECK(beginServed(h) && virtioStart(&h) && virtioAttachHead(&h2, &h, 1) && virtioStart(&h2), "start");
+	CHECK(virtioSetMode(&h, 2) && virtioSetMode(&h2, 2), "mode set");
+}
+static void bothDown(FBHW &h, FBHW &h2)
+{
+	virtioStop(&h2); virtioFree(&h2); end(h);
+	scanouts = 1; shown[0] = true; shown[1] = false; blobs = false;
+}
+
+// The host takes a mode change, but only after the driver has given up and gone back to the old one. The old picture has to come back:
+// at the old size, on this screen and the one beside it, however many changes in a row went that way, and nothing stays on the host.
+enum How { TWO_D, BLOB, FALLBACK };    // FALLBACK: a 3D device that has scanned the blob out so far refuses it at the new size
+static void lateMode(How how, uint32_t step, int times, bool both, bool apart)
+{
+	char what[96];
+	snprintf(what, sizeof what, "%s, step 0x%x late %d times%s%s", how == TWO_D ? "2D" : how == BLOB ? "blob" : "blob refused, then 2D", step, times, both ? " on both" : "", apart ? ", one after the other" : "");
+	FBHW h, h2;
+	bothUp(h, h2, how != TWO_D);
+	draw(h, 1); draw(h2, 2); run({&h, &h2}, 1);
+	looksRight(h, 1, "before"); looksRight(h2, 2, "before");
+	const int had = resources;
+	const uint32_t res = headOf(&h)->res;
+	if (how == FALLBACK) blobOnly = headOf(&h)->modeW;
+	emptied = 0; lateType = step; lateNs = 3000000000ull; lateTimes = times * (both ? 2 : 1);
+	for (int i = 0; i < times; i++) for (FBHW *x : {&h, &h2}) {
+		if (x == &h2 && !both) continue;
+		if (apart) {                            // (else the host still has the last one to do)
+			run({&h, &h2}, 8);
+			CHECK(i + (x == &h2) == 0 || !lateTimes, "%s: the last one was never carried out", what);
+			lateTimes = 1;                  // (the old scanout put back is of the same type: count anew)
+		}
+		const uint64_t t = kit::now;
+		CHECK(!virtioSetMode(x, i & 1 ? 3 : 1), "%s: taken", what);
+		CHECK(secs(t) < 3, "%s: it held the screen's lock for %.1f s", what, secs(t));
+		CHECK(x->curMode == 2 && headOf(x)->res == (x == &h ? res : headOf(&h2)->res), "%s: the driver's mode", what);
+	}
+	run({&h, &h2}, 4 * times * 2 + 2);
+	CHECK(!lateTimes || !apart, "%s: %d were never carried out", what, lateTimes);
+	lateTimes = 0;                          // (not apart: the later ones got no further than their first step)
+	looksRight(h, 1, what); looksRight(h2, 2, what);
+	CHECK(!emptied, "%s: a screen was empty %d times", what, emptied);
+	CHECK(resources == had, "%s: %d resources too many on the host", what, resources - had);
+	draw(h, 3); draw(h2, 4); run({&h, &h2}, 1);
+	looksRight(h, 3, "drawn again"); looksRight(h2, 4, "drawn again");
+	for (FBHW *x : {&h, &h2}) CHECK(virtioSetMode(x, 1), "%s: the next change", what);
+	draw(h, 5); draw(h2, 6); run({&h, &h2}, 1);
+	looksRight(h, 5, "the next change"); looksRight(h2, 6, "the next change");
+	CHECK(resources == had && !emptied, "%s: %d resources too many, empty %d times", what, resources - had, emptied);
+	bothDown(h, h2);
+}
+
+// 3D: a program's or the display pipe's own buffer is on the screen (a flip). A mode change taken late must not leave the screen without
+// it, and a flip taken late must not hide the desktop.
+static void lateFlip(bool b)
+{
+	kit::args["anapipeflip"] = 1;
+	FBHW h, h2;
+	bothUp(h, h2, true);
+	refuseBlob = !b;
+	if (!b) CHECK(virtioSetMode(&h, 1) && virtioSetMode(&h, 2) && !headOf(&h)->blobRes, "2D from now on");
+	draw(h, 1); draw(h2, 2); run({&h, &h2}, 1);
+	const int had = resources;
+	VPipeFrame f = {};
+	f.w = headOf(&h)->modeW; f.h = headOf(&h)->modeH; f.stride = f.w * 4;
+	CHECK(virtioPipeShow(&h, &f) == kIOReturnSuccess, "flip");
+	kit::pass(1000000);
+	CHECK(screen[0].id == 77, "the flip is not on the screen");
+	emptied = 0; lateType = b ? SET_SCANOUT_BLOB : SET_SCANOUT; lateNs = 3000000000ull; lateTimes = 1;
+	CHECK(!virtioSetMode(&h, 1), "taken");
+	run({&h, &h2}, 6);
+	CHECK(screen[0].id == 77 && screen[0].w == f.w && screen[0].h == f.h && !emptied, "blob %d: not the flip but %ux%u of resource %u, empty %d times", b, screen[0].w, screen[0].h, screen[0].id, emptied);
+	virtioPipeRelease(&h);
+	run({&h, &h2}, 1);
+	looksRight(h, 1, "after the flip"); looksRight(h2, 2, "beside the flip");
+	CHECK(resources == had, "%d resources too many on the host", resources - had);
+	CHECK(virtioSetMode(&h, 1) && virtioSetMode(&h, 2), "a change and back");      // (each flip setting is new again after it)
+	draw(h, 3);
+	lateType = SET_SCANOUT_BLOB; lateTimes = 1;
+	CHECK(virtioPipeShow(&h, &f) != kIOReturnSuccess, "a flip without an answer was taken for shown");
+	run({&h, &h2}, 6);
+	CHECK(!lateTimes, "the flip was never carried out");
+	looksRight(h, 3, "after a flip taken late");
+	bothDown(h, h2);
+	kit::args.erase("anapipeflip");
+}
+
+// the queue has no room when the old picture has to be put back: it is done as soon as there is some
+static void lateFull(bool b)
+{
+	FBHW h, h2;
+	bothUp(h, h2, b);
+	draw(h, 1); draw(h2, 2); run({&h, &h2}, 1);
+	const int had = resources;
+	loseType = CTX_CREATE;                  // (these are never answered and keep their descriptors)
+	Hdr rq = vgHdr(CTX_CREATE);
+	while (dev->numFree > 3) CHECK(submit(dev, &rq, sizeof rq), "%u free", dev->numFree);
+	emptied = 0; lateType = b ? SET_SCANOUT_BLOB : SET_SCANOUT; lateNs = 3000000000ull; lateTimes = 1;
+	CHECK(!virtioSetMode(&h, 1), "taken");
+	const uint64_t t = kit::now;
+	CHECK(!virtioSetMode(&h, 1) && secs(t) < 1, "the next one waited %.1f s", secs(t));
+	run({&h, &h2}, 8);
+	looksRight(h, 1, "queue full"); looksRight(h2, 2, "queue full");
+	CHECK(resources == had && !emptied, "%d resources too many, empty %d times", resources - had, emptied);
+	CHECK(virtioSetMode(&h, 1), "the next change");
+	draw(h, 3); run({&h, &h2}, 2);
+	looksRight(h, 3, "queue full, the next change");
+	loseType = 0;
+	bothDown(h, h2);
+}
+
+// the host never answers again: nobody waits for long, the picture in our memory stays, the log stays short
+static void hostGone(bool b, bool away)
+{
+	FBHW h, h2;
+	bothUp(h, h2, b);
+	draw(h, 1); draw(h2, 2); run({&h, &h2}, 1);
+	const uint32_t bytes = headOf(&h)->stride * headOf(&h)->modeH;
+	std::vector<uint8_t> was(headOf(&h)->fbva, headOf(&h)->fbva + bytes);
+	const unsigned l = kit::lines;
+	if (away) vanish(); else answers = false;
+	double worst = 0;
+	for (int i = 0; i < 1000; i++) {
+		const uint64_t t = kit::now;
+		CHECK(!virtioSetMode(i & 1 ? &h2 : &h, 1), "taken");
+		if (i && secs(t) > worst) worst = secs(t);
+		virtioRefresh(&h, nullptr);
+	}
+	CHECK(worst < 3, "a change held the screen's lock for %.1f s", worst);
+	CHECK(h.curMode == 2 && h2.curMode == 2 && !memcmp(headOf(&h)->fbva, was.data(), bytes), "the old mode or picture is gone");
+	CHECK(kit::lines - l < 20, "%u log lines", kit::lines - l);
+	bothDown(h, h2);
+}
+
+static void late()
+{
+	for (int apart = 0; apart < 2; apart++) for (int times = 1; times <= 3; times++) for (int both = 0; both < 2; both++) {
+		for (uint32_t step : {RES_CREATE_2D, RES_ATTACH, SET_SCANOUT}) { lateMode(TWO_D, step, times, both, apart); lateMode(FALLBACK, step, times, both, apart); }
+		lateMode(BLOB, SET_SCANOUT_BLOB, times, both, apart);
+	}
+}
+
 // nothing goes to a device that sleeps or was stopped, and nobody waits for it
 static void asleep()
 {
@@ -787,7 +1034,8 @@ int main(int argc, char **argv)
 	struct { const char *n; std::function<void()> f; } t[] = {
 		{"works", [] { works(false); works(true); }}, {"gone", goneAfterWake}, {"doorbell", oddDoorbell}, {"region", oddRegion}, {"unfinished", unfinishedWork},
 		{"failedstart", failedStart}, {"silent", [] { silent(false); silent(true); }}, {"lostone", lostOne}, {"flip", flipOutlivesOutput},
-		{"refused", [] { refusedMode(false); refusedMode(true); }}, {"rates", rates}, {"monitors", monitors}, {"oddmonitors", oddMonitors}, {"asleep", asleep}, {"keeps", [] { keeps(true); keeps(false); }}, {"latewake", lateAfterWake}, {"lostawake", [] { lostAwake(1, true); lostAwake(5, false); lostAwake(40, false); lostAwake(5, false, 0); }}, {"nomem", noMemory}};
+		{"refused", [] { refusedMode(false); refusedMode(true); }}, {"late", late}, {"lateflip", [] { lateFlip(false); lateFlip(true); }}, {"latefull", [] { lateFull(false); lateFull(true); }},
+		{"hostgone", [] { for (int b = 0; b < 2; b++) { hostGone(b, false); hostGone(b, true); } }}, {"rates", rates}, {"monitors", monitors}, {"oddmonitors", oddMonitors}, {"asleep", asleep}, {"keeps", [] { keeps(true); keeps(false); }}, {"latewake", lateAfterWake}, {"lostawake", [] { lostAwake(1, true); lostAwake(5, false); lostAwake(40, false); lostAwake(5, false, 0); }}, {"nomem", noMemory}};
 	setvbuf(stdout, nullptr, _IOLBF, 0);
 	for (auto &x : t) {
 		if (*only && strcmp(only, x.n)) continue;
