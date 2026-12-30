@@ -890,10 +890,11 @@ enum { kBrightnessAtLogin = kBrightnessRange / 5 };
 class AnathemaBacklight : public IODisplayParameterHandler {
     OSDeclareDefaultStructors(AnathemaBacklight)
     IOACPIPlatformDevice *output;       // the firmware's way to set the light
-    IOService *light;                   // or, where it has none, the display driver's (panel_call.h)
+    IOService *light;                   // or, where it has none or one that does nothing, the display driver's (panel_call.h)
+    IOLock *lock;                       // `light` may come and go with the display driver; never held while anybody is asked
     IODisplay *display;
     AnathemaHotKeys *keys;
-    uint64_t levels[103];       // [0] and [1] are the defaults on AC and on battery
+    uint64_t levels[103];       // the firmware's; [0] and [1] are the defaults on AC and on battery
     size_t count;
     uint32_t value;             // 0..kBrightnessRange, as last set or read
     uint32_t asked;             // the last "brightness-probe"
@@ -901,12 +902,29 @@ class AnathemaBacklight : public IODisplayParameterHandler {
     uint32_t power;             // kIODisplayPowerState...
     bool chosen;                // somebody has set the light since the start: too late to give back the last session's
 
-    void range(uint64_t *min, uint64_t *max) {
-        *min = ~0ull; *max = 0;
-        for (size_t i = 2; i < count; i++) {
-            if (levels[i] > *max) *max = levels[i];
-            if (levels[i] < *min) *min = levels[i];
+    // the levels of whoever sets the light: the driver's are 0..100
+    struct Scale {
+        uint64_t levels[103];
+        size_t count;
+        void range(uint64_t *min, uint64_t *max) {
+            *min = ~0ull; *max = 0;
+            for (size_t i = 2; i < count; i++) {
+                if (levels[i] > *max) *max = levels[i];
+                if (levels[i] < *min) *min = levels[i];
+            }
         }
+    };
+    void scale(Scale *s, bool driver) {
+        s->count = driver ? 103 : count;
+        for (size_t i = 0; i < s->count; i++) s->levels[i] = !driver ? levels[i] : i < 2 ? 100 : i - 2;
+    }
+    // the display driver's light, held for the caller; nullptr: it is the firmware's
+    IOService *driver() {
+        IOLockLock(lock);
+        IOService *l = light;
+        if (l) l->retain();
+        IOLockUnlock(lock);
+        return l;
     }
     void set(uint32_t v) {
         value = v > kBrightnessRange ? kBrightnessRange : v;
@@ -920,45 +938,65 @@ class AnathemaBacklight : public IODisplayParameterHandler {
         messageClients(kIOMessageServicePropertyChange);
     }
     void apply() {
-        uint64_t min, max, best = levels[2];
-        range(&min, &max);
+        Scale s;
+        IOService *l = driver();
+        scale(&s, l != nullptr);
+        uint64_t min, max, best = s.levels[2];
+        s.range(&min, &max);
         uint32_t shown = power == kIODisplayPowerStateOff ? 0 : power == kIODisplayPowerStateMinUsable ? value / 2 : value;
         uint64_t want = min + ((max - min) * shown + kBrightnessRange / 2) / kBrightnessRange;
         // the lowest level is a dark panel on many laptops: while the display is on nothing under 4 % of the highest
         uint64_t least = max;
-        for (size_t i = 2; i < count; i++) if (levels[i] * 25 >= max && levels[i] < least) least = levels[i];
+        for (size_t i = 2; i < s.count; i++) if (s.levels[i] * 25 >= max && s.levels[i] < least) least = s.levels[i];
         if (power != kIODisplayPowerStateOff) best = max;
-        for (size_t i = 2; i < count; i++) {
-            if (power != kIODisplayPowerStateOff && levels[i] < least) continue;
-            uint64_t a = levels[i] > want ? levels[i] - want : want - levels[i];
+        for (size_t i = 2; i < s.count; i++) {
+            if (power != kIODisplayPowerStateOff && s.levels[i] < least) continue;
+            uint64_t a = s.levels[i] > want ? s.levels[i] - want : want - s.levels[i];
             uint64_t b = best > want ? best - want : want - best;
-            if (a < b) best = levels[i];
+            if (a < b) best = s.levels[i];
         }
-        if (light) {
+        bool done = true;
+        if (l) {
             if (power == kIODisplayPowerStateOff) best = kPanelLightOff;
-            if (ask(kPanelLightSet, (uint32_t)best) != kIOReturnSuccess) return;
+            done = ask(l, kPanelLightSet, (uint32_t)best) == kIOReturnSuccess;
         } else {
-            OSObject *arg = OSNumber::withNumber(best, 32);
-            OSObject *result = evaluate(output, "_BCM", &arg, 1);
-            OSSafeReleaseNULL(result);
-            OSSafeReleaseNULL(arg);
+            firmwareSet(best);
         }
-        setProperty("AnathemaBrightness", best == kPanelLightOff ? 0 : best, 32);
+        OSSafeReleaseNULL(l);
+        if (done) setProperty("AnathemaBrightness", best == kPanelLightOff ? 0 : best, 32);
     }
-    IOReturn ask(uintptr_t what, uint32_t level = 0, uint32_t *out = nullptr) {
-        return light->callPlatformFunction(kPanelLightCall, false, (void *)what, (void *)(uintptr_t)level, out, nullptr);
+    void firmwareSet(uint64_t level) {
+        OSObject *arg = OSNumber::withNumber(level, 32);
+        OSObject *result = evaluate(output, "_BCM", &arg, 1);
+        OSSafeReleaseNULL(result);
+        OSSafeReleaseNULL(arg);
+    }
+    static IOReturn ask(IOService *l, uintptr_t what, uint32_t level = 0, uint32_t *out = nullptr) {
+        return l->callPlatformFunction(kPanelLightCall, false, (void *)what, (void *)(uintptr_t)level, out, nullptr);
     }
     void read() {
-        uint64_t min, max, now;
-        range(&min, &max);
-        if (light) {
-            uint32_t l = 0;
-            if (ask(kPanelLightGet, 0, &l) != kIOReturnSuccess) return;
-            now = l;
-        } else if (!integer(output, "_BQC", &now)) return;
-        if (now < min || now > max || max == min) return;
+        Scale s;
+        uint64_t min, max, now = 0;
+        uint32_t level = 0;
+        IOService *l = driver();
+        scale(&s, l != nullptr);
+        s.range(&min, &max);
+        const bool said = l ? ask(l, kPanelLightGet, 0, &level) == kIOReturnSuccess : integer(output, "_BQC", &now);
+        if (l) now = level;
+        OSSafeReleaseNULL(l);
+        if (!said || now < min || now > max || max == min) return;
         value = (uint32_t)(((now - min) * kBrightnessRange + (max - min) / 2) / (max - min));
         setProperty("AnathemaBrightness", now, 32);
+    }
+    // Whether the display driver sees the panel's light change within 200 ms of the firmware being told `level`.
+    bool moves(IOService *l, uint64_t level, uint32_t before) {
+        firmwareSet(level);
+        for (int i = 0; i < 20; i++) {
+            uint32_t now = before;
+            IOSleep(10);
+            if (ask(l, kPanelLightGet, 0, &now) == kIOReturnSuccess && now != before) return true;
+        }
+        return false;
     }
     const OSSymbol *brightnessKey, *powerKey, *linearKey, *askKey, *answerKey;
     void publish() {
@@ -1009,13 +1047,10 @@ public:
         askKey = OSSymbol::withCString(kIODisplayBrightnessProbeKey);
         answerKey = OSSymbol::withCString(kIODisplayLinearBrightnessProbeKey);
         if (!brightnessKey || !powerKey || !linearKey || !askKey || !answerKey) return false;
-        if (light) {
-            count = 103;
-            for (size_t i = 0; i < count; i++) levels[i] = i < 2 ? 100 : i - 2;
-        } else {
-            count = numbers(output, "_BCL", levels, 103);
-        }
-        if (count < 4 || !start(provider)) return false;
+        lock = IOLockAlloc();
+        if (!lock) return false;
+        if (!light) count = numbers(output, "_BCL", levels, 103);
+        if ((!light && count < 4) || !start(provider)) return false;
         value = kBrightnessRange;
         if (output && output->validateObject("_BQC") == kIOReturnNotFound) {
             auto *adapter = findDevice([](IOACPIPlatformDevice *d) {
@@ -1031,9 +1066,40 @@ public:
         asked = value;
         keys = AnathemaHotKeys::publish(this);
         if (output) output->registerInterest(gIOGeneralInterest, notified, this);
-        IOLog("AnathemaBacklight: %zu levels, now %u/%u\n", count - 2, value, kBrightnessRange);
+        IOLog("AnathemaBacklight: %zu levels, now %u/%u\n", light ? (size_t)101 : count - 2, value, kBrightnessRange);
         registerService();
         return true;
+    }
+    // Asked only where the firmware itself says that the light is the display driver's (AnathemaPanelDirect). _BCM is believed
+    // if it moves the panel's own PWM: the highest level and one about the middle can't both be what it was at.
+    bool firmwareMoves(IOService *l) {
+        uint64_t min, max, was = 0;
+        uint32_t before = 0;
+        Scale s;
+        scale(&s, false);
+        s.range(&min, &max);
+        if (min == max || ask(l, kPanelLightGet, 0, &before) != kIOReturnSuccess) return true;     // nothing to see it by: as it was
+        uint64_t other = min;
+        for (size_t i = 2; i < count; i++) if (levels[i] < max && levels[i] <= (min + max) / 2 && levels[i] > other) other = levels[i];
+        const bool known = integer(output, "_BQC", &was);
+        const bool yes = moves(l, max, before) || moves(l, other, before);
+        if (yes) apply();               // not simply what _BQC said: a 0 there needn't be true and would leave the panel dark
+        else if (known) firmwareSet(was);
+        return yes;
+    }
+    // From now on the display driver sets the light; nullptr: the firmware again, the driver leaves.
+    void lend(IOService *l) {
+        if (l) l->retain();
+        IOLockLock(lock);
+        IOService *old = light;
+        light = l;
+        IOLockUnlock(lock);
+        OSSafeReleaseNULL(old);
+        setProperty("AnathemaBacklightBy", l ? "display driver" : "firmware");
+        if (!l) return;
+        if (chosen) apply();
+        else read();
+        publish();
     }
     void free() override {
         OSSafeReleaseNULL(brightnessKey);
@@ -1044,6 +1110,7 @@ public:
         OSSafeReleaseNULL(output);
         OSSafeReleaseNULL(light);
         OSSafeReleaseNULL(keys);
+        if (lock) IOLockFree(lock);
         IODisplayParameterHandler::free();
     }
     bool setDisplay(IODisplay *d) override {
@@ -1096,6 +1163,7 @@ OSDefineMetaClassAndStructors(AnathemaBacklight, IODisplayParameterHandler)
 class AnathemaPanel : public IOService {
     OSDeclareDefaultStructors(AnathemaPanel)
 public:
+    AnathemaBacklight *backlight;       // this service never leaves, and neither does that
     bool terminate(IOOptionBits) override { return false; }
     static bool hasBrightness(IOACPIPlatformDevice *d) {
         return d->validateObject("_BCL") == kIOReturnSuccess && d->validateObject("_BCM") == kIOReturnSuccess;
@@ -1115,6 +1183,7 @@ public:
             return false;
         }
         if (!b->startPanel(this, panel)) { b->detach(this); b->release(); IOService::stop(provider); return false; }
+        backlight = b;
         setName("backlight");
         registerService();
         return true;
@@ -1122,16 +1191,56 @@ public:
 };
 OSDefineMetaClassAndStructors(AnathemaPanel, IOService)
 
-// The firmware's tables offer no brightness, but the display driver has found the panel's own PWM (AnathemaFB's panel_light.cpp).
+// The display driver has found the panel's own PWM (AnathemaFB's panel_light.cpp), and either the firmware's tables offer no
+// brightness, or what they offer does nothing. The latter is a Mac: its _BCM leaves the light to Apple's display driver and only
+// remembers the level, and a device APP0002 ("backlight") says so. Then the service made for the firmware's brightness stays, with
+// the driver's light in place of _BCM. Without that device nothing is tried: a panel lit by an embedded controller looks the
+// same from here, its PWM doesn't move either.
 // Below that driver, so it leaves with it.
 class AnathemaPanelDirect : public IOService {
     OSDeclareDefaultStructors(AnathemaPanelDirect)
+    AnathemaPanel *lent;                // whose backlight has the driver's light
+
+    static bool saysDriver(IOACPIPlatformDevice *d) {
+        OSString *id = OSString::withCString("APP0002");
+        const bool yes = id && d->compareName(id, nullptr);
+        OSSafeReleaseNULL(id);
+        return yes;
+    }
+    // the firmware offers brightness: is it for show?
+    bool startLending(IOService *provider) {
+        IOACPIPlatformDevice *apple = findDevice(saysDriver);
+        if (!apple) return false;
+        OSSafeReleaseNULL(apple);
+        OSDictionary *match = serviceMatching("AnathemaPanel");
+        IOService *s = match ? waitForMatchingService(match, 2 * NSEC_PER_SEC) : nullptr;      // both start with ACPI
+        OSSafeReleaseNULL(match);
+        lent = OSDynamicCast(AnathemaPanel, s);
+        if (!lent) { OSSafeReleaseNULL(s); return false; }
+        const bool moves = lent->backlight->firmwareMoves(provider);
+        IOLog("AnathemaBacklight: the firmware's brightness %s\n", moves ? "moves the panel's light" : "does nothing, the display driver sets the light");
+        if (!moves && IOService::start(provider)) {
+            if (provider->callPlatformFunction(kPanelLightCall, false, (void *)(uintptr_t)kPanelLightTake, nullptr, nullptr, nullptr) == kIOReturnSuccess) {
+                lent->backlight->lend(provider);
+                return true;
+            }
+            IOService::stop(provider);
+        }
+        OSSafeReleaseNULL(lent);
+        return false;
+    }
 public:
+    void stop(IOService *provider) override {
+        if (lent) lent->backlight->lend(nullptr);
+        OSSafeReleaseNULL(lent);
+        IOService::stop(provider);
+    }
     bool start(IOService *provider) override {
         IOACPIPlatformDevice *acpi = findDevice(AnathemaPanel::hasBrightness);
         const bool firmware = acpi != nullptr;
         OSSafeReleaseNULL(acpi);
-        if (firmware || !IOService::start(provider)) return false;
+        if (firmware) return startLending(provider);
+        if (!IOService::start(provider)) return false;
         AnathemaBacklight *b = OSTypeAlloc(AnathemaBacklight);
         if (!b || !b->init() || !b->attach(this)) { OSSafeReleaseNULL(b); IOService::stop(provider); return false; }
         provider->retain();
