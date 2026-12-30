@@ -10,6 +10,7 @@ static void OSIncrementAtomic(volatile SInt32 *p) { ++*p; } static void OSDecrem
 static bool OSCompareAndSwap(UInt32 a, UInt32 b, volatile UInt32 *p) { return __sync_bool_compare_and_swap(p, a, b); }
 static void IOLogv(const char *, va_list) {}
 #include "../../src/rtw89/rtw89_xnu.cpp"
+bool rtw88_usb_open(IOUSBHostInterface *) { return false; } void rtw88_usb_close() {}	// the cards here sit in a PCI slot
 /* no machine with a name here: rtw_os_machine() says so before it needs these */
 extern "C" { void SHA256Init(SHA2_CTX *) {} void SHA256Update(SHA2_CTX *, const void *, size_t) {} void SHA256Final(u_int8_t *, SHA2_CTX *) {} }
 #include "storm.h"
