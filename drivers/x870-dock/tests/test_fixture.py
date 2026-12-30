@@ -5,6 +5,7 @@ from contextlib import redirect_stdout
 import io
 import socket
 import struct
+from types import SimpleNamespace
 import unittest
 
 from usb_fixture import DEVICE, ECM, VENDOR, Fixture, descriptor, readn
@@ -27,8 +28,14 @@ class Replay(unittest.TestCase):
 
     def process(self):
         self.peer.shutdown(socket.SHUT_WR)
+        self.run_fixture()
+        self.check_hello()
+
+    def run_fixture(self):
         with redirect_stdout(io.StringIO()), self.assertRaises(EOFError):
             self.fixture.run()
+
+    def check_hello(self):
         self.assertEqual(struct.unpack('<III', readn(self.peer, 12)), (0, 68, 0))
         self.assertEqual(struct.unpack_from('<I', readn(self.peer, 68), 64), (0x73,))
         self.metadata(0)
@@ -110,6 +117,111 @@ class Replay(unittest.TestCase):
         self.assertEqual(self.packet(11, self.seq), b'\x00\x01\x01')
         check(0, 1)
         check()
+
+    def across_configurations(self, requests, check):
+        # Script both directions in memory. A full run can exceed the socket
+        # buffer before the first reply is read, especially for 64 KiB OUTs.
+        incoming, outgoing = io.BytesIO(), io.BytesIO()
+        self.peer = SimpleNamespace(sendall=incoming.write, recv=outgoing.read)
+        self.fixture = Fixture(SimpleNamespace(recv=incoming.read, sendall=outgoing.write))
+        steps = (
+            (None, b'', 0, 0),
+            (6, b'\x01', 1, 0),
+            (6, b'\x02', 2, 0),
+            (9, b'\x01\x01', 2, 1),
+            (9, b'\x01\x00', 2, 0),
+            (9, b'\x01\x01', 2, 1),
+            (6, b'\x02', 2, 0),  # Reselecting a configuration resets its alternate.
+            (9, b'\x01\x01', 2, 1),
+            (3, b'', 0, 0),
+        )
+        self.hello()
+        for kind, data, _, _ in steps:
+            if kind is not None:
+                self.send(kind, data)
+            for request, body in requests:
+                self.send(request, body)
+        incoming.seek(0)
+        self.run_fixture()
+        outgoing.seek(0)
+        self.check_hello()
+        for kind, _, config, alt in steps:
+            if kind == 6:
+                self.metadata(config)
+                self.assertEqual(self.packet(8, self.seq), bytes([0, config]))
+            if kind == 9:
+                self.metadata(config, alt)
+                self.assertEqual(self.packet(11, self.seq), bytes([0, 1, alt]))
+            check(config, alt)
+        self.assertEqual(outgoing.read(), b'')
+
+    def test_standard_requests_need_active_interfaces_and_endpoints(self):
+        ctrl = self.fixture.ctrl
+        # GET_STATUS and CLEAR_FEATURE(ENDPOINT_HALT) must not confirm
+        # endpoints lost after a switch or reset. EP0 remains available.
+        targets = ((0x81, 0), (0x81, 1), (0x82, 0), (0x82, 0x80),
+                   (0x82, 0x83), (0x82, 0x81), (0x02, 2), (0xa2, 0x83))
+
+        def header(flags, index, present=True):
+            incoming = flags & 0x80
+            return ctrl.pack(incoming, 0 if incoming else 1, flags, 0 if present else 4,
+                             0, index, 2 if incoming and present else 0)
+
+        def check(config, alt):
+            active = {0, 0x80}
+            if config:
+                active.add(0x83)
+            if config == 1 or alt == 1:
+                active.update((2, 0x81))
+            for flags, index in targets:
+                if flags == 0x81:
+                    present = index < config
+                else:
+                    # A class request with the same number is not GET_STATUS.
+                    present = flags in (0x02, 0x82) and index in active
+                payload = bytes(2) if flags & 0x80 and present else b''
+                self.assertEqual(self.packet(100, self.seq), header(flags, index, present) + payload)
+
+        self.across_configurations([(100, header(f, i)) for f, i in targets], check)
+
+    def test_ecm_filter_only_on_control_interface(self):
+        ctrl = self.fixture.ctrl
+        filters = ((0, 0), (1, 0), (256, 0), (0, 1))
+
+        def check(config, alt):
+            for index, length in filters:
+                status = 0 if config == 2 and index == 0 and length == 0 else 4
+                expected = ctrl.pack(0, 0x43, 0x21, status, 14, index, 0)
+                self.assertEqual(self.packet(100, self.seq), expected)
+
+        requests = [(100, ctrl.pack(0, 0x43, 0x21, 0, 14, i, n) + bytes(n)) for i, n in filters]
+        self.across_configurations(requests, check)
+
+    def test_link_notification_only_on_ecm_interrupt_in(self):
+        endpoints = (0x03, 0x81, 0x83)
+
+        def check(config, alt):
+            for ep in endpoints:
+                # Vendor mode also has 0x83, but no ECM control interface.
+                status = 0 if config and ep == 0x83 else 2
+                self.assertEqual(self.packet(17, self.seq), bytes([status, ep]))
+                if config == 2 and ep == 0x83:
+                    self.assertEqual(self.packet(103), bytes.fromhex('83000800a100010000000000'))
+                self.assertEqual(self.packet(17, self.seq), bytes([status, ep]))
+
+        self.across_configurations([(k, bytes([e])) for e in endpoints for k in (15, 16)], check)
+
+    def test_bulk_out_tracks_data_alternate(self):
+        bulk = struct.Struct('<BBHIH')
+
+        def check(config, alt):
+            enabled = config == 1 or alt == 1
+            for high in (0, 1):
+                expected = bulk.pack(2, 0, 1, 0, high) if enabled else bulk.pack(2, 2, 0, 0, 0)
+                self.assertEqual(self.packet(101, self.seq), expected)
+
+        requests = [(101, bulk.pack(2, 0, 1, 0, h) + bytes(1 + (h << 16))) for h in (0, 1)]
+        self.across_configurations(requests, check)
 
     def test_high_speed_descriptors(self):
         self.hello()
