@@ -5,7 +5,7 @@
 set -e
 cd "$(dirname "$0")/../.."
 O=${O:-$(mktemp -d)}; mkdir -p "$O"; export O
-export J=${J:-4} F="-DRTW_HOST_MMIO -std=gnu11 -g -O1 -fsanitize=address,undefined -fno-sanitize=alignment,shift-base,function -fno-strict-aliasing -fno-omit-frame-pointer
+export J=${J:-4} F="-DRTW_HOST_MMIO -DRTW88_USB -std=gnu11 -g -O1 -fsanitize=address,undefined -fno-sanitize=alignment,shift-base,function -fno-strict-aliasing -fno-omit-frame-pointer
  -Wall -Wno-pointer-sign -Wno-unused-function -Wno-unused-variable -Wno-unused-but-set-variable -Wno-unused-const-variable -Wno-address-of-packed-member
  -Wno-gnu-variable-sized-type-not-at-end -Wno-missing-braces -Wno-initializer-overrides"
 N="-include src/rtw88/rtw88_names.h -Isrc/rtw89/include"; Z="-include src/rtw88/rtw88_80211.h -Isrc/rtw88/include -Isrc/rtw89/include"
@@ -16,6 +16,7 @@ export HN=$(ls -t src/rtw88/*.h src/rtw88/*/*.h src/rtw89/*.h src/rtw89/*/*.h in
 	echo "rtw88_mac $Z -DRTW88_EXTRA_C -c src/rtw88/rtw88_mac.c"
 	echo "rtw89_lnx $N -c src/rtw89/rtw89_lnx.c"
 	for f in crypto/aes crypto/ccmp crypto/cmac crypto/sha2 wpa/pmf; do echo "wpa_${f#*/} -w -Isrc/crypto -c src/$f.c"; done
+	echo "usb_host $Z -Isrc/rtw88 -c test/rtw88/usb_host.c"
 	echo "os_host $N -c test/rtw89/os_host.c"
 	echo "test_card $N -c test/rtw88/test_card.c"
 	echo "unset -c test/host/unset.c"
@@ -24,14 +25,19 @@ nice -n 39 clang -fsanitize=address,undefined "$O"/*.o -lpthread -Wl,--wrap=ieee
 mkdir -p "$O/odd"; nice -n 39 clang $F $N -c test/rtw88/test_odd.c -o "$O/odd/test_odd.o"; objs=(); for f in "$O"/*.o; do [ "$f" = "$O/test_card.o" ] || objs+=("$f"); done
 export OL="-lpthread -Wl,--wrap=ieee80211_stop_queue -Wl,--wrap=r88_rtw_os_alloc"
 nice -n 39 clang -fsanitize=address,undefined "${objs[@]}" "$O/odd/test_odd.o" $OL -o "$O/test_odd"
+nice -n 39 clang $F $N -c test/rtw88/test_usb.c -o "$O/odd/test_usb.o"
+nice -n 39 clang -fsanitize=address,undefined "${objs[@]}" "$O/odd/test_usb.o" -lpthread -Wl,--wrap=ieee80211_stop_queue -o "$O/test_usb"
 [ "${ONLY:-}" = wpa3 ] || bash test/rtw88/efuse.sh			# the card's fuses are only ever read; needs no firmware
 [ -n "${RTW88_FW:-}" ] || { echo "rtw88: NOT TESTED, only compiled: RTW88_FW=directory with rtw8821c_fw.bin and its like is missing" >&2; exit 2; }
 [ "${ONLY:-}" != wpa3 ] || exec bash test/rtw88/wpa3.sh		# only that part
 r=0; if grep -aq 'rtw89: ' "$O/test_card"; then echo "FAIL a line of the shared code calls this card rtw89"; r=1; else echo "ok   the shared code's lines say rtw88"; fi
 for c in ${CHIPS:-8821c 8822b 8822c 8723d 8723b}; do CHIP=$c ASAN_OPTIONS=detect_leaks=0 "$O/test_card" || r=1; done
+# the same as sticks (no USB stick has the 8723D/B in our list)
+for c in ${CHIPS:-8821c 8822b 8822c}; do case $c in 8723*) ;; *) CHIP=$c ASAN_OPTIONS=detect_leaks=0 "$O/test_usb" || r=1; esac; done
 # a card that says odd things, refuses memory or never gets ready: nothing hangs, floods the log or stays broken after off and on. The quick
 # parts; ODD="messages frames indexes registers starts paths scan fuses frozen slow lost memory" for all of them (some take minutes)
 for c in ${CHIPS:-8821c 8822b 8822c 8723d 8723b}; do for p in ${ODD:-messages frames indexes scan short slow lost starts paths}; do CHIP=$c ODD=$p ASAN_OPTIONS=detect_leaks=0 "$O/test_odd" || r=1; done; done
 bash test/rtw88/wpa3.sh || r=1
 [ $r != 0 ] || [ -n "${NO_MUTANTS:-}" ] || bash test/rtw88/mutants.sh || r=1
+[ $r != 0 ] || [ -n "${NO_MUTANTS:-}" ] || bash test/rtw88/mutants_usb.sh || r=1
 exit $r

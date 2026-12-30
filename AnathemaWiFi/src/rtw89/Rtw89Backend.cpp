@@ -229,8 +229,11 @@ public:
 	volatile bool txSpace = false;
 	void service();
 
+protected:
+	IOUSBHostInterface *usb = nullptr;
+	uint16_t usbVendor = 0, usbProduct = 0;
 private:
-	IOPCIDevice *pci;
+	IOPCIDevice *pci;                       /* or none: */
 	WiFiBackendClient *client;
 	const struct rtw89_card *card;
 	bool osUp = false, probed = false;
@@ -827,7 +830,7 @@ bool Rtw89Backend::attach()
 		return false;
 	bzero(bss, kMaxScan * sizeof(Bss));
 	bzero(cur, sizeof *cur);
-	osUp = rtw_xnu_attach(pci, [](void *c) { ((Rtw89Backend *)c)->service(); }, this);
+	osUp = rtw_xnu_attach(pci, [](void *c) { ((Rtw89Backend *)c)->service(); }, this, usb);
 	if (!osUp)
 		return false;
 	ctlRunning = true;
@@ -874,7 +877,7 @@ int Rtw89Backend::probe()
 {
 	if (probed)
 		return 0;
-	int r = rtw_sta_probe(nullptr, pci->configRead16(kIOPCIConfigVendorID), pci->configRead16(kIOPCIConfigDeviceID),
+	int r = usb ? rtw_sta_probe(nullptr, usbVendor, usbProduct, 0, 0, &staEvents, this) : rtw_sta_probe(nullptr, pci->configRead16(kIOPCIConfigVendorID), pci->configRead16(kIOPCIConfigDeviceID),
 	    pci->configRead16(kIOPCIConfigSubSystemVendorID), pci->configRead16(kIOPCIConfigSubSystemID), &staEvents, this);
 	if (r)
 		return r;
@@ -898,7 +901,7 @@ void Rtw89Backend::unprobe()
 
 int Rtw89Backend::powerOn()
 {
-	return gate.run(asleep, slept, [this] { return back.start(pci, [this] { return start(); }); }, [this] { stopCard(); unprobe(); rtw_xnu_run(false); });
+	return gate.run(asleep, slept, [this] { return usb ? start() : back.start(pci, [this] { return start(); }); }, [this] { stopCard(); unprobe(); rtw_xnu_run(false); });
 }
 
 int Rtw89Backend::start()

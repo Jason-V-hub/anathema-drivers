@@ -151,6 +151,7 @@ static int rtw_dump_physical_efuse_map(struct rtw_dev *rtwdev, u8 *map)
 	u32 addr;
 	u32 cnt, odd;
 	u32 left = 1000000;	/* ANX: for all of them together, or a slow card takes minutes */
+	u64 start = rtw_os_now_ns(), asked;	/* ANX: and in time: over USB one look takes hundreds of microseconds */
 	int ret;
 
 	rtw_chip_efuse_grant_on(rtwdev);
@@ -169,10 +170,13 @@ static int rtw_dump_physical_efuse_map(struct rtw_dev *rtwdev, u8 *map)
 
 		cnt = 100000;
 		odd = 0;
+		asked = rtw_os_now_ns();
 		do {
 			udelay(1);
 			efuse_ctl = rtw_read32(rtwdev, REG_EFUSE_CTRL);
-			if (--cnt == 0 || --left == 0) {
+			if (--cnt == 0 || --left == 0 ||
+			    (rtw_hci_type(rtwdev) == RTW_HCI_TYPE_USB && !(efuse_ctl & BIT_EF_FLAG) &&
+			     (rtw_os_now_ns() - asked > 200 * NSEC_PER_MSEC || rtw_os_now_ns() - start > 10ull * NSEC_PER_SEC))) {
 				ret = -EBUSY;
 				goto out;
 			}

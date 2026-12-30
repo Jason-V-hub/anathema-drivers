@@ -18,7 +18,7 @@ bool anx_fw_need(const char *const *, unsigned) { return true; }
 extern "C" void rtw_want_start(bool want);
 void rtw_xnu_reserve() {} void rtw_xnu_detach() {} void rtw_xnu_kick() {}
 void rtw_xnu_run(bool on) { if (!on) rtw_os_bus_master(nullptr, false); }
-bool rtw_xnu_attach(IOPCIDevice *, void (*)(void *), void *) { return true; }
+bool rtw_xnu_attach(IOPCIDevice *, void (*)(void *), void *, IOUSBHostInterface *) { return true; }
 void rtw_xnu_counts(struct rtw_xnu_counts *c) { memset(c, 0, sizeof *c); }
 
 struct Client : WiFiBackendClient {

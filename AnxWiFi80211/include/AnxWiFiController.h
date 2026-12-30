@@ -24,7 +24,7 @@ class AnxStaInterface;
 class AnxWiFiController;
 
 /*
- * AnxWiFiBus: our "bus object" (07 §1-2). It matches the PCI device, creates the IO80211WorkQueue and returns it
+ * AnxWiFiBus: our "bus object" (07 §1-2). It matches the PCI device or the USB interface, creates the IO80211WorkQueue and returns it
  * from getWorkLoop(); the controller matches on it. Needed because IONetworkController::start applies a thread
  * policy to the controller's work loop thread whenever that work loop differs from the provider's, and the
  * IO80211WorkQueue reports no thread (seen: panic in ml_thread_policy, run clean-m1; SPEC-QUESTIONS Q6).
@@ -36,8 +36,13 @@ public:
 	void stop(IOService *provider) override;
 	void detach(IOService *provider) override;
 	void free() override;
+	bool willTerminate(IOService *provider, IOOptionBits options) override;
+	bool didTerminate(IOService *provider, IOOptionBits options, bool *defer) override;
 	IOWorkLoop *getWorkLoop() const override { return (IOWorkLoop *)wq; }
-	IOPCIDevice *pci = nullptr;
+	IOPCIDevice *pci = nullptr;             /* or, for a USB stick, */
+	IOService *usb = nullptr;               /* its interface, open as long as we run */
+	bool usbOpen = false;
+	void closeUsb();
 	IO80211WorkQueue *wq = nullptr;
 };
 
@@ -194,7 +199,8 @@ private:
 	uint32_t lqmCount = 0;
 	/* how far start() got, for teardown() */
 	bool baseStarted = false, ifaceAttached = false, ifaceInFamily = false, ifaceStarted = false;
-	void teardown(IOService *provider);
+	bool rngStopped = false;
+	bool teardown(IOService *provider, bool failedStart);
 	IOTimerEventSource *testTimer = nullptr;   /* boot-arg anx80211_testjoin only */
 	char testJoinArg[100] = {};
 	void *testCall = nullptr;                  /* thread_call_t for the test hook's link-up */
