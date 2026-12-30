@@ -348,6 +348,7 @@ static void troubleLocked(uint64_t now, bool blind = false)
 // turn a long job tells whose it is
 static const uint64_t kApartTurn = 10 * kMsec;
 static uint64_t apartWait;      // pollLock: the next turn waits since then for a job from the last one
+static uint64_t apartRest;      // pollLock: WindowServer's time after a long job among them, as long as that job was: else a dozen such jobs come one after the other before all are known
 static uint64_t apartTill;      // pollLock: ten seconds after the last such job, also when somebody known goes on with long ones
 static void apartOver(Chan *x) { x->apart = x->blocks = false; x->suspect = 0; if (onTurn == x) onTurn = nullptr; }
 static bool apartLocked(uint64_t now)
@@ -359,6 +360,17 @@ static bool apartLocked(uint64_t now)
     }
     return any;
 }
+// All that aren't known, also who has nothing out now: else programs that have not had a turn yet hide the next long job, and each needs a new name
+static void apartAll(uint64_t end)
+{
+    troubleLocked(end);
+    apartTill = end + kTrouble;
+    for (Chan *x = liveChans; x; x = x->nextLive) if (x->uid != kWindowServer && !x->lost && !x->leaving && (!x->blocks || x->suspect)) {
+        x->blocks = x->apart = true;
+        if (!x->suspect) x->suspect = 2;
+    }
+}
+static uint64_t leftAt;         // pollLock: somebody closed in such a hold, and can't be told on its next turn: it comes back as somebody new. The next one that does so pays
 static uint32_t takeTurns(const Chan *c);
 // c's long job is over, however it ended: the pause after it
 static void troublePause(Chan *c, uint64_t ns, uint64_t end)
@@ -410,22 +422,21 @@ static void holdOver(uint64_t end, Chan *ended)
     Chan *c = holdSure ? holder : holdBlind && ns >= NVC_SHARE_LONG_MS * kMsec && !killing && killedAt < holdFrom ? ended : nullptr;
     if (holdBlind && gates() && ns >= NVC_SHARE_LONG_MS * kMsec) {
         // WindowServer's own may have been the long one. If it is this program's, the next one tells: alone on its turn
-        if (!holdSure && c && c->behindOwn == holdFrom && !c->apart && (!c->blocks || c->suspect)) c = nullptr;
+        if (!holdSure && c && c->behindOwn == holdFrom && !c->apart && (!c->blocks || c->suspect) && !(c->leaving && leftAt && end < leftAt + kTrouble)) c = nullptr;
         // The only one whose end was seen need not be the one: the end of a short job is written only when its channel is let on again
         if (!holdSure && c) for (Chan *x = liveChans; x; x = x->nextLive) if (x != c && x->inHold == holdFrom) { c = nullptr; break; }
         bool any = false;           // else it was WindowServer's own
         for (Chan *x = liveChans; x; x = x->nextLive) any |= x->inHold == holdFrom;
         if (!c && any && !killing && killedAt < holdFrom) {         // one ended by the limit is told by its error
-            troubleLocked(end);
-            apartTill = end + kTrouble;
-            // also who has only come to wait meanwhile: else each next long job finds another one of them beside it
-            for (Chan *x = liveChans; x; x = x->nextLive) if (x->uid != kWindowServer && (x->inHold == holdFrom || workOut(x)) && !x->lost && !x->leaving && (!x->blocks || x->suspect)) {
-                x->blocks = x->apart = true;
-                if (!x->suspect) x->suspect = 2;
-            }
+            apartAll(end);
+            for (Chan *x = liveChans; x; x = x->nextLive) if (x->inHold == holdFrom && x->leaving) leftAt = end;
         }
-        // One of them is known: the others are free. Not when it is one known before, that long job was another's
-        if (c && c->apart) for (Chan *x = liveChans; x; x = x->nextLive) if (x != c && x->apart) { if (x->good) apartOver(x); else x->apart = false; }
+        // One of them is known: the others that did a job nobody waited for are free. Not when it is one known before, that long job was another's
+        if (c && c->apart) for (Chan *x = liveChans; x; x = x->nextLive) if (x != c && x->apart) {
+            if (x->pid == c->pid) { x->apart = false; x->suspect = 0; }         // the same program: known with it
+            else if (x->good) apartOver(x);                                     // a new one goes on with its turns, also in the pause of this one
+        }
+        apartRest = end + (ns < 2000 * kMsec ? ns : 2000 * kMsec);
     }
     if (c) c->apart = false;
     if (c && ns >= NVC_SHARE_LONG_MS * kMsec) troublePause(c, ns, end);
@@ -632,8 +643,9 @@ static void shareThread(void *)
         const bool apart = apartLocked(now);
         // A pause is for the one whose long job it was. Those that take turns only until that is known have theirs meanwhile
         const bool rest = now < offUntil && now < wsBusyAt + longTurns.idle();
-        if (rest && !(onTurn && onTurn->apart)) onTurn = nullptr;
-        if (!holdFrom && (!rest || apart)) {               // else it may be this one's job: wait and see
+        const bool calm = apart && now < apartRest && now < wsBusyAt + longTurns.idle();
+        if (calm || (rest && !(onTurn && onTurn->apart))) onTurn = nullptr;
+        if (!holdFrom && !calm && (!rest || apart)) {               // else it may be this one's job: wait and see
             if (onTurn && onTurn->leaving) onTurn = nullptr;
             if (onTurn && onTurn->apart) {      // over, but it stays one of them
                 if (!workOut(onTurn) || (onTurn->jobDone != onTurn->turnDone && now > onTurn->turnAt + kApartTurn) || now > onTurn->turnAt + 500 * kMsec) onTurn = nullptr;
@@ -645,7 +657,7 @@ static void shareThread(void *)
             // Its gate is closed before that is asked: a job could go past between the two
             bool last = false;
             if (apart && !onTurn && gates()) for (Chan *x = liveChans; x; x = x->nextLive) if (x->blocks && !x->off && !x->yielding && !x->lost && !x->leaving) gateLocked(x, true);
-            if (apart && !onTurn) for (Chan *x = liveChans; x; x = x->nextLive) if (x->blocks && !x->cut && !x->lost && !x->leaving && workOut(x) && nvc_accel_chan_inside(x->nv)) last = true;
+            if (apart && !onTurn) for (Chan *x = liveChans; x; x = x->nextLive) if (x->blocks && !x->cut && !x->lost && workOut(x) && nvc_accel_chan_inside(x->nv)) last = true;      // also of one that is being closed
             if (!last) apartWait = 0;
             else if (!apartWait) apartWait = now;
             if (!onTurn && !(last && now < apartWait + 500 * kMsec)) {
@@ -810,6 +822,15 @@ static void pollAsked(Chan *c) { IOLockLock(pollLock); c->asks--; IOLockUnlock(p
 static bool pollRemove(Chan *c)
 {
     IOLockLock(pollLock);
+    // Closed as soon as its job ended: the poller hasn't seen that end and never will, and where the card doesn't show whose job it has nobody would pay
+    const uint64_t done = nvc_accel_chan_completed(c->nv);
+    if (holdFrom && holdBlind && !holdSure && cardAt <= holdFrom && c->uid != kWindowServer && !c->lost && done != c->jobDone) {
+        Chan *ended = c;
+        for (Chan *x = liveChans; x; x = x->nextLive) if (x != c && x->uid != kWindowServer && nvc_accel_chan_completed(x->nv) != x->jobDone) ended = nullptr;
+        c->jobDone = done;
+        c->jobSince = cardAt = mk_now_ns();
+        holdOver(cardAt, ended);
+    }
     const bool held = holder == c;
     for (Chan **pp = &liveChans; *pp; pp = &(*pp)->nextLive)
         if (*pp == c) { *pp = c->nextLive; break; }
@@ -1919,9 +1940,11 @@ void NVCleanGPUClient::chanDestroy(Chan *c)
         // finished nobody's job meanwhile and no other program had one out: else it may be one that only waited
         bool blind = stuck && nvc_accel_chan_on_card(c->nv) < 0;
         IOLockLock(pollLock);
-        for (Chan *x = liveChans; x; x = x->nextLive) if (x != c && x->uid != kWindowServer && workOut(x)) blind = false;
+        for (Chan *x = liveChans; x; x = x->nextLive) if (x != c && x->uid != kWindowServer && workOut(x) && (!gates() || nvc_accel_chan_inside(x->nv))) blind = false;     // who stands at a shut gate has nothing there
         if (failed && !c->lost && nvc_accel_chan_timed_out(c->nv)) { c->lost = true; chargeEndedLocked(c, nvc_accel_chan_completed(c->nv)); }      // else the poller has seen it
-        else if (blind && !c->paid && wsBusyAt > from && cardAt < from) { c->paid = true; c->paidJob = nvc_accel_chan_completed(c->nv) + 1; chargeLocked(c, mk_now_ns() - from); }
+        else if (blind && !c->paid && wsBusyAt > from && cardAt < from) { c->paid = true; c->paidJob = nvc_accel_chan_completed(c->nv) + 1; chargeLocked(c, mk_now_ns() - from); troublePause(c, mk_now_ns() - from, mk_now_ns()); }
+        // It may have been another's that got past its gate with it: then all go one at a time from now on
+        else if (stuck && !blind && gates() && !nvc_accel_shows_jobs() && wsBusyAt > from && cardAt < from) { apartAll(mk_now_ns()); leftAt = mk_now_ns(); }
         IOLockUnlock(pollLock);
         gsync_fence_complete(c->fence, nvc_accel_chan_completed(c->nv));      // what ended meanwhile is reached, whatever becomes of the rest
     }
