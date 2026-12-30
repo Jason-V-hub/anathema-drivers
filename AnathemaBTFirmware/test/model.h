@@ -37,6 +37,12 @@ struct model {
 	int lose, bad, junk, gone;      /* the n-th answer: missing, with an error, with bytes too many; the n-th transfer: unplugged */
 	uint32_t chip, revision, flavor;        /* MediaTek: the three registers */
 	bool rome;                      /* Qualcomm: QCA6174 and alike, kind "rome" */
+	bool wcn;                       /* Qualcomm: WCN6855 and WCN785x, kind "wcn", from a description of what goes over the wire */
+	uint16_t board;                 /* its board, 0: none told */
+	uint32_t memory;                /* what it says of its memory with the patch in; flavor: before */
+	unsigned restart;               /* ms it is mute once it has the settings */
+	bool mute;                      /* says nothing of its state from the first piece of a file on, until the next reset */
+	unsigned boast;                 /* 1: says that it has all, and has nothing; the truth only after a command */
 	bool forget;                    /* Qualcomm: a USB reset costs it the patch it has already */
 	bool eager;                     /* Qualcomm: leaves the bus at "normal mode", before it is told to */
 	int busy;                       /* so many times "being loaded" before it says "not there" */
@@ -47,6 +53,7 @@ struct model {
 	uint8_t state;                  /* Qualcomm: what it answers when asked */
 	bool down, away, hole;          /* Qualcomm: in the middle of a file; off the bus, to come back as another device; half a piece of the file got lost */
 	size_t want;
+	uint64_t switched, started;     /* when its bulk pipe takes the file; when it runs */
 	uint32_t reg_rst;
 	uint8_t reply[64];
 	unsigned reply_len;

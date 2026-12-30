@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
-/* Qualcomm's AR3012, QCA6174 and QCA9377 against the model: test_qca [DIR of the real files, expected-qca.txt]. Without DIR files made by hand. */
+/* Qualcomm's AR3012, QCA6174, QCA9377, WCN6855 and WCN785x against the model: test_qca [DIR of the real files, expected-qca.txt]. Without DIR files made by hand. */
 #include "../btfw.h"
 #include "model.h"
 #include <stdio.h>
@@ -8,23 +8,35 @@
 
 static struct model m;
 static struct btfw b;
-static struct { uint8_t *d; size_t len; char name[48]; } file[2];
+static struct { uint8_t *d; size_t len; char name[48]; } file[3];
 static int fails, checks;
 static char said[8192];
 static const char *lacking;      /* a file nobody has */
+static int late;                /* the n-th request is answered 1.5 s late */
 
 static int op_control(void *c, const uint8_t *d, uint32_t n, uint32_t ms) { (void)c; (void)ms; return model_control(&m, d, n); }
 static int op_event(void *c, uint8_t *d, uint32_t n, uint32_t ms) { (void)c; int r = model_event(&m, d, n, ms); return r == M_TIMEOUT ? BTFW_TIMEOUT : r; }
 static int op_in(void *c, uint8_t *d, uint32_t n, uint32_t ms) { (void)c; return model_bulk_in(&m, d, n, ms); }
 static int waited(int r, uint32_t ms) { if (r == M_TIMEOUT) m.now += ms; return r; }
 static int op_out(void *c, const uint8_t *d, uint32_t n, uint32_t ms) { (void)c; return waited(model_bulk_out(&m, d, n), ms); }
-static int op_setup(void *c, uint8_t t, uint8_t r, uint16_t v, uint16_t i, uint8_t *d, uint32_t n, uint32_t ms) { (void)c; return waited(model_setup(&m, t, r, v, i, d, n), ms); }
+static int op_setup(void *c, uint8_t t, uint8_t r, uint16_t v, uint16_t i, uint8_t *d, uint32_t n, uint32_t ms) 
+{
+	(void)c;
+	if (late && (int)m.answers + 1 == late) {
+		m.now += ms < 1500 ? ms : 1500;
+		if (ms < 1500) {
+			m.answers++;
+			return BTFW_TIMEOUT;
+		}
+	}
+	return waited(model_setup(&m, t, r, v, i, d, n), ms);
+}
 static uint64_t op_now(void *c) { (void)c; return m.now; }
 static void op_sleep(void *c, uint32_t ms) { (void)c; m.now += ms; }
-static bool op_known(void *c, const char *n) { (void)c; return n != lacking && (!strcmp(n, file[0].name) || !strcmp(n, file[1].name)); }
+static bool op_known(void *c, const char *n) { (void)c; return n != lacking && (!strcmp(n, file[0].name) || !strcmp(n, file[1].name) || !strcmp(n, file[2].name)); }
 static bool op_file(void *c, const char *n, const uint8_t **d, size_t *len)
 {
-	int i = !strcmp(n, file[1].name);
+	int i = !strcmp(n, file[2].name) ? 2 : !strcmp(n, file[1].name);
 	(void)c;
 	*d = file[i].d;
 	*len = file[i].len;
@@ -66,7 +78,7 @@ static void start(void)
 static enum btfw_state identify(void)
 {
 	btfw_init(&b, &ops, 0, BTFW_QUALCOMM, 0xe004);
-	b.release = m.running && !m.rome ? 2 : 1;       /* QCA6174 stays at 1 */
+	b.release = m.running && !m.rome ? 2 : 1;       /* all but the AR3012 stay at 1 */
 	return btfw_identify(&b);
 }
 static int load(void) { return identify() == BTFW_NEEDS ? btfw_load(&b) : 99; }
@@ -207,7 +219,7 @@ static void one(void)
 	int silent(void *, uint8_t, uint8_t, uint16_t, uint16_t, uint8_t *, uint32_t, uint32_t);
 	deaf.setup = silent;
 	btfw_init(&b, &deaf, 0, BTFW_QUALCOMM, 0xe004);
-	CHECK(btfw_identify(&b) == BTFW_FAILED && m.now < 5000);
+	CHECK(btfw_identify(&b) == BTFW_FAILED && m.now < 7000);
 	int restless(void *, uint8_t, uint8_t, uint16_t, uint16_t, uint8_t *, uint32_t, uint32_t);
 	deaf.setup = restless;
 	btfw_init(&b, &deaf, 0, BTFW_QUALCOMM, 0xe004);
@@ -283,7 +295,7 @@ static void rome(void)
 	start(); m.stubborn = true;
 	CHECK(load() == -1 && !m.violation[0] && m.now < 7000 && strstr(said, "no answer to a reset"));
 	/* the same requests must not mix up the two kinds */
-	static const uint32_t odd[] = { 0, 0x100, 0x202, 0x303, 0xffff, 0x10000, 0x00130200, 0xffffffff };
+	static const uint32_t odd[] = { 0, 0x100, 0x202, 0x303, 0xffff, 0x10000, 0x00130000, 0x00130202, 0x00190100, 0xffffffff };
 	for (unsigned i = 0; i < sizeof odd / sizeof *odd; i++) {
 		start();
 		m.chip = odd[i];
@@ -339,6 +351,201 @@ static void rome(void)
 	}
 }
 
+/* the same chip on different boards; `other`: settings it doesn't want, which must be at hand all the same */
+static const struct wcn { uint32_t rom, before, after; uint16_t board; const char *patch, *settings, *other; } wcns[] = {
+	{ 0x00130200, 0x400c0110, 0x400c0110, 0, "rampatch_usb_00130200.bin", "nvm_usb_00130200.bin", "" },
+	{ 0x00130200, 0x400c0110, 0x400c0110, 0xffff, "rampatch_usb_00130200.bin", "nvm_usb_00130200.bin", "" },
+	{ 0x00130200, 0x400c0110, 0x400c0110, 0x0104, "rampatch_usb_00130200.bin", "nvm_usb_00130200_0104.bin", "" },
+	{ 0x00130200, 0x400c0110, 0x400c0110, 0x0105, "rampatch_usb_00130200.bin", "nvm_usb_00130200_0104.bin", "" },
+	{ 0x00130200, 0x400c0110, 0x400c0110, 0x0107, "rampatch_usb_00130200.bin", "nvm_usb_00130200_0107.bin", "" },
+	{ 0x00130201, 0x400c0210, 0x400c0210, 0, "rampatch_usb_00130201.bin", "nvm_usb_00130201.bin", "nvm_usb_00130201_gf.bin" },
+	{ 0x00130201, 0x400c1200, 0x400c1200, 0x010b, "rampatch_usb_00130201.bin", "nvm_usb_00130201_gf.bin", "nvm_usb_00130201.bin" },
+	{ 0x00130201, 0x400c1211, 0x400c1211, 0x0303, "rampatch_usb_00130201.bin", "nvm_usb_00130201_gf.bin", "nvm_usb_00130201.bin" },
+	{ 0x00130201, 0, 0x400c1211, 0, "rampatch_usb_00130201.bin", "nvm_usb_00130201_gf.bin", "nvm_usb_00130201.bin" },
+	{ 0x00130201, 0x400c1200, 0x400c0210, 0x010a, "rampatch_usb_00130201.bin", "nvm_usb_00130201.bin", "nvm_usb_00130201_gf.bin" },
+	{ 0x00130201, 0x400c0210, 0x400c0210, 0x030a, "qca2066-rampatch_usb_00130201.bin", "qca2066-nvm_usb_00130201_030a.bin", "qca2066-nvm_usb_00130201_gf_030a.bin" },
+	{ 0x00130201, 0x400c0210, 0x400c1200, 0x030a, "qca2066-rampatch_usb_00130201.bin", "qca2066-nvm_usb_00130201_gf_030a.bin", "qca2066-nvm_usb_00130201_030a.bin" },
+	{ 0x00190200, 0x400c0110, 0x400c0110, 0, "rampatch_usb_00190200.bin", "nvm_usb_00190200.bin", "" },
+	{ 0x00190200, 0x400c0110, 0x400c0110, 0x0112, "rampatch_usb_00190200.bin", "nvm_usb_00190200.bin", "" },
+	{ 0x00190200, 0x400c0110, 0x400c0110, 0x0109, "rampatch_usb_00190200.bin", "nvm_usb_00190200_0104.bin", "" },
+	{ 0x00190200, 0x400c0110, 0x400c0110, 0x0108, "rampatch_usb_00190200.bin", "nvm_usb_00190200_0108.bin", "" },
+	{ 0x00190200, 0x400c0110, 0x400c0110, 0x0111, "rampatch_usb_00190200.bin", "nvm_usb_00190200_0111.bin", "" },
+};
+static const struct wcn *w;
+
+static void wstart(void)
+{
+	model_init(&m);
+	model_set(&m, "kind", "wcn");
+	m.chip = w->rom;
+	m.flavor = w->before;
+	m.memory = w->after;
+	m.board = w->board;
+	m.restart = w->rom > 0x00130200 ? 100 : 0;
+	m.fw = file[0].d;
+	m.fw_len = file[0].len;
+	m.fw2 = file[1].d;
+	m.fw2_len = file[1].len;
+	said[0] = 0;
+	late = 0;
+}
+
+static void wmake(const char *dir)
+{
+	const char *names[3] = { w->patch, w->settings, w->other };
+	for (int i = 0; i < 3; i++) {
+		size_t len = i ? 264 + (size_t)i : 40 + 2 * 4096 + 300;
+		uint8_t *d = calloc(1, 1 << 20);
+		snprintf(file[i].name, 48, "%s", names[i]);
+		if (dir && names[i][0]) {
+			char p[700];
+			snprintf(p, sizeof p, "%s/%s", dir, names[i]);
+			FILE *f = fopen(p, "rb");
+			if (!f) {
+				printf("no %s\n", p);
+				exit(1);
+			}
+			len = fread(d, 1, 1 << 20, f);
+			fclose(f);
+		} else {
+			for (size_t k = 0; k < len; k++)
+				d[k] = (uint8_t)(k * 7 + (k >> 8) + (size_t)i);
+			put(d, (uint32_t)(len - 4) << 8 | (i ? 2 : 1));
+			if (!i) {
+				put(d + 16, w->rom >> 16 | (w->rom & 0xffff) << 16);
+				put(d + 20, 0x1234);
+			}
+		}
+		file[i].d = realloc(d, len);
+		file[i].len = len;
+	}
+}
+
+#define PIECES(i, head) ((file[i].len - (head) + 4095) / 4096)
+static bool ready(void) { return m.running && btfw_settle(&b) == 0 && !m.violation[0]; }
+
+static void wcn(void)
+{
+	wstart();
+	m.gone = 1 << 30;
+	CHECK(identify() == BTFW_NEEDS && b.stays && !m.traced && !strcmp(b.files[0], file[0].name));
+	CHECK(b.nfiles == (file[2].name[0] ? 3 : 2));
+	for (unsigned i = 1; i < b.nfiles; i++)
+		CHECK(!strcmp(b.files[i], file[1].name) || !strcmp(b.files[i], file[2].name));
+	CHECK(btfw_load(&b) == 0 && m.pieces == PIECES(0, 40) + PIECES(1, 4) && !m.resets);
+	/* one that starts anew by itself may be mute when it is asked for its state */
+	CHECK(m.restart ? m.now < 4000 : m.now < 1500 && !said[0]);
+	unsigned answers = m.answers, transfers = m.transfers, traced = m.traced;
+	uint64_t sum = m.trace;
+	CHECK(ready());
+	/* in place: nothing is sent, also after a reset of the bus that costs it nothing */
+	CHECK(identify() == BTFW_RUNNING && !b.nfiles);
+	model_usb_reset(&m);
+	CHECK(identify() == BTFW_RUNNING && m.traced == traced && m.trace == sum && ready());
+	m.forget = true;
+	model_usb_reset(&m);
+	CHECK(load() == 0 && ready());
+	model_power_off(&m);
+	CHECK(load() == 0 && ready());
+
+	wstart(); model_set(&m, "mode", "0x80");        /* the patch is in: only the settings it wants are asked for */
+	CHECK(identify() == BTFW_NEEDS && b.nfiles == 1 && !strcmp(b.files[0], file[1].name));
+	CHECK(btfw_load(&b) == 0 && m.pieces == PIECES(1, 4) && ready());
+	wstart(); m.mute = true;                        /* says nothing of its state while it loads */
+	CHECK(load() == 0 && m.now < 6000 && strstr(said, "gets time instead") && ready());
+	wstart(); m.restart = 3000;                     /* a restart far longer than the 100 ms seen elsewhere */
+	CHECK(load() == 0 && ready());
+	wstart(); m.boast = 1;                          /* says it has all, and has nothing */
+	CHECK(load() == 0 && ready());
+	wstart(); m.restart = 1 << 30;                  /* takes both, and is mute for good: no hang, and nobody is handed it */
+	CHECK(load() == -1 && m.now < 25000 && strstr(said, "no answer to a reset") && !m.violation[0]);
+	uint64_t t = m.now;
+	CHECK(identify() == BTFW_FAILED && m.now < t + 6000);
+	wstart(); m.revision = 0x1234;                  /* a load that was cut short may have left its version */
+	if (btfw_le16(file[0].d + 20) >= 0x1234)
+		CHECK(load() == 0 && ready());
+	wstart(); m.revision = btfw_le16(file[0].d + 20) + 1u;
+	CHECK(load() == -1 && !m.traced && strstr(said, " is for "));
+
+	/* each file missing: said by name, and nothing sent */
+	for (int i = 0; i < 2; i++) {
+		char keep[48];
+		wstart();
+		memcpy(keep, file[i].name, 48);
+		snprintf(file[i].name, 48, "-");
+		if (i && file[2].name[0]) {             /* known only once the patch is in */
+			CHECK(load() == -1 && !m.running && strstr(said, "is not there"));
+			model_usb_reset(&m);
+			said[0] = 0;
+		}
+		unsigned before = m.traced;
+		CHECK(identify() == BTFW_REFUSED && !b.nfiles && m.traced == before && strstr(said, "there is no ") && !m.violation[0]);
+		CHECK(w->board == 0x0105 || w->board == 0x0109 || w->board == 0x0112 || w->board == 0x010b || w->board == 0x010a || w->board == 0x0303 || strstr(said, keep));
+		memcpy(file[i].name, keep, 48);
+	}
+	wstart(); m.board = 0x0999;                     /* a board nobody has settings for: not the plain ones */
+	CHECK(identify() == BTFW_REFUSED && !m.traced && strstr(said, "_0999.bin"));
+
+	/* each answer once lost, refused, wrong, short, late: it runs, or it is told so and the next try works */
+	for (unsigned n = 1; n <= answers + 1; n++)
+		for (int f = 0; f < 8; f++) {
+			wstart();
+			m.forget = f > 3;
+			if (f % 4 == 3)
+				late = (int)n;
+			else
+				*(f % 4 == 0 ? &m.lose : f % 4 == 1 ? &m.bad : &m.junk) = (int)n;
+			int r = load();
+			CHECK(r != 0 || m.running);
+			CHECK(!m.violation[0] && m.now < 25000);
+			CHECK(!late || n < 5 || r == 0);        /* late while it loads is no reason to give up */
+			m.lose = m.bad = m.junk = late = 0;
+			model_usb_reset(&m);
+			enum btfw_state st = identify();
+			CHECK(m.running ? st == BTFW_RUNNING : st == BTFW_NEEDS);
+			if (st == BTFW_NEEDS)
+				CHECK(btfw_load(&b) == 0);
+			CHECK(ready());
+		}
+	/* pulled out at each transfer, and back */
+	for (unsigned n = 1; n <= transfers; n++) {
+		wstart();
+		m.gone = (int)n;
+		CHECK(load() != 0 && !m.violation[0] && m.now < 9000);
+		m.gone = 0;
+		model_power_off(&m);
+		CHECK(load() == 0 && ready());
+	}
+	/* cut, wrong and missing files: never a byte of them to the chip */
+	for (int i = 0; i < 2; i++) {
+		uint8_t *whole = file[i].d;
+		size_t len = file[i].len;
+		for (size_t n = 0; n <= 48; n++) {
+			wstart();
+			model_set(&m, "mode", i ? "0x80" : "0");
+			file[i].d = malloc(n ? n : 1);
+			memcpy(file[i].d, whole, n);
+			file[i].len = n;
+			CHECK(load() == -1 && !m.traced && strstr(said, "or no firmware"));
+			free(file[i].d);
+			file[i].len = len;
+		}
+		file[i].d = whole;
+		for (int at = 0; at < (i ? 4 : 20); at += at == 3 ? 13 : 1) {
+			wstart();
+			model_set(&m, "mode", i ? "0x80" : "0");
+			whole[at] ^= 4;
+			CHECK(load() == -1 && !m.traced);
+			whole[at] ^= 4;
+		}
+		file[i].d = 0;
+		wstart();
+		model_set(&m, "mode", i ? "0x80" : "0");
+		CHECK(load() == -1 && !m.traced);
+		file[i].d = whole;
+	}
+}
+
 int silent(void *c, uint8_t t, uint8_t r, uint16_t v, uint16_t i, uint8_t *d, uint32_t n, uint32_t ms)
 {
 	(void)c; (void)t; (void)r; (void)v; (void)i; (void)d; (void)n;
@@ -378,6 +585,18 @@ int main(int argc, char **argv)
 		rome();
 		free(file[0].d);
 		free(file[1].d);
+		kinds++;
+	}
+	static struct chip now;
+	chip = &now;
+	for (unsigned i = 0; i < sizeof wcns / sizeof *wcns; i++) {
+		w = &wcns[i];
+		now.rom = w->rom;
+		now.build = 1;
+		wmake(argc > 1 ? argv[1] : 0);
+		wcn();
+		for (int k = 0; k < 3; k++)
+			free(file[k].d);
 		kinds++;
 	}
 	printf("qualcomm: %u chips, %d checks, %d failed\n", kinds, checks, fails);

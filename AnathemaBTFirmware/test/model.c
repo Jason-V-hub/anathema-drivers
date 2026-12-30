@@ -54,7 +54,8 @@ bool model_set(struct model *m, const char *k, const char *s)
 #define IS(x) (!strcmp(k, #x))
 #define NUM(x) if (IS(x)) { m->x = (__typeof__(m->x))v; return true; }
 	if (IS(kind)) {
-		m->rome = !strcmp(s, "rome");
+		m->wcn = !strcmp(s, "wcn");
+		m->rome = m->wcn || !strcmp(s, "rome");
 		m->kind = !strcmp(s, "7260") ? M_7260 : !strcmp(s, "8260") ? M_8260 : !strcmp(s, "tlv") ? M_TLV : !strcmp(s, "mtk") ? M_MTK : !strcmp(s, "qca") || m->rome ? M_QCA : M_RTL;
 		return true;
 	}
@@ -380,25 +381,36 @@ static void mediatek(struct model *m, uint16_t op, const uint8_t *cmd, uint32_t 
 
 /* Qualcomm Atheros AR3012. Its own requests, all of them without value and index: 1 the first 20 bytes of a file (the rest comes on
  * the bulk pipe), 5 the state, 7 "normal mode", 9 the versions, 10 "be the finished device": it leaves the bus and comes back. */
-enum { Q_PATCH = 0x80, Q_SETTINGS = 0x40, Q_MODE = 0x3f, Q_NORMAL = 0x0e, Q_HEAD = 20, ROME_HEAD = 28, ROME_HEAD2 = 4 };
+enum { Q_PATCH = 0x80, Q_SETTINGS = 0x40, Q_MODE = 0x3f, Q_NORMAL = 0x0e, Q_HEAD = 20, ROME_HEAD = 28, ROME_HEAD2 = 4, WCN_HEAD = 40, WCN_SWITCH = 15 };
+
+static uint32_t q_head(const struct model *m)
+{
+	return !m->rome ? Q_HEAD : m->state & Q_PATCH ? ROME_HEAD2 : m->wcn ? WCN_HEAD : ROME_HEAD;
+}
 
 static int qualcomm(struct model *m, uint8_t type, uint8_t request, uint16_t value, uint16_t index, uint8_t *buf, uint32_t len)
 {
 	static const struct { uint8_t type, len; } form[11] = { [1] = { 0x40, Q_HEAD }, [5] = { 0xc0, 1 }, [7] = { 0x40, 0 }, [9] = { 0xc0, 20 }, [10] = { 0x40, 0 } };
 	int n = (int)++m->answers;
-	uint32_t head = !m->rome ? Q_HEAD : m->state & Q_PATCH ? ROME_HEAD2 : ROME_HEAD;
+	uint32_t head = q_head(m);
 	if (value || index || request > (m->rome ? 9 : 10) || !form[request].type || form[request].type != type || (request == 1 ? head : form[request].len) != len ||
 	    (m->rome && request == 7)) {
 		violation(m, "request %02x %02x %04x %04x, %u bytes", type, request, value, index, len);
 		return M_STALL;
 	}
+	if (m->wcn && type == 0xc0 && (m->now < m->started || (m->mute && request == 5 && m->pieces)))
+		return M_TIMEOUT;
 	if (m->down)
 		violation(m, "request %u after %zu of %zu bytes", request, m->got, m->want);
 	if (n == m->lose)
 		return M_TIMEOUT;
 	if (type == 0x40 && n == m->bad)
 		return M_STALL;
-	if (request == 5)
+	if (request == 5 && m->boast == 2)
+		m->boast = 0;           /* somebody spoke to it, and it noticed */
+	if (request == 5 && m->boast)
+		buf[0] = Q_PATCH | Q_SETTINGS;
+	else if (request == 5)
 		buf[0] = m->running ? Q_PATCH | Q_SETTINGS | (m->rome ? 0 : Q_NORMAL) : m->state;
 	else if (request == 9) {
 		memset(buf, 0, 20);
@@ -406,6 +418,12 @@ static int qualcomm(struct model *m, uint8_t type, uint8_t request, uint16_t val
 		put32(buf + 4, m->revision);
 		put32(buf + 8, m->flavor);
 		buf[12] = m->clock;
+		if (m->wcn) {
+			put32(buf + 8, m->state & Q_PATCH || m->running ? m->memory : m->flavor);
+			buf[12] = (uint8_t)(m->board >> 8);
+			buf[13] = (uint8_t)m->board;
+			buf[15] = m->board ? 0x80 : 0;
+		}
 	} else if (m->running) {
 		violation(m, "request %u to a finished device", request);
 	} else if (request == 1) {
@@ -419,6 +437,7 @@ static int qualcomm(struct model *m, uint8_t type, uint8_t request, uint16_t val
 		m->down = true;
 		m->hole = false;
 		m->got = 0;
+		m->switched = m->now + (m->wcn ? WCN_SWITCH : 0);
 	} else if (request == 7) {
 		if ((m->state & (Q_PATCH | Q_SETTINGS)) != (Q_PATCH | Q_SETTINGS) || (m->state & Q_MODE) == Q_NORMAL)
 			violation(m, "normal mode in state %02x", m->state);
@@ -448,11 +467,13 @@ static int qualcomm_data(struct model *m, const uint8_t *d, uint32_t len)
 			violation(m, "%u bytes of a file, %zu of %zu are here", len, m->got, m->want);
 		return M_STALL;
 	}
+	if (m->now < m->switched)
+		violation(m, "data %u ms after the head", (unsigned)(m->now + WCN_SWITCH - m->switched));
 	if (n == m->lose)
 		return M_TIMEOUT;
 	if (n == m->bad)
 		return M_STALL;
-	if (f && !m->hole && memcmp(f + (!m->rome ? Q_HEAD : second ? ROME_HEAD2 : ROME_HEAD) + m->got, d, len))
+	if (f && !m->hole && memcmp(f + q_head(m) + m->got, d, len))
 		violation(m, "wrong bytes from %zu", m->got);
 	trace(m, 'b', d, len);
 	if (n == m->junk) {
@@ -466,6 +487,8 @@ static int qualcomm_data(struct model *m, const uint8_t *d, uint32_t len)
 		m->state |= second ? Q_SETTINGS : Q_PATCH;
 		if (m->rome && second)
 			m->running = !m->stubborn && !m->hole;  /* a controller at once, still on the bus */
+		if (m->wcn && second)
+			m->started = m->now + m->restart;
 	}
 	return (int)len;
 }
@@ -531,6 +554,12 @@ int model_control(struct model *m, const uint8_t *cmd, uint32_t len)
 	uint16_t op = le16(cmd);
 	bool harmless = op == 0xfc05 || op == 0xfc0d || op == 0x1001 || op == 0x0c03 || op == 0xfc6d || op == 0xfc61;
 	if (m->kind == M_QCA) {
+		if (m->boast) {
+			m->boast = 2;
+			return (int)len;
+		}
+		if (m->running && m->now < m->started)
+			return (int)len;        /* lost */
 		if (m->running)
 			status(m, op, op != 0x0c03);
 		else if (m->rome && m->state & Q_PATCH && m->state & Q_SETTINGS)

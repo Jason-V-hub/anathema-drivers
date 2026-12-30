@@ -64,6 +64,10 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  *
  * They stay on the bus: with both files in, the chip answers HCI commands, and nobody resets it.
+ *
+ * WCN6855 and WCN785x: the same requests, other heads, a pause after them, and settings that go by the board and by what the
+ * chip says of its memory once the patch is in. From a description of what goes over the wire (no code of others); no real one
+ * was seen. Whether it answers while it loads is unknown: it is asked, and if it is silent, given time instead.
  */
 #include "btfw.h"
 #ifdef KERNEL
@@ -77,7 +81,9 @@ enum {
 	REQ_DOWNLOAD = 1, REQ_STATE = 5, REQ_NORMAL = 7, REQ_VERSION = 9, REQ_FINISH = 10,
 	STATE_MODE = 0x3f, STATE_NORMAL = 0x0e, STATE_PATCHED = 0x80, STATE_SETTINGS = 0x40,
 	ROME_LAST = 0xffff, ROME_PATCH_HEAD = 28, ROME_SETTINGS_HEAD = 4,
-	HEAD = 20, PIECE = 4096, VERSION = 20, VERSION_CLOCK = 12, MS = 1000,
+	WCN_PATCH_HEAD = 40, WCN_SETTINGS_HEAD = 4, WCN_SWITCH_MS = 20, WCN_RESTARTS = 0x00130201,
+	WCN_HEAD_MS = 5000, WCN_PIECE_MS = 3000, WCN_ASK_MS = 500, WCN_BLIND_MS = 500,
+	HEAD = 20, PIECE = 4096, VERSION = 20, VERSION_CLOCK = 12, MS = 1000, LATE_MS = 2000,
 };
 
 static int ask(struct btfw *b, uint8_t request, uint8_t *to, uint32_t len)
@@ -85,8 +91,10 @@ static int ask(struct btfw *b, uint8_t request, uint8_t *to, uint32_t len)
 	uint8_t last[VERSION];
 	bool have = false;
 	for (int i = 0; i < 4; i++) {
-		int n = b->ops->setup(b->ctx, 0xc0, request, 0, 0, to, len, MS);
+		int n = b->ops->setup(b->ctx, 0xc0, request, 0, 0, to, len, b->patience ? b->patience : MS);
 		if (n != (int)len) {
+			if (n == BTFW_TIMEOUT && !b->patience)
+				b->patience = LATE_MS;
 			btfw_say(b, "request %u answered with %d instead of %u bytes", request, n, len);
 			return -1;
 		}
@@ -104,6 +112,56 @@ static int tell(struct btfw *b, uint8_t request)
 	return b->ops->setup(b->ctx, 0x40, request, 0, 0, 0, 0, MS);
 }
 
+static bool is_wcn(uint32_t chip)
+{
+	return chip == 0x00130100 || chip == 0x00130200 || chip == 0x00130201 || chip == 0x00190200;
+}
+
+/* the settings for the memory it tells of, or for the other one; `patch`: that file instead. Is there such a file? */
+static bool wcn_name(struct btfw *b, const uint8_t v[VERSION], bool patch, bool other, char to[BTFW_NAME_MAX])
+{
+	uint32_t memory = btfw_le32(v + 8);
+	unsigned board = v[15] == 0x80 ? v[12] * 256u + v[13] : 0;
+	bool own = b->chip == 0x00130201 && (board == 0x030a || board == 0x030b);
+	bool gf = (memory == 0x400c1200 || memory == 0x400c1211) != other;
+	char n[BTFW_NAME_MAX], suffix[8] = "";
+	if (board && board != 0xffff && !patch)
+		snprintf(suffix, sizeof suffix, "_%04x", board);
+	snprintf(n, sizeof n, "%s%s_usb_%08x%s%s.bin", own ? "qca2066-" : "", patch ? "rampatch" : "nvm", (unsigned)b->chip, gf && !patch ? "_gf" : "", suffix);
+	snprintf(to, BTFW_NAME_MAX, "%s", btfw_real_name(n));
+	return b->ops->known(b->ctx, to);
+}
+
+static enum btfw_state wcn_identify(struct btfw *b, const uint8_t v[VERSION], uint8_t state)
+{
+	const uint8_t both = STATE_PATCHED | STATE_SETTINGS;
+	b->stays = true;
+	/* it may say so though nothing is in, and be mute: then it is asked once more, and a mute one is nobody's adapter */
+	if ((state & both) == both) {
+		if (!btfw_settle_soon(b))
+			return BTFW_RUNNING;
+		if (ask(b, REQ_STATE, &state, 1) || (state & both) == both)
+			return BTFW_FAILED;
+	}
+	bool all = (state & STATE_PATCHED) || wcn_name(b, v, true, false, b->files[b->nfiles++]);
+	if (!all)
+		btfw_say(b, "Qualcomm %08x: there is no %s", (unsigned)b->chip, b->files[0]);
+	/* which settings it wants is only certain once the patch is in: until then both kinds have to be at hand */
+	unsigned have = b->nfiles;
+	if (!(state & STATE_SETTINGS))
+		for (int other = 0; other < (state & STATE_PATCHED ? 1 : 2); other++)
+			b->nfiles += wcn_name(b, v, false, other, b->files[b->nfiles]);
+	if (!(state & STATE_SETTINGS) && b->nfiles == have) {
+		wcn_name(b, v, false, false, b->files[have]);
+		btfw_say(b, "Qualcomm %08x: there is no %s, and others are not for this board", (unsigned)b->chip, b->files[have]);
+		all = false;
+	}
+	if (all)
+		return BTFW_NEEDS;
+	b->nfiles = 0;
+	return BTFW_REFUSED;
+}
+
 enum btfw_state btfw_qca_identify(struct btfw *b)
 {
 	static const uint8_t mhz[] = { 26, 40, 19 };
@@ -115,6 +173,8 @@ enum btfw_state btfw_qca_identify(struct btfw *b)
 	uint8_t clock = v[VERSION_CLOCK] < sizeof mhz ? mhz[v[VERSION_CLOCK]] : 0;
 	b->chip = btfw_le32(v);
 	b->build = btfw_le32(v + 4);
+	if (is_wcn(b->chip))
+		return wcn_identify(b, v, state);
 	b->stays = b->chip && b->chip <= ROME_LAST;
 	if (b->stays) {
 		if ((state & (STATE_PATCHED | STATE_SETTINGS)) == (STATE_PATCHED | STATE_SETTINGS))
@@ -138,14 +198,17 @@ enum btfw_state btfw_qca_identify(struct btfw *b)
 
 static int send(struct btfw *b, const char *name, const uint8_t *p, size_t len, uint32_t first)
 {
-	uint8_t head[ROME_PATCH_HEAD];
+	uint8_t head[WCN_PATCH_HEAD];
+	bool wcn = is_wcn(b->chip);
 	memcpy(head, p, first);
 	size_t at = first, l = 0;
-	int n = b->ops->setup(b->ctx, 0x40, REQ_DOWNLOAD, 0, 0, head, first, MS);
+	int n = b->ops->setup(b->ctx, 0x40, REQ_DOWNLOAD, 0, 0, head, first, wcn ? WCN_HEAD_MS : MS);
+	if (wcn)
+		b->ops->sleep(b->ctx, WCN_SWITCH_MS);   /* its bulk pipe turns from data to firmware */
 	if (n == (int)first)
 		do {
 			l = len - at < PIECE ? len - at : PIECE;
-			n = b->ops->bulk_out(b->ctx, p + at, (uint32_t)l, MS);
+			n = b->ops->bulk_out(b->ctx, p + at, (uint32_t)l, wcn ? WCN_PIECE_MS : MS);
 			at += l;
 		} while (n == (int)l && at < len);
 	if (l && n == (int)l)
@@ -177,8 +240,90 @@ static int rome_load(struct btfw *b)
 	return 0;
 }
 
+/* the file is out: waits until the chip says it has it. If it says no, or nothing at all, the next step has to show it: a
+ * driver that never asks is known to work, so an answer nobody expected must not be the end */
+static void wcn_wait(struct btfw *b, const char *name, uint8_t bit, uint32_t rest)
+{
+	uint64_t end = b->ops->now_ms(b->ctx) + WCN_PIECE_MS;
+	uint8_t state = 0;
+	for (unsigned mute = 0;;) {
+		bool heard = b->ops->setup(b->ctx, 0xc0, REQ_STATE, 0, 0, &state, 1, WCN_ASK_MS) == 1;
+		if (heard && state & bit)
+			break;
+		mute = heard ? 0 : mute + 1;
+		if (mute == 3) {
+			btfw_say(b, "no answer after %s, it gets time instead", name);
+			b->ops->sleep(b->ctx, WCN_BLIND_MS);
+			break;
+		}
+		if (b->ops->now_ms(b->ctx) >= end) {
+			btfw_say(b, "state %02x: the chip doesn't say that it took %s", state, name);
+			break;
+		}
+		b->ops->sleep(b->ctx, 5);
+	}
+	b->ops->sleep(b->ctx, rest);
+}
+
+/* a file begins with its kind and its length without these four bytes */
+static bool wcn_file(struct btfw *b, const char *name, uint8_t kind, size_t head, const uint8_t **p, size_t *len)
+{
+	if (b->ops->file(b->ctx, name, p, len) && *len > head && btfw_le32(*p) == (kind | (uint32_t)(*len - 4) << 8))
+		return true;
+	btfw_say(b, "%s is not there, or no firmware", name);
+	return false;
+}
+
+static int wcn_load(struct btfw *b)
+{
+	const uint8_t *p;
+	size_t len;
+	uint8_t state, v[VERSION];
+	char name[BTFW_NAME_MAX];
+	b->patience = WCN_HEAD_MS;
+	if (ask(b, REQ_STATE, &state, 1) || ask(b, REQ_VERSION, v, sizeof v))
+		return -1;
+	if (!(state & STATE_PATCHED)) {
+		wcn_name(b, v, true, false, name);
+		if (!wcn_file(b, name, 1, WCN_PATCH_HEAD, &p, &len))
+			return -1;
+		uint32_t chip = (uint32_t)btfw_le16(p + 16) << 16 | btfw_le16(p + 18);
+		if (chip != b->chip || btfw_le16(p + 20) < btfw_le32(v + 4)) {
+			btfw_say(b, "%s is for %08x, version %x; the chip has %x", name, (unsigned)chip, btfw_le16(p + 20), (unsigned)btfw_le32(v + 4));
+			return -1;
+		}
+		if (send(b, name, p, len, WCN_PATCH_HEAD))
+			return -1;
+		wcn_wait(b, name, STATE_PATCHED, 10);
+		if (ask(b, REQ_VERSION, v, sizeof v))
+			return -1;
+		if (btfw_le32(v) != b->chip) {
+			btfw_say(b, "it was %08x and is %08x with its patch", (unsigned)b->chip, (unsigned)btfw_le32(v));
+			return -1;
+		}
+	}
+	if (!(state & STATE_SETTINGS)) {
+		/* not one of those that were waited for: the next start finds the patch in place, and asks for the right one */
+		wcn_name(b, v, false, false, name);
+		if (!wcn_file(b, name, 2, WCN_SETTINGS_HEAD, &p, &len) || send(b, name, p, len, WCN_SETTINGS_HEAD))
+			return -1;
+		wcn_wait(b, name, STATE_SETTINGS, b->chip >= WCN_RESTARTS ? 100 : 40);
+	}
+	/* it starts anew by itself, and may need longer for it than others were seen to */
+	uint64_t end = b->ops->now_ms(b->ctx) + 5000;
+	for (int i = 0; i < 4 && b->ops->now_ms(b->ctx) < end; i++) {
+		if (!btfw_settle(b))
+			return 0;
+		b->ops->sleep(b->ctx, 250);
+	}
+	btfw_say(b, "no answer to a reset with both files in");
+	return -1;
+}
+
 int btfw_qca_load(struct btfw *b)
 {
+	if (is_wcn(b->chip))
+		return wcn_load(b);
 	if (b->stays)
 		return rome_load(b);
 	const uint8_t *patch, *settings;

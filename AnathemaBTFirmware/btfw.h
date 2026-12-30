@@ -44,6 +44,7 @@ struct btfw_ops {
 };
 
 #define BTFW_NAME_MAX   48
+#define BTFW_FILES_MAX  3
 
 struct btfw {
 	const struct btfw_ops *ops;
@@ -51,7 +52,7 @@ struct btfw {
 	enum btfw_maker maker;
 	bool reset_first;                       /* Intel 7260 class: see btfw_intel_identify() */
 	/* filled in by btfw_identify() */
-	char files[2][BTFW_NAME_MAX];           /* the firmware, then the settings that go with it */
+	char files[BTFW_FILES_MAX][BTFW_NAME_MAX];      /* the firmware, then the settings that go with it: Qualcomm's may be one of two */
 	unsigned nfiles;
 	int kind;                               /* for btfw_load() */
 	uint8_t hw_variant, sbe_type, rom_version;
@@ -59,6 +60,7 @@ struct btfw {
 	uint32_t chip, sent;                    /* MediaTek; Qualcomm: the version of its ROM */
 	uint32_t build;                         /* Qualcomm: how new its ROM is */
 	bool stays;                             /* Qualcomm: runs on where it is once it has its files, needs no new start */
+	uint32_t patience;                      /* Qualcomm: ms it gets for an answer, more once it was late */
 	uint16_t release;                       /* Qualcomm: bcdDevice, to be filled in after btfw_init() */
 	/* the event being read */
 	uint8_t evt[2 + 255];

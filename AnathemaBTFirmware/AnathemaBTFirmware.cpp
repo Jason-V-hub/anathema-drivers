@@ -1632,12 +1632,13 @@ bool AnathemaBTFirmware::start(IOService *provider)
 	setProperty("AnathemaBTState", "waiting for its firmware");
 	setProperty("AnathemaBTFirmware", core.files[0]);
 	if (core.nfiles)
-		LOG("%04x:%04x wants %s%s%s", vendor, product, core.files[0], core.nfiles > 1 ? " and " : "", core.nfiles > 1 ? core.files[1] : "");
+		LOG("%04x:%04x wants %s%s%s%s%s", vendor, product, core.files[0], core.nfiles > 1 ? " and " : "", core.nfiles > 1 ? core.files[1] : "",
+		    core.nfiles > 2 ? " or " : "", core.nfiles > 2 ? core.files[2] : "");
 	else
 		LOG("%04x:%04x does not answer yet", vendor, product);
-	char files[2][sizeof core.files[0]];                    /* the thread asks the chip again and writes core's */
+	char files[BTFW_FILES_MAX][sizeof core.files[0]];                    /* the thread asks the chip again and writes core's */
 	memcpy(files, core.files, sizeof files);
-	const char *names[2] = { files[0], files[1] };
+	const char *names[BTFW_FILES_MAX] = { files[0], files[1], files[2] };
 	unsigned count = core.nfiles;
 	retain();                       /* the thread's; the object keeps the kext loaded */
 	addWorker(1);
