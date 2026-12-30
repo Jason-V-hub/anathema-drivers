@@ -74,13 +74,13 @@ static void black()
 	auto jobs = [](Start &s, bool out, uint64_t age, uint32_t in, uint32_t done) { s.jobs = accelJobsUnpack(accelJobsPack(out, age, in, done)); };
 	auto until = [](Start &s, uint32_t most) { const uint64_t a = s.t; s.run(most, false); return (s.t - a) / S; };
 	{ AccelRecord r; Start s(r); s.open(true); s.run(25, false); jobs(s, false, 0, 14, 14); s.run(1, true); s.run(60, true); assert(!s.off); }        // an empty cache
-	{ AccelRecord r; Start s(r); s.open(true); s.run(150, false); jobs(s, false, 0, 14, 14); s.run(20, false); assert(!s.off); s.run(60, true); assert(!s.off); }        // six times slower
+	{ AccelRecord r; Start s(r); s.open(true); s.run(150, false); jobs(s, false, 0, 14, 14); s.run(10, false); assert(!s.off); s.run(60, true); assert(!s.off); }        // six times slower
 	{ AccelRecord r; Start s(r); jobs(s, false, 0, 0, 0); s.open(true); s.run(2, false); jobs(s, false, 0, 22, 22);                                   // it finishes, and nothing is shown
-	  const uint64_t n = until(s, 100); assert(s.off && n >= 29 && n <= 31 && r.state == kAccelFailed && r.bad == 1); }
+	  const uint64_t n = until(s, 100); assert(s.off && n >= 11 && n <= 13 && r.state == kAccelFailed && r.bad == 1); }
 	{ AccelRecord r; Start s(r); jobs(s, false, 0, 0, 0); s.open(true); s.run(2, false);                                                              // the same with a program that goes on asking
-	  uint32_t k = 3; uint64_t a = s.t; while (!s.off && s.t - a < 100 * S) { jobs(s, false, 0, k, k), k++; s.run(1, false); } assert(s.off && s.t - a <= 31 * S); }
+	  uint32_t k = 3; uint64_t a = s.t; while (!s.off && s.t - a < 100 * S) { jobs(s, false, 0, k, k), k++; s.run(1, false); } assert(s.off && s.t - a <= 13 * S); }
 	{ AccelRecord r; Start s(r); jobs(s, false, 0, 0, 0); s.open(true); const uint64_t n = until(s, 100); assert(s.off && n <= 31 && !r.bad); }          // the chip is asked for nothing
-	{ AccelRecord r; Start s(r); s.t = 140 * S; jobs(s, false, 0, 9, 9); s.open(true); jobs(s, false, 0, 18, 18); s.run(65, false); assert(!s.off); s.run(10, false); assert(s.off); }   // a slow PC
+	{ AccelRecord r; Start s(r); s.t = 140 * S; jobs(s, false, 0, 9, 9); s.open(true); jobs(s, false, 0, 18, 18); s.run(33, false); assert(!s.off); s.run(5, false); assert(s.off); }   // a slow PC
 	{ AccelRecord r; Start s(r); s.open(true); s.run(5, true); jobs(s, false, 0, 500, 500); s.close(); s.t += S; s.open(true); s.run(100, false); assert(!s.off);  // the count of before is not this one's
 	  jobs(s, false, 0, 1, 1); s.run(60, false); assert(!s.off); }
 	puts("desk: a black screen lasts as long as the chip has a reason for it");

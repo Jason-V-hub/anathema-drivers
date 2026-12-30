@@ -23,23 +23,23 @@ static const uint64_t kDeskFirstPictureNs = 180000000000ull;
 // But most of that is the compiler, and the chip has nothing to do then. Seen on the HD 4600 with an empty cache: one job, finished in the first
 // second; 24 s of silence; then 13 jobs and the picture in the same second. With the shaders kept: 22 jobs and the picture after 1 s. So the
 // long wait is only for a chip that has nothing to do. A job that stands still is said at once (its limit is the card's own), and a chip that has
-// finished several jobs, or was given none at all, gets kDeskShowNs: longer on a PC that was slow to the first WindowServer
+// finished several jobs gets kDeskShowNs: the picture came within 1 s of them, also with the processor held at 1.2 GHz (compiler 39 s then). One
+// that was given none at all gets kDeskAskNs. Both longer on a PC that was slow to the first WindowServer
 static const uint32_t kDeskSeveral = 3;
-static const uint64_t kDeskShowNs = 30000000000ull;
-static inline uint64_t hswDeskShowNs(uint64_t firstOpen)
+static const uint64_t kDeskShowNs = 12000000000ull, kDeskAskNs = 30000000000ull;
+static inline uint64_t hswDeskAtLeast(uint64_t least, uint64_t firstOpen)
 {
-	const uint64_t half = firstOpen / 2, most = kAccelPictureMostNs / 2;
-	return half < kDeskShowNs ? kDeskShowNs : half < most ? half : most;
+	const uint64_t part = firstOpen / 4;
+	return part < least ? least : part < kAccelFirstPictureNs ? part : kAccelFirstPictureNs;
 }
 static inline HswDeskSays hswDeskNoPicture(HswDesk *d, uint64_t t, const AccelJobs &jobs, uint32_t jobLimitMs)
 {
-	const uint64_t show = hswDeskShowNs(d->firstOpen);
 	if (jobs.known) {
 		if (jobs.out && jobs.ageMs > jobLimitMs) return kDeskStuck;
 		if (jobs.finished < d->jobsBefore) d->jobsBefore = 0;       // the channel before was closed and took its jobs out of the count
 		if (!d->drawnAt && jobs.finished - d->jobsBefore >= kDeskSeveral) d->drawnAt = t;
-		if (d->drawnAt && t - d->drawnAt >= show) return kDeskNotShown;
-		if (!jobs.submitted && t - d->from >= show) return kDeskTooSlow;
+		if (d->drawnAt && t - d->drawnAt >= hswDeskAtLeast(kDeskShowNs, d->firstOpen)) return kDeskNotShown;
+		if (!jobs.submitted && t - d->from >= hswDeskAtLeast(kDeskAskNs, d->firstOpen)) return kDeskTooSlow;
 	}
 	return t - d->from < accelPictureLimitNs(d->firstOpen, kDeskFirstPictureNs) ? kDeskNothing : kDeskTooSlow;
 }
