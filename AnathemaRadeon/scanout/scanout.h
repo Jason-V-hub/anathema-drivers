@@ -12,9 +12,9 @@ struct Head { Mapping storage; uint32_t width, height, pitch, format; };
 
 inline bool compatible(const Discovery &ip, const AnaScanoutFrame &frame, const Head &dst)
 {
-    if (!ip.graphics.major ||
-        !((ip.engine == Engine::V52 && ip.sdma.matches(5,2)) ||
-          (ip.engine == Engine::V60 && ip.sdma.matches(6,0)))) return false;
+    // Keep direct planner calls consistent with the supported discovery pairs.
+    if (!((ip.engine == Engine::V52 && ip.graphics.matches(10,3) && ip.sdma.matches(5,2)) ||
+          (ip.engine == Engine::V60 && ip.graphics.matches(11,0) && ip.sdma.matches(6,0)))) return false;
     // Raw copies cannot scale, decompress, detile or convert pixel formats.
     if (frame.addressFormat || frame.compression || !frame.w || !frame.h ||
         frame.w != dst.width || frame.h != dst.height || frame.format != dst.format ||

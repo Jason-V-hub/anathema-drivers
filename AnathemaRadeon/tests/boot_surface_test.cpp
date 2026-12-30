@@ -62,6 +62,33 @@ int main()
         assert(!bootHead(b,a,space,d,h));
         assert(h.storage.va==123);
     };
+    // X870 desktop geometry. Only dimensions and byte counts were observed.
+    // Model a relocated BAR above 4 GiB, with the image at its final valid offset.
+    // The offsets, owner, pitch, pixel format and VM mappings are synthetic.
+    {
+        constexpr uint64_t bytes=3*mib, off=256*mib-bytes;
+        Aperture live{77,0x900000000ULL,256*mib};
+        BootSurface image{{77,base,live.bytes},base+off,bytes,1024,768,4096,bgrx};
+        PinnedSurface pinned{{space,2,true,false,true},off,{0x700000000ULL,bytes}};
+        Head result{};
+        assert(bootHead(image,live,space,pinned,result));
+        assert(result.storage.va==pinned.gpu.va && result.storage.bytes==bytes);
+        assert(result.width==1024 && result.height==768 && result.pitch==4096);
+        auto padded=image;
+        padded.pitch+=4;
+        reject(padded,live,pinned);
+        auto shortPin=pinned;
+        shortPin.gpu.bytes-=4;
+        reject(image,live,shortPin);
+        auto resized=live;
+        resized.bytes=32ULL*1024*mib;
+        resized.base=0x1000000000ULL;
+        reject(image,resized,pinned);
+        // Same size and a valid address do not establish ownership on a multi-GPU PC.
+        auto integrated=live;
+        integrated.adapter=78;
+        reject(image,integrated,pinned);
+    }
     auto other=boot;
     auto moved=bar;
     other.before.adapter=moved.adapter=78; // the aperture agrees, active VM does not
