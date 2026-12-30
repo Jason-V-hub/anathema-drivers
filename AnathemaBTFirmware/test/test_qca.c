@@ -460,6 +460,36 @@ static void wcn(void)
 	wstart(); model_set(&m, "mode", "0x80");        /* the patch is in: only the settings it wants are asked for */
 	CHECK(identify() == BTFW_NEEDS && b.nfiles == 1 && !strcmp(b.files[0], file[1].name));
 	CHECK(btfw_load(&b) == 0 && m.pieces == PIECES(1, 4) && ready());
+	/* files that come one after the other: loaded as soon as it has what it wants, wherever the others are */
+	uint8_t *d[3] = { file[0].d, file[1].d, file[2].d };
+	for (int in = 0; in < 8; in++) {
+		wstart();
+		for (int i = 0; i < 3; i++)
+			file[i].d = in >> i & 1 ? d[i] : 0;
+		CHECK(identify() == BTFW_NEEDS);
+		bool two = file[2].name[0], enough = in & 1 && in & (two ? 6 : 2);
+		CHECK(btfw_files_there(&b) == enough);
+		if (enough && in & 2)                   /* the third one is nobody's business */
+			CHECK(btfw_load(&b) == 0 && ready());
+		else if (enough) {
+			CHECK(btfw_load(&b) == BTFW_WAIT && m.pieces == PIECES(0, 40) && !m.resets && !m.violation[0]);
+			CHECK(b.nfiles == 1 && !strcmp(b.files[0], file[1].name) && !btfw_files_there(&b) && strstr(said, "isn't there yet"));
+			m.now += 3600 * 100;
+			file[1].d = d[1];
+			CHECK(btfw_files_there(&b) && btfw_identify(&b) == BTFW_NEEDS && b.nfiles == 1 && btfw_load(&b) == 0);
+			CHECK(m.pieces == PIECES(0, 40) + PIECES(1, 4) && ready());
+			wstart();                       /* the same, and it lost its power while it waited */
+			file[1].d = 0;
+			CHECK(load() == BTFW_WAIT);
+			model_power_off(&m);
+			CHECK(btfw_identify(&b) == BTFW_NEEDS && b.nfiles == 3 && btfw_load(&b) == BTFW_WAIT);
+			file[1].d = d[1];
+			CHECK(btfw_identify(&b) == BTFW_NEEDS && btfw_load(&b) == 0 && ready());
+		}
+	}
+	for (int i = 0; i < 3; i++)
+		file[i].d = d[i];
+
 	wstart(); m.mute = true;                        /* says nothing of its state while it loads */
 	CHECK(load() == 0 && m.now < 6000 && strstr(said, "gets time instead") && ready());
 	wstart(); m.coy = true;                         /* takes both, and never says so: it gets on, and there is an end to the asking */
@@ -566,7 +596,7 @@ static void wcn(void)
 		file[i].d = 0;
 		wstart();
 		model_set(&m, "mode", i ? "0x80" : "0");
-		CHECK(load() == -1 && !m.traced);
+		CHECK(load() == (i ? BTFW_WAIT : -1) && !m.traced);
 		file[i].d = whole;
 	}
 }

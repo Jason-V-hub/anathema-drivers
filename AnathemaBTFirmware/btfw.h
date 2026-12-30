@@ -16,7 +16,7 @@ extern "C" {
 
 enum btfw_state {
 	BTFW_RUNNING,           /* a standard controller already (or nothing we could improve): leave it alone */
-	BTFW_NEEDS,             /* wants the files in b->files, then btfw_load() */
+	BTFW_NEEDS,             /* wants the files in b->files, then btfw_load(): see btfw_files_there() */
 	BTFW_REFUSED,           /* no firmware we could load, and not usable without: keep other drivers away */
 	BTFW_FAILED,            /* it does not answer as expected */
 };
@@ -79,7 +79,12 @@ int btfw_settle_soon(struct btfw *b);   /* the same in 2.6 s at most, usually 10
 /* after BTFW_NEEDS, with all files there. 0: loaded; the device wants a USB reset now, MediaTek's must not get one,
  * and Qualcomm's starts anew by itself, or wants no reset either if b->stays. BTFW_NOT_NEEDED: nothing sent, what the chip has is as new */
 #define BTFW_NOT_NEEDED 1
+/* the chip has the first file, says now which other one it wants, and that isn't there yet: it is the only one in b->files.
+ * The chip waits, where it is and without a reset; btfw_identify() and btfw_load() again once the file came */
+#define BTFW_WAIT       2
 int btfw_load(struct btfw *b);
+/* enough of b->files is there for btfw_load(). Of Qualcomm's two kinds of settings one will do: if it is the wrong one, BTFW_WAIT */
+bool btfw_files_there(struct btfw *b);
 
 /* linux-firmware has several names for one file ("Link:" in its WHENCE): the name of the file itself */
 const char *btfw_real_name(const char *name);

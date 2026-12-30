@@ -913,7 +913,6 @@ private:
 	void showAs();
 	void nameAs();
 	void quiet();
-	bool haveFiles();
 	void work();
 	bool hold(IOUSBHostDevice *d);
 	void number(uint32_t to);
@@ -1489,16 +1488,6 @@ void AnathemaBTFirmware::quiet()
 	IOLockUnlock(lock);
 }
 
-bool AnathemaBTFirmware::haveFiles()
-{
-	const uint8_t *d;
-	size_t l;
-	for (unsigned i = 0; i < core.nfiles; i++)
-		if (!anx_fw_get(core.files[i], &d, &l))
-			return false;
-	return true;
-}
-
 /* what the node says; the descriptor keeps the truth */
 void AnathemaBTFirmware::number(uint32_t to)
 {
@@ -1734,8 +1723,9 @@ bool AnathemaBTFirmware::finalize(IOOptionBits options)
 
 void AnathemaBTFirmware::work()
 {
+again:
 	IOLockLock(lock);
-	while (!gone && !haveFiles()) {
+	while (!gone && !btfw_files_there(&core)) {
 		uint64_t end;
 		clock_interval_to_deadline(500, kMillisecondScale, &end);
 		IOLockSleepDeadline(lock, &arrived, end, THREAD_UNINT);
@@ -1752,6 +1742,17 @@ void AnathemaBTFirmware::work()
 	enum btfw_state st = btfw_identify(&core);
 	int r = st == BTFW_NEEDS ? btfw_load(&core) : -1;
 	quiet();
+	if (r == BTFW_WAIT) {
+		/* half loaded, and content with it. As before the load: it may be unloaded by hand, unplugged, put to sleep */
+		const char *name = core.files[0];
+		setProperty("AnathemaBTState", "waiting for its firmware");
+		setProperty("AnathemaBTFirmware", name);
+		if (!anx_fw_need(&name, 1))     /* usually waited for already, since start(); not if the chip was mute then */
+			anxFwAwait(this, "AnathemaBTFirmware");
+		if (endLoad())
+			return;
+		goto again;
+	}
 	bool leaves = !r && core.maker == BTFW_QUALCOMM && !core.stays;        /* the bus by itself, now or in a moment */
 	if (gone && !leaves)
 		return;                 /* unplugged, or asleep: whoever comes next starts from the beginning */

@@ -146,7 +146,7 @@ static enum btfw_state wcn_identify(struct btfw *b, const uint8_t v[VERSION], ui
 	bool all = (state & STATE_PATCHED) || wcn_name(b, v, true, false, b->files[b->nfiles++]);
 	if (!all)
 		btfw_say(b, "Qualcomm %08x: there is no %s", (unsigned)b->chip, b->files[0]);
-	/* which settings it wants is only certain once the patch is in: until then both kinds have to be at hand */
+	/* which settings it wants is only certain once the patch is in: until then both kinds are asked for */
 	unsigned have = b->nfiles;
 	if (!(state & STATE_SETTINGS))
 		for (int other = 0; other < (state & STATE_PATCHED ? 1 : 2); other++)
@@ -303,8 +303,12 @@ static int wcn_load(struct btfw *b)
 		}
 	}
 	if (!(state & STATE_SETTINGS)) {
-		/* not one of those that were waited for: the next start finds the patch in place, and asks for the right one */
-		wcn_name(b, v, false, false, name);
+		if (wcn_name(b, v, false, false, name) && !b->ops->file(b->ctx, name, &p, &len)) {
+			btfw_say(b, "it wants %s, which isn't there yet", name);
+			memcpy(b->files[0], name, sizeof name);
+			b->nfiles = 1;
+			return BTFW_WAIT;
+		}
 		if (!wcn_file(b, name, 2, WCN_SETTINGS_HEAD, &p, &len) || send(b, name, p, len, WCN_SETTINGS_HEAD))
 			return -1;
 		wcn_wait(b, name, STATE_SETTINGS, b->chip >= WCN_RESTARTS ? 100 : 40);

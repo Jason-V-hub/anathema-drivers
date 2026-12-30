@@ -103,6 +103,16 @@ int btfw_settle_soon(struct btfw *b)
 	return settle(b, waits, 3, 250);
 }
 
+bool btfw_files_there(struct btfw *b)
+{
+	const uint8_t *d;
+	size_t l;
+	bool there[BTFW_FILES_MAX] = { false };
+	for (unsigned i = 0; i < b->nfiles; i++)
+		there[i] = b->ops->file(b->ctx, b->files[i], &d, &l);
+	return b->nfiles == 3 ? there[0] && (there[1] || there[2]) : (!b->nfiles || there[0]) && (b->nfiles < 2 || there[1]);
+}
+
 int btfw_load(struct btfw *b)
 {
 	return b->maker == BTFW_INTEL ? btfw_intel_load(b) : b->maker == BTFW_REALTEK ? btfw_rtl_load(b) :
