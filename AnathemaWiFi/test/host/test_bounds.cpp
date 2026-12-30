@@ -101,8 +101,9 @@ static void gone(IwlBackend *b)
 	memset((void *)kitRegs, 0xff, kitRegsLen);
 	kitLastLog[0] = 0;
 	unsigned lines = 0;
-	for (int i = 0; i < 200; i++) {
+	for (int i = 0; i < 200; i++, kitNs += 5000000) {       /* a second in all: for a moment only it is no dead card (card_silent.h) */
 		b->interrupt(nullptr, 0);
+		CHECK(i > 80 || !b->fwDead, "given up after %d ms", i * 5);
 		lines += kitLastLog[0] != 0;
 		kitLastLog[0] = 0;
 	}
