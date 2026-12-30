@@ -60,14 +60,16 @@ inline size_t mappedWords(const Discovery &ip, AnaScanoutFrame f,
         head.storage.va+=skip;
         head.storage.bytes-=skip;
     }
-    // A GPU VM can map disjoint physical pages consecutively. After validating
-    // every span, a continuous VA range can use the existing flat-copy path.
-    if (contiguous && out) return planScanout(ip,f,{spans[0].va,bytes},head,out,capacity);
-
-    // Count first so even a short final packet buffer leaves out untouched.
-    // A measurement also uses this pass for a single continuous VA range.
     const bool flat = f.stride == row && head.pitch == row;
     const uint32_t lines = flat ? 1 : f.h;
+    // After validating the whole descriptor, measure consecutive VA spans
+    // as one range. Padding on either side starts a new packet per row.
+    if (contiguous) {
+        if (!out) return linearWords(flat ? f.need : row,lines,capacity);
+        return planScanout(ip,f,{spans[0].va,bytes},head,out,capacity);
+    }
+
+    // Count first so even a short final packet buffer leaves out untouched.
     if (lines > capacity / words) return 0;
     size_t used = 0;
     for (unsigned pass=0; pass<(out ? 2u : 1u); ++pass) {

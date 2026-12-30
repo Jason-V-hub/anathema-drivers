@@ -153,6 +153,37 @@ static void commandSize(const ProbeRecord &record)
     assert(!size(stale,16));
 }
 
+// The first selected row starts four bytes before a span boundary. A continuous
+// address range can combine rows only when neither side has padding.
+static void continuousRows(const ProbeRecord &record)
+{
+    rp_result scratch{};
+    const Space vm{record.owner.adapter,1,2,1ULL<<48};
+    const Binding src{vm,1,true,true,false}, dst{vm,2,true,false,true};
+    const IndirectBuffer ib{{vm,3,true,true,false},{4ULL<<32,128},256,32};
+    auto check=[&](uint32_t width, unsigned inPad, unsigned outPad, unsigned gap, unsigned packets) {
+        AnaScanoutFrame f{};
+        f.w=width; f.h=4; f.stride=4*width+inPad; f.format=0x42475241; f.mdOffset=4;
+        f.need=3*f.stride+4*width;
+        const uint32_t pitch=4*width+outPad;
+        const Head head{{3ULL<<32,4*pitch},width,4,pitch,f.format};
+        const uint64_t split=f.mdOffset+f.stride+4;
+        Mapping spans[]={{1ULL<<32,split},{(1ULL<<32)+split+gap,f.mdOffset+f.need-split}};
+        const CopyRows rows{1,2};
+        const uint32_t bytes=(packets*28+31)&~31u;
+        uint32_t out[32];
+        assert(measureDiscoveredRows(record,record.owner,scratch,f,vm,src,spans,2,dst,head,rows,4)
+               ==packets*28);
+        assert(measureDiscoveredRows(record,record.owner,scratch,f,vm,src,spans,2,dst,head,rows,32)==bytes);
+        assert(planDiscoveredRows(record,record.owner,scratch,f,vm,src,spans,2,dst,head,rows,ib,out,32)==bytes);
+    };
+    check(limit/4,0,0,0,2);
+    check(limit/4+1,0,0,0,3);
+    check(limit/4+1,4,0,0,4);
+    check(limit/4+1,0,4,0,4);
+    check(limit/4+1,0,0,4096,4);
+}
+
 // Even the last row needs the original reservation, including skipped rows.
 static void lastRow(const ProbeRecord &record)
 {
@@ -321,6 +352,7 @@ static void run(bool discrete, bool emit=false)
     };
     indirect(record);
     commandSize(record);
+    continuousRows(record);
     lastRow(record);
     remappedRows(record);
     assert(!planMapped(ip,f,space,a,spans,2,b,head,nullptr,56));

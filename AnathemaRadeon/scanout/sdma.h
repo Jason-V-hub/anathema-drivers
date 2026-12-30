@@ -18,6 +18,17 @@ static inline bool valid(Surface s, uint32_t row, uint32_t rows)
     if (s.bytes > UINT64_MAX - s.va || s.bytes < row) return false;
     return rows - 1 <= (s.bytes - row) / s.pitch;
 }
+namespace detail {
+// A continuous mapping needs one run per row unless both pitches are tight.
+// Count whole packets before multiplying. Capacity and result are dwords.
+static inline size_t linearWords(uint64_t bytes, uint64_t lines, size_t capacity)
+{
+    if (!bytes || !lines) return 0;
+    const uint64_t chunks = 1 + (bytes - 1) / limit;
+    if (chunks > capacity / words / lines) return 0;
+    return size_t(chunks * lines * words);
+}
+}
 // Return dword count or zero with the output untouched. Cropped or padded
 // surfaces copy exactly the visible pixels, leaving row padding unchanged.
 static inline size_t copy32(Engine engine, Surface src, Surface dst, uint32_t width,
@@ -30,8 +41,7 @@ static inline size_t copy32(Engine engine, Surface src, Surface dst, uint32_t wi
     const bool flat = src.pitch == row && dst.pitch == row;
     const uint64_t n = flat ? uint64_t(row) * height : row;
     const uint64_t lines = flat ? 1 : height;
-    const uint64_t chunks = 1 + (n - 1) / limit;
-    if (chunks > capacity / words / lines) return 0;
+    if (!detail::linearWords(n,lines,capacity)) return 0;
     size_t used = 0;
     for (uint64_t y=0; y<lines; ++y) {
         for (uint64_t off=0; off<n; off+=limit) {
