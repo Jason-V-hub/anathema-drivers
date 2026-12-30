@@ -70,7 +70,7 @@ class IOBufferMemoryDescriptor : public IOMemoryDescriptor {
 public:
 	IOBufferMemoryDescriptor() { gLive++; }
 	~IOBufferMemoryDescriptor() { free(bytes); gLive--; }
-	bool initWithPhysicalMask(task_t, IOOptionBits, mach_vm_size_t n, mach_vm_address_t, mach_vm_address_t)
+	virtual bool initWithPhysicalMask(task_t, IOOptionBits, mach_vm_size_t n, mach_vm_address_t, mach_vm_address_t)
 	{
 		assert(tLocks == 0 && "allocation with a lock held");
 		static std::atomic<uint64_t> next{1 << 20};
@@ -100,7 +100,9 @@ public:
 	enum { kForceDoubleBuffer = 0x01000000, kIterateOnly = 1 };
 	struct SegmentOptions { uint8_t fStructSize, fNumAddressBits; uint64_t fMaxSegmentSize, fMaxTransferSize; uint32_t fAlignment, fAlignmentLength, fAlignmentInternalSegments; };
 	typedef int SegmentFunction;
+protected:
 	uint64_t fMaxSegmentSize = 0, fMaxTransferSize = 0; uint32_t fAlignMask = 0, fAlignMaskLength = 0, fAlignMaskInternalSegments = 0, fMappingOptions = 0; SegmentFunction fOutSeg = 0;
+public:
 	int bits = 32, prepared = 0; bool doubleBuffer = false, checkAddressing = false;
 	IOMemoryDescriptor *mem = NULL; IOBufferMemoryDescriptor *copy = NULL; uint64_t off = 0, n = 0;
 	const IOMemoryDescriptor *getMemoryDescriptor() const { return mem; }
@@ -122,7 +124,17 @@ public:
 		if (--prepared == 0) OSSafeReleaseNULL(copy);
 		return 0;
 	}
-	IOReturn prepareWithSpecification(SegmentFunction, const SegmentOptions *o, uint32_t, IOMapper *, UInt64 a, UInt64 b, bool, bool) { if (prepared) return kIOReturnNotReady; bits = o->fNumAddressBits; return prepare(a, b, false, false); }
+	IOReturn prepareWithSpecification(SegmentFunction out, const SegmentOptions *o, uint32_t options, IOMapper *, UInt64 a, UInt64 b, bool, bool)
+	{
+		if (prepared) return kIOReturnNotReady;
+		assert(o->fStructSize == sizeof(*o) && o->fNumAddressBits == 32);
+		assert(o->fMaxSegmentSize == fMaxSegmentSize && o->fMaxTransferSize == fMaxTransferSize);
+		assert(o->fAlignment == fAlignMask + 1 && o->fAlignmentLength == fAlignMaskLength + 1);
+		assert(o->fAlignmentInternalSegments == fAlignMaskInternalSegments + 1);
+		assert(out == fOutSeg && options == (fMappingOptions & ~kIterateOnly));
+		bits = o->fNumAddressBits;
+		return prepare(a, b, false, false);
+	}
 	IOReturn synchronize(IOOptionBits o);
 };
 #include "../../shared/anx_off.h"

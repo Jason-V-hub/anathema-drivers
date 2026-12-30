@@ -28,6 +28,26 @@ struct Cmd : IODMACommand {
 };
 static const uint64_t HIGH = 6ULL << 30;
 
+static void specification()
+{
+	// The command belongs to the caller. The new address limit must preserve its other constraints.
+	struct Transfer : Cmd {
+		Transfer() : Cmd(HIGH, 65536, 64)
+		{
+			fMaxSegmentSize = 8192; fMaxTransferSize = 131072;
+			fAlignMask = 15; fAlignMaskLength = 31; fAlignMaskInternalSegments = 63;
+			fOutSeg = 7; fMappingOptions = kIterateOnly | 0x40;
+		}
+	} c;
+	assert(lowPrepare(&c, 4096, 16384, true, true) == 0);
+	assert(c.bits == 32 && c.off == 4096 && c.n == 16384 && c.copy && c.low());
+	assert(lowComplete(&c, true, true) == 0);
+
+	auto *md = AppleUSBHostDMABufferMemoryDescriptor::inTaskWithOptionsLo(1, 0, 4096, 1, 0, NULL);
+	assert(md && md->getLength() == 4096 && md->getCapacity() == 2 * PAGE_SIZE);
+	md->release();
+}
+
 static void enough()
 {
 	for (int bits : { 32, 64 }) for (uint64_t pa : { (uint64_t)1 << 30, HIGH }) {
@@ -103,4 +123,4 @@ static void threads()
 	for (auto &x : t) x.join();
 	gNoMemory = 0; printf("threads: %d transfers, %d refused without memory\n", ok.load(), failed.load()); assert(ok > 1000);
 }
-int main() { keptLock = IOLockAlloc(); enough(); none(); keptHelps(); bigPieces(); high(); startWithout(); switchedOff(); threads(); drop(); assert(gLive == 0); puts("AnathemaUSB2: all passed"); }
+int main() { keptLock = IOLockAlloc(); enough(); specification(); none(); keptHelps(); bigPieces(); high(); startWithout(); switchedOff(); threads(); drop(); assert(gLive == 0); puts("AnathemaUSB2: all passed"); }
