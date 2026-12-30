@@ -75,11 +75,13 @@ xkg_first(struct xkg_seen *t, unsigned int cmd, long r)
 	return (first);
 }
 
-/* a command buffer the ring's packets can carry: whole dwords, and a length that fits its 20 bits (soc15d.h, INDIRECT_BUFFER) */
+/* a command buffer the ring's packets can carry: whole dwords, and a length that fits its 20 bits (soc15d.h, INDIRECT_BUFFER). None for the
+ * constant engine: its memory keeps what a program leaves there, the next one could copy it out, and nothing wipes it. Mesa doesn't use it */
+#define XKG_IB_CE 1u
 static inline int
-xkg_ib_ok(unsigned long long va, unsigned int bytes)
+xkg_ib_ok(unsigned long long va, unsigned int bytes, unsigned int flags)
 {
-	return ((va & 3) == 0 && (bytes & 3) == 0 && bytes / 4 <= 0xfffff);
+	return ((va & 3) == 0 && (bytes & 3) == 0 && bytes / 4 <= 0xfffff && (flags & XKG_IB_CE) == 0);
 }
 
 /* where a command says how many sync objects its list has; 0: it has no list */

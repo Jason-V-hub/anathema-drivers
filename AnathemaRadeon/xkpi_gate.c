@@ -34,7 +34,7 @@ CTASSERT(NR(DRM_IOCTL_AMDGPU_WAIT_CS) == 0x49 && offsetof(union drm_amdgpu_wait_
 CTASSERT(NR(DRM_IOCTL_AMDGPU_WAIT_FENCES) == 0x52 && offsetof(union drm_amdgpu_wait_fences, in.timeout_ns) == 16);
 CTASSERT(NR(DRM_IOCTL_AMDGPU_FENCE_TO_HANDLE) == 0x54 && offsetof(union drm_amdgpu_fence_to_handle, in.what) == 24);
 CTASSERT(NR(DRM_IOCTL_AMDGPU_GEM_CREATE) == 0x40 && offsetof(union drm_amdgpu_gem_create, in.domain_flags) == 24 &&
-    XKG_ALWAYS_VALID == AMDGPU_GEM_CREATE_VM_ALWAYS_VALID);
+    XKG_ALWAYS_VALID == AMDGPU_GEM_CREATE_VM_ALWAYS_VALID && XKG_IB_CE == AMDGPU_IB_FLAG_CE);
 CTASSERT(NR(DRM_IOCTL_AMDGPU_BO_LIST) == 0x43 && offsetof(union drm_amdgpu_bo_list, in.bo_number) == 8);
 CTASSERT(AMDGPU_FENCE_TO_HANDLE_GET_SYNCOBJ == 0);
 CTASSERT(NR(DRM_IOCTL_SYNCOBJ_WAIT) == 0xc3 && offsetof(struct drm_syncobj_wait, timeout_nsec) == 8);
@@ -286,7 +286,7 @@ submission_get(const void *data, int *error)
 			if (xb_copyin((const void *)(uintptr_t)s->head[i].chunk_data, &s->ib[i], sizeof(s->ib[i])) != 0)
 				goto no;
 			*error = EINVAL;
-			if (!xkg_ib_ok(s->ib[i].va_start, s->ib[i].ib_bytes))
+			if (!xkg_ib_ok(s->ib[i].va_start, s->ib[i].ib_bytes, s->ib[i].flags))
 				goto no;
 			*error = EFAULT;
 			s->head[i].length_dw = sizeof(s->ib[i]) / 4;
