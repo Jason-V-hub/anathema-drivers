@@ -5,6 +5,7 @@
 #include <cassert>
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 #include <string>
 
 using UInt8 = uint8_t;
@@ -80,6 +81,7 @@ struct IOUSBHostDevice : IOService {
     Descriptors d;
     OSNumber where;
     unsigned configs = 0;
+    bool terminateOnLookup = false, terminateOnSet = false;
     bool invalid = false, configured = false, removeDuringSet = false;
     int rc = 0;
     bool isInactive() override { return invalid; }
@@ -89,16 +91,53 @@ struct IOUSBHostDevice : IOService {
         assert(type == 2 && which <= 1 && n == (which ? 80 : 39));
         return which ? d.data : d.first;
     }
-    const uint8_t *getConfigurationDescriptor() { return configured ? d.first : nullptr; }
+    const uint8_t *getConfigurationDescriptor() {
+        if (terminateOnLookup) assert(owner && owner->willTerminate(this, 0));
+        return configured ? d.first : nullptr;
+    }
     int setConfiguration(uint8_t value, bool publish) {
         assert(owner && !invalid && !configured && value == 2 && publish);
         ++configs;
+        if (terminateOnSet) assert(owner->willTerminate(this, 0));
         if (removeDuringSet) invalid = true;
         configured = rc == 0;
         return rc;
     }
 };
 #include "../src/Dock.cpp"
+
+// Model the selector giving up its open while a provider call is in flight.
+// A successful USB request alone cannot prove the selector still owns it.
+static void reconnect() {
+    SInt32 score = 0;
+    for (const bool duringSet : {false, true}) {
+        X870EthernetMode oldMode, newMode;
+        IOUSBHostDevice oldDev, newDev;
+        oldDev.terminateOnLookup = !duringSet;
+        oldDev.terminateOnSet = duringSet;
+        assert(oldMode.probe(&oldDev, &score) == &oldMode);
+        const auto before = logs.size();
+        assert(!oldMode.start(&oldDev));
+        assert(!oldDev.invalid && !oldDev.owner && oldDev.opens == 1 && oldDev.closes == 1);
+        assert(oldDev.configs == unsigned(duringSet));
+        assert(logs.substr(before).find("ecm-selected") == std::string::npos);
+
+        // Another client can open the old provider and a replacement may
+        // start before the previous service gets stop().
+        IOService other;
+        assert(oldDev.open(&other));
+        assert(newMode.probe(&newDev, &score) == &newMode);
+        assert(newMode.start(&newDev) && newDev.configs == 1);
+        oldMode.stop(&oldDev);
+        assert(oldDev.closes == 1 && oldDev.isOpen(&other));
+        assert(newDev.isOpen(&newMode) && !newDev.closes);
+        oldDev.close(&other);
+        assert(oldDev.opens == oldDev.closes);
+        assert(newMode.willTerminate(&newDev, 0));
+        newMode.stop(&newDev);
+        assert(newDev.opens == 1 && newDev.closes == 1);
+    }
+}
 
 int main() {
     SInt32 score = 0;
@@ -191,5 +230,6 @@ int main() {
         assert(pciDev.released && controller.released && via.where.released);
         assert(logs.find("device=2822") != std::string::npos);
     }
+    reconnect();
     std::puts("Service lifecycle passed");
 }
