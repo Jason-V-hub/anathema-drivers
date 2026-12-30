@@ -111,6 +111,46 @@ def repeat_cases():
         yield title, later(text), "conflicting-os-samples"
 
 
+def xboot_cases(check):
+    # Selected lines in saved order. The final framebuffer precedes the
+    # initial inventory. Neither establishes which GPU owns the screen.
+    # The off setting is an independent choice in this example.
+    before = (fixture["HEADER"] +
+              "framebuffer: 1920x1080 stride 2048 at 0xc00000000 (passed to kernel)\n"
+              "rebar: off (anxrebar=0), display cards left as the firmware set them\n")
+    after = ("screens: 2 graphics output(s)\n"
+             "screen 1: the console's own (no device path) 1024x768 stride 1024 BltOnly no memory\n"
+             "screen 2: Pci(5,0)/Pci(3,0) 1024x768 stride 1024 Bgr memory 0xc00000000+0x300000 <- macOS\n"
+             "gop: modes 1024x768/Bgr 1920x1080/Bgr\n"
+             "gop: screen's own size Some((1920, 1080)), firmware's mode 1024x768\n"
+             "gop: switched to 1920x1080: set_mode Ok(())\n" + fixture["FOOTER"])
+    # Same four records as anathema-xboot's matches_driver_records test.
+    pre = fixture["PREFLIGHT"]
+    config = "XTX config command=0x6 memory_decode=true BAR2=0x1800000000 BAR5=0xdd200000\n"
+    good = pre + config + fixture["PRESERVED"] + fixture["FINAL"]
+    inputs = [before + good + after, report()]
+    check("xboot strict", inputs, 0, "result=OK bdf=03:00.0 base=0x1000000000 bytes=34359738368 code=15", True)
+    check("xboot", inputs, 0,
+          "result=ASSIGNMENT_OK size_32gib=PASS placement=SAME strict=OK bdf=03:00.0 "
+          "efi_base=0x1000000000 os_base=0x1000000000 efi_bytes=34359738368 os_bytes=34359738368 "
+          "samples=1 bar2=reported")
+
+    # An explicit failure replaces the positive records. A missing result
+    # alone cannot tell us whether xboot observed a change.
+    for label, records, status, expected in (
+        ("survey failed", "BAR32 failed before PCI survey: no upstream bridge evidence\n",
+         1, "result=REJECT reason=loader-stop-or-failure"),
+        ("changed", pre + "BAR32 failed: assignment, route or configuration changed\n",
+         1, "result=REJECT reason=loader-stop-or-failure"),
+        ("readback failed", pre + "BAR32 failed at readback: XTX memory decode unavailable\n",
+         1, "result=REJECT reason=loader-stop-or-failure"),
+        ("no readback", pre, 2, "result=UNCERTAIN reason=missing-duplicate-or-out-of-order"),
+    ):
+        inputs = [before + records + after, report()]
+        check(label + " strict", inputs, status, expected, True)
+        check(label, inputs, status, expected + " size_32gib=UNKNOWN placement=UNKNOWN")
+
+
 def main():
     counts = Counter()
     failures = []
@@ -131,6 +171,7 @@ def main():
                     sorted(proc.stdout.split()) != sorted((scope+" "+expected).split())):
                 failures.append((label, status, expected, proc.returncode, proc.stdout, proc.stderr))
 
+        xboot_cases(check)
         for label, base, width, log, transform, samples in (
             ("same", EFI, WIDTH, LOG, None, 1),
             ("moved", OS, WIDTH, LOG, None, 1),

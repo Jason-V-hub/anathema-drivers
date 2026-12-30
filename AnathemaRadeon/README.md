@@ -109,6 +109,14 @@ our stack. Unpack `anathema-radv-test-macos-x86_64.tar.gz` at `/`, boot with `ra
 
     /Library/Anathema/Vulkan/bin/vktest --stop-after list     # then device, fill, copy, and without the option
 
+For a mixed list, `--610m` requires one integrated `1002:13c0` and `--xtx` requires
+one discrete `1002:744c`. Each rejects incomplete lists, duplicate matches and
+a device of the wrong type. The default still picks the last AMD device in
+the returned list or the first device if none is AMD. The selected index
+belongs to this run. Compare the reported vendor and device IDs before
+combining results from separate runs. A PCI ID alone cannot distinguish
+two boards of the same model. Listing a device does not exercise a queue.
+
 ### Metal
 
 In the [0.2.0 graphics stack](https://github.com/destinal/anathema/blob/9a6a87ea8c69c104b7bc84593dc1ce4cbd04158f/docs/gpu-development.md#L7-L30),

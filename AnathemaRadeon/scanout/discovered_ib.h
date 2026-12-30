@@ -17,14 +17,15 @@ constexpr size_t ibWordLimit=0xfffff;
 constexpr bool ibAlignment(uint32_t n) { return n>=4 && !(n&(n-1)); }
 constexpr size_t paddedIBWords(size_t used, size_t unit) { return (used+unit-1)&~(unit-1); }
 
-// Count the same visible fragments before choosing command storage.
+// Count the visible fragments in these rows before choosing command storage.
 // Return bytes including padding, or zero on invalid input or excess size.
 // No IB has been supplied yet. Revalidate all three bindings when planning.
-inline uint32_t measureDiscoveredIB(const ProbeRecord &record, const ProbeOwner &now,
-                                    rp_result &scratch, const AnaScanoutFrame &frame,
-                                    const Space &active, const Binding &src,
-                                    const Mapping *spans, size_t count,
-                                    const Binding &dst, const Head &head, uint32_t sizeAlignment)
+inline uint32_t measureDiscoveredRows(const ProbeRecord &record, const ProbeOwner &now,
+                                      rp_result &scratch, const AnaScanoutFrame &frame,
+                                      const Space &active, const Binding &src,
+                                      const Mapping *spans, size_t count,
+                                      const Binding &dst, const Head &head, CopyRows rows,
+                                      uint32_t sizeAlignment)
 {
     scratch.count=0;
     if (!ibAlignment(sizeAlignment)) return 0;
@@ -32,19 +33,19 @@ inline uint32_t measureDiscoveredIB(const ProbeRecord &record, const ProbeOwner 
     const size_t room=ibWordLimit-ibWordLimit%unit;
     if (!room) return 0;
     const auto ip=currentDiscovery(record,now,active,scratch);
-    const size_t used=detail::mappedWords(ip,frame,active,src,spans,count,dst,head,nullptr,room);
+    const size_t used=detail::mappedWords(ip,frame,active,src,spans,count,dst,head,rows,nullptr,room);
     return uint32_t(paddedIBWords(used,unit)*4);
 }
 
 // Like planDiscovered, the caller keeps all inputs stable and disjoint from
 // the output. Capacity is in dwords. Return the padded IB length in BYTES,
 // or zero with the output untouched. The backing and host capacity both apply.
-inline uint32_t planDiscoveredIB(const ProbeRecord &record, const ProbeOwner &now,
-                                 rp_result &scratch, const AnaScanoutFrame &frame,
-                                 const Space &active, const Binding &src,
-                                 const Mapping *spans, size_t count,
-                                 const Binding &dst, const Head &head,
-                                 const IndirectBuffer &ib, uint32_t *out, size_t capacity)
+inline uint32_t planDiscoveredRows(const ProbeRecord &record, const ProbeOwner &now,
+                                   rp_result &scratch, const AnaScanoutFrame &frame,
+                                   const Space &active, const Binding &src,
+                                   const Mapping *spans, size_t count,
+                                   const Binding &dst, const Head &head, CopyRows rows,
+                                   const IndirectBuffer &ib, uint32_t *out, size_t capacity)
 {
     scratch.count=0;
     const Mapping m=ib.storage;
@@ -68,10 +69,32 @@ inline uint32_t planDiscoveredIB(const ProbeRecord &record, const ProbeOwner &no
     if (room>m.bytes/4) room=size_t(m.bytes/4);
     room-=room%unit;
     if (!room) return 0;
-    const size_t used=planDiscovered(record,now,scratch,frame,active,src,spans,count,dst,head,out,room);
+    const auto ip=currentDiscovery(record,now,active,scratch);
+    const size_t used=detail::mappedWords(ip,frame,active,src,spans,count,dst,head,rows,out,room);
     if (!used) return 0;
     const size_t padded=paddedIBWords(used,unit); // at most room
     for (size_t i=used;i<padded;++i) out[i]=0; // SDMA NOP
     return uint32_t(padded*4);
+}
+
+inline uint32_t measureDiscoveredIB(const ProbeRecord &record, const ProbeOwner &now,
+                                    rp_result &scratch, const AnaScanoutFrame &frame,
+                                    const Space &active, const Binding &src,
+                                    const Mapping *spans, size_t count,
+                                    const Binding &dst, const Head &head, uint32_t sizeAlignment)
+{
+    return measureDiscoveredRows(record,now,scratch,frame,active,src,spans,count,dst,head,
+                                 {0,frame.h},sizeAlignment);
+}
+
+inline uint32_t planDiscoveredIB(const ProbeRecord &record, const ProbeOwner &now,
+                                 rp_result &scratch, const AnaScanoutFrame &frame,
+                                 const Space &active, const Binding &src,
+                                 const Mapping *spans, size_t count,
+                                 const Binding &dst, const Head &head,
+                                 const IndirectBuffer &ib, uint32_t *out, size_t capacity)
+{
+    return planDiscoveredRows(record,now,scratch,frame,active,src,spans,count,dst,head,
+                              {0,frame.h},ib,out,capacity);
 }
 }

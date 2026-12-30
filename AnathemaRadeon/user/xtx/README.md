@@ -47,7 +47,8 @@ submission-copy function, gate rules and andrm library with test doubles.
   completion, but a one-byte short copy must still fail verification.
   A transport error ends the wait immediately. A timeout remains the
   reported error even if the first CPU unmap fails. All four cases
-  check that the client attempts every unmap and closes once.
+  check that the client attempts every unmap and closes once. If a
+  simulated close error follows the timeout, both diagnostics must appear.
 
 ## Optional client
 
@@ -73,4 +74,7 @@ a trailing NOP. It sets a two-second fence deadline. Driver calls can
 still stall beyond that deadline. Success requires a healthy context,
 the full payload, unchanged 4 KiB guards at each end, an intact source
 and command, and successful mapping cleanup. Check exit status as well
-as the result text.
+as the result text. If the client cannot open a matching connection, it
+exits with status 2. Once connected, a probe or copy error gives status 3.
+If closing the connection fails, status 4 takes precedence and any
+earlier error is also printed.

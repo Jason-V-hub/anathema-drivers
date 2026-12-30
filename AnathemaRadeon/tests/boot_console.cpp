@@ -49,6 +49,20 @@ int main()
     picture.v_baseAddr = base + in.bar0_size - 4 * mib;
     assert(read() == 0 && !xkpi_fbguard_plan(&in, &out));
 
+    // Firmware reports through the last visible pixel, omitting 512 bytes
+    // of padding. A short prefix moves the full last row onto another page.
+    picture.v_baseAddr = base;
+    picture.v_offset = 128;
+    picture.v_length = frame - (8192 - 1920 * 4);
+    assert(read() == 0 && in.gop_addr == base && in.gop_size == frame + 128);
+    assert(xkpi_fbguard_plan(&in, &out) && out.gop_counted && out.reserve_end == frame + 4096);
+    // At the far edge the visible bytes fit, but the trailing padding does not.
+    picture.v_baseAddr = base + in.bar0_size - frame;
+    assert(read() == 0 && !xkpi_fbguard_plan(&in, &out));
+    picture.v_offset = 0;
+    assert(read() == 0 && in.gop_size == frame);
+    assert(xkpi_fbguard_plan(&in, &out) && out.gop_counted && out.reserve_end == in.bar0_size);
+
     // A console with an unrepresentable span is different from a missing console.
     picture.v_baseAddr = base;
     picture.v_offset = UINT64_MAX - frame + 1;

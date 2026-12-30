@@ -41,12 +41,16 @@ sed -n '/^#define LINUX_IOCTL_MIN_PTR /p; /^struct submission {/,/^}$/p' xkpi_ga
 sed '/^int main(void)/,$d' tests/xtx/test.c > "$tmp/transport.inc"
 sed -n '/^static int xtx_open_node(void)/,/^}$/p' user/xtx/xtx.c > "$tmp/client_open.inc"
 sed -n '/^static void \*map_bo(/,/^}$/p; /^static int unmap_bo(/,/^}$/p' user/xtx/xtx.c > "$tmp/client_maps.inc"
+sed -n '/^static int xtx_result(/,/^}$/p' user/xtx/xtx.c > "$tmp/client_result.inc"
 sed -n '/^typedef uint32_t port;/,/^int64_t andrm_be_user_now(/{ /^int64_t /!p; }' user/xtx/native.c > "$tmp/native.inc"
 "$cc" -std=gnu11 "${flags[@]}" -pthread tests/xtx/xtx_client.c user/andrm.c "$tmp/packet.o" -o "$tmp/client"
 if ! "$tmp/client" 2>"$tmp/diagnostics"; then
     cat "$tmp/diagnostics" >&2
     exit 1
 fi
+[[ $(grep -Fxc 'Mock XTX: readback, source, guard or packet mismatch' "$tmp/diagnostics") == 1 ]]
+[[ $(grep -Fxc 'Mock XTX: fence wait failed or timed out' "$tmp/diagnostics") == 1 ]]
+[[ $(grep -c '^render connection close:' "$tmp/diagnostics") == 2 ]]
 grep -Fxq 'No AnathemaRadeon service. No GPU submission.' "$tmp/diagnostics"
 grep -Fxq 'Ambiguous Radeon services.' "$tmp/diagnostics"
 [[ $(grep -Fxc 'Unexpected PCI identity or gate ABI.' "$tmp/diagnostics") == 7 ]]

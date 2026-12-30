@@ -15,7 +15,7 @@ constexpr uint64_t va=1ULL<<32;
 constexpr Command reference={1,0xdfff,0,0x1000,1,0x11000,1,0};
 static Command planned[2];
 extern "C" void exercise_client(uint32_t,int);
-enum Delivery { Both, WrongSource, WrongDestination, Exchange, MissingXtx, MissingApu };
+enum Delivery { Both, WrongSource, WrongDestination, Exchange, MissingXtx, MissingApu, StaleApu, StaleXtx };
 static Delivery mode;
 
 constexpr uint32_t height=768, stride=4224, split=32*4096;
@@ -121,7 +121,24 @@ extern "C" void deliver(const uint32_t *wordsIn,const uint8_t *src,uint8_t *dst,
                mode==WrongDestination?apuDst.data():dst);
     if (mode!=WrongDestination && mode!=MissingApu)
         replay(planned[0],mode==Exchange?src:apuSrc.data(),apuDst.data());
-    const bool apuOk=mode==Both || mode==WrongSource || mode==MissingXtx;
+    // Save a middle row from each good result. Reuse one at a time
+    // with fresh guards and all the other payload rows current.
+    constexpr size_t rowBytes=1024*4, at=XTX_GUARD+7*rowBytes;
+    static std::array<uint8_t,rowBytes> apuRow,xtxRow;
+    static bool saved;
+    if (mode==Both) {
+        std::memcpy(apuRow.data(),apuDst.data()+at,apuRow.size());
+        std::memcpy(xtxRow.data(),dst+at,xtxRow.size());
+        saved=true;
+    } else if (mode==StaleApu || mode==StaleXtx) {
+        assert(!xtx_verify(apuSrc.data(),apuDst.data(),other));
+        assert(!xtx_verify(src,dst,seed));
+        const auto &prior=mode==StaleApu?apuRow:xtxRow;
+        auto *row=(mode==StaleApu?apuDst.data():dst)+at;
+        assert(saved && std::memcmp(row,prior.data(),prior.size()));
+        std::memcpy(row,prior.data(),prior.size());
+    }
+    const bool apuOk=mode==Both || mode==WrongSource || mode==MissingXtx || mode==StaleXtx;
     assert((xtx_verify(apuSrc.data(),apuDst.data(),other)==0)==apuOk);
     if (mode==MissingApu) assert(!xtx_check(apuSrc.data(),apuDst.data(),other,0));
     if (mode==MissingXtx || mode==WrongDestination) assert(!xtx_check(src,dst,seed,0));
@@ -137,9 +154,9 @@ int main(int argc,char **argv)
     picture(xtx,4352,0x79000000);
     picture(apu,4352,0x79000000,true);
     std::puts("Host 1024x768 pitch replay passed, peer plan rejected by readback");
-    for (auto route:{Both,WrongSource,WrongDestination,Exchange,MissingXtx,MissingApu}) {
+    for (auto route:{Both,StaleApu,StaleXtx,WrongSource,WrongDestination,Exchange,MissingXtx,MissingApu}) {
         mode=route;
-        exercise_client(0x12597631u+route,route==Both || route==MissingApu);
+        exercise_client(0x12597631u+route,route==Both || route==MissingApu || route==StaleApu);
     }
-    std::puts("Host SDMA replay: both planners matched the client, five delivery faults detected");
+    std::puts("Host SDMA replay: both planners matched the client, seven delivery faults detected");
 }
