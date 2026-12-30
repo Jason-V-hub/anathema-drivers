@@ -6,8 +6,41 @@
 using namespace AnaSDMA;
 static uint64_t address(const uint32_t *p) { return p[0] | (uint64_t(p[1])<<32); }
 
+// Move a gap across the 4 MiB split. A gap one pixel either side
+// requires a third packet. Both address pairs cross a 32-bit boundary.
+static void gapAtLimit(Discovery ip)
+{
+    Space s{7,8,9,1ULL<<48};
+    Binding a{s,1,true,true,false}, b{s,2,true,false,true};
+    AnaScanoutFrame f{};
+    f.format=0x42475241;
+    f.w=2*limit/4; f.h=1; f.need=f.stride=2*limit;
+    Head d{{0x2fffffffcULL,f.need},f.w,1,f.stride,f.format};
+    for (uint32_t cut=limit-4;cut<=limit+4;cut+=4) {
+        Mapping src[]={{0xfffffffcULL,cut},{8ULL<<32,f.need-cut}};
+        uint32_t q[3*words+1];
+        const size_t n=(cut==limit?2:3)*words;
+        memset(q,0xff,sizeof(q));
+        assert(!planMapped(ip,f,s,a,src,2,b,d,q,n-1));
+        for (auto v:q) assert(v==UINT32_MAX);
+        assert(planMapped(ip,f,s,a,src,2,b,d,q,n)==n && q[n]==UINT32_MAX);
+        size_t i=0;
+        auto packet=[&](uint64_t from,uint32_t offset,uint32_t bytes) {
+            assert(i<n && q[i]==1 && q[i+1]==bytes-1 && !q[i+2]);
+            assert(address(q+i+3)==from && address(q+i+5)==d.storage.va+offset);
+            i+=words;
+        };
+        packet(src[0].va,0,cut<limit?cut:limit);
+        if (cut>limit) packet(src[0].va+limit,limit,4);
+        packet(src[1].va,cut,cut>limit?limit-4:limit);
+        if (cut<limit) packet(src[1].va+limit,cut+limit,4);
+        assert(i==n);
+    }
+}
+
 static void check(Discovery ip)
 {
+    gapAtLimit(ip);
     Space s{7,8,9,1ULL<<48};
     Binding a{s,1,true,true,false}, b{s,2,true,false,true};
     AnaScanoutFrame f{};
