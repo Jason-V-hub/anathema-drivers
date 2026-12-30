@@ -45,6 +45,17 @@ the epoch on reset and invalidate old mappings before reuse. The caller
 must serialize changes throughout planning and use. This checks consistency
 of supplied records only. It cannot prove who captured the bytes.
 
+For an offline indirect buffer, `planDiscoveredIB` in `discovered_ib.h`
+uses the same inputs plus a separate GPU-readable binding in the current
+VM. Supply the GPU mapping and start and length alignments in bytes.
+This helper accepts power-of-two alignments of at least four bytes.
+Capacity is in 32-bit words. The return value is in **bytes**, including
+any trailing zero SDMA NOPs. Zero means no plan and leaves the output
+unchanged. Keep all three mappings pinned through completion.
+
+The host tests compare both profiles with the raw plans, including
+short buffers and padding. No allocation, queue or device is opened.
+
 The display guard checks all eight memory-hub addresses before sampling
 them. A missing register read, an invalid location pair or a changed BAR5
 owner stops setup. The mapping remains single-owner. This does not enable

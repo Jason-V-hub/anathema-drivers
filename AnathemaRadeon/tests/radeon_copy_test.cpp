@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
-#include "../scanout/discovered_copy.h"
+#include "../scanout/discovered_ib.h"
+#include "../xkpi_gate.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -11,6 +12,63 @@ static uint16_t sum(const uint8_t *p, size_t n)
     uint16_t v=0;
     while (n--) v=uint16_t(v+*p++);
     return v;
+}
+
+// Both discovery profiles. A different destination pitch requires one
+// packet per row. One to eight rows cover all residues modulo 32 bytes.
+static void indirect(const ProbeRecord &capture)
+{
+    rp_result scratch{};
+    const Space vm{capture.owner.adapter,1,2,1ULL<<48};
+    const Binding src{vm,1,true,true,false}, dst{vm,2,true,false,true};
+    const Mapping spans[]={{1ULL<<32,65536},{2ULL<<32,4096}};
+    const IndirectBuffer good{{vm,3,true,true,false},{vm.end-4096,4096},256,32};
+    IndirectBuffer ib=good;
+    AnaScanoutFrame f{};
+    f.w=1024; f.stride=4224; f.format=0x42475241; f.mdOffset=4096;
+    Head head{{3ULL<<32,65536},f.w,0,4352,f.format};
+    uint32_t raw[56], out[64];
+    auto check=[&](size_t capacity, size_t length) {
+        for (auto &word:out) word=UINT32_MAX;
+        const uint32_t bytes=planDiscoveredIB(capture,capture.owner,scratch,f,vm,src,spans,2,
+                                              dst,head,ib,out,capacity);
+        assert(bytes==4*length);
+        if (bytes) assert(xkg_ib_ok(ib.storage.va,bytes));
+        for (size_t i=0;i<64;++i) {
+            if (i>=length) assert(out[i]==UINT32_MAX);
+            else assert(out[i]==(i<f.h*words ? raw[i] : 0));
+        }
+    };
+    assert(xkg_ib_ok(good.storage.va,ibWordLimit*4));
+    assert(!xkg_ib_ok(good.storage.va,(ibWordLimit+1)*4));
+    for (unsigned n=1;n<=8;++n) {
+        f.h=head.height=n;
+        f.need=uint64_t(n-1)*f.stride+4096;
+        const size_t used=planDiscovered(capture,capture.owner,scratch,f,vm,src,spans,2,dst,head,raw,56);
+        assert(used==words*n);
+        const size_t padded=(used+7)/8*8;
+        check(padded,padded);
+        check(padded-1,0);
+        ib.storage.bytes=padded*4-4; check(64,0);
+        ib.storage.bytes=padded*4; check(64,padded);
+        ib=good;
+    }
+    auto reject=[&] { check(64,0); ib=good; };
+    ib.binding.space.adapter++; reject();
+    ib.binding.space.generation++; reject();
+    ib.binding.readable=false; reject();
+    ib.binding.resident=false; reject();
+    ib.binding.backing=src.backing; reject();
+    ib.binding.backing=dst.backing; reject();
+    ib.storage.va=spans[0].va; reject();  // before the pixels
+    ib.storage.va=spans[1].va; reject();  // unused second mapping
+    ib.storage.va=head.storage.va+65536-256; reject();
+    ib.storage.va+=256; reject();         // crosses the VM ceiling
+    ib.storage.va-=4; reject();           // dword aligned but not IB aligned
+    ib.startAlignment=0; reject();
+    ib.sizeAlignment=12; reject();
+    ib.sizeAlignment=0; reject();
+    check(64,56);
 }
 
 // Two synthetic P0 records followed through to the actual display frame ABI.
@@ -56,6 +114,7 @@ static void run(bool discrete, bool emit=false)
     auto bound=[&](ProbeRecord saved, ProbeOwner now) {
         return planDiscovered(saved,now,table,f,space,a,spans,2,b,head,packets,56);
     };
+    indirect(record);
     assert(bound(record,owner)==56);
     uint64_t total=0;
     for (unsigned i=0;i<56;i+=7) {
