@@ -49,6 +49,9 @@ An `IOEthernetController` for Intel's gigabit parts that OpenBSD's em(4) drives,
   left behind, the hardware's error and collision counters into the interface's Ethernet statistics
   (`em_kstat_read`), and `em_watchdog` (a reset after 5 s without transmit progress unless the link partner paused
   us).
+- Bus mastering is off until the chip was reset and has our ring addresses (`shared/pci_quiet.h`), except on the I219.
+  On the I210, I350 and 82576 it goes on before the queues are enabled: with it off the I210 resets its queues, and they
+  have to be set up again afterwards (datasheet 333016, 4.3.1.1).
 - Left out: RSS and more queues, TSO, jumbo frames, VLAN tag offload, smart speed (IGP PHYs only), fibre/SerDes/SGMII
   parts (only copper IDs are matched, and a port whose media is not copper is refused), Wake on LAN, sleep/wake, the
   I350's SR-IOV. EEE as the shared code sets it.
@@ -115,6 +118,9 @@ transfers, down/ups, no model warnings). Models: QEMU's `e1000`, `e1000e`, `igb`
 | I211 | 1539 | `i210,device-id=0x1539` | not run | pass, MSI-X | not run |
 | I350 | 1521 | `i210,device-id=0x1521` | not run | pass, MSI-X | not run |
 | 82576 | 10c9 | `igb` | not run | pass, MSI-X | not run |
+
+`tests/net/i210.py` runs the driver on an I210 made up from the datasheet, which resets its queues while bus mastering is
+off; QEMU's models don't.
 
 Also: the I219 (15bb) on macOS 27.3 build 26C62, reboot included; the 82540, 82574 and I219 (15bb) again on a QEMU build with the
 e1000 I/O BAR window and the e1000e FCS fix, Linux first. Without an ME and with the PHY in ULP at boot, one run

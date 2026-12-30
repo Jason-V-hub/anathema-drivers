@@ -778,6 +778,21 @@ bool AnathemaEM::hwInit() {
     txProd = txCons = txSinceRs = txKicked = txLastFirst = 0;
     activeCsum = OFFLOAD_NONE;
     activeIphlen = 0;
+    /*
+     * The I210 resets its queues while it may not transfer, and wants them set up after bus mastering came on (datasheet
+     * 3.7, 4.3.1.1): one enabled before that need not fetch anything. So our ring addresses go in first, then bus mastering
+     * on, then the queues; the same for its relatives, whose queues are enabled the same way. The chip was just reset: both
+     * units are off and the rings have no length.
+     */
+    if (igbFamily(hw->mac_type)) {
+        E1000_WRITE_REG(hw, TDBAH(0), (uint32_t)(txRing.pa >> 32));
+        E1000_WRITE_REG(hw, TDBAL(0), (uint32_t)txRing.pa);
+        E1000_WRITE_REG(hw, RDBAH(0), (uint32_t)(rxRing.pa >> 32));
+        E1000_WRITE_REG(hw, RDBAL(0), (uint32_t)rxRing.pa);
+        if (E1000_READ_REG(hw, TDBAL(0)) != (uint32_t)txRing.pa || E1000_READ_REG(hw, RDBAL(0)) != (uint32_t)rxRing.pa)
+            return false;
+        anaPCIMaster(pci, true);
+    }
     initTransmitUnit();
 
     /* em_setup_receive_structures and em_rxfill: every descriptor gets its own fixed buffer */
@@ -791,7 +806,10 @@ bool AnathemaEM::hwInit() {
     setupQueuesMsix();
     iff();
     em_clear_hw_cntrs(hw);
-    if (!holdsRings() || !anaInTime(&card)) return false;   /* went away, or stopped listening, on the way here */
+    if (!holdsRings() || !anaInTime(&card)) {   /* went away, or stopped listening, on the way here */
+        if (!keepsMaster()) anaPCIQuiet(pci);
+        return false;
+    }
 
     anaPCIMaster(pci, true);   /* the chip was reset and holds our ring addresses */
 
