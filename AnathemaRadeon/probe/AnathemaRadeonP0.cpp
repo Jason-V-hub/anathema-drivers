@@ -28,6 +28,7 @@ uint32_t AcpiGetTable(char *signature, uint32_t instance, void **table);
 }
 
 #include "dcn32_log.h"
+#include "version_report.h"
 
 #define LOG(fmt, ...) IOLog("AnathemaRadeonP0: " fmt "\n", ##__VA_ARGS__)
 
@@ -219,17 +220,7 @@ bool AnathemaRadeonP0::start(IOService *provider)
 			}
 		}
 		if (ips) { setProperty("IPDiscovery", ips); ips->release(); }
-		static const struct { unsigned id; const char *n; } key[] = { {11, "GC"}, {271, "DCN"}, {255, "PSP"}, {1, "SMU"},
-		                                                              {42, "SDMA"}, {12, "VCN"}, {21, "VPE"}, {108, "NBIF"} };
-		int at = 0;
-		s[0] = 0;
-		for (auto &k : key) {
-			int v = rp_version(res, k.id);
-			if (v < 0) continue;
-			int written = snprintf(s + at, sizeof(s) - at, "%s %d.%d.%d ", k.n, v >> 16, (v >> 8) & 0xff, v & 0xff);
-			if (written < 0 || (size_t)written >= sizeof(s) - at) break;
-			at += written;
-		}
+		rp_format_versions(res, s, sizeof(s), snprintf);
 		LOG("versions: %s", s);
 		setProperty("Versions", s);
 		FwCtx f = { OSArray::withCapacity(16), "", 0 };
