@@ -5,10 +5,10 @@
 # call, xb/: the narrow bridge to XNU/IOKit). Linked with anathema-kextld. No firmware is built in.
 #
 # usage: build.py OUT
-#   env DRMKMOD   drm-kmod checkout (master, Linux 6.14)
+#   env DRMKMOD   drm-kmod checkout (see tests/fetch_sources.sh for the revision)
 #       FBSD_SYS  freebsd-src/sys (sparse is enough, see README.md)
 #       SDK       a macOS SDK with Kernel.framework's headers (tools/m27/kext/fetch_kernel_headers.py), or
-#       XNU       xnu source tree, IOKIT_HEADERS include folder from thirdparty/fetch-iokit-headers.sh
+#       XNU       xnu source tree, IOKIT_HEADERS directory containing IOKit/pci/IOPCIDevice.h
 #       JOBS      parallel compiles (default: all CPUs)
 # The steps: shim headers (generated from FreeBSD's, see SHIMS), compile, check (no %gs access, no FreeBSD-side
 # import that would bind to a same-named XNU function), panic stubs for every remaining function import
