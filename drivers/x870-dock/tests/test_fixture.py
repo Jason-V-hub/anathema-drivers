@@ -72,6 +72,45 @@ class Replay(unittest.TestCase):
         self.assertEqual(self.packet(8, self.seq), bytes(2))
         self.assertEqual(self.fixture.alt, 0)
 
+    def test_get_interface_tracks_each_configured_interface(self):
+        ctrl = self.fixture.ctrl
+
+        def query():
+            for index in (0, 1, 2):
+                self.send(100, ctrl.pack(128, 10, 0x81, 0, 0, index, 1))
+
+        def check(*settings):
+            for index in (0, 1, 2):
+                packet = self.packet(100, self.seq)
+                with self.subTest(settings=settings, interface=index):
+                    data = bytes([settings[index]]) if index < len(settings) else b''
+                    status = 0 if data else 4  # STALL for an absent interface
+                    header = ctrl.pack(128, 10, 0x81, status, 0, index, len(data))
+                    self.assertEqual(packet, header + data)
+
+        self.hello()
+        query()
+        self.send(6, b'\x01')
+        query()
+        self.send(6, b'\x02')
+        query()
+        self.send(9, b'\x01\x01')
+        query()
+        self.send(3)
+        query()
+        self.process()
+        check()
+        self.metadata(1)
+        self.assertEqual(self.packet(8, self.seq), b'\x00\x01')
+        check(0)
+        self.metadata(2)
+        self.assertEqual(self.packet(8, self.seq), b'\x00\x02')
+        check(0, 0)
+        self.metadata(2, 1)
+        self.assertEqual(self.packet(11, self.seq), b'\x00\x01\x01')
+        check(0, 1)
+        check()
+
     def test_high_speed_descriptors(self):
         self.hello()
         for value in (0x100, 0x200, 0x201, 0xff00):
