@@ -30,8 +30,13 @@ inline size_t planScanout(const Discovery &ip, const AnaScanoutFrame &frame,
     if (!compatible(ip,frame,dst)) return 0;
     if (!source.va || source.bytes > UINT64_MAX-source.va ||
         frame.mdOffset > source.bytes || frame.need > source.bytes-frame.mdOffset) return 0;
+    // Check the complete source mapping before narrowing it to the pixels.
+    // Match planMapped even if the destination only touches unused bytes.
+    const Mapping d=dst.storage;
+    if (d.bytes > UINT64_MAX-d.va ||
+        (source.va < d.va+d.bytes && d.va < source.va+source.bytes)) return 0;
     Surface src{source.va+frame.mdOffset,frame.need,frame.stride};
-    Surface target{dst.storage.va,dst.storage.bytes,dst.pitch};
+    Surface target{d.va,d.bytes,dst.pitch};
     return copy32(ip.engine,src,target,frame.w,frame.h,out,capacity);
 }
 }
