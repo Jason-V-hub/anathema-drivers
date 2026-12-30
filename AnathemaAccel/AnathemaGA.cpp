@@ -1449,6 +1449,7 @@ static void dp_show(void *self, void *sfc)         // the pipe's surface for pla
 	const bool wired = md->prepare() == kIOReturnSuccess;
 	uint64_t mapping = 0;
 	uint32_t y = 0;
+	bool unmapped = false;
 	while (y < rows) {
 		const uint64_t at = off + (uint64_t)y * bpr;
 		uint64_t start, len;
@@ -1458,7 +1459,7 @@ static void dp_show(void *self, void *sfc)         // the pipe's surface for pla
 		const IOOptionBits opt = kIOMapAnywhere | kIOMapReadOnly;
 		IOMemoryMap *map = wired ? md->createMappingInTask(kernel_task, 0, opt | kIOMapPrefault, start, len) : nullptr;
 		if (!map) map = md->createMappingInTask(kernel_task, 0, opt, start, len);
-		if (!map) break;
+		if (!map) { unmapped = true; break; }
 		// Announce only when the first window is ready. Pair every copyBegin with a flush.
 		if (!y && p.ops->copyBegin) p.ops->copyBegin(fb);
 		const uint64_t m1 = mach_absolute_time();
@@ -1483,7 +1484,7 @@ static void dp_show(void *self, void *sfc)         // the pipe's surface for pla
 	}
 	if (wired) md->complete();
 	if (!y) return;       // no source row was mapped: keep the current picture
-	anaBlackRest(sc->base, sc->width, sc->height, sc->rowBytes, sc->size, px, y);
+	anaBlackRest(sc->base, sc->width, sc->height, sc->rowBytes, sc->size, px, unmapped ? rows : y);      // rows that could not be mapped keep the picture before
 	const uint64_t t2 = mach_absolute_time(), t1 = t0 + mapping;
 	dp_noteSurface(sfc_getSurfaceID(sfc), px, rows, fmt, sc->base, sc->rowBytes, sc->size);
 	if (track) dp_logAfter(sc, sfc, false);
