@@ -18,6 +18,9 @@
 #include <sys/proc.h>
 #include <sys/kauth.h>
 #include <sys/vnode.h>
+#include <sys/vnode_if.h>
+#include <sys/fcntl.h>
+#include <sys/uio.h>
 #include <sys/random.h>
 #include <sys/signal.h>
 #include "hgt.h"
@@ -124,6 +127,34 @@ static void tell(const char *line)
 	gSaidLen += snprintf(gSaid + gSaidLen, sizeof gSaid - gSaidLen, "%llu %s | ", nowNs(nullptr) / 1000000, line);
 	gTell->setProperty("AnathemaBDW start", gSaid);
 }
+// The same lines in a file, on the drive before the step is done: a Mac that hangs answers nobody over the network, and the next macOS, also
+// one without this driver, still finds the step's name there. The last start's file goes when the next one begins. A start that can't write goes on
+#define START_FILE "/private/var/db/anathema-bdw.start"
+static const volatile bool *gEnding;                    // the Mac shuts down: its volumes may be gone, nothing is opened any more
+static uint32_t gKept;
+static void keep()
+{
+	static bool told;
+	if (!gStage || (gEnding && *gEnding) || gKept >= gSaidLen) return;
+	vfs_context_t c = vfs_context_create(nullptr);
+	vnode_t v = nullptr;
+	if (!c) return;
+	int e = vnode_open(START_FILE, FREAD | FWRITE | O_CREAT | O_NOFOLLOW | (gKept ? 0 : O_TRUNC), 0644, 0, &v, c);
+	if (!e) {
+		uio_t u = vnode_isreg(v) ? uio_create(1, gKept, UIO_SYSSPACE, UIO_WRITE) : nullptr;
+		e = u ? 0 : EINVAL;
+		if (u) {
+			uio_addiov(u, CAST_USER_ADDR_T(gSaid + gKept), gSaidLen - gKept);
+			e = VNOP_WRITE(v, u, IO_SYNC, c);
+			if (!e && uio_resid(u)) e = ENOSPC;
+			uio_free(u);
+		}
+		if (!e) gKept = gSaidLen, e = VNOP_IOCTL(v, F_FULLFSYNC, nullptr, 0, c);
+		vnode_close(v, FREAD | FWRITE, c);
+	}
+	vfs_context_rele(c);
+	if (e && !told) told = true, HLOG(START_FILE ": %d, the steps are only in the registry", e);
+}
 static bool step(void *, uint32_t stage, const char *what)
 {
 	char b[160];
@@ -131,6 +162,7 @@ static bool step(void *, uint32_t stage, const char *what)
 	snprintf(b, sizeof b, may ? "stage %u of %u begins: %s" : "stage %u is not for this start (%u): %s", stage, gStage, what);
 	HLOG("%s", b);
 	tell(b);
+	keep();
 	if (may) IOSleep(3000);
 	return may;
 }
@@ -149,6 +181,7 @@ static bool translated(IOPCIDevice *d, volatile uint8_t *mmio)
 }
 #else
 static void tell(const char *) {}
+static void keep() {}
 #endif
 static void logLine(void *, const char *f, ...) { char b[256]; va_list a; va_start(a, f); vsnprintf(b, sizeof b, f, a); va_end(a); HLOG("%s", b); tell(b); }
 
@@ -244,7 +277,7 @@ bool AnathemaHSW::startOn(IOService *provider)
 	if (!aperture || !bar || bar->getLength() < (HGT_GEN == 8 ? 0x1000000u : 0x400000u) || !lock || !h) { HLOG("BARs or memory missing"); halt(); IOService::stop(provider); return false; }
 	mmio = (volatile uint8_t *)bar->getVirtualAddress();
 #if HGT_GEN == 8
-	gTell = this;
+	gTell = this; gEnding = &ending;
 	PE_parse_boot_argn(HSW_ARG "stage", &gStage, sizeof gStage);
 	if (gStage && gStage < 4) HLOG("stage %u: the chip may not reach memory for us yet", gStage); else
 #endif
@@ -371,10 +404,13 @@ bool AnathemaHSW::startEngine()
 	if (gStage) {                                           // the desktop, the network and whoever watches come first
 		uint32_t wait = 120;
 		PE_parse_boot_argn(HSW_ARG "wait", &wait, sizeof wait);
-		logLine(nullptr, "a first start up to stage %u, in %u s", gStage, wait);
+		clock_sec_t now; clock_usec_t us;
+		clock_get_calendar_microtime(&now, &us);
+		logLine(nullptr, "a first start up to stage %u, in %u s (clock %lu)", gStage, wait, (unsigned long)now);
+		keep();
 		for (uint32_t i = 0; i < wait * 10 && !ending; i++) IOSleep(100);
 	}
-	if (translated(pci, mmio)) { logLine(nullptr, "VT-d translates this chip's memory accesses: nothing touched"); return false; }
+	if (translated(pci, mmio)) { logLine(nullptr, "VT-d translates this chip's memory accesses: nothing touched"); keep(); return false; }
 	if (gStage && !ending) step(nullptr, 1, "registers are read, nothing is written");
 #endif
 	IOLockLock(lock);
@@ -386,6 +422,7 @@ bool AnathemaHSW::startEngine()
 	IOLockUnlock(lock);
 	if (e == HGT_ESTAGE) logLine(nullptr, "done: this start ends here as asked, the engine is left alone");
 	else if (e && !ending) logLine(nullptr, "the engine doesn't start (%d); left alone", e);
+	keep();
 	if (e && desktop) hswDeskFailed("the chip's engine did not start");
 	return !e;
 }
@@ -482,12 +519,12 @@ bool AnathemaHSW::selfTest(uint32_t seconds)
 	logLine(nullptr, "store from the ring: %d, memory says %x (%s)", e, hgtHwsRead(h, HGT_HWS_TEST), hgtHwsRead(h, HGT_HWS_TEST) == 0x600df00d ? "right" : "WRONG");
 	bool stored = !e && hgtHwsRead(h, HGT_HWS_TEST) == 0x600df00d;
 #if HGT_GEN == 8
-	if (gStage && gStage < 7) { step(nullptr, 7, "read-only pages, the clearing job, programs may use it"); logLine(nullptr, "done: the engine stays up, nobody gets it"); IOLockUnlock(lock); return false; }
+	if (gStage && gStage < 7) { step(nullptr, 7, "read-only pages, the clearing job, programs may use it"); logLine(nullptr, "done: the engine stays up, nobody gets it"); keep(); IOLockUnlock(lock); return false; }
 	if (gStage) step(nullptr, 7, "read-only pages, the clearing job, programs may use it");
 	const int ro = stored ? hgtReadOnly(h) : HGT_RO_GOOD;
 	if (stored) logLine(nullptr, "read-only pages: %d (%s)", ro, ro == HGT_RO_GOOD ? "they hold" : "NOT shown to hold: nobody gets the engine");
 	if (ro != HGT_RO_GOOD) stored = false;
-	if (gStage) logLine(nullptr, "done: %s", stored ? "all stages" : "nobody gets the engine");
+	if (gStage) logLine(nullptr, "done: %s", stored ? "all stages" : "nobody gets the engine"), keep();
 #endif
 	HgtSpace *s[2] = {};
 	HgtMem code[2] = {}, data[2] = {}, tool[2] = {};
