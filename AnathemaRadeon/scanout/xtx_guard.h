@@ -46,7 +46,8 @@ enum xtx_guard_result {
 	XTX_GUARD_BAD_SURFACE,		/* geometry or layout that can't be sized: format, tiling, DCC, rotation */
 	XTX_GUARD_OUTSIDE_VRAM,		/* a lit pipe's surface or cursor isn't wholly in VRAM */
 	XTX_GUARD_PARTIAL_BOOT_FB,	/* the boot framebuffer is half in BAR0, or in BAR0 but past the end of VRAM */
-	XTX_GUARD_BAD_CURSOR		/* a lit pipe's cursor is on, but its size, pitch or mode make no sense */
+	XTX_GUARD_BAD_CURSOR,		/* a lit pipe's cursor is on, but its size, pitch or mode make no sense */
+	XTX_GUARD_EFI_RANGE		/* the display footprint cannot be represented by the EFI reservation */
 };
 
 /* 1 and *value set, or 0 when the register can't be read. dword counts from the start of the register BAR. */
@@ -281,6 +282,42 @@ xtx_guard_make_plan(const struct xtx_guard_state *state, const struct xtx_guard_
 	plan->keep_bytes = (keep + 4095) & ~(uint64_t)4095;	/* VRAM is a multiple of it */
 	plan->lit = lit;
 	plan->training_overlap = training;
+	return (XTX_GUARD_OK);
+}
+
+/* An offline candidate for the EFI framebuffer metadata consumed by
+ * amdgpu_gmc_efifb_size. A zero size means there is no hint to supply.
+ * The footprint can be valid even when this particular method cannot cover it. */
+struct xtx_guard_efi {
+	uint64_t base;
+	uint32_t bytes;
+	struct xtx_guard_plan display;
+};
+
+static inline enum xtx_guard_result
+xtx_guard_make_efi(const struct xtx_guard_state *state, const struct xtx_guard_memory *memory, struct xtx_guard_efi *out)
+{
+	static const struct xtx_guard_efi empty = { 0, 0, { 0, 0, 0, 0 } };
+	struct xtx_guard_plan display;
+	enum xtx_guard_result result;
+	uint64_t keep;
+
+	if (!out)
+		return (XTX_GUARD_BAD_INPUT);
+	*out = empty;
+	result = xtx_guard_make_plan(state, memory, &display);
+	if (result != XTX_GUARD_OK)
+		return (result);
+	keep = display.keep_bytes;
+	/* GMC 11 uses BAR0 on a discrete card. The EFI reader takes a 32-bit
+	 * end offset. amdgpu_gmc_get_vbios_allocations drops the reservation
+	 * when less than 8 MiB would remain free. Never shorten the prefix. */
+	if (keep && (memory->bar0 > UINT64_MAX - memory->bar0_bytes || keep > memory->bar0_bytes ||
+	    keep > UINT32_MAX || keep > memory->vram_bytes || memory->vram_bytes - keep < (8ULL << 20)))
+		return (XTX_GUARD_EFI_RANGE);
+	out->base = keep ? memory->bar0 : 0;
+	out->bytes = (uint32_t)keep;
+	out->display = display;
 	return (XTX_GUARD_OK);
 }
 

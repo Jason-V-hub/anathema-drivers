@@ -466,6 +466,69 @@ comparison(void)
 	}
 }
 
+static void
+efi(void)
+{
+	struct xtx_guard_efi hint;
+	const uint64_t limit = (uint64_t)1 << 32;
+
+	card(LOW_BAR);
+	bar[HUB + XTX_FB_OFFSET] = 0;
+	memory.boot_fb += 224 * MIB;
+	memory.boot_fb_bytes = 32 * MIB;
+	assert(run() == XTX_GUARD_OK);
+	assert(xtx_guard_make_efi(&state, &memory, &hint) == XTX_GUARD_OK);
+	assert(hint.base == LOW_BAR && hint.bytes == 256 * MIB);
+	assert(hint.display.lit == 1 && hint.display.boot_fb_here && hint.display.training_overlap);
+
+	/* A valid surface can be out of reach of the small CPU window. */
+	light(0, 1024, 768, 1024, 256 * MIB);
+	assert(kept(259 * MIB, 1, 1));
+	assert(xtx_guard_make_efi(&state, &memory, &hint) == XTX_GUARD_EFI_RANGE);
+	assert(!hint.base && !hint.bytes && !hint.display.keep_bytes && !hint.display.lit &&
+	    !hint.display.boot_fb_here && !hint.display.training_overlap);
+
+	/* The cursor alone can extend a prefix one page beyond BAR0. */
+	card(LOW_BAR);
+	point(0, 1, 0, 32, 16, 256 * MIB);
+	assert(kept(256 * MIB + 4096, 1, 1));
+	assert(xtx_guard_make_efi(&state, &memory, &hint) == XTX_GUARD_EFI_RANGE && !hint.bytes);
+	memory.bar0 = HIGH_BAR;
+	memory.bar0_bytes = 32768 * MIB;
+	memory.boot_fb = 0;
+	memory.boot_fb_bytes = 0;
+	assert(xtx_guard_make_efi(&state, &memory, &hint) == XTX_GUARD_OK);
+	assert(hint.base == HIGH_BAR && hint.bytes == 256 * MIB + 4096 && !hint.display.boot_fb_here);
+	memory.bar0 = UINT64_MAX - memory.bar0_bytes + 1;
+	assert(xtx_guard_make_efi(&state, &memory, &hint) == XTX_GUARD_EFI_RANGE && !hint.base && !hint.bytes);
+
+	card(HIGH_BAR);
+	memory.bar0_bytes = 32768 * MIB;
+	light(0, 1024, 768, 1024, limit - 3 * MIB - 4096);
+	assert(kept(limit - 4096, 1, 1));
+	assert(xtx_guard_make_efi(&state, &memory, &hint) == XTX_GUARD_OK);
+	assert(hint.base == HIGH_BAR && hint.bytes == limit - 4096);
+	light(0, 1024, 768, 1024, limit - 3 * MIB);
+	assert(kept(limit, 1, 1));
+	assert(xtx_guard_make_efi(&state, &memory, &hint) == XTX_GUARD_EFI_RANGE && !hint.bytes);
+
+	card(LOW_BAR);
+	memory.vram_bytes = 64 * MIB;
+	light(0, 1024, 768, 1024, 53 * MIB);
+	assert(kept(56 * MIB, 1, 1));
+	assert(xtx_guard_make_efi(&state, &memory, &hint) == XTX_GUARD_OK && hint.bytes == 56 * MIB);
+	memory.vram_bytes -= 4096;
+	assert(xtx_guard_make_efi(&state, &memory, &hint) == XTX_GUARD_EFI_RANGE && !hint.bytes);
+	memory.boot_fb = 0;
+	assert(xtx_guard_make_efi(&state, &memory, &hint) == XTX_GUARD_BAD_INPUT && !hint.base && !hint.bytes);
+	memory.boot_fb_bytes = 0;
+	state.pipe[0].blank = 1;
+	assert(xtx_guard_make_efi(&state, &memory, &hint) == XTX_GUARD_OK && !hint.base && !hint.bytes);
+	assert(xtx_guard_make_efi(&state, &memory, NULL) == XTX_GUARD_BAD_INPUT);
+	assert(xtx_guard_make_efi(NULL, &memory, &hint) == XTX_GUARD_BAD_INPUT && !hint.bytes);
+	assert(xtx_guard_make_efi(&state, NULL, &hint) == XTX_GUARD_BAD_INPUT && !hint.bytes);
+}
+
 int
 main(void)
 {
@@ -478,6 +541,7 @@ main(void)
 	unreadable();
 	inputs();
 	comparison();
+	efi();
 	puts("Standalone Navi 31 display guard passed");
 	return (0);
 }
