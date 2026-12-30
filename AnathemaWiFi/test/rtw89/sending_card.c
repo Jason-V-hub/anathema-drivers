@@ -160,6 +160,7 @@ void card_ones(void (*fatal)(void))
 	rtw_os_unlock();
 }
 /* power off and on */
+int card_scanning(void) { return S.scanning; }
 void card_anew(void) { rtw_os_lock(); out(~0u, false); back(); card_stuck = card_lose = card_dumb = 0; card_lazy = 0; regs[TXEN / 4] = ~0u; S.dead = false; rtw_os_unlock(); }
 
 int card_begin(void)

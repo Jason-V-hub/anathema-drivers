@@ -31,7 +31,7 @@ extern struct card_counts { unsigned long data, clear, keyless, eapol, bye, earl
 extern unsigned card_asked, card_answers;
 extern void (*card_on_mgmt)(void), card_pull(bool out), card_ones(void (*fatal)(void)), (*card_answer)(const uint8_t *f, unsigned len);
 extern int card_lose, card_dumb, card_stuck, card_has_key, card_slow;
-uint64_t rtw_os_now_ns(void); void host_settle(void); extern void (*host_on_worker_sleep)(void); int card_begin(void); int card_associate(uint8_t bssid[6]); void card_time(unsigned); unsigned card_keeps(void); unsigned card_waiting(void); unsigned card_unreported(void); void card_anew(void);
+int card_scanning(void); uint64_t rtw_os_now_ns(void); void host_settle(void); extern void (*host_on_worker_sleep)(void); int card_begin(void); int card_associate(uint8_t bssid[6]); void card_time(unsigned); unsigned card_keeps(void); unsigned card_waiting(void); unsigned card_unreported(void); void card_anew(void);
 void card_second(void); unsigned card_limit(unsigned set); bool card_given_up(void); extern uint64_t (*host_clock)(void); void card_on_sleep(void (*)(void)); void card_commands(unsigned);
 extern void (*card_data)(const uint8_t *eth, unsigned len); void card_hold(bool);
 void card_airs(const uint8_t *to, const uint8_t *from, const uint8_t *net, unsigned qos, bool sealed, unsigned pn, const uint8_t *body, unsigned n);
@@ -527,6 +527,9 @@ int main()
 		kitNs = host_clock(); kitOnSleep = was; host_clock = clock;
 		T((b->events & EV_FW_ERROR) && since <= 5000, "no power in the middle of a scan: %s after %llu ms", b->events & EV_FW_ERROR ? "noticed" : "not noticed", (unsigned long long)since);
 		b->events = 0;
+		/* this test joins next without the new start that the front end makes then, and that ends the scan: so wait for the scan's worker */
+		for (int i = 0; i < 5000 && card_scanning(); i++) usleep(1000);
+		T(!card_scanning(), "no power in the middle of a scan: it doesn't end");
 		card_anew();
 	}
 	{       /* a scan without an end: nobody knows on which channel the card is now, so the access point is asked. Not when a scan ends well */
