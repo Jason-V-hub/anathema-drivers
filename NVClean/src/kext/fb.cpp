@@ -155,6 +155,9 @@ class NVCleanFB : public IOFramebuffer {
     bool connectOn;
     static void gpuUp(void *ctx, bool up);
     bool several() const { return card->heads > 1; }
+    // The graphics family's gate, or null before the first open (enableController sets the bit): until then the framebuffer has no
+    // controller and getControllerWorkLoop() reads through null. A monitor that came before anybody had opened the screen was a panic.
+    IOWorkLoop *openedGate() const { return s && card->powered & 1u << s->n ? getControllerWorkLoop() : nullptr; }
     bool standIn(uint32_t w, uint32_t h, mk_screen *sc);
     void bootMode(const mk_screen &sc);
     bool startHead(IOService *provider);
@@ -581,7 +584,7 @@ struct PlugIo {
     template <class Do> bool gated(Do go)
     {
         const auto run = [](OSObject *, void *a, void *, void *, void *) -> IOReturn { return (*(Do *)a)() ? kIOReturnSuccess : kIOReturnNotReady; };
-        IOWorkLoop *gate = fb->getControllerWorkLoop();         // none: not opened yet
+        IOWorkLoop *gate = fb->openedGate();        // none: not opened yet
         return (gate ? gate->runAction(run, fb, &go) : run(fb, &go, nullptr, nullptr, nullptr)) == kIOReturnSuccess;
     }
     bool leaving() { return fb->card->stopped || fb->card->resting; }
@@ -1573,7 +1576,7 @@ void NVCleanFB::comeBack(void *ctx)
     NVCleanFB *fb = (NVCleanFB *)ctx;
     Card *card = fb->card;
     Head *s = fb->s;
-    IOWorkLoop *gate = fb->getControllerWorkLoop();
+    IOWorkLoop *gate = fb->openedGate();
     SleepIo *io = gate ? (SleepIo *)IOMallocZero(sizeof(SleepIo)) : nullptr;
     if (!io) { card->looking = false; fb->release(); return; }
     io->fb = fb; io->card = card; io->s = s; io->boot0 = card->sleepBoot0;
