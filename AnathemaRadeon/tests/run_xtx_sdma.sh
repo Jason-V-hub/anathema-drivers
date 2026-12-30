@@ -1,0 +1,48 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Host-only. No device transports are linked or invoked.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d)
+cleanup() {
+    for file in "$tmp"/*; do
+        if [[ -f $file ]]; then unlink "$file"; fi
+    done
+    rmdir "$tmp"
+}
+trap cleanup EXIT
+if [[ -z ${LIBDRM_INC:-} ]]; then
+    LIBDRM_INC="$(pkg-config --variable=includedir libdrm)/libdrm"
+fi
+cc=${CC:-cc}
+cxx=${CXX:-c++}
+flags=(-O1 -g -Wall -Wextra -Werror -UNDEBUG -I. -Iuser/xtx -I"$tmp" -I"$LIBDRM_INC")
+if [[ ${SANITIZE:-0} == 1 ]]; then
+    flags+=(-fsanitize=address,undefined -fno-sanitize-recover=all)
+fi
+
+"$cxx" -std=c++17 "${flags[@]}" tests/xtx/sdma_boundaries.cpp -o "$tmp/packets"
+"$tmp/packets"
+"$cxx" -std=c++17 -fno-rtti -fno-exceptions "${flags[@]}" -c user/xtx/packet.cpp -o "$tmp/packet.o"
+"$cc" -std=gnu11 "${flags[@]}" tests/xtx/verify_test.c -o "$tmp/verify"
+"$tmp/verify"
+"$cc" -std=gnu11 "${flags[@]}" tests/xtx/test.c "$tmp/packet.o" -o "$tmp/test"
+"$tmp/test"
+
+# Compile the same driver and client code with host stand-ins for IOKit,
+# kernel allocation and copying. Neither client entry point is built.
+sed -n '/^#define LINUX_IOCTL_MIN_PTR /p; /^struct submission {/,/^}$/p' xkpi_gate.c > "$tmp/submission.inc"
+"$cc" -std=gnu11 "${flags[@]}" tests/xtx/submission_copy.c -o "$tmp/submission"
+"$tmp/submission"
+sed '/^int main(void)/,$d' tests/xtx/test.c > "$tmp/transport.inc"
+sed -n '/^static int xtx_open_node(void)/,/^}$/p' user/xtx/xtx.c > "$tmp/client_open.inc"
+sed -n '/^static void \*map_bo(/,/^}$/p; /^static int unmap_bo(/,/^}$/p' user/xtx/xtx.c > "$tmp/client_maps.inc"
+sed -n '/^typedef uint32_t port;/,/^int64_t andrm_be_user_now(/{ /^int64_t /!p; }' user/xtx/native.c > "$tmp/native.inc"
+"$cc" -std=gnu11 "${flags[@]}" -pthread tests/xtx/xtx_client.c user/andrm.c "$tmp/packet.o" -o "$tmp/client"
+if ! "$tmp/client" 2>"$tmp/diagnostics"; then
+    cat "$tmp/diagnostics" >&2
+    exit 1
+fi
+grep -Fxq 'No AnathemaRadeon service. No GPU submission.' "$tmp/diagnostics"
+grep -Fxq 'Ambiguous Radeon services.' "$tmp/diagnostics"
+[[ $(grep -Fxc 'Unexpected PCI identity or gate ABI.' "$tmp/diagnostics") == 7 ]]
