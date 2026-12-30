@@ -846,7 +846,20 @@ t_hog(void)
 }
 
 /* the graphics memory is full to the brim, and the driver looks for something to move out while it holds the lock of the very buffers it finds
- * there: it passes those over, as Linux does (lkpi/bsd_lock.c, a try at a lock of one's own), and everybody's work goes on */
+ * there: it passes those over, as Linux does (lkpi/bsd_lock.c, a try at a lock of one's own), and everybody's work goes on. All of it comes back; a
+ * desktop beside it goes on making small buffers meanwhile (real chip, 2026-12-29: 32 KB), so there 1 MiB more is no fault. CEZ_DESK=n: a system
+ * program that makes n of them. One idle buffer of its is enough for TTM to look for a place to swap it to, for ever (CEZ_SWAP=1: it may) */
+extern int xkpi_swap, xkpi_swap_refused;
+static void *
+swap_watch(void *arg)
+{
+	while (__atomic_load_n(&xkpi_swap_refused, __ATOMIC_RELAXED) < 10000)
+		usleep(1000);
+	printf("FAILED the driver goes round for ever: nothing can be swapped out, and it asked %d times\n", xkpi_swap_refused);
+	fflush(stdout);
+	_exit(1);
+}
+
 static void
 t_brim(void)
 {
@@ -856,9 +869,17 @@ t_brim(void)
 		{ "the system, the machine's memory", GTT, 0, 1 },
 		{ "the system, the machine's memory, buffers of one lock", GTT, AMDGPU_GEM_CREATE_VM_ALWAYS_VALID, 1 },
 	};
-	uint64_t v0[8], v[8];
-	int c;
+	uint64_t v0[8], v[8], more;
+	pthread_t watch;
+	struct prog w;
+	struct buf small;
+	int c, desk = getenv("CEZ_DESK") != NULL ? atoi(getenv("CEZ_DESK")) : 0;
 
+	xkpi_swap = getenv("CEZ_SWAP") != NULL;
+	CHECK(pthread_create(&watch, NULL, swap_watch, NULL) == 0);
+	next_system = desk > 0;
+	CHECK(desk == 0 || prog_open(&w) == 0);
+	next_system = 0;
 	for (c = 0; c < (int)nitems(k) && !bad; c++) {
 		static struct buf d[1024];
 		struct prog a, b;
@@ -891,9 +912,12 @@ t_brim(void)
 			CHECK(job(&b, &bi, &bd, i & 1, 0, i, (uint32_t)i + 7) == 0 && bd.p[i] == (uint32_t)i + 7);
 		xkpi_gate_close(a.cl);
 		xkpi_gate_close(b.cl);
+		for (i = 0; i < desk; i++)
+			CHECK(buf_new(&w, &small, 28672, GTT, 0) == 0);
+		more = v0[0] + v0[2] > 0 ? 1 << 20 : 0;
 		for (i = 0; i < 100; i++) {		/* all of it comes back */
 			xkpi_apps_use(v);
-			if (v[1] <= v0[1] && v[3] <= v0[3])
+			if (v[1] <= v0[1] + more && v[3] <= v0[3] + more)
 				break;
 			usleep(100000);
 		}
@@ -901,6 +925,9 @@ t_brim(void)
 		    (unsigned long long)v[1] >> 10, (unsigned long long)v0[3] >> 10, (unsigned long long)v[3] >> 10);
 		CHECK(i < 100);
 	}
+	CHECK(xkpi_swap_refused == 0);
+	if (desk > 0)
+		xkpi_gate_close(w.cl);
 }
 
 /* R4: whatever a program puts into the calls it may make, none may end in a function the kext doesn't have, or in any panic: that would shut

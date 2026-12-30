@@ -48,9 +48,22 @@ app_here(void)			/* under xkpi_apps_lock */
 	return (NULL);
 }
 
+/* ttm_tt.c, instead of ttm_global_swapout: over its limit TTM looks for a buffer to swap out. There is no place to swap to (lkpi/lx_misc.c), and a buffer
+ * that could not go is put at the end of the list the walk is going through: one idle buffer in the machine's memory, and the thread that asked for
+ * more went round for ever, with TTM's lock held. The limit is room()'s. */
+struct ttm_operation_ctx;
+int xkpi_swap;			/* the tests switch it on */
+int ttm_global_swapout(struct ttm_operation_ctx *ctx, gfp_t gfp_flags);
+int xkpi_nothing_to_swap(struct ttm_operation_ctx *ctx, gfp_t gfp_flags);
+int
+xkpi_nothing_to_swap(struct ttm_operation_ctx *ctx, gfp_t gfp_flags)
+{
+	return (xkpi_swap ? ttm_global_swapout(ctx, gfp_flags) : 0);
+}
+
 /* A quarter of the machine's memory for one program, three eighths for all, and half for programs and system together, so that WindowServer
  * always finds some and macOS keeps the rest. TTM has a limit of a half, too, but goes beyond it when nothing can be swapped out
- * (ttm_tt_populate), and here nothing can. Under xkpi_apps_lock */
+ * (ttm_tt_populate), and here nothing can (xkpi_nothing_to_swap). Under xkpi_apps_lock */
 static int
 room(const struct xkpi_app *a, uint64_t bytes)
 {

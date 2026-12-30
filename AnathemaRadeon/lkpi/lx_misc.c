@@ -326,10 +326,12 @@ lkpi_unmap_mapping_range(void *obj, loff_t const holebegin, loff_t const holelen
 }
 
 /* TTM swaps BOs out to shmem under memory pressure: no shmem here, the swapout fails and TTM keeps the pages */
+int xkpi_swap_refused;		/* so often */
 struct linux_file *
 linux_shmem_file_setup(const char *name, loff_t size, unsigned long flags)
 {
-	printf("xkpi: shmem file %s (%jd bytes) refused: TTM swapout is not supported\n", name, (intmax_t)size);
+	if (__sync_fetch_and_add(&xkpi_swap_refused, 1) == 0)
+		printf("xkpi: shmem file %s (%jd bytes) refused: TTM swapout is not supported\n", name, (intmax_t)size);
 	return (ERR_PTR(-ENOMEM));
 }
 

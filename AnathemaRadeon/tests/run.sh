@@ -58,6 +58,7 @@ for s in discovery selftest; do start $s "$P" $s; done
 for t in prog spaces compute register stray again reggfx regcomp straygfx straycomp alias closed length endless stubborn stuck double queue lost exit hog scatter changes brim; do
   start $t "$P" sdma $t
 done
+start brimbeside CEZ_DESK=1 "$P" sdma brim; start brimkept CEZ_DESK=200 "$P" sdma brim; start brimswap CEZ_DESK=1 CEZ_SWAP=1 "$P" sdma brim	# a desktop makes buffers meanwhile; the second and third must fail: below
 start noreport radeonprivint=0 "$P" sdma reggfx
 for t in fuzz work; do start $t CEZ_SEED=1 CEZ_CALLS=2000 "$P" sdma $t; done
 wait
@@ -68,6 +69,11 @@ says() { # LOG with|without TEXT
 says exit with "work left behind by process"
 says exit without "a job that hung"
 says endless with "a job that hung, of process"
+for n in "brimkept FAILED.*i < 100" "brimswap FAILED.*round for ever"; do
+  t=${n#* } n=${n%% *}
+  if [ -e "$out/$n.failed" ] && grep -q "$t" "$out/$n.log"; then rm "$out/$n.failed"; echo "ok      $n fails, as it must"
+  else echo "$n.log: this run must fail at '$t'" >>"$out/$n.log"; touch "$out/$n.failed"; fi
+done
 bad=0
 for n in "${runs[@]}"; do
   [ -e "$out/$n.failed" ] || continue

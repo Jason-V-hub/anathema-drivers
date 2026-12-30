@@ -47,6 +47,7 @@ cez_host_software(void)
 	return (n);
 }
 
+int xkpi_swap, xkpi_swap_refused;	/* only the host program looks into the driver: here a driver that goes round for ever is a test that never ends */
 int xkpi_gpu_is_lost(void) { return (0); }	/* then no program gets in any more, and the test fails at that */
 
 uint64_t

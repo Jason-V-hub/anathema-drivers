@@ -58,6 +58,7 @@ RENAMES = {
                      'ttm_pool_alloc': 'xkpi_tt_alloc', 'ttm_pool_free': 'xkpi_tt_free'},
     # xkpi_apps.c and xkpi_sched.c: programs' memory, and jobs that never end
     'amdgpu_gem.c': {'amdgpu_bo_create_user': 'xkpi_bo_create_user', 'ttm_bo_put': 'xkpi_gem_bo_put'},
+    'ttm_tt.c': {'ttm_global_swapout': 'xkpi_nothing_to_swap'},
     'amdgpu_vm.c': {'amdgpu_gmc_flush_gpu_tlb_pasid': 'xkpi_flush_pasid', 'drm_sched_entity_destroy': 'xkpi_entity_destroy'},
     'amdgpu_gart.c': {'amdgpu_gmc_flush_gpu_tlb': 'xkpi_flush_vmid'},
     'amdgpu_vm_tlb_fence.c': {'amdgpu_gmc_flush_gpu_tlb_pasid': 'xkpi_flush_pasid'},
@@ -225,7 +226,7 @@ def drmkmod_jobs(drm, sysdir, obj_root):
             extra = []
             for v in per.get(s, []):
                 extra += [e for e in v.replace('${FPUFLAGS}', '').split() if '${' not in e and e != '-msse']
-            if mod in ('amd/amdgpu', 'drm'):
+            if mod in ('amd/amdgpu', 'drm', 'ttm'):
                 extra += [f'-D{a}={b}' for a, b in RENAMES.get(os.path.basename(s), {}).items()]
                 if os.path.basename(s) in FIRST:
                     extra += ['-include', os.path.join(HERE, FIRST[os.path.basename(s)])]
