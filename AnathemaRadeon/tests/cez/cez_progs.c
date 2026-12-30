@@ -1501,10 +1501,43 @@ t_scatter(void)
 	xkpi_gate_close(b.cl);
 }
 
+/* a program goes right after it changed its address space. Each change ends with an invalidation of the GPU's copy of the page table,
+ * and amdgpu remembers only the newest: when an older one ended after that, it counted on in the memory of the closed connection */
+static void
+t_changes(void)
+{
+	struct prog a;
+	struct buf ib, d, s;
+	uint32_t i, k, before = cez_host_late(), n;
+
+#ifndef __APPLE__
+	cez_host_slow = 1;
+#endif
+	for (k = 0; k < 100 && !bad; k++) {
+		CHECK(prog_open(&a) == 0);
+		CHECK(buf_all(&a, &ib, 4096, GTT, VA(1)) == 0 && buf_all(&a, &d, 4096, GTT, VA(2)) == 0 && buf_new(&a, &s, 4096, GTT, 0) == 0);
+		CHECK(job(&a, &ib, &d, 0, 0, 0, k + 1) == 0 && d.p[0] == k + 1);	/* the chip knows its address space now */
+		for (i = 0; i < 4; i++) {
+			CHECK(buf_gpu(&a, &s, VA(8), AMDGPU_VA_OP_MAP) == 0);
+			CHECK(buf_gpu(&a, &s, VA(8), AMDGPU_VA_OP_UNMAP) == 0);
+			usleep(10000);		/* the next change isn't sent before this one has ended */
+		}
+		xkpi_gate_close(a.cl);
+	}
+#ifndef __APPLE__
+	cez_host_slow = 0;
+#endif
+	usleep(100000);
+	n = cez_host_late() - before;
+	printf("changes: %u programs, %u pieces of memory written to after they were given back\n", k, n);
+	CHECK(n == 0);
+}
+
 #endif
 
 static const struct { const char *name; void (*fn)(void); } tests[] = {
 	{ "scatter", t_scatter },
+	{ "changes", t_changes },
 	{ "busy", t_busy },
 	{ "prog", t_prog },
 	{ "compute", t_compute },

@@ -23,6 +23,7 @@ struct cez *cez_host_chip(void) { return (NULL); }
 void cez_host_lock(void) { }
 void cez_host_unlock(void) { }
 unsigned int cez_host_errors(void) { return (0); }
+unsigned int cez_host_late(void) { return (0); }	/* the kernel looks itself, and panics */
 unsigned long cez_host_pages(void) { return (0); }
 
 /* AnathemaMetalOff on a Radeon's PCI function (xb_pci_lost) */

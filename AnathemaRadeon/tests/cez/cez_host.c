@@ -21,6 +21,7 @@
 #define xb_irq_disable	theirs_irq_disable
 #define xb_irq_free	theirs_irq_free
 #define xb_panic	theirs_panic
+#define xb_free	theirs_free
 #define xb_ncpus	theirs_ncpus
 #define xb_cpu	theirs_cpu
 #define xb_copyin	theirs_copyin
@@ -46,6 +47,7 @@
 #undef xb_irq_disable
 #undef xb_irq_free
 #undef xb_panic
+#undef xb_free
 #undef xb_ncpus
 #undef xb_cpu
 #undef xb_copyin
@@ -115,6 +117,98 @@ host_panic(const char *s)
 	fprintf(stderr, "PANIC: %s\n", s);
 	frames(0, (uintptr_t)__builtin_frame_address(0));
 	_exit(3);
+}
+
+/* ---- memory given back ---- */
+
+/* it is cleared and kept for a while, and must still be clear when it really goes: as macOS's zones do it, "element modified after free" */
+static struct { uint8_t *p; size_t size; } gone[8192];
+static unsigned int gone_next, late;
+static pthread_mutex_t gone_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void
+gone_look(unsigned int i)
+{
+	size_t o;
+
+	for (o = 0; o < gone[i].size && gone[i].p[o] == 0; o++)
+		;
+	if (o == gone[i].size)
+		return;
+	late++;
+	fprintf(stderr, "cez: written to after it was given back: %zu bytes, offset %zu, value 0x%x\n", gone[i].size, o, gone[i].p[o]);
+	memset(gone[i].p, 0, gone[i].size);
+}
+
+void
+xb_free(void *p, size_t size)
+{
+	void *old;
+
+	if (p == NULL || size > 8192) {
+		free(p);
+		return;
+	}
+	memset(p, 0, size);
+	pthread_mutex_lock(&gone_lock);
+	old = gone[gone_next].p;
+	if (old != NULL)
+		gone_look(gone_next);
+	gone[gone_next].p = p;
+	gone[gone_next].size = size;
+	gone_next = (gone_next + 1) % (sizeof(gone) / sizeof(gone[0]));
+	pthread_mutex_unlock(&gone_lock);
+	free(old);
+}
+
+unsigned int
+cez_host_late(void)
+{
+	unsigned int i, n;
+
+	pthread_mutex_lock(&gone_lock);
+	for (i = 0; i < sizeof(gone) / sizeof(gone[0]) && gone[i].p != NULL; i++)
+		gone_look(i);
+	n = late;
+	pthread_mutex_unlock(&gone_lock);
+	return (n);
+}
+
+/* A fence is marked as signalled first, and then the callbacks run; a thread may lose its processor in between, for any time. Here it does: a callback
+ * of ours comes before amdgpu's. The linker sends the driver's calls here. Our invalidations' fences (xkpi_bomem.c) are the ones with the number 1
+ * that the thread made itself just before */
+int cez_host_slow;
+static __thread void *made;
+struct late_cb { void *node[2]; void *func; };		/* struct dma_fence_cb */
+void __real_dma_fence_init(void *f, const void *ops, void *lock, uint64_t context, uint64_t seqno);
+void __wrap_dma_fence_init(void *f, const void *ops, void *lock, uint64_t context, uint64_t seqno);
+int __real_dma_fence_add_callback(void *f, void *cb, void *func);
+int __wrap_dma_fence_add_callback(void *f, void *cb, void *func);
+
+void
+__wrap_dma_fence_init(void *f, const void *ops, void *lock, uint64_t context, uint64_t seqno)
+{
+	made = seqno == 1 ? f : NULL;
+	__real_dma_fence_init(f, ops, lock, context, seqno);
+}
+
+static void
+held_up(void *f, struct late_cb *cb)
+{
+	usleep(100000);
+	free(cb);
+}
+
+int
+__wrap_dma_fence_add_callback(void *f, void *cb, void *func)
+{
+	static unsigned int n;
+	struct late_cb *l;
+
+	if (cez_host_slow && f == made && __sync_fetch_and_add(&n, 1) % 4 == 0 && (l = calloc(1, sizeof(*l))) != NULL &&
+	    __real_dma_fence_add_callback(f, l, held_up) != 0)
+		free(l);
+	return (__real_dma_fence_add_callback(f, cb, func));
 }
 
 /* ---- pages ---- */
