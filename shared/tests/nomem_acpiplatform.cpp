@@ -22,17 +22,17 @@ struct mach_timespec_t { unsigned tv_sec; int tv_nsec; };
 #define OSDeclareAbstractStructors(T)
 #define OSMetaClassDeclareReservedUnused(T, n)
 #define IOMin(a, b) std::min(a, b)
-#define IOLog said
-#define kprintf said
+#define IOLog sim_log
+#define kprintf sim_log
 static int tells;                               // lines that say something is missing
-static void said(const char *f, ...) {
+static void sim_log(const char *f, ...) {
     va_list v; va_start(v, f); vsnprintf(lastLog, sizeof(lastLog), f, v); va_end(v); logLines++;
     for (const char *w : { "no memory", "AE_NO_MEMORY", "did not register", "is left out", "no ACPI events", "setup failed", "no device tree root" }) if (strstr(lastLog, w)) { tells++; break; }
     if (loud) printf("    log: %s\n", lastLog);
 }
 struct Panic {};
 extern "C" void __sanitizer_print_stack_trace();
-[[noreturn]] static void panic(const char *f, ...) { said("panic: %s", f); if (loud) __sanitizer_print_stack_trace(); throw Panic(); }
+[[noreturn]] static void panic(const char *f, ...) { sim_log("panic: %s", f); if (loud) __sanitizer_print_stack_trace(); throw Panic(); }
 enum { kIOReturnNotFound = 100, kIOReturnNoResources, kIOReturnError, kIOReturnTimeout, kIOReturnNotReady, IOPMNoErr = 0, kIOMemoryMapperNone = 0,
        kIODirectionOutIn = 3, kPERestartCPU = 1, kPEHaltCPU, kPEUPSDelayHaltCPU, kIOPCIConfigVendorID = 0, kIOPCIConfigRevisionID = 8,
        kIOPCIPCIExpressCapability = 0x10, kIOACPIMessageDeviceNotification = 7, THREAD_UNINT = 0, THREAD_TIMED_OUT = 1, kMillisecondScale = 1000000 };

@@ -15,7 +15,9 @@
 #include "anx_scan_plan.h"
 #include "anx_station_mac.h"
 #include "anx_back_to_strong.h"
+#include "anx_btm.h"
 #include "anx_join_trace.h"
+#include "anx_set_aside.h"
 #include "anx_beacon.h"
 #include "anx_restart.h"
 #include "../../shared/start_again.h"
@@ -24,7 +26,7 @@ class AnxStaInterface;
 class AnxWiFiController;
 
 /*
- * AnxWiFiBus: our "bus object" (07 §1-2). It matches the PCI device, creates the IO80211WorkQueue and returns it
+ * AnxWiFiBus: our "bus object" (07 §1-2). It matches the PCI device or the USB interface, creates the IO80211WorkQueue and returns it
  * from getWorkLoop(); the controller matches on it. Needed because IONetworkController::start applies a thread
  * policy to the controller's work loop thread whenever that work loop differs from the provider's, and the
  * IO80211WorkQueue reports no thread (seen: panic in ml_thread_policy, run clean-m1; SPEC-QUESTIONS Q6).
@@ -36,8 +38,13 @@ public:
 	void stop(IOService *provider) override;
 	void detach(IOService *provider) override;
 	void free() override;
+	bool willTerminate(IOService *provider, IOOptionBits options) override;
+	bool didTerminate(IOService *provider, IOOptionBits options, bool *defer) override;
 	IOWorkLoop *getWorkLoop() const override { return (IOWorkLoop *)wq; }
-	IOPCIDevice *pci = nullptr;
+	IOPCIDevice *pci = nullptr;             /* or, for a USB stick, */
+	IOService *usb = nullptr;               /* its interface, open as long as we run */
+	bool usbOpen = false;
+	void closeUsb();
 	IO80211WorkQueue *wq = nullptr;
 };
 
@@ -72,6 +79,7 @@ public:
 	void wifiFatalError(int code) override;
 	void wifiRadioBlocked(int why) override;
 	void wifiBeacon(const uint8_t *frame, size_t len) override;
+	void wifiMoveAsked(const uint8_t *body, size_t len, bool sealed) override;
 };
 
 class AnxWiFiController : public IO80211Controller {
@@ -121,7 +129,7 @@ public:
 
 private:
 	/* events from the backend threads */
-	enum EvKind : uint8_t { kEvqScanResult, kEvqScanDone, kEvqLink, kEvqRx, kEvqFatal, kEvqBlocked, kEvqBeacon };
+	enum EvKind : uint8_t { kEvqScanResult, kEvqScanDone, kEvqLink, kEvqRx, kEvqFatal, kEvqBlocked, kEvqBeacon, kEvqMove };
 	struct EvSlot {
 		uint8_t kind;
 		int32_t a;
@@ -142,8 +150,14 @@ private:
 	void onLink(uint32_t state, int reason);
 	void channelNow();
 	void joinBegins();
+	void setAside(bool byCard, int reason);
 	void backLook();
 	void backMove();
+	void onMoveAsked(const uint8_t *body, size_t len, bool sealed);
+	void moveLook();
+	bool moveDecide();
+	void moveTick(IOTimerEventSource *);
+	void moveEnds();
 	void joinTimeout(IOTimerEventSource *);
 	void testJoin(IOTimerEventSource *);
 	void lqmTick(IOTimerEventSource *);
@@ -177,6 +191,7 @@ private:
 	IO80211FaultReporter *faultWrapper = nullptr;
 	IOInterruptEventSource *evSource = nullptr;
 	IOTimerEventSource *joinTimer = nullptr;
+	IOTimerEventSource *moveTimer = nullptr;
 	/* event 39 every 5 s while connected (03 §3.15, 05 §4.2): without it WCL declares missed beacons after 60 s */
 	IOTimerEventSource *lqmTimer = nullptr;
 	IOTimerEventSource *restartTimer = nullptr;
@@ -194,7 +209,8 @@ private:
 	uint32_t lqmCount = 0;
 	/* how far start() got, for teardown() */
 	bool baseStarted = false, ifaceAttached = false, ifaceInFamily = false, ifaceStarted = false;
-	void teardown(IOService *provider);
+	bool rngStopped = false;
+	bool teardown(IOService *provider, bool failedStart);
 	IOTimerEventSource *testTimer = nullptr;   /* boot-arg anx80211_testjoin only */
 	char testJoinArg[100] = {};
 	void *testCall = nullptr;                  /* thread_call_t for the test hook's link-up */
@@ -217,7 +233,14 @@ private:
 	bool scanWaits = false;              /* with scanActive: it starts when our own look has ended */
 	/* back to the stronger access point (anx_back_to_strong.h): our own scan runs; the link is being given up for it */
 	AnxBackToStrong back;
+	AnxBtm btm;
+	bool btmLooking = false;        /* the scan that runs is for a request to move */
+	bool btmCut = false;            /* ... and was told to end */
+	bool btmGoing = false;          /* the answer is on its way, then we go */
+	uint64_t btmSaidMs = 0;         /* the last line about a refusal: anybody may send requests, the log is not theirs */
 	AnxJoinTrace trace;
+	AnxSetAside aside;                   /* access points that did not finish the handshake (anx_set_aside.h) */
+	bool passing = false;                /* the join macOS waits for is one the card was never asked for */
 	void say(const char *line);
 	bool looking = false, moving = false;
 	uint64_t lookingMs = 0, movingMs = 0;
@@ -236,6 +259,7 @@ private:
 		anxwifi::WiFiScanResult r;
 		uint16_t iesLen;
 		uint32_t seen;
+		uint64_t heardMs;	/* 0: never, see thin */
 		bool thin;	/* made of the join alone, not heard since */
 		uint8_t ies[0x800];
 	};

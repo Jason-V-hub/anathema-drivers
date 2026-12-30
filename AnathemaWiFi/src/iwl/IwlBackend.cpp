@@ -52,6 +52,7 @@ typedef uint64_t IOPMDriverAssertionID;
 #include "bss_params.h"
 #include "rx_frame.h"
 #include "../wpa/pmf.h"
+#include "../wpa/btm_link.h"
 #include "gen3/iwl_gen3.h"
 #include "gen3/iwl_mld.h"
 #include "amrr.h"
@@ -167,6 +168,7 @@ enum : uint32_t {
 	EV_SA_REPLY = 1u << 18,   /* the access point asks whether we are there, in a protected frame */
 	EV_SA_ASK = 1u << 19,     /* a deauthentication that anybody can have written: ask the access point */
 	EV_SILENT = 1u << 20,     /* the firmware misses the access point's beacons */
+	EV_ACTION = 1u << 21,     /* actionOut has something to send */
 	EV_QUIT = 1u << 31,
 };
 
@@ -222,6 +224,7 @@ public:
 	int setMacAddress(const uint8_t m[6]) override;
 	int setCountry(const char cc[2]) override;
 	int disconnect(uint16_t reason) override;
+	int sendAction(const uint8_t *body, size_t len) override;
 	int setKey(const WiFiKey &k) override;
 	int tx(const void *frame, size_t len) override;
 	void getLinkInfo(WiFiLinkInfo *info) const override;
@@ -433,7 +436,9 @@ public:
 	void pmfStart(bool on);
 	bool pmfOn() const { return pmf.on && pmf.keyed; }      /* for the control thread, which alone changes them */
 	void pmfWork();
-	int sendAction(const uint8_t *body, uint32_t len);
+	int sendRobust(const uint8_t *body, uint32_t len, bool seal);
+	AnxActionOut actionOut = {};            /* evLock: for actionWork() */
+	void actionWork();
 	void installIgtk();
 	virtual int installMgmtKey(uint8_t idx, const uint8_t key[16], const uint8_t ipn[6]);
 	uint8_t mgmtFrame[512];
@@ -671,7 +676,7 @@ public:
 	void dumpFwError();
 	int sendEapol(const uint8_t *eapol, size_t len, bool protect);
 	void setLink(uint32_t state, int reason);
-	const Bss *findBss(const WiFiJoinParams &p);
+	const Bss *findBss(const WiFiJoinParams &p, uint64_t since = UINT64_MAX);
 	virtual void configureTlc();
 	void forgetBss(const uint8_t *bssid)
 	{
@@ -986,8 +991,10 @@ bool IwlBackend::allocDma(DmaBlock &b, size_t len)
 		if (b.md && b.md->prepare() != kIOReturnSuccess)
 			OSSafeReleaseNULL(b.md);
 	}
-	if (!b.md)
+	if (!b.md) {
+		LOG("no contiguous memory for %u bytes", (uint32_t)len);
 		return false;
+	}
 	UInt64 off = 0;
 	IODMACommand::Segment64 seg;
 	UInt32 n = 1;
@@ -2152,6 +2159,8 @@ void IwlBackend::handleMgmt(const uint8_t *f, uint32_t len, int8_t rssi, uint8_t
 		anx_bss_params p;
 		anx_bss_params_parse(&p, f + 26, len - 26, 0, channel);
 		announceSwitch(p);
+	} else if (linkState == kLinkUp && anxBtmFrame(f, len, mac, cur.r.bssid)) {
+		client->wifiMoveAsked(f + 24, len - 24, pmfOn());
 	}
 }
 
@@ -3351,18 +3360,30 @@ void IwlBackend::pmfStart(bool on)
 	IOLockLock(evLock);
 	anx_pmf_start(&pmf, mac, cur.r.bssid, on);
 	saReplyDue = saAskDue = false;
-	events &= ~(EV_SA_REPLY | EV_SA_ASK);
+	actionOut.drop();
+	events &= ~(EV_SA_REPLY | EV_SA_ASK | EV_ACTION);
 	IOLockUnlock(evLock);
 }
 
-/* a protected action frame to the access point */
-int IwlBackend::sendAction(const uint8_t *body, uint32_t len)
+/* an action frame to the access point. SEAL: the link has protected management frames */
+int IwlBackend::sendRobust(const uint8_t *body, uint32_t len, bool seal)
 {
-	uint8_t hdr[24] = { 0xd0, 0x40 };
+	uint8_t hdr[24] = { 0xd0, (uint8_t)(seal ? 0x40 : 0) };
 	memcpy(hdr + 4, cur.r.bssid, 6);
 	memcpy(hdr + 10, mac, 6);
 	memcpy(hdr + 16, cur.r.bssid, 6);
-	return sendFrame(hdr, sizeof hdr, body, len, true, true);
+	return sendFrame(hdr, sizeof hdr, body, len, seal, true);
+}
+
+/* the control thread's: what sendAction() left. Before a disconnect() asked for after it */
+void IwlBackend::actionWork()
+{
+	uint8_t body[sizeof actionOut.body];
+	IOLockLock(evLock);
+	const uint32_t n = actionOut.take(body);
+	IOLockUnlock(evLock);
+	if (n && linkState == kLinkUp && sendRobust(body, n, pmfOn()) != kWiFiOK)
+		LOG("no room for the answer to the access point's request to move");      /* it asks again, or puts us out */
 }
 
 /* what the RX path left to say, and the repeats of a question that has no answer yet */
@@ -3378,9 +3399,9 @@ void IwlBackend::pmfWork()
 	saReplyDue = saAskDue = false;
 	const enum anx_pmf_tick t = a ? ANX_PMF_SEND : anx_pmf_poll(&pmf, nowMs(), ask);
 	IOLockUnlock(evLock);
-	if (r && sendAction(reply, 4) != kWiFiOK)
+	if (r && sendRobust(reply, 4, true) != kWiFiOK)
 		LOG("no room to tell the access point that we are here");      /* it asks again */
-	if (t == ANX_PMF_SEND && sendAction(ask, 4) != kWiFiOK) {
+	if (t == ANX_PMF_SEND && sendRobust(ask, 4, true) != kWiFiOK) {
 		IOLockLock(evLock);
 		pmf.asked--;                            /* what was never sent has no answer */
 		IOLockUnlock(evLock);
@@ -3592,13 +3613,16 @@ int IwlBackend::sendAssoc(const WiFiJoinParams &p)
 	if (p.security != kWiFiSecOpen && !(p.flags & kJoinExternalSupplicant)) {
 		memcpy(body + o, wpa.ie, wpa.ie_len); o += wpa.ie_len;
 	}
+	if (p.flags & kJoinMoves)
+		o += (uint32_t)anx_btm_cap(body + o, sizeof body - o, 1, cur.ies, cur.r.iesLen);
 	if (p.extraIEs && p.extraIEsLen && o + p.extraIEsLen <= sizeof body) {
 		memcpy(body + o, p.extraIEs, p.extraIEsLen); o += p.extraIEsLen;
 	}
 	return sendFrame(hdr, 24, body, o, false, true);
 }
 
-const Bss *IwlBackend::findBss(const WiFiJoinParams &p)
+/* What was heard from SINCE on counts, however long ago that is: a search over all channels can last longer than kBssMaxAgeMs */
+const Bss *IwlBackend::findBss(const WiFiJoinParams &p, uint64_t since)
 {
 	static const uint8_t zero[6] = {};
 	const Bss *best = nullptr;
@@ -3607,7 +3631,7 @@ const Bss *IwlBackend::findBss(const WiFiJoinParams &p)
 		if (!b.valid || b.r.ssidLen != p.ssidLen || memcmp(b.r.ssid, p.ssid, p.ssidLen))
 			continue;
 		/* an old entry may be an AP that has gone: join() rescans instead of authenticating into the void */
-		if (nowMs() - b.seenAt > kBssMaxAgeMs)
+		if (nowMs() - b.seenAt > kBssMaxAgeMs && b.seenAt < since)
 			continue;
 		if (memcmp(p.bssid, zero, 6) && memcmp(p.bssid, b.r.bssid, 6))
 			continue;
@@ -3801,9 +3825,10 @@ int IwlBackend::joinOnce(const WiFiJoinParams &p, bool psk)
 		memcpy(q.ssid, p.ssid, p.ssidLen);
 		q.ssidLen = p.ssidLen;
 		if (p.channel) { q.nChannels = 1; q.channels[0] = p.channel; }
+		const uint64_t t0 = nowMs();
 		doScan(q);
 		client->wifiScanDone(0);
-		b = findBss(p);
+		b = findBss(p, t0);
 	}
 	if (!b) {
 		LOG("join: the network (a name of %u bytes) was not found", p.ssidLen);
@@ -4072,7 +4097,7 @@ int IwlBackend::joinOnce(const WiFiJoinParams &p, bool psk)
 	}
 
 	/* the 4-way handshake */
-	uint64_t deadline = nowMs() + 5000;
+	uint64_t deadline = nowMs() + kWiFiHandshakeMs;
 	while (nowMs() < deadline && !wpa.done && !joinCancelled()) {       /* (a leave, or powerOff(), which waits, and not for ever) */
 		uint32_t got = waitEvents(EV_EAPOL | EV_DEAUTH | EV_QUIT, 100);       /* so soon is a leave noticed */
 		if (got & (EV_DEAUTH | EV_QUIT)) {
@@ -4482,7 +4507,7 @@ void IwlBackend::ctlLoop()
 		if ((pmf.query || asking) && wait > 50)
 			wait = 50;
 		uint32_t got = waitEvents(EV_REQUEST | EV_DEAUTH | EV_NUMBERS | EV_FW_ERROR | EV_QUIT | EV_EAPOL | EV_BSS_CHANGED | EV_RF_KILL |
-		    EV_CT_KILL | EV_COUNTRY | EV_WOKE | EV_SA_REPLY | EV_SA_ASK | EV_SILENT, wait);
+		    EV_CT_KILL | EV_COUNTRY | EV_WOKE | EV_SA_REPLY | EV_SA_ASK | EV_SILENT | EV_ACTION, wait);
 		const uint64_t took = nowMs() - now;
 		if (quitting || (got & EV_QUIT))
 			break;
@@ -4547,6 +4572,8 @@ void IwlBackend::ctlLoop()
 		if ((got & EV_EAPOL) && linkState == kLinkUp && keysSet && !externalSupplicant)
 			groupRekey();
 		pmfWork();
+		if (got & EV_ACTION)
+			actionWork();
 		if (got & EV_BSS_CHANGED)
 			followBeacon();
 		if (csaAt && nowMs() >= csaAt)
@@ -4760,6 +4787,19 @@ int IwlBackend::join(const WiFiJoinParams &p)
 	IOLockWakeup(evLock, &events, false);
 	IOLockUnlock(evLock);
 	return kWiFiOK;
+}
+
+int IwlBackend::sendAction(const uint8_t *body, size_t len)
+{
+	if (!up || linkState != kLinkUp) return kWiFiErrNotUp;
+	IOLockLock(evLock);
+	const bool ok = actionOut.put(body, len);
+	if (ok) {
+		events |= EV_ACTION;
+		IOLockWakeup(evLock, &events, false);
+	}
+	IOLockUnlock(evLock);
+	return ok ? kWiFiOK : kWiFiErrInval;
 }
 
 int IwlBackend::disconnect(uint16_t reason)

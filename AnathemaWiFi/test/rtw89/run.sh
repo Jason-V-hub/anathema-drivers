@@ -51,10 +51,14 @@ for card in 8852C 8852A; do
 	nice -n 39 clang++ -std=gnu++17 -g -O1 -w -fsanitize=address,undefined -fno-access-control ${SENDING_FLAGS:-} $D -I"$O/inc" -Isrc/iwl -c test/rtw89/test_sending.cpp -o "$O/test_sending.o"
 	nice -n 39 clang++ -fsanitize=address,undefined $OBJ "$O"/{sending_card,bss_params,test_sending}.o -lpthread -o "$O/test_sending"
 	env ${fw:+RTW89_FW="$fw"} "$O/test_sending"
+	# a full reset (after an error of level 1 and of level 2) sends nothing without its key, not even if the send work ran in the middle of it
+	for r in 0x1000 0x2000; do env ${fw:+RTW89_FW="$fw"} RESET=$r "$O/test_sending"; done
+	env ${fw:+RTW89_FW="$fw"} RESET=0x2000 OTHER_THREAD=1 "$O/test_sending"
 	# WPA3 and protected management frames, with a whole access point
 	nice -n 39 clang++ -std=gnu++17 -g -O1 -w -fsanitize=address,undefined -fno-access-control $D -I"$O/inc" -Isrc/iwl -c test/rtw89/test_wpa3.cpp -o "$O/test_wpa3.o"
 	nice -n 39 clang++ -fsanitize=address,undefined $OBJ "$O"/{sending_card,bss_params,test_wpa3}.o -lpthread -o "$O/test_wpa3"
 	env ${fw:+RTW89_FW="$fw"} "$O/test_wpa3"
+	BTM=1 env ${fw:+RTW89_FW="$fw"} "$O/test_wpa3"
 	LEAVE=1 env ${fw:+RTW89_FW="$fw"} "$O/test_wpa3"
 	MOVES=1 env ${fw:+RTW89_FW="$fw"} "$O/test_wpa3"
 	LIFE=1 env ${fw:+RTW89_FW="$fw"} "$O/test_wpa3"
@@ -63,6 +67,7 @@ for card in 8852C 8852A; do
 		p=; for i in 1 2 3 4 5 6; do PART=$i/6 O=$O RTW89_FW=$fw bash test/mutants_wpa3_rtw89.sh > "$O/mutants_wpa3.$i" 2>&1 & p="$p $!"; done
 		bad=0; for i in $p; do wait "$i" || bad=1; done
 		grep -hv '^caught' "$O"/mutants_wpa3.[1-6]; [ $bad = 0 ]
+		RTW89_FW=$fw OBJS="$OBJ $O/sending_card.o $O/bss_params.o" DEFS=$D bash test/mutants_btm.sh rtw89
 	fi
 	# no password and no key stays in memory
 	S="-DREALTEK -DRTW_HOST_MMIO $D -I$O/inc -Isrc/iwl"; L="$OBJ $O/sending_card.o $O/bss_params.o"

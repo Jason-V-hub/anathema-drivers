@@ -18,6 +18,7 @@
 #include <sys/types.h>
 #include <map>
 #include <string>
+#include <vector>
 
 typedef uint8_t UInt8; typedef uint16_t UInt16; typedef uint32_t UInt32; typedef uint64_t UInt64; typedef int32_t SInt32;
 typedef int IOReturn; typedef UInt32 IOOptionBits; typedef unsigned long vm_size_t; typedef int kern_return_t; typedef int wait_result_t;
@@ -32,6 +33,7 @@ inline char kitLastLog[512]; inline void (*kitOnLog)(const char *) = nullptr;
 inline char kitAllLog[8192];                    /* the lines since a test last emptied it */
 inline int kitLogs = 0;                          /* lines the driver has logged */
 inline long kitDmaCalls = 0, kitDmaFail = 0;    /* the kitDmaFail-th DMA allocation (from 1) fails */
+inline uint64_t kitUnnamed = 0;                /* bytes of the piece refused last, 0 once a line has named them */
 inline uint64_t kitDmaMax = ~0ull;              /* no piece longer than this is left */
 inline bool kitDmaPageHigh = false;             /* a piece of one page or less lies above 4 GiB, whatever the mask (as in macOS 27.3) */
 inline long kitCalls = 0, kitFail = 0;          /* the same for locks, work loops, event sources, threads and IOMalloc */
@@ -45,6 +47,7 @@ static inline void IOLog(const char *fmt, ...) __attribute__((format(printf, 1, 
 static inline void IOLog(const char *fmt, ...)
 {
 	va_list a; va_start(a, fmt); vsnprintf(kitLastLog, sizeof kitLastLog, fmt, a); va_end(a); kitLogs++;
+	if (kitUnnamed) { char n[24]; snprintf(n, sizeof n, "%llu", (unsigned long long)kitUnnamed); if (strstr(kitLastLog, n)) kitUnnamed = 0; }
 	if (kitOnLog) kitOnLog(kitLastLog);
 	strncat(kitAllLog, kitLastLog, sizeof kitAllLog - 1 - strlen(kitAllLog));
 	if (!kitQuiet) fputs(kitLastLog, stdout);
@@ -166,6 +169,14 @@ struct OSObject {
 #define OSSafeReleaseNULL(x) do { if (x) { (x)->release(); (x) = nullptr; } } while (0)
 
 struct OSDictionary : OSObject {};
+struct OSArray : OSObject {
+	std::vector<OSObject *> of;
+	static OSArray *withCapacity(unsigned) { return new OSArray; }
+	~OSArray() { for (OSObject *o : of) o->release(); }
+	bool setObject(OSObject *o) { o->retain(); of.push_back(o); return true; }
+	unsigned getCount() const { return (unsigned)of.size(); }
+	OSObject *getObject(unsigned i) const { return i < of.size() ? of[i] : nullptr; }
+};
 /* (the platform object: properties that outlive a driver) */
 struct IOService : OSObject {
 	std::map<std::string, OSObject *> props;
@@ -198,7 +209,7 @@ struct IOBufferMemoryDescriptor : OSObject {
 	static IOBufferMemoryDescriptor *inTaskWithPhysicalMask(void *, IOOptionBits, uint64_t n, uint64_t mask)
 	{
 		static uint64_t next = 0x10000000;
-		if (++kitDmaCalls == kitDmaFail || n > kitDmaMax) return nullptr;
+		if (++kitDmaCalls == kitDmaFail || n > kitDmaMax) { kitUnnamed = n; return nullptr; }
 		if (uint64_t a = mask & (0 - mask); a > 4096) next = (next + a - 1) & ~(a - 1);
 		auto *m = new IOBufferMemoryDescriptor;
 		m->va = (uint8_t *)aligned_alloc(4096, (n + 4095) & ~4095ull); m->len = n; m->pa = next; next += (n + 8191) & ~4095ull;

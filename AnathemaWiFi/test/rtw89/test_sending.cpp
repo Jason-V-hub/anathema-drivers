@@ -28,10 +28,10 @@ enum { DEVICE = 0xc852 };
 
 extern "C" {
 extern struct card_counts { unsigned long data, clear, keyless, eapol, bye, early, lost, back, thrown, orphans, open; } card_seen;
-extern unsigned card_asked, card_answers;
+extern unsigned card_asked, card_answers, card_changes, card_soon;
 extern void (*card_on_mgmt)(void), card_pull(bool out), card_ones(void (*fatal)(void)), (*card_answer)(const uint8_t *f, unsigned len);
 extern int card_lose, card_dumb, card_stuck, card_has_key, card_slow;
-uint64_t rtw_os_now_ns(void); void host_settle(void); extern void (*host_on_worker_sleep)(void); int card_begin(void); int card_associate(uint8_t bssid[6]); void card_time(unsigned); unsigned card_keeps(void); unsigned card_waiting(void); unsigned card_unreported(void); void card_anew(void);
+int card_scanning(void); uint64_t rtw_os_now_ns(void); void host_settle(void); extern void (*host_on_worker_sleep)(void); int card_begin(void); int card_associate(uint8_t bssid[6]); void card_time(unsigned); unsigned card_keeps(void); unsigned card_waiting(void); unsigned card_unreported(void); void card_anew(void);
 void card_second(void); unsigned card_limit(unsigned set); bool card_given_up(void); extern uint64_t (*host_clock)(void); void card_on_sleep(void (*)(void)); void card_commands(unsigned);
 extern void (*card_data)(const uint8_t *eth, unsigned len); void card_hold(bool);
 void card_airs(const uint8_t *to, const uint8_t *from, const uint8_t *net, unsigned qos, bool sealed, unsigned pn, const uint8_t *body, unsigned n);
@@ -40,15 +40,20 @@ bool anx_fw_get(const char *, const uint8_t **, size_t *) { return false; }
 bool anx_fw_need(const char *const *, unsigned) { return true; }
 }
 void rtw_xnu_reserve() {} void rtw_xnu_detach() {} void rtw_xnu_kick() {} void rtw_xnu_run(bool) {}
-bool rtw_xnu_attach(IOPCIDevice *, void (*)(void *), void *) { return true; }
+bool rtw_xnu_attach(IOPCIDevice *, void (*)(void *), void *, IOUSBHostInterface *) { return true; }
 void rtw_xnu_counts(struct rtw_xnu_counts *c) { memset(c, 0, sizeof *c); }
 
 static int bad, wpaSays;
+static uint8_t groupNumber = 1;
 static bool keyData;                     /* the answer is no message 4: it has key data */
 int testWpaInput(struct anx_wpa *w, const uint8_t *in, size_t len, uint8_t *out, size_t *n)
 {
 	if (wpaSays & ANX_WPA_EV_INSTALL_PTK)
 		for (unsigned i = 0; i < 16; i++) w->ptk[32 + i] = (uint8_t)rand();
+	if (wpaSays & ANX_WPA_EV_INSTALL_GTK) {
+		w->gtk_idx = groupNumber; w->gtk_len = 16;
+		for (unsigned i = 0; i < 16; i++) w->gtk[i] = (uint8_t)rand();
+	}
 	memset(out, 0x11, 99); *n = 99;
 	static const uint8_t head[7] = { 2, 3, 0, 95, 2, 0x03, 0x0a };    /* message 4: only that may leave in clear once the keys are set */
 	memcpy(out, head, 7); out[97] = 0; out[98] = keyData;
@@ -297,7 +302,73 @@ static void message4Lost()
 	puts("message 4 lost: looked at");
 }
 
+/* The card reports an error that only a full reset cures. That takes the driver's list of keys away first, and stops the card after that, with
+ * sleeps in between: macOS goes on sending in them, an answer to a new handshake may come too, and the card still sends */
+extern "C" { void card_error(uint32_t err); bool card_between(void); void card_other_thread(void); extern void (*card_sent)(const uint8_t *f, unsigned len, bool enc); int rtw_sta_tx(const uint8_t *eth, size_t len); }
+static unsigned between, bareData, bareEapol, sentBetween;
+static void looks(const uint8_t *f, unsigned len, bool enc)     /* (the card's lock is held) */
+{
+	if ((f[0] & 0x0c) != 8 || !(f[1] & 0x40)) return;
+	sentBetween++;
+	if (enc) return;
+	bool eapol = false;
+	for (unsigned i = 24; i + 8 <= len && i <= 34; i += 2) eapol |= f[i] == 0xaa && f[i + 6] == 0x88 && f[i + 7] == 0x8e;
+	(eapol ? bareEapol : bareData)++;
+}
+static void resetSleeps()
+{
+	static const uint8_t d[100] = { 2, 9, 9, 9, 9, 9, 0, 0xe0, 0x4c, 0x12, 0x34, 0x56, 8, 0, 0x45 }, e[113] = { 2, 0, 0, 0, 0, 1, 0, 0xe0, 0x4c, 0x12, 0x34, 0x56, 0x88, 0x8e, 2, 3, 0, 95, 2, 0x13, 0x02 };
+	if (!card_between()) return;
+	between++;
+	for (int i = 0; i < 8; i++) rtw_sta_tx(d, sizeof d);
+	rtw_sta_tx(e, sizeof e);
+	if (getenv("OTHER_THREAD")) card_other_thread();
+	usleep(300);                                            /* (whoever else could send gets the time to) */
+	card_time(40);
+}
+static int resets(uint32_t err)
+{
+	joined(); fill();
+	card_sent = looks; sentBetween = bareData = bareEapol = 0;
+	host_on_worker_sleep = resetSleeps;
+	card_error(err);
+	for (int i = 0; i < 20000 && !card_given_up(); i++) { rtw_os_now_ns(); usleep(100); if (i % 10 == 0) IOSleep(1); }
+	T(card_given_up(), "the reset never ended");
+	card_time(~0u);
+	printf("reset %x: %u sleeps between the keys and the end, %u sent under a key or meant to be, bare: %u data, %u EAPOL\n", err, between, sentBetween, bareData, bareEapol);
+	T(between, "nothing to see: no sleep in between");
+	T(!bareData && !bareEapol, "%u data and %u EAPOL frames without their key", bareData, bareEapol);
+	return bad;
+}
 static void newKey() { wpaSays = ANX_WPA_EV_SEND | ANX_WPA_EV_INSTALL_PTK | ANX_WPA_EV_DONE; b->eapolLen = 99; b->rekey(); }
+
+/* The access point uses a new group key as soon as it has our answer: that leaves once the card has said that the key is in, and it leaves
+ * all the same when the card refuses the key or never says anything. (200 ms of a change: this card never calls its queues
+ * empty, and Realtek's code waits that long for it before an old key goes) */
+static void groupKeys()
+{
+	joined(); load = false; while (card_keeps()) IOSleep(1);
+	auto change = [&](const char *what, unsigned most) {
+		card_changes = card_soon = 0; memset(&card_seen, 0, sizeof card_seen);
+		wpaSays = ANX_WPA_EV_SEND | ANX_WPA_EV_INSTALL_GTK; b->eapolLen = 99;
+		uint64_t t = cardMs(); b->rekey(); t = cardMs() - t;
+		for (int j = 0; j < 50 && (card_keeps() || !card_seen.eapol); j++) IOSleep(1);
+		T(card_seen.eapol == 1, "%s: %lu answers", what, card_seen.eapol);
+		T(t <= most, "%s: %llu ms until the answer", what, (unsigned long long)t);
+		T(b->linkState == kLinkUp, "%s: the link ended", what);
+		return card_soon;
+	};
+	for (int i = 0; i < 40; i++) {
+		groupNumber = (uint8_t)(1 + (i & 1)); card_slow = i % 4 * 5;
+		T(!change("a new group key", 300), "the answer to group key %d left before the card had the key", i);
+		IOSleep(20);
+	}
+	card_slow = 0; groupNumber = 5; change("a group key that is refused", 100);
+	groupNumber = 3; card_slow = 5000; change("a group key the card says nothing about", 1200);
+	card_slow = 0; b->doDisconnect(3, false); IOSleep(1); b->events = 0;
+	memset(&card_seen, 0, sizeof card_seen); groupNumber = 1;
+	puts("group keys: looked at");
+}
 
 int main()
 {
@@ -308,8 +379,10 @@ int main()
 	KIT_CHECK(b->attach(), "attach");
 	kitOnSleep = tick; card_on_sleep(tick); host_on_worker_sleep = slowCard; host_clock = [] { return kitNs; };
 	memcpy(b->mac, "\x00\xe0\x4c\x12\x34\x56", 6);
+	if (getenv("RESET")) { resets((uint32_t)strtoul(getenv("RESET"), nullptr, 0)); printf("%d FAILED\n", bad); fflush(stdout); _exit(bad != 0); }
 	leavesInHandshake();
 	message4Lost();
+	groupKeys();
 	if (getenv("MESSAGE4")) { printf("%d FAILED\n", bad); fflush(stdout); _exit(bad != 0); }
 	joined();
 
@@ -488,6 +561,9 @@ int main()
 		kitNs = host_clock(); kitOnSleep = was; host_clock = clock;
 		T((b->events & EV_FW_ERROR) && since <= 5000, "no power in the middle of a scan: %s after %llu ms", b->events & EV_FW_ERROR ? "noticed" : "not noticed", (unsigned long long)since);
 		b->events = 0;
+		/* this test joins next without the new start that the front end makes then, and that ends the scan: so wait for the scan's worker */
+		for (int i = 0; i < 5000 && card_scanning(); i++) usleep(1000);
+		T(!card_scanning(), "no power in the middle of a scan: it doesn't end");
 		card_anew();
 	}
 	{       /* a scan without an end: nobody knows on which channel the card is now, so the access point is asked. Not when a scan ends well */

@@ -78,6 +78,7 @@ uint32_t qwx_os_random(void);
 /* contiguous, below 4 GiB, aligned, zeroed; *HANDLE for the free */
 void	*qwx_os_dma_alloc(size_t size, size_t align, uint64_t *paddr, void **handle);
 void	qwx_os_dma_free(void *handle);
+bool	qwx_os_dma_room(size_t size);
 uint32_t qwx_os_pci_read(void *ctx, uint32_t off);
 void	qwx_os_pci_write(void *ctx, uint32_t off, uint32_t val);
 /* the embedded firmware image NAME ("WCN6855/hw2.1" + "/" + "amss"), 0 or ENOENT */

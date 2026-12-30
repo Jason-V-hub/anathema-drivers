@@ -4,7 +4,7 @@
 # test_offer_again.sh FOLDER-FOR-THE-PROGRAM [mutants]; SRC, HSRC=FILE another AnxWiFiController.cpp, anx_offer_again.h
 set -e; cd "$(dirname "$0")"; t=$1; mkdir -p "$t"; src=${SRC:-../src/AnxWiFiController.cpp} h=${HSRC:-../include/anx_offer_again.h}
 body() { awk -v f="$1" 'index($0, f) == 1 {on=1} on {print} on && /^}/ {n++; exit} END {exit !n}' "$src"; }
-{ grep -v '^#include\|^#pragma' "$h"; body 'bool AnxWiFiBus::start('; body 'void AnxWiFiBus::stop('; body 'void AnxWiFiBus::free('; } > "$t/offer_again.inc"
+{ grep -v '^#include\|^#pragma' "$h"; body 'bool AnxWiFiBus::start('; body 'void AnxWiFiBus::stop('; body 'void AnxWiFiBus::closeUsb('; body 'void AnxWiFiBus::free('; } > "$t/offer_again.inc"
 grep -v '^#include' ../../shared/fw_file.cpp > "$t/fw_file.inc"
 ${CXX:-clang++} -std=gnu++17 -g -O1 -w -fsanitize=address,undefined -I"$t" test_offer_again.cpp -lpthread -o "$t/test_offer_again"
 [ -z "${BUILD_ONLY:-}" ] || exit 0
@@ -23,6 +23,7 @@ personalities not given back|s/\t\tgIOCatalogue->addDrivers\([^\n]*\n/\t\t;\n/
 offered at once|s/kAnxOfferAgainMs = 5000/kAnxOfferAgainMs = 1/
 personalities never let go|s/\tOSSafeReleaseNULL\(a\);\n//
 let go but still pointed at|s/\tgAnxPersonalities = nullptr;\n//
+a stick's interface stays open|S:s/\tcloseUsb\(\);\n(\tIOService::stop)/$1/
 kept once per card|s/\tif \(gAnxPersonalities\)\n\t\treturn;\n//; s/OSCompareAndSwapPtr\(nullptr, keep, \(void \*volatile \*\)&gAnxPersonalities\)/(gAnxPersonalities = keep)/
 M
 echo "$i mutants, $missed missed"; [ $missed = 0 ]
