@@ -85,11 +85,12 @@ struct xtx_files_ops {
 };
 
 enum { XTX_FILES_IDLE, XTX_FILES_CLOSED, XTX_FILES_READY };
-enum { XTX_FILES_LOST = -1 };	// xtx_files_put
 // Zero-initialize, and keep it and the ops for as long as the set is loaded. Any thread may call any function.
 struct xtx_files {
-	int state;	// CLOSED: load or unload is at work, and has the rest for itself
-	int borrowed;	// what xtx_files_get gave and xtx_files_put has not had back
+	// READY + n holds n references. Only READY can transition to CLOSED
+	// during unload, so a refused unload never hides a loaded set.
+	int state;
+	int lost; // permanent refusal after an unmatched release
 	const struct xtx_files_ops *ops;
 	struct xtx_c8_set set;
 	int no_memory;
@@ -270,46 +271,47 @@ static inline int xtx_files_load(struct xtx_files *s, const struct xtx_files_ops
 
 static inline int xtx_files_ready(const struct xtx_files *s)
 {
-	return __atomic_load_n(&s->state, __ATOMIC_SEQ_CST) == XTX_FILES_READY;
+	return __atomic_load_n(&s->state, __ATOMIC_SEQ_CST) >= XTX_FILES_READY;
 }
 
-// Release exactly once per successful lookup. An unmatched put at zero leaves
-// the set permanently busy. Never let an untrusted count wrap back to zero.
+// Each successful lookup requires exactly one put. A second put while
+// someone else holds a reference cannot be distinguished from their put.
 static inline void xtx_files_put(struct xtx_files *s)
 {
-	int have = __atomic_load_n(&s->borrowed, __ATOMIC_SEQ_CST);
-	while (have != XTX_FILES_LOST) {
-		int next = have > 0 ? have - 1 : XTX_FILES_LOST;
-		if (__atomic_compare_exchange_n(&s->borrowed, &have, next, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) return;
-	}
+	int have = __atomic_load_n(&s->state, __ATOMIC_SEQ_CST);
+	do {
+		if (have <= XTX_FILES_READY) {
+			__atomic_store_n(&s->lost, 1, __ATOMIC_SEQ_CST);
+			return;
+		}
+	} while (!__atomic_compare_exchange_n(&s->state, &have, have - 1, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST));
 }
 
-// Successful lookup holds the bytes until xtx_files_put.
 static inline int xtx_files_get(struct xtx_files *s, const char *name, const void **data, size_t *size)
 {
 	if (!data || !size) return -1;
 	*data = NULL;
 	*size = 0;
-	// Count before checking state. Unload closes the set before checking the count.
-	int have = __atomic_load_n(&s->borrowed, __ATOMIC_SEQ_CST);
+	// Consult only immutable metadata until a reference is held.
+	if (!name) return -1;
+	size_t i = 0;
+	while (i < XTX_C8_COUNT && strcmp(name, xtx_c8_pins[i].name)) ++i;
+	if (i == XTX_C8_COUNT || __atomic_load_n(&s->lost, __ATOMIC_SEQ_CST)) return -1;
+	int have = __atomic_load_n(&s->state, __ATOMIC_SEQ_CST);
 	do {
-		if (have < 0 || have == INT32_MAX) return -1;
-	} while (!__atomic_compare_exchange_n(&s->borrowed, &have, have + 1, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST));
-	if (xtx_files_ready(s) && !xtx_c8_lookup(&s->set, name, data, size)) return 0;
+		if (have < XTX_FILES_READY || have == INT32_MAX) return -1;
+	} while (!__atomic_compare_exchange_n(&s->state, &have, have + 1, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST));
+	if (!xtx_c8_lookup(&s->set, name, data, size)) return 0;
 	xtx_files_put(s);
 	return -1;
 }
 
-// Refuse while the set is borrowed or the count is invalid.
 static inline int xtx_files_unload(struct xtx_files *s)
 {
 	int ready = XTX_FILES_READY;
+	if (__atomic_load_n(&s->lost, __ATOMIC_SEQ_CST)) return XTX_FILES_BUSY;
 	if (!__atomic_compare_exchange_n(&s->state, &ready, XTX_FILES_CLOSED, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
 		return ready == XTX_FILES_IDLE ? XTX_FILES_OK : XTX_FILES_BUSY;
-	if (__atomic_load_n(&s->borrowed, __ATOMIC_SEQ_CST)) {
-		__atomic_store_n(&s->state, XTX_FILES_READY, __ATOMIC_SEQ_CST);
-		return XTX_FILES_BUSY;
-	}
 	xtx_c8_clear(&s->set);
 	__atomic_store_n(&s->state, XTX_FILES_IDLE, __ATOMIC_SEQ_CST);
 	return XTX_FILES_OK;

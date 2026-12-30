@@ -139,13 +139,13 @@ static void nothing_kept(void)
 {
 	const void *p = &s;
 	size_t n = 9;
-	CHECK(!xtx_files_ready(&s) && !live && !handles && !s.borrowed && s.state == XTX_FILES_IDLE);
+	CHECK(!xtx_files_ready(&s) && !live && !handles && !s.lost && s.state == XTX_FILES_IDLE);
 	for (int i = 0; i < N; i++) CHECK(!s.set.slot[i].data && xtx_files_get(&s, xtx_c8_pins[i].name, &p, &n) && !p && !n);
 	p = &s; n = 9; s.state = XTX_FILES_CLOSED;	// while load or unload is at work
 	CHECK(xtx_files_get(&s, xtx_c8_pins[0].name, &p, &n) && !p && !n);
 	s.state = XTX_FILES_IDLE;
 	CHECK(xtx_files_get(&s, xtx_c8_pins[0].name, NULL, &n) && xtx_files_get(&s, xtx_c8_pins[0].name, &p, NULL));
-	CHECK(!s.borrowed);
+	CHECK(s.state == XTX_FILES_IDLE && !s.lost);
 }
 
 static void refused(int why, const char *name)
@@ -167,7 +167,7 @@ static void loaded(const struct xtx_files_ops *o)
 		CHECK(!xtx_files_get(&s, xtx_c8_pins[i].name, &p, &n) && n == xtx_c8_pins[i].size && !memcmp(p, good[i], n));
 		xtx_files_put(&s);
 	}
-	CHECK(xtx_files_get(&s, "amdgpu/gc_11_0_0_toc.bin", &p, &n) && !p && xtx_files_get(&s, "gc_11_0_0_me.bin", &p, &n) && !s.borrowed);
+	CHECK(xtx_files_get(&s, "amdgpu/gc_11_0_0_toc.bin", &p, &n) && !p && xtx_files_get(&s, "gc_11_0_0_me.bin", &p, &n) && s.state == XTX_FILES_READY);
 }
 
 static void unloaded(void) { CHECK(xtx_files_unload(&s) == XTX_FILES_OK); nothing_kept(); }
@@ -190,9 +190,16 @@ static void play(void)
 	const void *p, *q;
 	size_t n;
 	CHECK(!xtx_files_get(&s, xtx_c8_pins[2].name, &p, &n));
+	CHECK(s.state == XTX_FILES_READY + 1);
 	CHECK(xtx_files_load(&s, &played) == XTX_FILES_BUSY && live == N && xtx_files_unload(&s) == XTX_FILES_BUSY);
 	CHECK(xtx_files_ready(&s) && !memcmp(p, good[2], n) && !xtx_files_get(&s, xtx_c8_pins[2].name, &q, &n) && p == q);
+	CHECK(s.state == XTX_FILES_READY + 2);
+	const void *missing = q;
+	size_t length = n;
+	CHECK(xtx_files_get(&s, "unknown", &missing, &length) && !missing && !length);
+	CHECK(xtx_files_unload(&s) == XTX_FILES_BUSY && s.state == XTX_FILES_READY + 2);
 	xtx_files_put(&s);
+	CHECK(s.state == XTX_FILES_READY + 1 && !memcmp(q, good[2], n));
 	CHECK(xtx_files_unload(&s) == XTX_FILES_BUSY);
 	xtx_files_put(&s);
 	unloaded();
@@ -283,13 +290,16 @@ static void one_too_many(void)
 	size_t n;
 	fresh();
 	CHECK(xtx_files_load(&bad, &played) == XTX_FILES_OK);
-	bad.borrowed = INT32_MAX;
+	bad.state = INT32_MAX - 1;
+	CHECK(!xtx_files_get(&bad, xtx_c8_pins[2].name, &p, &n));
 	CHECK(xtx_files_get(&bad, xtx_c8_pins[2].name, &p, &n) && !p && !n);
-	CHECK(bad.borrowed == INT32_MAX && xtx_files_unload(&bad) == XTX_FILES_BUSY);
-	bad.borrowed = 0;
+	CHECK(bad.state == INT32_MAX && xtx_files_unload(&bad) == XTX_FILES_BUSY);
+	xtx_files_put(&bad);
+	CHECK(bad.state == INT32_MAX - 1);
+	bad.state = XTX_FILES_READY;
 	xtx_files_put(&bad);
 	CHECK(xtx_files_get(&bad, xtx_c8_pins[2].name, &p, &n) && !p && !n);
-	CHECK(bad.borrowed == XTX_FILES_LOST);
+	CHECK(bad.lost);
 	xtx_files_put(&bad);
 	CHECK(xtx_files_unload(&bad) == XTX_FILES_BUSY && xtx_files_ready(&bad));
 	xtx_c8_clear(&bad.set);		// only the test may

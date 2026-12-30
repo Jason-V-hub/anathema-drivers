@@ -14,7 +14,11 @@ temporary directory. It covers missing or changed files, partial reads,
 link and ownership checks, bounded waits, concurrent lookups and teardown.
 A lookup holds its bytes until the caller releases them exactly once.
 The model rejects saturated borrow counts. A release at zero prevents
-future lookups and unloads.
+future lookups and unloads. Readiness and the number of active references
+share one atomic state. An unload that finds a reference leaves that state
+unchanged, and a lookup outside the manifest never takes a reference.
+The counter cannot distinguish a duplicate release from another user's
+release while other references are outstanding.
 
 The reference profile for PCI `1002:744c` revision C8 assumes PSP loading,
 GC 11.0.0, MES scheduler 2 and SDMA 6.0.0. Eleven names, sizes and hashes
