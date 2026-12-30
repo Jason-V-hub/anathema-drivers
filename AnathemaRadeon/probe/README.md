@@ -38,6 +38,13 @@ IOMatchCategory, so it does not get in the way of other display drivers.
 - Boot args: `radeonprobe=off` (do nothing), `radeonprobe=mmindex` (table through MM_INDEX), `radeonprobe=bar2` (QEMU
   test with `-device ati-vga` only: registers from BAR2).
 
+`Versions` lists the display controller (`DCN`) and, when present, the memory hub
+(`MMHUB`) separately. The new field follows `NBIF` and uses the same die 0,
+instance 0 rule. Older probes omit it. Report these versions from the same
+adapter as GC and SDMA. They can help select the display headers to check
+without sharing the addresses in `IPDiscovery`. They do not establish which
+pipes are active or whether an engine can run.
+
 Build: `XNU=... IOKIT_HEADERS=... probe/build.sh`. Tests: `host-tests/run.sh` (ASan/UBSan, hand-built tables, no device
 data). Linux comparison on the same machine: `sudo linux-ref.sh` (do not commit its output).
 `amd/discovery.h` and `amd/soc15_hw_ip.h` are AMD's, unchanged (MIT); `hwnames.h` and `fwtable.h` carry names from

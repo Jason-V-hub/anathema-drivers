@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../radeon_probe.h"
+#include "../version_report.h"
 
 static uint8_t bin[RP_DISCOVERY_TMR_SIZE];
 static size_t at;
@@ -333,6 +334,20 @@ int main(void)
 	assert(rp_version(&r, 11) == RP_IP_VERSION(11, 5, 2));
 	assert(rp_version(&r, 12) == RP_IP_VERSION(4, 0, 5));  // VCN: en/decode bits gone
 	assert(rp_version(&r, 271) == RP_IP_VERSION(3, 5, 0));
+	char versions[200];
+	rp_format_versions(&r, versions, sizeof(versions), snprintf);
+	assert(!strcmp(versions, "GC 11.5.2 DCN 3.5.0 PSP 14.0.4 SMU 14.0.4 SDMA 6.1.2 "
+	                         "VCN 4.0.5 VPE 6.1.3 NBIF 7.11.3 MMHUB 3.3.1 "));
+	// A short destination never publishes part of the next version.
+	rp_format_versions(&r, versions, sizeof("GC 11.5.2 DCN"), snprintf);
+	assert(!strcmp(versions, "GC 11.5.2 "));
+	// A secondary MMHUB instance alone does not supply its primary version.
+	assert(r.block[8].hw_id == MMHUB_HWID);
+	r.block[8].instance = 1;
+	rp_format_versions(&r, versions, sizeof(versions), snprintf);
+	assert(!strcmp(versions, "GC 11.5.2 DCN 3.5.0 PSP 14.0.4 SMU 14.0.4 SDMA 6.1.2 "
+	                         "VCN 4.0.5 VPE 6.1.3 NBIF 7.11.3 "));
+	r.block[8].instance = 0;
 	assert(!r.block[0].base2 && r.block[1].base2==0x2002);
 	assert(r.block[0].base0 == 0x1000 && r.block[11].variant == 1 && r.block[11].subrev == 2);
 	seen[0] = 0;
