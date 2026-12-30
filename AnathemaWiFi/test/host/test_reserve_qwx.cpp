@@ -59,6 +59,10 @@ int main()
 	unload(); kitDmaMax = all;
 	OSObject *odd = new OSObject; pl->setProperty(kReserveKey, odd);
 	takeReserve(); R(reserve && reserve->pa != first, "odd property: no memory of its own"); R(odd->refs == 1, "odd property: %d counts", odd->refs);
+	/* room for what is good to have: only in the reserve, and asking takes none of it */
+	uint32_t was = reserveN; R(qwx_os_dma_room(0x420000) && reserveN == was, "no room in %zu bytes, or taken by the question", reserve->size);
+	R(!qwx_os_dma_room(reserve->size + 1), "room for more than there is");
+	DmaMem *r = reserve; reserve = nullptr; R(!qwx_os_dma_room(0x420000), "room without a reserve"); reserve = r;
 	printf("test_reserve_qwx: %d checks, %d bad\n", checks, bad);
 	return bad != 0;
 }

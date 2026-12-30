@@ -259,6 +259,13 @@ for x in ring mhi key; do
 	ASAN_OPTIONS=detect_leaks=0 "$t/test_${x}_qwx"
 done
 later qwx env NOINC=$t/noinc bash test/mutants_ring.sh
+# the same source on a card that comes when macOS has no large piece of memory left
+for x in RINGS IMAGE; do
+	clang -std=gnu11 $CF -D$x -fno-sanitize=alignment -O1 -w -ffunction-sections -fdata-sections -I"$t/noinc" -Isrc/qwx test/host/test_pieces_qwx.c \
+		-no-pie -Wl,--gc-sections -Wl,--unresolved-symbols=ignore-all -o "$t/test_pieces_qwx"
+	ASAN_OPTIONS=detect_leaks=0 "$t/test_pieces_qwx"
+done
+later qwx env NOINC=$t/noinc bash test/mutants_qwx_pieces.sh
 # no memory for the Qualcomm card's rings and buffers: each request refused once (qwx_xnu.c: its packets and its memory)
 later qwx env NOINC=$t/noinc bash test/nomem_qwx.sh
 later all env OI="$OI" OM="$OM" OQ="$OQ" OR= INC=$t/rekey bash test/mutants_master.sh

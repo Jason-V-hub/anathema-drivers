@@ -727,6 +727,16 @@ void *qwx_os_dma_alloc(size_t size, size_t align, uint64_t *paddr, void **handle
 	return va;
 }
 
+/* Is there so much in one piece in the reserve? (for what is good to have, and must not take the last large pieces of macOS) */
+bool qwx_os_dma_room(size_t size)
+{
+	DmaMem *d = cutReserve((size + 4095) & ~(size_t)4095, 4096);
+	if (!d)
+		return false;
+	giveBack(d);
+	return true;
+}
+
 void qwx_os_dma_free(void *handle)
 {
 	DmaMem *d = (DmaMem *)handle;
