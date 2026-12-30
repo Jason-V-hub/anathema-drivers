@@ -128,6 +128,18 @@ static void sizes()
 	assert(!anaSurfaceInside(0, 1920, 1081, 7680, size) && !anaSurfaceInside(size + 1, 1, 1, 4, size));
 	assert(!anaSurfaceInside(0, 0x40000001, 1, 4, size));   // width * 4 is 4 in 32 bits
 	assert(!anaSurfaceInside(0, 0, 1, 4, size) && !anaSurfaceInside(0, 1, 0, 4, size));
+	// A 6 x 5 screen with eight padding bytes per row. Sweep the mapping end through every byte.
+	// A failed first mapping must leave even a partially visible previous picture alone.
+	for (uint32_t mem = 0; mem <= 160; mem++) for (uint32_t px = 0; px <= 7; px++) for (uint32_t rows = 0; rows <= 6; rows++) {
+		uint8_t b[200];
+		memset(b, 7, sizeof b);
+		anaBlackRest(b, 6, 5, 32, mem, px, rows);
+		for (uint32_t i = 0; i < sizeof b; i++) {
+			const uint32_t y = i / 32, x = i % 32;
+			const bool screen = x < 24 && y < 5 && y * 32 + 24 <= mem, copied = x < px * 4 && y < rows;
+			assert(b[i] == (px && rows && screen && !copied ? 0 : 7));
+		}
+	}
 }
 
 // A pipe that ends while its framebuffer, both timers and the family are busy: nothing reaches it afterwards.

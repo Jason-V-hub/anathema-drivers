@@ -2,6 +2,7 @@
 // checks the code the kext runs.
 #pragma once
 #include <stdint.h>
+#include <string.h>
 
 // at: offset of the next row in the surface's memory (size bytes); line: bytes of a row that are copied; bpr: from one row
 // to the next; left: rows still to copy. Returns how many rows the window covers, 0 when the next row does not lie inside
@@ -34,4 +35,19 @@ static inline bool anaSurfaceInside(uint64_t off, uint32_t w, uint32_t h, uint32
 {
 	const uint64_t line = (uint64_t)w * 4;
 	return w && h && line <= bpr && off <= size && (uint64_t)bpr * (h - 1) + line <= size - off;
+}
+
+// A partial frame starts at the top left. Blacken only the uncovered pixels after the last source read.
+// Leave row padding and any incomplete destination row alone. No rows copied means keep the old picture.
+static inline void anaBlackRest(uint8_t *base, uint32_t width, uint32_t height, uint64_t rowBytes, uint64_t size, uint32_t px, uint32_t rows)
+{
+	if (!rows || !px || (px >= width && rows >= height)) return;
+	const uint64_t line = (uint64_t)width * 4;
+	const uint32_t all = anaRowsInside(height, line, rowBytes, size);
+	const uint64_t copied = (uint64_t)px * 4;
+	if (copied < line)
+		for (uint32_t y = 0; y < rows && y < all; y++)
+			memset(base + y * rowBytes + copied, 0, line - copied);
+	for (uint32_t y = rows; y < all; y++)
+		memset(base + y * rowBytes, 0, line);
 }

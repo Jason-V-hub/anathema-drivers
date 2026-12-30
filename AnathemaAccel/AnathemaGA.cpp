@@ -1449,9 +1449,8 @@ static void dp_show(void *self, void *sfc)         // the pipe's surface for pla
 	// exhaustion"; at least 2000 entries, a 4K frame has 8100 pages).
 	const bool wired = md->prepare() == kIOReturnSuccess;
 	uint64_t mapping = 0;
-	// (AnathemaFB's own writes check must not take this copy for somebody else's)
-	if (p.ops->copyBegin) p.ops->copyBegin(fb);
-	for (uint32_t y = 0; y < rows;) {
+	uint32_t y = 0;
+	while (y < rows) {
 		const uint64_t at = off + (uint64_t)y * bpr;
 		uint64_t start, len;
 		const uint32_t n = anaCopyWindow(at, (uint64_t)px * 4, bpr, rows - y, srcLen, dpCopyWindow, &start, &len);
@@ -1461,6 +1460,8 @@ static void dp_show(void *self, void *sfc)         // the pipe's surface for pla
 		IOMemoryMap *map = wired ? md->createMappingInTask(kernel_task, 0, opt | kIOMapPrefault, start, len) : nullptr;
 		if (!map) map = md->createMappingInTask(kernel_task, 0, opt, start, len);
 		if (!map) break;
+		// Announce only when the first window is ready. Pair every copyBegin with a flush.
+		if (!y && p.ops->copyBegin) p.ops->copyBegin(fb);
 		const uint64_t m1 = mach_absolute_time();
 		const uint8_t *src = (const uint8_t *)map->getVirtualAddress() + (at - start);
 		for (uint32_t k = 0; k < n; k++, y++) {
@@ -1482,6 +1483,8 @@ static void dp_show(void *self, void *sfc)         // the pipe's surface for pla
 		mapping += m1 - m0 + (mach_absolute_time() - m2);
 	}
 	if (wired) md->complete();
+	if (!y) return;       // no source row was mapped: keep the current picture
+	anaBlackRest(sc->base, sc->width, sc->height, sc->rowBytes, sc->size, px, y);
 	const uint64_t t2 = mach_absolute_time(), t1 = t0 + mapping;
 	dp_noteSurface(sfc_getSurfaceID(sfc), px, rows, fmt, sc->base, sc->rowBytes, sc->size);
 	if (track) dp_logAfter(sc, sfc, false);
