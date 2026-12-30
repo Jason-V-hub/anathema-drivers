@@ -5,7 +5,7 @@
 #include "../shared/intel_desk.h"
 #include "../NVClean/src/kext/accelstate.h"
 
-enum HswDeskSays { kDeskNothing, kDeskThere, kDeskGone, kDeskGoneAfterSome, kDeskGood, kDeskPlain, kDeskStuck, kDeskTooSlow, kDeskLoops };
+enum HswDeskSays { kDeskNothing, kDeskThere, kDeskGone, kDeskGoneAfterSome, kDeskGood, kDeskPlain, kDeskStuck, kDeskTooSlow, kDeskLoops, kDeskNotShown };
 struct HswDesk {
 	uint64_t seen, base, first, firstOpen;
 	uint64_t from;                  // the wait for the first picture counts from here: the open, or when a monitor came
@@ -14,10 +14,35 @@ struct HswDesk {
 	uint64_t openAt, goneAt;        // the last WindowServer's own time, with a monitor or without
 	int openPid;
 	uint32_t shortLives;
+	uint32_t jobsBefore;            // finished when this wait began
+	uint64_t drawnAt;               // when the chip had finished enough jobs for a picture
 };
 // The first picture needs the Metal layer's shaders translated and compiled once, which takes this chip's compiler up to 88 s. A PC that is
 // slow to the first WindowServer gets longer (accelPictureLimitNs)
 static const uint64_t kDeskFirstPictureNs = 180000000000ull;
+// But most of that is the compiler, and the chip has nothing to do then. Seen on the HD 4600 with an empty cache: one job, finished in the first
+// second; 24 s of silence; then 13 jobs and the picture in the same second. With the shaders kept: 22 jobs and the picture after 1 s. So the
+// long wait is only for a chip that has nothing to do. A job that stands still is said at once (its limit is the card's own), and a chip that has
+// finished several jobs, or was given none at all, gets kDeskShowNs: longer on a PC that was slow to the first WindowServer
+static const uint32_t kDeskSeveral = 3;
+static const uint64_t kDeskShowNs = 30000000000ull;
+static inline uint64_t hswDeskShowNs(uint64_t firstOpen)
+{
+	const uint64_t half = firstOpen / 2, most = kAccelPictureMostNs / 2;
+	return half < kDeskShowNs ? kDeskShowNs : half < most ? half : most;
+}
+static inline HswDeskSays hswDeskNoPicture(HswDesk *d, uint64_t t, const AccelJobs &jobs, uint32_t jobLimitMs)
+{
+	const uint64_t show = hswDeskShowNs(d->firstOpen);
+	if (jobs.known) {
+		if (jobs.out && jobs.ageMs > jobLimitMs) return kDeskStuck;
+		if (jobs.finished < d->jobsBefore) d->jobsBefore = 0;       // the channel before was closed and took its jobs out of the count
+		if (!d->drawnAt && jobs.finished - d->jobsBefore >= kDeskSeveral) d->drawnAt = t;
+		if (d->drawnAt && t - d->drawnAt >= show) return kDeskNotShown;
+		if (!jobs.submitted && t - d->from >= show) return kDeskTooSlow;
+	}
+	return t - d->from < accelPictureLimitNs(d->firstOpen, kDeskFirstPictureNs) ? kDeskNothing : kDeskTooSlow;
+}
 
 // One chip, up to three screens, and one WindowServer that has them all: what hswDeskLook() is told. A screen without a monitor says
 // nothing while another has one
@@ -85,6 +110,7 @@ static inline HswDeskSays hswDeskLook(HswDesk *d, const IntelDesk &now, uint64_t
 		d->from = d->dark ? t : now.serverAt;
 		d->here = true, d->plain = d->dark = false;
 		d->seen = now.serverAt, d->pid = now.pid, d->base = now.frames, d->first = 0;
+		d->jobsBefore = jobs.finished, d->drawnAt = 0;
 		return d->good ? kDeskNothing : kDeskThere;
 	}
 	if (now.frames != d->base) {
@@ -94,10 +120,7 @@ static inline HswDeskSays hswDeskLook(HswDesk *d, const IntelDesk &now, uint64_t
 		return kDeskGood;
 	}
 	if (d->good || d->plain) return kDeskNothing;
-	if (now.pipe) {
-		const AccelWait w = accelNoPicture(t - d->from, kDeskFirstPictureNs, accelPictureLimitNs(d->firstOpen, kDeskFirstPictureNs), jobs, jobLimitMs);
-		return w == kAccelStuck ? kDeskStuck : w == kAccelTooSlow ? kDeskTooSlow : kDeskNothing;
-	}
+	if (now.pipe) return hswDeskNoPicture(d, t, jobs, jobLimitMs);
 	if (t - d->from < kAccelNoPipeNs) return kDeskNothing;
 	d->plain = true;                                // the shared cache or com.apple.CoreDisplay.plist make it draw in software: nothing against the chip
 	return kDeskPlain;

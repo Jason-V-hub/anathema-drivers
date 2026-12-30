@@ -134,7 +134,29 @@ static int ask(IntelDesk *now)
 		if (fb[i]->callPlatformFunction(kIntelDeskAsk, false, &one, nullptr, nullptr, nullptr) == kIOReturnSuccess) hswDeskAdd(now, one), r = r < 0 ? 1 : r + 1;
 		fb[i]->release();
 	}
+#ifdef DESK_PLANT_NOPICTURE             // never-ship: for the rehearsal of the way back
+	now->frames = 0;
+#endif
 	return r;
+}
+
+// What the chip had done at which time until WindowServer's first picture, on the driver's device where anybody can read it: "5 s 3/3" is
+// 3 jobs handed in and 3 finished after 5 s. From this and nothing else can one tell a chip that stands still from a compiler at work
+static void tellSteps(const HswDesk &d, const IntelDesk &now, uint64_t t, const AccelJobs &jobs)
+{
+	static uint64_t open, told;
+	static char text[600];
+	static bool done;
+	if (!now.serverAt) return;
+	if (now.serverAt != open) { open = now.serverAt; told = 0; done = false; text[0] = 0; }
+	const uint64_t s = (t - open) / 1000000000;
+	const size_t n = strlen(text);
+	if (done || (s < told + 1 && !d.first) || n > sizeof text - 60) return;
+	told = s < 10 ? s : s + 2;
+	snprintf(text + n, sizeof text - n, d.first ? "%s%llu s %u/%u PICTURE" : "%s%llu s %u/%u", n ? ", " : "", s, jobs.submitted, jobs.finished);
+	if (d.first) done = true;
+	pci->setProperty("AnathemaDeskSteps", text);
+	if (done) mk_log("desktop: %s", text);
 }
 
 static void watch(void *)
@@ -166,13 +188,15 @@ static void watch(void *)
 		const uint64_t t = mk_now_ns(), first = d.first;
 		const AccelJobs jobs = accelJobsUnpack(nvc_server_jobs());
 		const HswDeskSays s = hswDeskLook(&d, now, t, jobs, HGT_JOB_ALONE_MS);     // no job may take longer, not even one that nobody waits for
+		tellSteps(d, now, t, jobs);
 		if (!first && d.first) mk_log("desktop: first picture %llu ms after WindowServer's open", (d.first - d.seen) / 1000000);
 		if (s == kDeskPlain) mk_log("desktop: WindowServer draws in software (the shared cache or com.apple.CoreDisplay.plist)");
 		if (s == kDeskGood) mk_log("desktop: good");
-		if (s == kDeskStuck || s == kDeskTooSlow || s == kDeskLoops) {
-			if (s != kDeskLoops) accel_no_picture_log(s == kDeskStuck ? kAccelStuck : kAccelTooSlow, t - d.from, accelPictureLimitNs(d.firstOpen, kDeskFirstPictureNs), d.firstOpen, jobs);
+		if (s == kDeskStuck || s == kDeskTooSlow || s == kDeskLoops || s == kDeskNotShown) {
+			if (s != kDeskLoops) accel_no_picture_log(s == kDeskTooSlow ? kAccelTooSlow : kAccelStuck, t - d.from, accelPictureLimitNs(d.firstOpen, kDeskFirstPictureNs), d.firstOpen, jobs);
 			if (s == kDeskLoops) failed("WindowServer ended twice within seconds");
 			else if (s == kDeskStuck) failed("no picture came from the chip");
+			else if (s == kDeskNotShown) failed("the chip finished its work and no picture came");
 			else failed("no picture came in time, the PC is slow", true);
 			proc_t p = proc_find(now.pid);
 			if (!p) break;
