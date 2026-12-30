@@ -1,7 +1,7 @@
 // tests/bdw_sim.h behind QEMU's hd6000-3d. SPDX-License-Identifier: MIT
 #include "../bdw_sim.h"
 #include "sim.h"
-static_assert(BDW_RP_STATE_CAP == RP_STATE_CAP);
+static_assert(BDW_RP_STATE_CAP == RP_STATE_CAP && BDW_FOUND_ENTRY == Sim::foundEntry);
 
 static void tell(const char *why, uint64_t a) { fprintf(stderr, "hd6000-3d: VIOLATION %s %llx\n", why, (unsigned long long)a); }
 void *bdwNew(uint64_t *gtt, uint32_t *(*ram)(void *, uint64_t), void *of)

@@ -53,7 +53,7 @@ struct Sim {
 	{
 		const uint64_t e = a >> 12 < HGT_GGTT_END ? gttOf ? gttOf(ramOf, a >> 12) : gtt[a >> 12] : 0;
 		uint32_t *p = e & 1 ? page(e) : nullptr;
-		if (!p) { bad("global address without memory", a); hung = true; static uint32_t none; return &none; }
+		if (!p) { bad(e & 1 ? "global address whose entry names no memory" : "global address without an entry", e & 1 ? e : a); hung = true; static uint32_t none; return &none; }
 		return p + (a >> 2 & 1023);
 	}
 	uint64_t pdp(uint32_t n) { return (uint64_t)reg[0x2274 + n * 8] << 32 | reg[0x2270 + n * 8]; }
@@ -341,8 +341,8 @@ struct Sim {
 			reg[RING_HEAD] = (h + n * 4) % bytes;
 		}
 	}
-	void reset() { const uint32_t keep = reg[RESET_CTL]; for (uint32_t r : {RING_CTL, RING_HEAD, RING_TAIL, RING_START, GFX_MODE, RENDER_HWS_PGA}) reg[r] = 0; for (uint32_t i = 0; i < 8; i++) reg[0x2270 + i * 4] = 0;
-		if (!thin) for (uint32_t r : {CACHE_MODE_0, CACHE_MODE_1, L3CNTLREG, HDC_CHICKEN0, ROW_CHICKEN, GT_MODE}) reg[r] = 0;       // the units keep what they hold: nobody promises that a reset clears it
+	void reset() { const uint32_t keep = reg[RESET_CTL]; for (uint32_t r : {RING_CTL, RING_HEAD, RING_TAIL, RING_START, GFX_MODE, RENDER_HWS_PGA}) found(r); for (uint32_t i = 0; i < 8; i++) reg[0x2270 + i * 4] = 0;
+		if (!thin) for (uint32_t r : {CACHE_MODE_0, CACHE_MODE_1, L3CNTLREG, HDC_CHICKEN0, ROW_CHICKEN, GT_MODE}) found(r);       // the units keep what they hold: nobody promises that a reset clears it
 		reg[RESET_CTL] = keep & ~3u; asked = 0; if (!thin) tlb.clear(); gpr = rnd(); ctx = 0; hung = false; busyUntil = 0; resets++; }
 	bool awake(uint32_t r) { return r >= GT_DOMAIN_END || r == GDRST || r == FORCEWAKE_MT || reg[FORCEWAKE_ACK] & 1; }
 	uint32_t rd(uint32_t r)
@@ -392,7 +392,15 @@ struct Sim {
 	void free(HgtMem *m) { for (uint32_t i = 0; i < m->pages; i++) mem.erase(m->bus[i]); kept.erase(m->cpu); ::free(m->cpu); delete[] m->bus; live--; }
 	~Sim() { for (auto &k : kept) { ::free(k.first); delete[] k.second; } }
 	Sim(const Sim &) = delete;
-	Sim() { reg[LCPLL_CTL] = LCPLL_LOCK; reg[RP_STATE_CAP] = 0x040810; reg[FF_THREAD_MODE] = 0; reg[PAT_LO] = 0x1234; reg[PAT_HI] = 0x5678; reg[FUSE2] = 3 << 25; reg[EU_DISABLE1] = 0xffff0000; units = 0xdead; }       // the third slice's units: a GT3 has none
+	// What a MacBook Air 2017 (8086:1626 rev 09) holds behind its firmware, before any driver: read there with bdw-look on 2026-12-29. A reset going back to the same values is a guess
+	static constexpr uint32_t asFound[][2] = {
+		{LCPLL_CTL, 0x4c000000}, {THREAD_STATUS, 0x40030000}, {RP_STATE_CAP, 0x060614}, {FUSE2, 0x46000280}, {EU_DISABLE1, 0xffff0000}, {0x913c, 0xff}, {PAT_LO, 0x03030303}, {PAT_HI, 0x03030303},
+		{GFX_MODE, 0x2800}, {RING_MI_MODE, MODE_IDLE}, {RING_IMR, ~0u}, {RING_INSTPM, 0x6080}, {RING_INSTDONE, 0xfffffffe}, {0x7100, ~0u}, {0xe160, ~0u}, {0xe164, ~0u},
+		{CACHE_MODE_0, 4}, {CACHE_MODE_1, 0x180}, {L3CNTLREG, 0x60000060}, {HDC_CHICKEN0, 0x10}, {ROW_CHICKEN, 0xffff0302}, {ROW_CHICKEN2, 0xffff0001},
+		{RPNSWREQ, 6u << 24}, {RPSTAT1, 0x48308}, {RP_CONTROL, 0xb92}, {0xa090, 0x90040000}, {0xa094, 0x40000}, {FORCEWAKE_MT, 0x10000}};
+	static constexpr uint64_t foundEntry = 0x8c001001;     // the global table is full from the start: its last entry there
+	void found(uint32_t r) { for (const auto &f : asFound) if (f[0] == r) { reg[r] = f[1]; return; } reg[r] = 0; }
+	Sim() { for (const auto &f : asFound) reg[f[0]] = f[1]; units = 0xdead; }
 	static void say(void *c, const char *f, ...) { if (!((Sim *)c)->verbose) return; va_list a; va_start(a, f); printf("  hgt: "); vprintf(f, a); puts(""); va_end(a); }
 	HgtOps ops()
 	{

@@ -23,7 +23,7 @@
 #define TYPE_BDW_ENGINE "bdw-engine"
 OBJECT_DECLARE_SIMPLE_TYPE(BdwEngine, BDW_ENGINE)
 typedef struct { BdwEngine *e; MemoryRegion mr; uint32_t at; } Part;
-struct BdwEngine { DeviceState dev; PCIDevice *card; AddressSpace bar; Part part[4]; void *sim; char *name, *plant; uint32_t at, lpc; bool on; unsigned written, stood; };
+struct BdwEngine { DeviceState dev; PCIDevice *card; AddressSpace bar; MemoryRegion window; Part part[4]; void *sim; char *name, *plant; uint32_t at, lpc; bool on, filled; unsigned written, stood; };
 static const struct { uint32_t at, len; } parts[4] = { { 0x2000, 0x3e000 }, { 0x130044, 4 }, { 0x13805c, 4 }, { BDW_RP_STATE_CAP, 4 } };
 
 static uint32_t *ram(void *of, uint64_t bus)
@@ -40,8 +40,17 @@ static uint64_t entry(void *of, uint32_t n)
 {
     BdwEngine *s = of;
     uint64_t v = 0;
-    address_space_read(&s->bar, 8 * MiB + n * 8ull, MEMTXATTRS_UNSPECIFIED, &v, 8);
+    address_space_read(&s->bar, n * 8ull, MEMTXATTRS_UNSPECIFIED, &v, 8);
     return le64_to_cpu(v);
+}
+/* The firmware leaves the whole table filled. The display's model leaves entries empty; on the chip none is, and the last names the first page (seen 2026-12-29).
+ * At the first look at the engine, not at the reset: the card's own reset comes after ours and empties the table again. */
+static void fill(BdwEngine *s)
+{
+    const uint64_t v = cpu_to_le64(BDW_FOUND_ENTRY);
+    if (s->filled) return;
+    s->filled = true;
+    for (uint32_t n = 0; n < 1 * MiB; n++) if (!(entry(s, n) & 1)) address_space_write(&s->bar, n * 8ull, MEMTXATTRS_UNSPECIFIED, &v, 8);
 }
 static void begin(BdwEngine *s)
 {
@@ -53,16 +62,17 @@ static void begin(BdwEngine *s)
     qemu_system_vmstop_request_prepare();
     qemu_system_vmstop_request(RUN_STATE_PAUSED);
 }
-static uint64_t rd(void *o, hwaddr a, unsigned n) { Part *p = o; return bdwRead(p->e->sim, p->at + a, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)); }
+static uint64_t rd(void *o, hwaddr a, unsigned n) { Part *p = o; fill(p->e); return bdwRead(p->e->sim, p->at + a, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)); }
 static void wr(void *o, hwaddr a, uint64_t v, unsigned n)
 {
     Part *p = o; BdwEngine *s = p->e;
+    fill(s);
     s->written++;
     if (s->at && p->at + a == s->at) begin(s);
     bdwWrite(s->sim, p->at + a, v, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
 }
 static const MemoryRegionOps ops = { .read = rd, .write = wr, .endianness = DEVICE_LITTLE_ENDIAN, .valid = { 4, 4 }, .impl = { 4, 4 } };
-static void again(void *o) { BdwEngine *s = o; bdwPower(s->sim); s->on = false; if (!s->at) begin(s); }
+static void again(void *o) { BdwEngine *s = o; bdwPower(s->sim); s->filled = false; s->on = false; if (!s->at) begin(s); }
 static void realize(DeviceState *d, Error **errp)
 {
     BdwEngine *s = BDW_ENGINE(d);
@@ -73,7 +83,9 @@ static void realize(DeviceState *d, Error **errp)
     if (memory_region_size(bar) != 16 * MiB) { error_setg(errp, "bdw-engine: the card's first BAR isn't 16 MB"); return; }
     s->sim = bdwNew(NULL, ram, s);
     bdwTable(s->sim, entry);
-    address_space_init(&s->bar, bar, "bdw-engine-table");
+    /* An alias of the table alone. The BAR as the root of its own space counts from where the guest has placed it, and QEMU takes an alias of a whole region for the region itself */
+    memory_region_init_alias(&s->window, OBJECT(d), "bdw-engine-table", bar, 8 * MiB, 8 * MiB);
+    address_space_init(&s->bar, &s->window, "bdw-engine-table");
     for (int i = 0; i < 4; i++) {
         s->part[i].e = s; s->part[i].at = parts[i].at;
         memory_region_init_io(&s->part[i].mr, OBJECT(d), &ops, &s->part[i], "bdw-engine", parts[i].len);

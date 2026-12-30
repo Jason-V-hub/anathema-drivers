@@ -105,7 +105,7 @@ static void works()
 	hgtSleep(&r.h); r.s.reset(); r.s.own.assign(HGT_GGTT_END, 0); r.s.reg[FORCEWAKE_ACK] = 0; OK(!hgtWake(&r.h));
 	OK(!r.send(2, store(0x40000004, 2))); OK(r.settle()); OK(*r.word(2, 0) == 1 && *r.word(2, 1) == 2);
 	r.stop();
-	OK(!r.s.live && r.s.reg[PAT_LO] == 0x1234 && r.s.reg[PAT_HI] == 0x5678);
+	OK(!r.s.live && r.s.reg[PAT_LO] == 0x03030303 && r.s.reg[PAT_HI] == 0x03030303);
 	clean(r);
 }
 // Copies of many clients: pieces go from one to the next, and nobody finds anything of the one before

@@ -11,6 +11,7 @@ void bdwEnd(void *);
 void bdwTable(void *, uint64_t (*entry)(void *of, uint32_t n));      // the global table is another device's
 unsigned bdwActed(void *);                      // how often the driver met a planted fault
 #define BDW_RP_STATE_CAP 0x145998               // sim.cpp checks it
+#define BDW_FOUND_ENTRY 0x8c001001ull
 void bdwPower(void *);
 uint32_t bdwRead(void *, uint32_t reg, uint64_t now);
 void bdwWrite(void *, uint32_t reg, uint32_t value, uint64_t now);
