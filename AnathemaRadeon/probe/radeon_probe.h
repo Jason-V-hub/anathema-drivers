@@ -38,7 +38,7 @@ struct rp_result {
 // result leaves count zero and other fields unspecified. err gets a reason.
 int rp_parse_discovery(const uint8_t *bin, size_t len, struct rp_result *out, char *err, size_t errlen);
 const char *rp_hw_name(unsigned hw_id);
-// version of the first instance of hw_id, -1 if absent; VCN's revision drops the en/decode bits [7:6] as amdgpu does
+// First matching hw_id on die 0, instance 0, or -1 if absent. VCN drops the en/decode bits [7:6] as amdgpu does.
 int rp_version(const struct rp_result *r, unsigned hw_id);
 // amdgpu's ucode prefix ("gc_11_5_2"); 0 if the block is absent or uses a legacy chip name (asic_type, not derived here)
 int rp_ucode_prefix(const struct rp_result *r, unsigned hw_id, char *buf, size_t len);

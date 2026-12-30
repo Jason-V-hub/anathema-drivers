@@ -1,12 +1,25 @@
 <!-- SPDX-License-Identifier: MIT -->
 # AnathemaRadeonP0
 
+P0 is a separate probe. Building `AnathemaRadeon.kext` does not add
+`AnathemaRadeonP0.kext` to an installer. When a probe report is missing,
+check the test image's driver list before drawing a conclusion about the card.
+
 Set `RADEON_P0_APERTURE_ONLY=1` when running `build.sh` for a first read-only
 trial. This builds without the MM_INDEX write path, BAR2 test mode and ACPI
 VFCT lookup. It still honors `radeonprobe=off`. Check the `ProbeMode` property
 for `aperture-only`. The probe reads status registers through BAR5. On a
 24 GiB GPU with a 256 MiB BAR0 the discovery table lies outside the aperture,
 so expect a diagnostic and no IP table. This mode never starts a render queue.
+
+## Reading the version report
+
+Keep each service's report with its own PCI device. For each hardware block,
+`Versions` takes the first entry on die 0 with instance 0. For example, a GC
+entry numbered 1 can appear before number 0 in `IPDiscovery`. If only number
+1 is present, GC is omitted from `Versions`. A block on a second die cannot
+fill the gap either. The GC and SDMA firmware name prefixes follow the same
+rule. A reported version or file name does not show that an engine started.
 
 ## Default build
 

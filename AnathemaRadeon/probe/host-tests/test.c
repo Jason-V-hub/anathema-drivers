@@ -238,6 +238,40 @@ static void test_mp0(void)
 #undef SAMPLE
 }
 
+// Versions and the firmware names use die 0, instance 0 of each block. A different
+// instance may come first. These are invented tables, not readings from either card.
+static void test_primary_versions(void)
+{
+	static const struct ipdef blocks[] = {
+		{11, 1, 11, 0, 0, 0, 0, 1}, {42, 1, 6, 0, 0, 0, 0, 1},
+		{42, 0, 5, 2, 6, 0, 0, 1}, {11, 0, 10, 3, 6, 0, 0, 1},
+	};
+	struct rp_result r;
+	char err[80], prefix[32];
+	build(blocks, 4, 4, 1);
+	assert(!rp_parse_discovery(bin, sizeof(bin), &r, err, sizeof(err)) && r.count == 4);
+	assert(rp_version(&r, 11) == RP_IP_VERSION(10, 3, 6));
+	assert(rp_version(&r, 42) == RP_IP_VERSION(5, 2, 6));
+	assert(rp_ucode_prefix(&r, 11, prefix, sizeof(prefix)) && !strcmp(prefix, "gc_10_3_6"));
+	assert(rp_ucode_prefix(&r, 42, prefix, sizeof(prefix)) && !strcmp(prefix, "sdma_5_2_6"));
+
+	// If the primary blocks belong to a second die, neither is a substitute.
+	r.num_dies = 2;
+	r.block[2].die = r.block[3].die = 1;
+	assert(rp_version(&r, 11) == -1 && !rp_ucode_prefix(&r, 11, prefix, sizeof(prefix)));
+	assert(rp_version(&r, 42) == -1 && !rp_ucode_prefix(&r, 42, prefix, sizeof(prefix)));
+
+	// Reuse the result for a different card with just one instance of each.
+	struct ipdef next[] = { blocks[0], blocks[1] };
+	next[0].inst = next[1].inst = 0;
+	build(next, 2, 3, 0);
+	assert(!rp_parse_discovery(bin, sizeof(bin), &r, err, sizeof(err)) && r.count == 2);
+	assert(rp_version(&r, 11) == RP_IP_VERSION(11, 0, 0));
+	assert(rp_version(&r, 42) == RP_IP_VERSION(6, 0, 0));
+	assert(rp_ucode_prefix(&r, 11, prefix, sizeof(prefix)) && !strcmp(prefix, "gc_11_0_0"));
+	assert(rp_ucode_prefix(&r, 42, prefix, sizeof(prefix)) && !strcmp(prefix, "sdma_6_0_0"));
+}
+
 static void test_inventory(void)
 {
 	struct rp_result r;
@@ -285,6 +319,7 @@ static void test_inventory(void)
 
 int main(void)
 {
+	test_primary_versions();
 	test_inventory();
 	test_mp0();
 	test_display();

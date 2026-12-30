@@ -49,6 +49,9 @@ int main()
     }
 
     memset(packets,0xff,sizeof(packets));
+    // A supported integrated copy format still cannot use this boot path.
+    const Discovery apu{{10,3,0},{5,2,0},Engine::V52};
+    assert(!planBootCopy(apu,f,boot,bar,space,src,spans,2,dst,packets,3*words));
     assert(!plan(3*words-1));
     const Mapping alias[]={{dst.gpu.va,8},spans[1]};
     assert(!planBootCopy(ip,f,boot,bar,space,src,alias,2,dst,packets,3*words));
@@ -71,9 +74,21 @@ int main()
         BootSurface image{{77,base,live.bytes},base+off,bytes,1024,768,4096,bgrx};
         PinnedSurface pinned{{space,2,true,false,true},off,{0x700000000ULL,bytes}};
         Head result{};
+        constexpr uint32_t bgra=0x42475241, rgbx=0x52474258;
+        auto checkHead = [&](uint32_t format) {
+            assert(result.storage.va==pinned.gpu.va && result.storage.bytes==bytes);
+            assert(result.width==1024 && result.height==768 && result.pitch==4096);
+            assert(result.format==format);
+        };
         assert(bootHead(image,live,space,pinned,result));
-        assert(result.storage.va==pinned.gpu.va && result.storage.bytes==bytes);
-        assert(result.width==1024 && result.height==768 && result.pitch==4096);
+        checkHead(bgrx);
+        auto alternate=image;
+        alternate.format=bgra;
+        assert(bootHead(alternate,live,space,pinned,result));
+        checkHead(bgra);
+        alternate.format=rgbx;
+        assert(!bootHead(alternate,live,space,pinned,result));
+        checkHead(bgra); // Rejection must preserve the previous head.
         auto padded=image;
         padded.pitch+=4;
         reject(padded,live,pinned);

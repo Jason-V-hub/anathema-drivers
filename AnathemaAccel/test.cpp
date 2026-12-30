@@ -83,6 +83,11 @@ int main()
 	assert(anaAppsNamer(false, 1, false, true, true, true) == kAnaAppsNobody);    // a card with Metal: that alone
 	assert(anaAppsNamer(true, 0, false, true, true, true) == kAnaAppsNobody);     // anametal=0 is off everywhere, 1 and 2 as before
 	assert(anaAppsNamer(false, 0, true, true, true, true) == kAnaAppsNobody);     // no layer on the disk
+	// A card still deciding can displace the apps-only service without ever offering Metal.
+	assert(strstr(anaAppsWhyOff(0, false, true), "waiting"));
+	assert(!strstr(anaAppsWhyOff(0, false, false), "has Metal"));
+	assert(strstr(anaAppsWhyOff(1, false, true), "has Metal"));
+	assert(strstr(anaAppsWhyOff(1, true, true), "not installed"));
 	// nothing of ours on a card before its own accelerator has decided; at once where none will come
 	assert(anaAcceleratorNamed("IOService:/AnathemaPlatform/PCI0@0/display@0/AnathemaGA") && !anaAcceleratorNamed("IOService:/x/AnathemaGA2"));
 	assert(!anaAcceleratorNamed(nullptr) && !anaAcceleratorNamed("") && !anaAcceleratorNamed("AnathemaGA"));

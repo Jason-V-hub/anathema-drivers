@@ -202,7 +202,7 @@ void AnathemaFBColourScreen::tick(OSObject *me, IOTimerEventSource *t)
 	bool changed = false;
 	switch (s->policy.next(s->use.bytes, age)) {
 	case FBColourPolicy::kOn:
-		if (s->on()) { s->policy.on = true; s->policy.failed = 0; }
+		if (s->on()) { s->policy.on = true; s->policy.failed = 0; changed = true; } // on() starts a full repaint
 		else s->policy.failed++;
 		break;
 	case FBColourPolicy::kOff:                   // only once every row went out plain, and never to a card that does not answer

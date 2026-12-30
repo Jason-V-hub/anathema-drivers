@@ -34,6 +34,7 @@ struct Screen {
 	void draw(IOMemoryMap *m, uint32_t x, uint32_t y, uint32_t v) { if (m) ((uint32_t *)(m->touch() + y * S))[x] = v; }
 	IOMemoryDescriptor *left() { return c->aper->plain; }
 	bool still() { return !c->timer->at; }
+	uint64_t nextTick() { return c->timer->at; }
 	uint32_t card(uint32_t x, uint32_t y) { return ((uint32_t *)(vram->data() + y * S))[x] & 0xffffff; }
 	void table(bool invert) { uint16_t t[768]; for (int i = 0; i < 768; i++) t[i] = (uint16_t)(invert ? 65535 - i % 256 * 257 : i % 256 * 257); c->setTable(3, 256, 16, t); }
 	// the fade before sleep ends in a table that is black all over; the kernel gives the last one again after every wake
@@ -193,6 +194,24 @@ int main()
 	}
 	CHECK(!kit::live);
 	{ Screen s(Screen::H, true); s.draw(s.ws, 3, 3, 0x102030); s.table(true); s.run(1000); CHECK(s.owner->shown && s.card(3, 3) == 0xefdfcf); s.table(false); s.run(1000); CHECK(!s.owner->shown && s.card(3, 3) == 0x102030); }
+	{   // Switching the software table on repaints the picture, even after an earlier table went idle.
+		Screen s;
+		for (int round = 0; round < 2; round++) {
+			s.table(true);
+			for (int i = 0; i < 4 && !s.owner->shown; i++) s.pass();
+			CHECK(s.owner->shown);
+			for (unsigned quiet = 1; quiet <= FBRefreshPace::kStillAfter; quiet++) {
+				const uint64_t start = s.nextTick();
+				CHECK(start);
+				s.pass();
+				// The next period, start to start, includes the time taken by the look.
+				const uint64_t us = (s.nextTick() - start) / 1000;
+				CHECK(us == (quiet < FBRefreshPace::kStillAfter ? FBRefreshPace::kFastUS : FBRefreshPace::kStillUS));
+			}
+			s.table(false); s.run(1000);
+			CHECK(s.still() && !s.owner->shown);
+		}
+	}
 	{   // A software table on the boot picture. Two distant edits share a four-row timer slice.
 		Screen s(9, true);
 		s.table(true); s.run(1000); CHECK(s.owner->shown);

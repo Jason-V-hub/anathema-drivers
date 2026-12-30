@@ -357,6 +357,26 @@ static void run(bool discrete, bool emit=false)
     Binding a{space,1,true,true,false}, b{space,2,true,false,true};
     Mapping spans[]={{0x100000000ULL,4096+limit},{0x300000000ULL,f.need-limit}};
     Head head{{0x500000000ULL,f.need},f.w,f.h,f.stride,f.format};
+
+    // Exercise discovery and the direct planner independently. Keep the
+    // selected engine when changing a minor version in the direct call.
+    auto versions=table;
+    versions.block[0].revision=5;
+    versions.block[1].revision=9;
+    auto revised=identify(0x1002,id,versions);
+    assert(revised.engine==ip.engine && compatible(revised,f,head));
+    assert(revised.graphics.revision==5 && revised.sdma.revision==9);
+    for (unsigned i=0;i<2;i++) {
+        versions.block[i].minor++;
+        assert(identify(0x1002,id,versions).engine==Engine::Unknown);
+        versions.block[i].minor--;
+        auto wrong=revised;
+        (i ? wrong.sdma : wrong.graphics).minor++;
+        assert(!compatible(wrong,f,head));
+    }
+    revised.engine=discrete ? Engine::V52 : Engine::V60;
+    assert(!compatible(revised,f,head));
+
     uint32_t packets[56]={};
     auto plan=[&] {return planMapped(identify(0x1002,id,table),f,space,a,spans,2,b,head,packets,56);};
     const ProbeRecord record{owner,buf,sizeof buf};

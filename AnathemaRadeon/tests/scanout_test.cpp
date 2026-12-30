@@ -29,6 +29,7 @@ static void frames(Discovery ip)
     src.va=UINT64_MAX-8; assert(!plan()); src.va=0x1fffffffcULL;
     head.storage.va=src.va+4; assert(!plan()); head.storage.va=0x400000000ULL;
     f.format=0x42475241; assert(!plan());
+    f.format=0x42475258; head.format=0x42475241; assert(!plan());
     f.format=head.format=0x6c313072; assert(!plan());
     f.format=head.format=0x42475241;
     ip.sdma.major=9; assert(!plan());
