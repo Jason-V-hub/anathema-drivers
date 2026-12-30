@@ -1,14 +1,25 @@
 #!/bin/bash
+# SPDX-License-Identifier: MIT
 # What the host tests need from elsewhere, at the commits they were written for: drm-kmod and freebsd-src (compiled
 # against) into OUT/drm-kmod and OUT/freebsd-src, AMD's firmware for the pretend Cezanne (linux-firmware 20261019,
 # redistributable under its LICENSE.amdgpu) into OUT/linux-firmware. None of it is committed. A tree already there
 # (CI's cache) is only checked: right commit, no file changed, missing or added.
-#   AnathemaRadeon/tests/fetch_sources.sh OUT
+#   AnathemaRadeon/tests/fetch_sources.sh [--sources-only] OUT
+# --sources-only leaves linux-firmware alone, even if it is already there.
 set -euo pipefail
 DRMKMOD_REV=a6dd136bda189c218af82fb446a7f3f7b1ae32ab
 FBSD_REV=be7ed462ef97d6dc30c842169a634bacd1972f58
 FIRMWARE_REV=a2dcb924f0897368b0b4f305cbf9808cdda90ce0
-out=${1:?usage: fetch_sources.sh OUT}
+sources_only=0
+if [[ ${1:-} == --sources-only ]]; then
+  sources_only=1
+  shift
+fi
+if [[ $# != 1 || -z $1 || $1 == -* ]]; then
+  echo "usage: fetch_sources.sh [--sources-only] OUT" >&2
+  exit 2
+fi
+out=$1
 
 # tree NAME URL COMMIT [arguments of sparse-checkout set]
 tree() {
@@ -42,5 +53,6 @@ tree freebsd-src https://github.com/freebsd/freebsd-src "$FBSD_REV" \
   sys/sys sys/amd64 sys/x86 sys/compat/linuxkpi sys/kern sys/libkern sys/vm sys/dev/pci sys/dev/acpica sys/dev/fb \
   sys/dev/iicbus sys/dev/backlight sys/dev/agp sys/dev/vt sys/contrib/ck sys/contrib/dev/acpica/include \
   sys/net sys/netinet sys/netinet6 sys/net80211 sys/netlink sys/tools sys/conf sys/bsm sys/security sys/fs/pseudofs sys/teken
+if (( sources_only )); then exit 0; fi
 # from git, not file by file over HTTP: gitlab answers that with "too many requests"
 tree linux-firmware https://gitlab.com/kernel-firmware/linux-firmware.git "$FIRMWARE_REV" --no-cone '/amdgpu/green_sardine_*'

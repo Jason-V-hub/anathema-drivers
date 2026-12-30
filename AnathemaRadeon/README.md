@@ -3,7 +3,7 @@
 By BluePhi09 (the driver's beginning: amdgpu on our layer over XNU) and goldenarmyrebel (Strix Point, the stages, display, video, the panel's
 brightness), pull requests 343 and 350 of [summythq/anathema](https://github.com/summythq/anathema), with Anathema's work on Vega chips on top.
 
-amdgpu from FreeBSD's drm-kmod (master, Linux 6.14), compiled unchanged into a kext on top of our own FreeBSD/LinuxKPI
+amdgpu from FreeBSD's drm-kmod (Linux 6.14), compiled with the edits listed in `build.py` on top of our own FreeBSD/LinuxKPI
 layer over XNU. Target: the Radeon 860M (Krackan, 1002:1114) and the Radeon 880M/890M (Strix Point, 1002:150E; same amdgpu
 code paths and DCN 3.5 registers, other firmware names). P1a brings the GPU up stage by stage, without the
 display core (DC/DCN stays off, the panel stays on the boot framebuffer). Nothing happens without the boot argument
@@ -166,19 +166,32 @@ Rules `build.py` enforces:
 
 ## Building
 
-Sources (not in the repo): a drm-kmod checkout (master), freebsd-src `sys/` (sparse is enough: `sys/sys`, `amd64`,
-`x86`, `compat/linuxkpi`, `kern`, `libkern`, `vm`, `dev/{pci,acpica,fb,iicbus,backlight,agp,vt}`, `contrib/{ck,dev/acpica/include}`,
-`net*`, `tools`, `conf`, `bsm`, `security`, `fs/pseudofs`, `teken`), an xnu source tree and IOKit headers.
+For just the layer self-tests on x86-64 Linux, get the same drm-kmod and sparse freebsd-src trees
+as CI, without fetching or checking AMD firmware. Use a fresh output directory for each build.
+The host test uses Clang, LLVM tools, `nm` and glibc.
 
-    DRMKMOD=... FBSD_SYS=.../sys python3 -I build.py --host-test OUT     # layer + self-tests on the host
-    DRMKMOD=... FBSD_SYS=.../sys XNU=... IOKIT_HEADERS=... python3 -I build.py OUT   # OUT/AnathemaRadeon.kext
+    tests/fetch_sources.sh --sources-only SRC
+    export DRMKMOD="$PWD/SRC/drm-kmod" FBSD_SYS="$PWD/SRC/freebsd-src/sys"
+    python3 -I build.py --host-test HOST_OUT
 
-All host tests, as CI runs them (`.github/workflows/radeon.yml`; the first line fetches the sources at the pinned commits):
+To compile the kext from source headers, keep those variables and export `XNU` and `IOKIT_HEADERS`
+to the roots of Apple's [xnu](https://github.com/apple-oss-distributions/xnu/tree/xnu-12377.121.6)
+and [IOPCIFamily](https://github.com/apple-oss-distributions/IOPCIFamily/tree/IOPCIFamily-726.100.6)
+source trees. The linked tags were tested together. `IOKIT_HEADERS` contains `IOKit/pci/IOPCIDevice.h`.
+An explicit `SDK` takes precedence.
+
+Build `anathema-kextld` in the main Anathema checkout with `cargo build --release -p anathema-kc --bin anathema-kextld`.
+For a separate drivers checkout, export `KEXTLD` to the full path of that executable before building the kext.
+With `SDK`, `FIRMWARE` and `REQUIRE_FIRMWARE` unset, this checks the build only.
+The resulting kext lacks the firmware needed for hardware.
+
+    python3 -I build.py KEXT_OUT
+
+The [full CI suite](../.github/workflows/radeon.yml) also needs firmware for the simulated Cezanne.
+Use the default fetch to add it to the same source directory.
 
     tests/fetch_sources.sh SRC
     tests/run.sh SRC OUT
-
-The link uses `anathema-kextld` (`cargo build --release -p anathema-kc`, or `KEXTLD=`).
 
 ## Firmware
 
