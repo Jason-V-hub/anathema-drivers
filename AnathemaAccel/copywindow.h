@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // The part of a frame the display pipe maps at a time (AnathemaGA.cpp, dp_show). Header-only so the host test (test.cpp)
 // checks the code the kext runs.
 #pragma once
@@ -20,6 +21,17 @@ static inline uint32_t anaCopyWindow(uint64_t at, uint64_t line, uint64_t bpr, u
 	if (n > inMax) n = inMax;
 	*len = head + (n - 1) * bpr + line;
 	return (uint32_t)n;
+}
+
+// CPU fallback after show() declines. Row padding prevents identifying the
+// pixel format by dividing the stride by the width.
+enum AnaCopyFormat { kAnaCopySkip, kAnaCopyBGR8, kAnaCopyBGR10 };
+static inline AnaCopyFormat anaCopyFormat(uint32_t fmt, uint32_t w, uint32_t bpr)
+{
+	if (!w || (uint64_t)w * 4 > bpr) return kAnaCopySkip;
+	if (!fmt || fmt == 0x42475241u || fmt == 0x42475258u) return kAnaCopyBGR8; // unnamed, BGRA, BGRX
+	if (fmt == 0x6c313072u || fmt == 0x77333072u) return kAnaCopyBGR10;         // l10r, w30r
+	return kAnaCopySkip;
 }
 
 // How many of a screen's rows (line bytes used, rowBytes from one to the next) lie in a mapping of size bytes. The framebuffer

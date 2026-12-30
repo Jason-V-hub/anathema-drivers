@@ -117,6 +117,17 @@ static void frameNeverDone()
 
 static void sizes()
 {
+	// A 64-byte row can hold eight padded BGRX pixels or thirteen shorter pixels.
+	assert(anaCopyFormat(0x42475258u, 8, 64) == kAnaCopyBGR8);  // BGRX
+	assert(anaCopyFormat(0x42475241u, 8, 64) == kAnaCopyBGR8);  // BGRA
+	assert(anaCopyFormat(0, 8, 64) == kAnaCopyBGR8);           // unnamed
+	assert(anaCopyFormat(0x6c313072u, 8, 64) == kAnaCopyBGR10); // l10r
+	assert(anaCopyFormat(0x77333072u, 8, 64) == kAnaCopyBGR10); // w30r
+	assert(anaCopyFormat(0x52474241u, 13, 64) == kAnaCopySkip); // RGBA
+	assert(anaCopyFormat(0x4c303136u, 13, 64) == kAnaCopySkip); // L016
+	assert(anaCopyFormat(0, 17, 64) == kAnaCopySkip);
+	assert(anaCopyFormat(0, 0x40000001, 4) == kAnaCopySkip);
+	assert(anaCopyFormat(0, 0, 64) == kAnaCopySkip);
 	assert(anaRowsInside(1080, 1920 * 4, 7680, 7680 * 1080) == 1080);
 	// the mode is already 3840x2160, the memory still that of 1920x1080
 	const uint64_t size = 7680 * 1080;

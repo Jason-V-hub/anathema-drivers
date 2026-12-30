@@ -1429,15 +1429,14 @@ static void dp_show(void *self, void *sfc)         // the pipe's surface for pla
 	// the surface's pixels as the framebuffer's 32-bit xRGB: 8-bit BGRA copies as it is; 10-bit ARGB2101010
 	// ('l10r', 'w30r': CoreDisplay's BGR10A2 surfaces) keeps the top 8 bits of each channel; anything else (half
 	// float 'RGhA', 8- or 16-bit formats) is not shown rather than shown wrong
-	const uint32_t fmt = sfc_getPixelFormat(sfc), spp = w ? bpr / w : 0;
-	const bool ten = fmt == 'l10r' || fmt == 'w30r';
-	const bool ok = sc->depthBytes == 4 && spp >= 4 && (ten || fmt == 'BGRA' || fmt == 0 || spp == 4);
-	if (!ok) {
+	const uint32_t fmt = sfc_getPixelFormat(sfc);
+	const AnaCopyFormat format = anaCopyFormat(fmt, w, bpr);
+	if (sc->depthBytes != 4 || format == kAnaCopySkip) {
 		static uint32_t lastBad, changes;
 		if (fmt != lastBad && anaLogNow(changes++)) {
 			lastBad = fmt;
-			IOLog("anathema-dp: surface format %08x (%u bytes/pixel) is not shown on this %u-byte framebuffer\n",
-			      fmt, spp, sc->depthBytes);
+			IOLog("anathema-dp: surface format %08x (%u pixels, %u bytes/row) is not shown on this %u-byte framebuffer\n",
+			      fmt, w, bpr, sc->depthBytes);
 		}
 		return;
 	}
@@ -1467,7 +1466,7 @@ static void dp_show(void *self, void *sfc)         // the pipe's surface for pla
 		for (uint32_t k = 0; k < n; k++, y++) {
 			uint8_t *dst = sc->base + (size_t)y * sc->rowBytes;
 			const uint8_t *line = src + (size_t)k * bpr;
-			if (!ten) {
+			if (format == kAnaCopyBGR8) {
 				memcpy(dst, line, (size_t)px * 4);
 				continue;
 			}
