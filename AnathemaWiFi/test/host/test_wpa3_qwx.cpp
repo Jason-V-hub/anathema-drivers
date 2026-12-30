@@ -296,13 +296,13 @@ static void keyWaits(bool wpa3)
 	CASE("WPA%d, message 4 lost for good", v); AP.loseM4 = 4;
 	T(go() == kWiFiOK && AP.threw == 1 && !CL.downs, "%s, thrown out %u times, told of %u", kitLastLog, AP.threw, CL.downs);
 	KEYS(1, 1, "%u pairwise, %u group", keysIn[1], keysIn[0]); run(20); sameKey(); leave();
-	/* it falls silent after message 2 */
+	/* it falls silent after message 2: four seconds are enough, the whole time for a handshake (five) would be too long for a second try */
 	CASE("WPA%d, no message 3", v); AP.silent3 = 1;
-	T(go() == kWiFiOK && took() < 8000 && !CL.downs, "%s, %llu ms, told of %u ends", kitLastLog, took(), CL.downs);
+	T(go() == kWiFiOK && took() < 4500 && !CL.downs, "%s, %llu ms, told of %u ends", kitLastLog, took(), CL.downs);
 	T(AP.count(0x00) == 2, "%u associations", AP.count(0x00)); run(20); sameKey(); leave();
 	T(CL.downs == 1, "the end is told %u times", CL.downs);
 	CASE("WPA%d, never a message 3", v); AP.silent3 = 9;
-	T(go() == kWiFiErrTimeout && !joined() && took() < 14000, "%s, %llu ms", kitLastLog, took());
+	T(go() == kWiFiErrTimeout && !joined() && took() < 9000, "%s, %llu ms", kitLastLog, took());
 	T(AP.count(0x00) == 2, "%u associations", AP.count(0x00)); clean();
 	AP.silent3 = 0; T(go() == kWiFiOK, "the next join: %s", kitLastLog); run(20); sameKey(); leave();
 	if (wpa3) return;
