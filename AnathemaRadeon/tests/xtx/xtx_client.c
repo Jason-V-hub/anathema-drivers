@@ -27,6 +27,9 @@ static int fixture_clock(clockid_t id, struct timespec *ts)
 #include "client_maps.inc"
 #undef do_map
 #undef do_unmap
+#define BACKEND "Mock XTX"
+#include "client_result.inc"
+#undef BACKEND
 
 /* Only the nested submission copy needs kernel stand-ins. */
 #define CTASSERT(expr) _Static_assert(expr, #expr)
@@ -220,6 +223,13 @@ static void check_waits(void)
         assert(queries == (wait_case == FINAL_COPY || wait_case == FINAL_SHORT ? 2u : 1u));
         assert(unmap_errors == (wait_case == TIMEOUT_UNMAP));
         assert(!andrm_close(fd) && closed == before + 1 && opened == closed);
+        // Replay the client's exit decision with successful and failed closes.
+        if (wait_case == FINAL_COPY || wait_case == FINAL_SHORT)
+            assert(xtx_result(err, 0) == (wait_case == FINAL_COPY ? 0 : 3));
+        if (wait_case == FINAL_COPY || wait_case == TIMEOUT_UNMAP) {
+            errno = EIO;
+            assert(xtx_result(err, -1) == 4);
+        }
     }
     wait_case = NORMAL;
     puts("Host only: final poll copy, short copy, wait error and timeout with failed unmap passed");

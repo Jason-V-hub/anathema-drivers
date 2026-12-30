@@ -50,6 +50,12 @@ static int unmap_bo(void *p) {
     if (do_unmap(p,XTX_SIZE)) { perror("release CPU mapping"); return -1; }
     return 0;
 }
+// Keep the close exit status without losing an earlier probe or copy error.
+static int xtx_result(const char *err,int close_error) {
+    if (close_error) perror("render connection close");
+    if (err) fprintf(stderr,BACKEND ": %s\n",err);
+    return close_error ? 4 : err ? 3 : 0;
+}
 int main(int argc,char **argv) {
     int submit=argc==2 && !strcmp(argv[1],"--copy");
     if (argc>2 || (argc==2 && !submit && strcmp(argv[1],"--probe"))) {
@@ -60,8 +66,8 @@ int main(int argc,char **argv) {
     if (fd<0) { fputs(BACKEND ": no matching accessible XTX render connection.\n",stderr); return 2; }
     struct transport t={fd,issue,map_bo,unmap_bo};
     const char *err=run_copy(&t,submit,(uint32_t)ticks()^(uint32_t)getpid());
-    if (do_close(fd)) { perror("render connection close"); return 4; }
-    if (err) { fprintf(stderr,BACKEND ": %s\n",err); return 3; }
+    int status=xtx_result(err,do_close(fd));
+    if (status) return status;
     if (submit) puts(BACKEND ": SDMA fence completed. All 57,344 payload bytes, source and guards verified.");
     else puts(BACKEND ": matching XTX, SDMA ring advertised. Probe only, no submission.");
     return 0;
