@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
-# Host tests. Exercise service prerequisites and presentation cache cleanup.
+# Host tests. Exercise service prerequisites, presentation cache cleanup and fences.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
@@ -40,3 +40,10 @@ sed -n '/^static struct present_source {/,/^} sources\[/p; /^present_source_for(
     sed 's/^present_source_for(/static int present_source_for(/' > "$tmp/present_source.inc"
 "${CXX:-c++}" -std=c++17 "${flags[@]}" tests/xtx_present_cleanup.cpp -o "$tmp/cleanup"
 "$tmp/cleanup"
+
+sed -n -e '/^struct source {/,/^#define NODE(/p' \
+    -e '/^static struct amdgpu_device \*present_dev;/,/^static uint32_t panel_row/p' \
+    -e '/^xkpi_present_copy(/,/^}$/p' xkpi_present.c |
+    sed 's/^xkpi_present_copy(/int xkpi_present_copy(/' > "$tmp/present_copy.inc"
+"${CC:-cc}" -std=gnu11 "${flags[@]}" tests/xtx_present_copy.c -o "$tmp/copy"
+"$tmp/copy" | sed '/^AnathemaRadeon: present: copy failed /d'
