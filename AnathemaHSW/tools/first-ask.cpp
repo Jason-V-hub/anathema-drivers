@@ -10,6 +10,7 @@ extern "C" {
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+int execv(const char *, char *const *);          // not in the free headers
 typedef mach_port_t io_object_t;
 void *IOServiceMatching(const char *name);
 io_object_t IOServiceGetMatchingService(mach_port_t, void *);
@@ -67,7 +68,7 @@ static bool job(Conn &k, uint32_t seed)
 }
 static uint32_t seed;
 static bool turns(Conn *two, int jobs) { for (int i = 0; i < jobs; i++) if (!job(two[i & 1], seed += 0x1000)) return false; return true; }
-int main()
+int main(int argc, char **argv)
 {
 	setvbuf(stdout, nullptr, 1 /* _IOLBF */, 0);
 	plant = getenv("PLANT") != nullptr;
@@ -75,10 +76,12 @@ int main()
 	gen8 = (service = IOServiceGetMatchingService(0, IOServiceMatching("AnathemaBDWGPU"))) != 0;
 	if (!gen8 && !(service = IOServiceGetMatchingService(0, IOServiceMatching("AnathemaHSWGPU")))) { printf("no driver\n"); return 2; }
 	Conn mine[2] = {};
+	if (argc > 1) seed = 0x40000000;                                            // the second program
 	if (!open1(mine[0]) || !open1(mine[1]) || !turns(mine, 40)) return 1;
+	if (argc > 1) return 0;
 	printf("40 jobs of one program right\n");
 	const pid_t c = fork();
-	if (!c) { Conn its[2] = {}; seed = 0x40000000; const bool ok = open1(its[0]) && open1(its[1]) && turns(its, 40); fflush(stdout); _exit(!ok); }
+	if (!c) { char w[] = "second", *a[] = {argv[0], w, nullptr}; execv(argv[0], a); _exit(3); }        // started anew: a fork has none of its parent's ports, the driver's name among them
 	int st = 1;
 	if (c < 0 || waitpid(c, &st, 0) != c || st) { printf("the second program: not right\n"); return 1; }
 	if (!turns(mine, 40)) return 1;
