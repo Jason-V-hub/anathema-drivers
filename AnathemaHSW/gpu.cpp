@@ -42,6 +42,7 @@ uint64_t hswClientLevel(void)
 	return level;
 #endif
 }
+bool hswDesktopWanted(void) { return hswDesktopOn(hswClientLevel(), mk_boot_arg(HSW_ARG "desk", 0)); }
 uint64_t mk_now_ns(void) { uint64_t t; absolutetime_to_nanoseconds(mach_absolute_time(), &t); return t; }
 uint64_t mk_memory_size(void) { uint64_t v = 0; size_t n = sizeof v; return sysctlbyname("hw.memsize", &v, &n, nullptr, 0) ? 4ull << 30 : v; }
 void mk_wall_time(uint32_t *sec, uint32_t *usec) { clock_sec_t s; clock_usec_t u; clock_get_calendar_microtime(&s, &u); *sec = (uint32_t)s; *usec = (uint32_t)u; }
@@ -135,7 +136,7 @@ public:
 	IOReturn newUserClient(task_t task, void *id, UInt32 type, OSDictionary *p, IOUserClient **out) override
 	{
 		const kauth_cred_t c = kauth_cred_get();
-		if (!hswMayOpen(hswClientLevel(), kauth_cred_getuid(c), kauth_cred_getruid(c), kauth_cred_getsvuid(c))) return kIOReturnNotPrivileged;
+		if (!hswMayOpenNow(hswClientLevel(), mk_boot_arg(HSW_ARG "desk", 0), kauth_cred_getuid(c), kauth_cred_getruid(c), kauth_cred_getsvuid(c))) return kIOReturnNotPrivileged;
 #ifdef HGT_MARKS_TEST_NEVER_SHIP
 		if (const uint32_t t = (type ^ AGPU_CLIENT_TYPE) >> 24; t == 'K' || t == 'C') { hgtMarksKept = t == 'K'; type ^= t << 24; IOLog(HSW_NAME ": the clearing between two programs is %s\n", hgtMarksKept ? "TAKEN OUT" : "in"); }
 #endif
@@ -155,7 +156,8 @@ IOService *hswGpuPublish(IOService *owner, bool works)
 	g->setProperty(AGPU_SERVICE_PROPERTY, AGPU_ABI_MAJOR, 32);
 	// The desktop's Metal (AnathemaAccel): a working 3D side, only where WindowServer may open it. The mark on the PCI device
 	// is what AnathemaAccel's Intel personalities want, and registering the device again is what matches them
-	const bool desktop = works && hswClientLevel() >= HSW_CLIENT_DESKTOP;
+	const bool desktop = works && hswDesktopWanted();
+	if (hswClientLevel() >= HSW_CLIENT_DESKTOP && !hswDesktopWanted()) mk_log("desktop: held off (" HSW_ARG "desk=2): software in this start, WindowServer may not open the chip");
 	if (!works) mk_log("the chip did not pass its own test: no desktop on it in this start");
 	if (desktop) g->setProperty("AnathemaGPU3D", true);
 	g->registerService();

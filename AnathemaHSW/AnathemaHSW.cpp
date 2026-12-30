@@ -256,7 +256,7 @@ IOService *AnathemaHSW::probe(IOService *provider, SInt32 *score)
 	PE_parse_boot_argn(HSW_ARG, &on, sizeof on);
 	if (!d || !on || !hgtProbe(device) || anxOff(HSW_OFF) || !IOService::probe(provider, score)) return nullptr;
 	hswByDefault = intelDeskDefault(device);
-	if (hswClientLevel() >= HSW_CLIENT_DESKTOP) d->setProperty(kIntelDeskWait, true);       // until the worker knows more; this early: intel_desk.h
+	if (hswDesktopWanted()) d->setProperty(kIntelDeskWait, true);       // until the worker knows more; this early: intel_desk.h
 	return this;
 }
 
@@ -286,7 +286,7 @@ bool AnathemaHSW::startOn(IOService *provider)
 	if (gStage && gStage < 4) HLOG("stage %u: the chip may not reach memory for us yet", gStage); else
 #endif
 	pci->setBusMasterEnable(true);
-	desktop = hswClientLevel() >= HSW_CLIENT_DESKTOP;
+	desktop = hswDesktopWanted();
 	thread_t t;
 	running = true;
 	if (kernel_thread_start(worker, this, &t) != KERN_SUCCESS) { running = false; halt(); IOService::stop(provider); return false; }
@@ -453,6 +453,8 @@ void AnathemaHSW::worker(void *arg, wait_result_t)
 	IOLockLock(me->lock);
 	uint64_t said = 0, asked = 0;
 	uint32_t before = 0, tries = 0;
+	bool told = false;
+	const bool held = hswClientLevel() >= HSW_CLIENT_DESKTOP && !hswDesktopWanted();
 	SInt32 seen = 0;
 	while (!me->ending) {
 		if (gSlept) {
@@ -504,6 +506,13 @@ void AnathemaHSW::worker(void *arg, wait_result_t)
 		for (uint32_t i = 1; i < HGT_SPACES; i++) clients += me->h->space[i].open;
 		if (before && !clients && me->gpu) HLOG("no client left: %lld pages and %lld bytes held, %u entries or pages left over; %llu jobs, hangs %llu, resets %llu, stopped sooner %llu, in a wrong directory %llu (bit 0 read as set %llu), threads still to start %llu (asked again %llu), refused %llu", heldPages, heldBytes, hgtLeftovers(me->h),
 		                                        me->h->st.jobs, me->h->st.hangs, me->h->st.resets, me->h->st.reined, me->h->st.wrongRuns, me->h->st.oddDir, me->h->st.spawns, me->h->st.spawnWaits, me->h->st.refused);
+		// in a start for the first tests with programs (anhswdesk=2) anybody can read after each one what the chip did, without root and without the log
+		if (held && !clients && me->gpu && (!told || before)) {
+			char t[160];
+			told = true;
+			snprintf(t, sizeof t, "jobs %llu hangs %llu resets %llu refused %llu lost %d", me->h->st.jobs, me->h->st.hangs, me->h->st.resets, me->h->st.refused, (int)me->h->lost);
+			me->setProperty("AnathemaGPUCounts", t);              // on the driver itself: halt() lets go of gpu while this thread still runs
+		}
 		before = clients;
 		uint64_t until;
 		const uint32_t us = hgtNextLook(me->h, nowNs(nullptr), me->irqs != seen);

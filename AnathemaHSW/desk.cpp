@@ -16,6 +16,7 @@
 #include "desk.h"
 #include "desk_watch.h"
 #include "hgt.h"
+#include "hsw_user.h"
 #include "names.h"
 
 static IOPCIDevice *pci;
@@ -56,7 +57,7 @@ bool hswDeskMay(IOPCIDevice *device, const volatile bool *stop)
 	char why[128] = {}, id[32];
 	int card = kCardStart;
 	pci = device; stopAsked = stop;
-	const bool force = mk_boot_arg(HSW_ARG "desk", 0) == 1;           // tries it whatever the record says, which is then forgotten
+	const bool force = mk_boot_arg(HSW_ARG "desk", 0) == HSW_DESK_FORCE;           // tries it whatever the record says, which is then forgotten
 	snprintf(id, sizeof id, "8086:%04x/%04x:%04x", pci->configRead16(kIOPCIConfigDeviceID), pci->configRead16(kIOPCIConfigSubSystemVendorID), pci->configRead16(kIOPCIConfigSubSystemID));
 	const int use = persist_accel_start(true, force, id, &card, why, sizeof why);
 	kept = use == kAccelUse;
