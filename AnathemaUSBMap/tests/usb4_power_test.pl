@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: MIT
 use strict;
 use warnings;
-use FindBin;
-require "$FindBin::Bin/../usb4_power.pl";
+use Cwd qw(abs_path);
+use File::Basename qw(dirname);
+require(dirname(abs_path(__FILE__))."/../usb4_power.pl");
 
 sub check {
     my ($s,$p,$boot)=@_;
@@ -66,6 +67,67 @@ die $joined unless $joined =~ /handoff=forced-clear bios-owned=0 os-owned=1 .*ob
 die $joined unless $joined =~ /USB4 .*handoff=left-alone/;
 die if check($s,$p,{'73:00.0'=>'max-ports=255 protocols=2'}) =~ /loader-ports-only/;
 die unless $boot->{'74:00.0'} eq 'bar0-unavailable';
+
+# The same connected ports and selected count, but only one map retains port 2.
+my $pre='usb map 73:00.0: ';
+sub decision {
+    my ($text)=@_;
+    open my $fh,'<',\$text or die $!;
+    return check($s,$p,boot_maps($fh));
+}
+my $head=$pre."MaxPorts 4, protocols [usb2 1+2, usb3 3+2]\n".$pre."ports in use: 2-3\n";
+my $choice=$head.$pre."override from usbmap.txt: 2-4,99 3=3\n".$pre."port 1 dropped: not in the keep list\n";
+my $kept=$pre."keeping 3 of 4 ports: 2-4\n";
+my $map=$pre."map: 2 usb2 HS02, 3 usb3 SS03 type 3, 4 usb3 -\n";
+my $selected=$choice.$kept.$map;
+my $other=$selected;
+$other =~ s/2-4/1,3-4/g;
+$other =~ s/port 1 dropped/port 2 dropped/;
+$other =~ s/2 usb2 HS02/1 usb2 HS01/;
+$other =~ s/\n/\r\n/g;
+my $chosen=decision($selected."usb map 73:00.1: map: private\n");
+die $chosen unless $chosen =~ /in-use=2-3 loader-kept=2-4 mapped-ports=unreported .*root-ports=0 linked-ports=0/;
+die $chosen if $chosen =~ /HS02|SS03|private|99|type 3/;
+die unless decision($other) =~ /in-use=2-3 loader-kept=1,3-4 /;
+
+# An incomplete or contradictory decision leaves the existing counts intact.
+my @bad=($choice.$kept, $choice.$map, $selected.$map, $selected.$selected, $selected.$pre."no change\n",
+         $selected."usb map: skipped by marker\n", $selected.$pre."no usable bar0\n");
+for my $pair (['keeping 3','keeping 2'], ['of 4','of 3'], ['ports: 2-4','ports: 2-3,3'],
+              ['ports: 2-4','ports: 2-5'], ['ports: 2-4','ports: 2-4 private'],
+              ['port 1 dropped','port 2 dropped'], ['2-4,99','1,3-4'], ['3=3','3=9'],
+              ['2 usb2','1 usb2'], ['2 usb2','2 usb3'], ['4 usb3 -','4 usb3 - type 256'],
+              ['usb3 3+2','usb3 2+2'], ['usb3 3+2','usb3 3+3'], ['MaxPorts 4','MaxPorts 3'],
+              ['73:00.0: map:', '73:00.1: map:'], ['usb map 73:00.0: keeping','quoted: usb map 73:00.0: keeping']) {
+    my $text=$selected;
+    $text =~ s/\Q$pair->[0]\E/$pair->[1]/ or die;
+    push @bad,$text;
+}
+push @bad,$head.$pre."port 1 dropped: not in the keep list\n".$kept.$map;
+push @bad,"anathema-xboot boot log\n".$choice.$kept."anathema-xboot boot log\n".$map;
+for my $text (@bad) {
+    my $line=decision($text);
+    die $line if $line =~ /loader-kept|private|HS02|SS03/;
+    die $line unless $line =~ /loader=max-ports=/;
+}
+
+# Use xHCI numbers, even when the device tree assigns a spare location.
+my $sparse=$pre."MaxPorts 20, protocols [usb2 1+10, usb3 17+4]\n".$pre."keeping 14 of 14 ports: 1-10,17-20\n";
+my $rows=$pre.'map: '.join(', ',(map {"$_ usb2 -"} 1..10),(map {"$_ usb3 -"} 17..20))."\n";
+die unless decision($sparse.$rows) =~ /loader-kept=1-10,17-20 /;
+$rows =~ s/17 usb3/11 usb3/;
+die if decision($sparse.$rows) =~ /loader-kept/;
+
+# Explicit overrides can exceed the automatic limit or supply a type
+# for a port absent from this controller.
+my $large=$pre."MaxPorts 16, protocols [usb2 1+16]\n";
+my $all=$pre."keeping 16 of 16 ports: 1-16\n".$pre."map: ".join(', ',map {"$_ usb2 -"} 1..16)."\n";
+die if decision($large.$all) =~ /loader-kept/;
+die unless decision($large.$pre."override from usbmap.txt: 1-16 \n".$all) =~ /loader-kept=1-16 /;
+my $low=$pre."keeping 4 of 4 ports: 1-4\n".$pre."map: 1 usb2 -, 2 usb2 -, 3 usb3 -, 4 usb3 -\n";
+die if decision($head.$low) =~ /loader-kept/;
+die unless decision($head.$pre."override from usbmap.txt: 1-4,6 6=255\n".$low) =~ /loader-kept=1-4 /;
+
 my $bad=$log."usb handoff: usb 73:00.0 1b21:2426: after: legacy support 0xffffffff control 0xffffffff\n";
 open my $bf,'<',\$bad or die $!;
 my $invalid=check($s,$p,boot_maps($bf));

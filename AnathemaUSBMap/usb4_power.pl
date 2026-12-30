@@ -43,10 +43,93 @@ sub state {
     return ($n->{CurrentPowerState}//'?').'/'.($n->{MaxPowerState}//'?');
 }
 
+# Port ranges in a decision are sorted and coalesced by xboot's fmt_ports.
+# High xHCI port numbers may be assigned low device-tree locations.
+sub port_list {
+    my ($text)=@_;
+    my @ports;
+    for (split /,/,$text,-1) {
+        return unless /^([1-9][0-9]{0,2})(?:-([1-9][0-9]{0,2}))?$/;
+        my ($lo,$hi)=(0+$1,0+($2//$1));
+        return if $hi>255 || (defined $2 && $hi<=$lo) || (@ports && $lo<=$ports[-1]+1);
+        push @ports,$lo..$hi;
+    }
+    return @ports;
+}
+
+# Require the decision and the final per-port map for the same controller.
+# The map is a loader observation only. Never echo names or override text.
+sub loader_kept {
+    return if @_ < 3;
+    my ($header,@rest)=@_;
+    return unless $header =~ /^MaxPorts ([1-9][0-9]{0,2}), protocols \[([^\]]+)\]$/;
+    my ($max,$ranges)=($1,$2);
+    return if $max>255;
+    my %ports;
+    for (split /, /,$ranges,-1) {
+        return unless /^usb([23]) ([1-9][0-9]{0,2})\+([1-9][0-9]{0,2})$/;
+        my ($kind,$lo,$hi)=($1,$2,$2+$3-1);
+        return if $hi>$max;
+        for my $p ($lo..$hi) {
+            return if exists $ports{$p};
+            $ports{$p}=$kind;
+        }
+    }
+    my $map=pop @rest;
+    my $decision=pop @rest;
+    return unless $decision =~ /^keeping ([1-9][0-9]{0,2}) of ([1-9][0-9]{0,2}) ports: ([0-9,-]+)$/;
+    my ($n,$total,$list)=($1,$2,$3);
+    my @kept=port_list($list);
+    return unless @kept==$n && $total==keys %ports;
+    my (%override,%type,%dropped);
+    for (@rest) {
+        if (/^override from usbmap\.txt: ([0-9,-]+)(?: ([0-9=,]*))?$/ && !%override && !%dropped) {
+            my ($numbers,$typed)=($1,$2//'');
+            %override=map { $_=>1 } port_list($numbers);
+            return unless %override;
+            for (split /,/,$typed,-1) {
+                return unless /^([1-9][0-9]{0,2})=(0|[1-9][0-9]{0,2})$/ &&
+                    $override{$1} && $2<=255 && !exists $type{$1};
+                $type{$1}=$2;
+            }
+        } elsif (/^port ([1-9][0-9]{0,2}) dropped: / && $ports{$1} && !$dropped{$1}++) {
+            next;
+        } else {
+            return;
+        }
+    }
+    # Automatic selection never drops a port when all fit. An override
+    # can exceed 15 entries, or specify a connector for an unchanged list.
+    return if !%override && ($n>15 || ($total<=15 && $n<$total));
+    return if $n==$total && $kept[-1]<=15 && !%type;
+    return unless $n+keys(%dropped)==$total;
+    return unless $map =~ /^map: (.+)$/;
+    my @rows=split /, /,$1,-1;
+    return unless @rows==$n;
+    for my $p (@kept) {
+        return unless $ports{$p} && !$dropped{$p};
+        my $row=shift @rows;
+        return unless $row =~ /^$p usb$ports{$p} (?:-|[A-Z0-9_]{4})(?: type (0|[1-9][0-9]{0,2}))?$/;
+        return if defined $1 && $1>255;
+        return if exists $type{$p} && (!defined $1 || $1!=$type{$p});
+    }
+    # Overrides can also name ports absent from the advertised ranges.
+    if (%override) {
+        for my $p (keys %ports) {
+            return if $override{$p} && $dropped{$p};
+            return if !$override{$p} && !$dropped{$p};
+        }
+    }
+    return $list;
+}
+
 sub boot_maps {
     my ($fh)=@_;
-    my %maps;
+    my (%maps,%selection);
+    my ($skipped,$boots)=(0,0);
     while (<$fh>) {
+        $boots++ if /^anathema-xboot boot log\r?$/;
+        $skipped=1 if /^usb map: (?:skipped by marker|no MCFG, skipped)/;
         if (/usb handoff: usb ([0-9a-f]{2}:[0-9a-f]{2}\.[0-7]) 1b21:(242[56]): (.*)/i) {
             my ($key,$msg)=(lc("$1/$2"),$3);
             $maps{$key}='left-alone' if $msg =~ /^prog-if 0x40, left alone/;
@@ -62,6 +145,13 @@ sub boot_maps {
         }
         next unless /usb map ([0-9a-f]{2}:[0-9a-f]{2}\.[0-7]): (.*)/i;
         my ($bdf,$msg)=(lc $1,$2);
+        my $exact=$-[0]==0;
+        $msg =~ s/\r$//;
+        if ($msg =~ /^(?:MaxPorts|no usable bar0|no change|override|port |keeping|map:)/i) {
+            push @{$selection{$bdf}},$exact ? $msg : '';
+        } elsif ($msg =~ /^ports in use:/ && @{$selection{$bdf}//[]}>1) {
+            push @{$selection{$bdf}},'';
+        }
         if ($msg =~ /^no usable bar0 /i) {
             $maps{$bdf}='bar0-unavailable';
         } elsif ($msg =~ /^MaxPorts (\d+), protocols \[([^\]]*)\]/) {
@@ -70,6 +160,12 @@ sub boot_maps {
             $maps{$bdf}="max-ports=$max protocols=$count";
         } elsif (exists $maps{$bdf} && $msg =~ /^ports in use: (none|[0-9,-]+)\s*$/) {
             $maps{$bdf}.=" in-use=$1";
+        }
+    }
+    unless ($skipped || $boots>1) {
+        for my $bdf (keys %selection) {
+            my $kept=loader_kept(@{$selection{$bdf}});
+            $maps{$bdf}.=" loader-kept=$kept" if defined $kept;
         }
     }
     return \%maps;
