@@ -68,6 +68,9 @@ if (!self->open) return; =>
 if (timer && !open) { open = true; => if (timer) { open = false;
 if (v == asked) open = false; =>
 if (v == asked) open = false; => open = false;
+        if (!open) asked = v; =>
+if (!open) asked = v; => asked = v;
+        is((uint32_t)(((now => value = ((uint32_t)(((now
 if (firmware) return startLending(provider); =>
 if (!apple) return false; =>
 if (!moves && IOService => if (IOService

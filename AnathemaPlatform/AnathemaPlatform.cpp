@@ -898,6 +898,8 @@ OSDefineMetaClassAndStructors(AnathemaButtons, AnathemaPolled)
 // when it is told to set (one trace of its threads and 20 moves in 26C62): the light then goes to the display with its next update, and if
 // that update draws a frame the light is dropped for good, at least without a display pipe (no graphics acceleration). A drag
 // at the slider draws all the time. So a question that nobody has followed up after kFollowUp ms is followed up here.
+// When it opens the display, WindowServer writes every parameter back as it finds it, the question too: that one has to say
+// the light that is, not 0, or the followed-up "question" makes each start dark and the last session's level is lost.
 enum { kFollowUp = 60 };            // macOS's own set comes 3 to 54 ms after the question
 enum { kBrightnessRange = 1024, kBrightnessStep = kBrightnessRange / 16 };
 // The level kept from the last session is never given back darker than this: the login window has to be seen.
@@ -947,8 +949,12 @@ class AnathemaBacklight : public IODisplayParameterHandler {
         IOLockUnlock(lock);
         return l;
     }
+    void is(uint32_t v) {
+        value = v;
+        if (!open) asked = v;
+    }
     void set(uint32_t v) {
-        value = v > kBrightnessRange ? kBrightnessRange : v;
+        is(v > kBrightnessRange ? kBrightnessRange : v);
         chosen = true;
         apply();
         tell();
@@ -1006,7 +1012,7 @@ class AnathemaBacklight : public IODisplayParameterHandler {
         if (l) now = level;
         OSSafeReleaseNULL(l);
         if (!said || now < min || now > max || max == min) return;
-        value = (uint32_t)(((now - min) * kBrightnessRange + (max - min) / 2) / (max - min));
+        is((uint32_t)(((now - min) * kBrightnessRange + (max - min) / 2) / (max - min)));
         setProperty("AnathemaBrightness", now, 32);
     }
     // Whether the display driver sees the panel's light change within 200 ms of the firmware being told `level`.

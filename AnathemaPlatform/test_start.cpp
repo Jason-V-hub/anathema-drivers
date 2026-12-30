@@ -317,6 +317,9 @@ int main()
         is("before the display driver", 21, 0); every<AnathemaPanelDirect>("a Mac's light", gpu);
         kept = 0; auto *direct = new AnathemaPanelDirect; check(direct->start(gpu) && gpu->taken, "the driver's light is not used"); check(kept == 0, "the firmware's own level is not put back"); asked = 0;
         is("found as it was", 21, 215); check(!gpu->sets, "set at the start");
+        // WindowServer opens the display: every parameter written back as it was found (a start of 26C62, the driver's own record)
+        auto opened = [&] { b->doUpdate(); auto was = offered; for (auto *k : {b->brightnessKey, b->linearKey, b->askKey, b->answerKey, b->powerKey}) b->doIntegerSet(nullptr, k, k == b->powerKey ? 2 : was[k->s]); b->doUpdate(); b->timer->ring(); };
+        opened(); is("the display opened", 21, 215); b->chosen = false; given = (OSNumber *)number(410)(); b->setProperties(new OSDictionary); given = nullptr; is("the last session's level", 40, 410); opened(); is("and the display opened", 40, 410);
         slider(1024); is("top", 100, 1024); slider(512); is("middle", 50, 512); slider(0); is("lowest step, still lit", 4, 0);
         b->doIntegerSet(nullptr, b->powerKey, 0); is("off", -2, 0); b->doIntegerSet(nullptr, b->powerKey, 2); is("on again", 4, 0); check(!asked, "the firmware is still told");
         slider(512); const int before = gpu->refs; direct->stop(gpu); check(gpu->refs == before - 1 && !b->light, "the light is still held after the driver left");
