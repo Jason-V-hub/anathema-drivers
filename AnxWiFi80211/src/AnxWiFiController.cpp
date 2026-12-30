@@ -30,6 +30,14 @@ static uint64_t uptimeMs()
 	return ns / 1000000;
 }
 
+/* the same, and it goes on in sleep: how long an access point is set aside, and when one was heard */
+static uint64_t clockMs()
+{
+	uint64_t ns;
+	absolutetime_to_nanoseconds(mach_continuous_time(), &ns);
+	return ns / 1000000;
+}
+
 OSDefineMetaClassAndStructors(AnxWiFiBus, IOService)
 OSDefineMetaClassAndStructors(AnxPipeHome, IOService)
 
@@ -916,13 +924,16 @@ void AnxWiFiController::onScanResult(const WiFiScanResult &r, const uint8_t *ies
 	b->seen = ++bssSeen;
 	b->valid = true;
 	b->thin = false;
+	b->heardMs = clockMs();
 	b->r = r;
 	b->r.ies = nullptr;
 	b->iesLen = (uint16_t)iesLen;
 	memcpy(b->ies, ies, iesLen);
-	back.heard(r, uptimeMs());
+	const bool silent = aside.has(r.bssid, clockMs());      /* it did not finish a handshake: no place to move to by itself or when asked */
+	if (!silent)
+		back.heard(r, uptimeMs());
 	if (looking && back.sameName(r))
-		btm.heard(b->r, b->ies, b->iesLen, back.leftAlone(r.bssid, uptimeMs()));
+		btm.heard(b->r, b->ies, b->iesLen, silent || back.leftAlone(r.bssid, uptimeMs()));
 	WiFiScanResult told = r;
 	told.rssi = back.shown(r.bssid, r.rssi, uptimeMs());
 	if (!scanActive || !iface)
@@ -1123,6 +1134,7 @@ void AnxWiFiController::postJoinFailure(uint16_t status, int linkDownReason)
 void AnxWiFiController::joinBegins()
 {
 	oldLink = backendLink != kLinkDown;
+	passing = false;
 	sent211 = false;
 	leaving = false;
 	phase = kJoining;
@@ -1142,12 +1154,21 @@ void AnxWiFiController::channelNow()
 	curChannel = lastChannel = li.channel;
 }
 
+/* the join has come to nothing: if for the handshake's sake, the next access point gets its turn first */
+void AnxWiFiController::setAside(bool byCard, int reason)
+{
+	if (aside.ends(byCard, reason, clockMs()))
+		ALOG("join %u: no handshake, this access point is set aside for %u s", trace.number(), aside.seconds(joinBssid, clockMs()));
+}
+
 void AnxWiFiController::onLink(uint32_t state, int reason)
 {
 	ALOG("backend link state %u reason %d (phase %d)", state, reason, phase);
 	const bool old = oldLink;
 	if (state == kLinkKeying || state == kLinkUp)
 		say(trace.up(state == kLinkUp, uptimeMs()));
+	if ((state == kLinkKeying || state == kLinkUp) && phase != kIdle)
+		aside.up(state == kLinkUp);
 	backendLink = state;
 	oldLink = false;
 	if (!iface)
@@ -1156,6 +1177,8 @@ void AnxWiFiController::onLink(uint32_t state, int reason)
 		ALOG("that was the link before this join: the join goes on");
 		return;
 	}
+	if (passing && phase == kJoining)
+		return;         /* the card doesn't know of this join */
 	if (state == kLinkDown) {
 		say(trace.ends("the card", reason, uptimeMs()));
 		if (moving && phase == kConnected)
@@ -1232,6 +1255,7 @@ void AnxWiFiController::onLink(uint32_t state, int reason)
 		}
 		if (phase == kJoining || phase == kAssociated) {
 			ALOG("join failed (reason %d)", reason);
+			setAside(true, reason);
 			postJoinFailure(reason > 0 ? (uint16_t)reason : 1, 4);
 			joinTimer->cancelTimeout();
 		} else if (phase == kConnected) {
@@ -1262,8 +1286,13 @@ void AnxWiFiController::joinTimeout(IOTimerEventSource *)
 
 IOReturn AnxWiFiController::joinTimeoutGated()
 {
-	if (phase == kJoining || phase == kAssociated) {
+	if (passing && phase == kJoining) {
+		passing = false;
+		postJoinFailure(1, 4);
+		phase = kIdle;
+	} else if (phase == kJoining || phase == kAssociated) {
 		ALOG("join timed out");
+		setAside(true, kWiFiErrTimeout);
 		say(trace.ends("the front end's time limit", -1, uptimeMs()));
 		leaving = true;
 		be->disconnect(15);
@@ -1814,6 +1843,18 @@ IOReturn AnxWiFiController::reqAssociate(const uint8_t *d)
 	if (p.security != kWiFiSecOpen && !back.off)
 		p.flags |= kJoinMoves;
 	moveEnds();
+	/* only from rest: a link that is still up has to be ended by the card's own join */
+	const bool pass = phase == kIdle && aside.passOver(bss, kMaxBss, p, clockMs());
+	if (pass) {
+		ALOG("channel %u, %u s left of being set aside: passed over for another access point of this name", p.channel, aside.seconds(p.bssid, clockMs()));
+		anxWipe(p.passphrase, sizeof p.passphrase);
+		anxWipe(p.pmk, sizeof p.pmk);
+		memcpy(joinBssid, p.bssid, 6);
+		joinBegins();
+		passing = true;
+		joinTimer->setTimeoutMS(20);    /* macOS hears it as an answer, after this request has returned */
+		return kIOReturnSuccess;
+	}
 	say(trace.begins(bss, kMaxBss, p, ncand, uptimeMs()));
 	keepJoined(p, d + kAC_RSNIE, *(const uint16_t *)(d + kAC_RSNIELen));
 	int r = be->join(p);
@@ -1821,6 +1862,8 @@ IOReturn AnxWiFiController::reqAssociate(const uint8_t *d)
 		IOSleep(5);
 		r = be->join(p);
 	}
+	if (!r)
+		aside.begins(p, clockMs());
 	anxWipe(p.passphrase, sizeof p.passphrase);     /* the backend has its own copy */
 	anxWipe(p.pmk, sizeof p.pmk);
 	if (r) {
@@ -1847,9 +1890,16 @@ IOReturn AnxWiFiController::reqLeave(const uint8_t *d, bool abort)
 		return kIOReturnSuccess;
 	}
 	say(trace.ends(abort ? "macOS, which calls the join off" : "macOS", d && !abort ? *(const uint16_t *)(d + kLN_IEEEReason) : -1, uptimeMs()));
+	if (!passing && (phase == kJoining || phase == kAssociated))    /* not one that Wi-Fi off or sleep has ended long ago */
+		setAside(false, 0);
 	if (phase == kConnected)
 		back.left();
 	moveEnds();
+	if (passing && phase == kJoining) {     /* the card knows nothing of this one */
+		passing = false;
+		joinTimer->cancelTimeout();
+		phase = kIdle;
+	}
 	if (phase != kIdle) {
 		leaving = true;
 		uint16_t reason = d && !abort ? *(const uint16_t *)(d + kLN_IEEEReason) : 3;

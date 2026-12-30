@@ -53,12 +53,12 @@ static inline void anxWipe(void *p, size_t n)
 }
 
 /*
- * Time for the driver's own 4-way handshake, from the association on. macOS 27.3 gives one attempt to join a network 10 s, with
- * every access point it tries in it (airportd: "Auto-join association timed out", -3905). A driver that waits as long for one
- * which has another password leaves no time for the next: macOS starts over with the strongest, the same one again, and the PC
- * stays offline for as long as that one stands. An access point repeats each of its messages for three seconds or more.
+ * Time for the driver's own 4-way handshake, from the association on: as long as wpa_supplicant gives it, for there are honest
+ * access points that need 6 s. macOS 27.3 gives one attempt to join a network 10 s as well, with every access point it tries in it
+ * (airportd: "Auto-join association timed out", -3905): that the next attempt doesn't begin with the same silent one is the front
+ * end's part (AnxWiFi80211/include/anx_set_aside.h).
  */
-enum : uint32_t { kWiFiHandshakeMs = 5000 };
+enum : uint32_t { kWiFiHandshakeMs = 10000 };
 
 enum { kWiFiMaxSSID = 32, kWiFiMaxPassphrase = 63, kWiFiPMKLen = 32, kWiFiMaxScanChannels = 64 };
 

@@ -16,6 +16,7 @@
 #include "anx_back_to_strong.h"
 #include "anx_btm.h"
 #include "anx_join_trace.h"
+#include "anx_set_aside.h"
 #include "anx_station_mac.h"
 #include "fatal.inc"
 #include "move.inc"
@@ -33,6 +34,7 @@ enum { kIOReturnSuccess = 0 };
 
 static uint64_t now;
 static uint64_t uptimeMs() { return now; }
+static uint64_t clockMs() { return now; }
 static std::multimap<uint64_t, std::function<void()>> todo;
 static void after(uint64_t ms, std::function<void()> f) { todo.emplace(now + ms, f); }
 static void run(uint64_t ms)
@@ -93,12 +95,13 @@ struct AnxWiFiController {
 	uint8_t joinBssid[6] = {}, joinName[32] = {}, joinNameLen = 0, curChannel = 0, lastChannel = 6;
 	enum JoinPhase { kIdle, kJoining, kAssociated, kConnected } phase = kIdle;
 	AnxScanPlan scanPlan{}; WiFiScanRequest scanReq{}; AnxBackToStrong back;
+	AnxSetAside aside; bool passing = false; void setAside(bool, int);
 	AnxBtm btm; bool btmLooking = false, btmCut = false, btmGoing = false, going = false; uint64_t btmSaidMs = 0;
 	void onMoveAsked(const uint8_t *, size_t, bool); void moveLook(); bool moveDecide(); void moveTick(IOTimerEventSource *); void moveEnds();
 	const uint8_t *ies = nullptr; size_t iesLen = 0; void onScanResult(const WiFiScanResult &r);
 	AnxJoinTrace trace; std::vector<std::string> said; void say(const char *line) { if (line) { said.push_back(line); ALOG("%s", line); } }
 	std::vector<uint8_t> rsn; void moveEvent(const uint8_t *data, size_t len, bool sealed) { const struct { const uint8_t *data; size_t len; int a; } slot = { data, len, sealed }, *s = &slot; (void)s; MOVE; }    /* as drainGated */
-	struct Bss { bool valid; WiFiScanResult r; const uint8_t *ies; uint32_t iesLen; } bss[1] = {}; const Bss *findBss(const uint8_t *b) { if (Ap *a = card.ap(b[5])) { bss[0].r.security = a->sec; bss[0].ies = rsn.data(); bss[0].iesLen = (uint32_t)rsn.size(); return bss; } return nullptr; } static const int kMaxBss = 1; void keepJoined(const WiFiJoinParams &, const uint8_t *, size_t) {}
+	struct Bss { bool valid; uint64_t heardMs; WiFiScanResult r; const uint8_t *ies; uint32_t iesLen; } bss[1] = {}; const Bss *findBss(const uint8_t *b) { if (Ap *a = card.ap(b[5])) { bss[0].r.security = a->sec; bss[0].ies = rsn.data(); bss[0].iesLen = (uint32_t)rsn.size(); return bss; } return nullptr; } static const int kMaxBss = 1; void keepJoined(const WiFiJoinParams &, const uint8_t *, size_t) {}
 	void stopScan(); void onScanDone(int); void backLook(); void backMove(); void postJoinFailure(uint16_t, int); void onLink(uint32_t, int);
 	void lqmStart(); void lqmTick(IOTimerEventSource *);
 	AnxStationMac stationMac; bool mockBackend = false; IOReturn setStationMac(const uint8_t *); int giveStationMac();
@@ -161,7 +164,7 @@ static const Ap *heardNow;
 /* as onScanResult does: the lines about our own looks are the source's, then macOS is told */
 void AnxWiFiController::onScanResult(const WiFiScanResult &r)
 {
-	Bss one = { true, r, rsn.data(), (uint32_t)rsn.size() }, *b = &one;
+	Bss one = { true, now, r, rsn.data(), (uint32_t)rsn.size() }, *b = &one;
 #include "heard.inc"
 	Ap a = *heardNow; a.rssi = told.rssi;
 	if (scanActive) { mac->found.push_back(a); mac->kept[a.id] = a; }
@@ -304,6 +307,12 @@ int main()
 	{ Flat f("asked in an open network", -50, -60, 0); f.onB(); CHECK(!(f.c.card.flags & kJoinMoves)); int s = f.c.card.scans; ask(f, 7, entry(A, 11, 255), 50); run(9000); CHECK(said(f, 1)); CHECK(f.m.in == B); CHECK(f.m.lost == 0); CHECK(f.c.card.scans == s); }
 	for (uint32_t sec : { 0u, (uint32_t)kWiFiSecWEP, (uint32_t)kWiFiSecWPAPSK, (uint32_t)kWiFiSecWPA2PSK | kWiFiSecWPAPSK }) { Flat f("asked to go to a weaker one", -40, -60); f.onB(); f.ap(A).sec = sec; ask(f, 7, entry(A, 11, 255), 50); run(9000); CHECK(said(f, 7)); CHECK(f.m.in == B); CHECK(f.m.lost == 0); }
 	{ Flat f("asked to go to another name", -40, -60); f.onB(); f.ap(A).ssid = "evil"; ask(f, 7, entry(A, 11, 255), 50); run(9000); CHECK(said(f, 7)); CHECK(f.m.lost == 0); }
+	for (bool silent : { false, true }) {   /* it did not finish a handshake a moment ago: not there, not even when we are asked to */
+		Flat f("asked to go to a silent access point", -50, -60); f.onB(); WiFiJoinParams p; memset(&p, 0, sizeof p);
+		p.security = kWiFiSecWPA2PSK; p.ssidLen = (uint8_t)strlen(f.ap(A).ssid); memcpy(p.ssid, f.ap(A).ssid, p.ssidLen);
+		if (silent) { p.bssid[5] = A; f.c.aside.begins(p, now); f.c.aside.up(false); CHECK(f.c.aside.ends(true, kWiFiErrTimeout, now)); }
+		p.bssid[5] = B; f.c.aside.begins(p, now); f.c.aside.up(true);
+		ask(f, 7, entry(A, 11, 255), 50); run(9000); CHECK(said(f, silent ? 7 : 0, silent ? 0 : A)); CHECK(f.m.lost == !silent); }
 	{ Flat f("asked with nobody there", -60, -50); f.onB(); f.ap(A).on = false; ask(f, 7, entry(A, 11, 255), 50); run(9000); CHECK(said(f, 7)); CHECK(f.m.lost == 0); ask(f, 1, entry(A, 11, 255)); run(9000); CHECK(f.c.card.sent.size() == 2); }
 	{ Flat f("asked without a list", -50, -60); f.onB(); ask(f, 0); run(12000); CHECK(said(f, 0, A)); CHECK(f.m.in == A); CHECK(f.m.lost == 1); }
 	{ Flat f("gone before it throws us out", -60, -50); f.onB(); uint64_t t = now; ask(f, 5, {}, 15); f.c.card.scanning = f.c.card.scanning; run(1536); CHECK(!f.c.card.sent.empty() && f.c.card.sent.back().ms - t < 1300); CHECK(f.m.lost <= 1); run(6000); CHECK(f.m.in); }

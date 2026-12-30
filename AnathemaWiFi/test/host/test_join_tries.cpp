@@ -193,16 +193,24 @@ int main()
 		T(o.r && o.ms <= 600 + 100, "went on for %u ms", o.ms); T(o.known, "the access point is forgotten though it was not asked for long");
 	}
 	{ Air a; a.loseAuth = 5; a.order = 4; a.orderAt = 100000000; run("macOS looks around meanwhile", a); T(air.joined, "gave up for a scan"); }
-	/* macOS gives an attempt 10.3 s with all its access points (measured): after one with another password there must be time for the
-	 * next. Qualcomm's driver asks one that says message 1 only once a second time: that leaves the next one a second, and a join takes 0.3 */
+	/* one with another password: ended at the limit, not before, for it can't be told from a slow one. The next one's turn is the front
+	 * end's part (AnxWiFi80211/test/test_set_aside.sh). Qualcomm's driver takes four seconds of silence after
+	 * message 2 for the end, and asks one that said message 1 only once a second time: that goes on until macOS ends it */
+#ifdef QUALCOMM
+	enum { kLeast = 6900, kOnce = 14500 };
+#else
+	enum { kLeast = 9900, kOnce = 10500 };
+#endif
 	const fw2::Bytes ie = fw2::Authenticator::apRsne(); rsn = ie.data(); rsnLen = (uint32_t)ie.size(); shake.on = true;
 	static const struct { const char *what; int times; unsigned most; } falses[] = {
-		{ "another password", 4, 5500 }, { "another password, says it for ever", 99, 5500 }, { "silent after joining", 0, 5500 }, { "says it once", 1, 9300 } };
-	for (auto &f : falses) { shake.right = false; shake.first = 50; shake.times = f.times; Out o = run(f.what, Air()); T(o.r && o.ms <= f.most && o.ms >= 3900, "result %d after %u ms", o.r, o.ms); }
+		{ "another password", 4, 10500 },
+		{ "another password, says it for ever", 99, 10500 }, { "silent after joining", 0, 10500 }, { "says it once", 1, kOnce } };
+	for (auto &f : falses) { shake.right = false; shake.first = 50; shake.times = f.times; Out o = run(f.what, Air()); T(o.r && o.ms <= f.most && o.ms >= kLeast, "result %d after %u ms", o.r, o.ms); }
 	/* and an honest one that is slow is not cut off: the first messages 1 or 3 get lost */
 	shake = { true, true, 50, 1, 0 }; { Out o = run("the right password", Air()); T(!o.r, "result %d after %u ms", o.r, o.ms); }
 	shake = { true, true, 3100, 1, 0 }; { Out o = run("message 1 after 3 s", Air()); T(!o.r, "result %d after %u ms", o.r, o.ms); }
 	shake = { true, true, 50, 1, 2 }; { Out o = run("two messages 3 lost", Air()); T(!o.r, "result %d after %u ms", o.r, o.ms); }
+	shake = { true, true, 6100, 1, 0 }; { Out o = run("message 1 after 6 s", Air()); T(!o.r, "result %d after %u ms", o.r, o.ms); }
 	shake.on = false; rsn = nullptr; rsnLen = 0;
 #ifdef REALTEK          /* the cards behind Rtw89Backend.cpp: a WPA2 password by way of macOS, which knows no protected management frames */
 	#define RSN(n, ...) 48, n, 1, 0, 0, 15, 0xac, 4, 1, 0, 0, 15, 0xac, 4, __VA_ARGS__

@@ -5,10 +5,10 @@
 set -e; cd "$(dirname "$0")"; t=$1; shift; S=${SRC:-../src/AnxWiFiController.cpp} H=${HDR:-../include/anx_back_to_strong.h}
 body() { awk -v f="AnxWiFiController::$1(" 'index($0, f) && !/^\t/ {on=1} on {print} on && /^}/ {n++; exit} END {exit !n}' "$S"; }
 build() {
-	{ body stopScan; body onScanDone; body backLook; body backMove; body onMoveAsked; body moveLook; body moveDecide; body moveTick; body moveEnds; body postJoinFailure; body onLink; body lqmStart; body lqmTick
+	{ body stopScan; body onScanDone; body backLook; body backMove; body onMoveAsked; body moveLook; body moveDecide; body moveTick; body moveEnds; body postJoinFailure; body setAside; body onLink; body lqmStart; body lqmTick
 	  body reqScan; body reqScanAbort; body joinBegins; body reqAssociate; body reqLeave
 	  body setStationMac; body giveStationMac; } > "$t/back.inc"
-	awk '/^void AnxWiFiController::onScanResult\(/ {f=1} f && /^	back.heard\(/ {on=1} on && /^	if \(!|^	if \(scanActive|post\(/ {exit} on {print; n++} /^}/ {if (f) exit} END {exit n < 5}' "$S" > "$t/heard.inc"
+	awk '/^void AnxWiFiController::onScanResult\(/ {f=1} f && /^	const bool silent/ {on=1} on && /^	if \(!scanActive|^	if \(scanActive|post\(/ {exit} on {print; n++} /^}/ {if (f) exit} END {exit n < 5}' "$S" > "$t/heard.inc"
 	cp "$H" "$t/anx_back_to_strong.h"
 	sed -n "s/.*case kEvqFatal: \(.*\) ALOG(.*/#define FATAL \1 onLink(kLinkDown, e)/p" "$S" > "$t/fatal.inc"
 	sed -n "s/.*case kEvqMove: *\(.*\)break;.*/#define MOVE \1/p" "$S" > "$t/move.inc"
@@ -29,6 +29,7 @@ if [ "$1" = mutants ]; then
 	done <<'M'
 the threshold is 5 dB higher|H|s/kWeak = -75/kWeak = -70/
 the threshold is 5 dB lower|H|s/kWeak = -75/kWeak = -82/
+asked to, it goes to an access point that does not finish the handshake|S|s/silent \|\| back.leftAlone/back.leftAlone/
 7 dB are enough|H|s/kBetter = 12/kBetter = 7/
 one look is enough|H|s/\+\+hits < 2/++hits < 1/
 no pause|H|s/notBeforeMs = now \+ pause;//
