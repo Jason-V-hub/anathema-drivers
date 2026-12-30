@@ -70,7 +70,7 @@ static const amdgpu_vm_update_funcs amdgpu_vm_sdma_funcs{commit};
 static amdgpu_vm_update_funcs vm_funcs;
 static int workqueue, *flush_wq;
 static bool queue_available;
-static int *alloc_workqueue(const char *, int, int) { return queue_available ? &workqueue : nullptr; }
+static int *alloc_ordered_workqueue(const char *, int) { return queue_available ? &workqueue : nullptr; }
 #define DEFINE_MUTEX(name) bool name
 static void mutex_lock(bool *held) { assert(!*held); *held = true; }
 static void mutex_unlock(bool *held) { assert(*held); *held = false; }
