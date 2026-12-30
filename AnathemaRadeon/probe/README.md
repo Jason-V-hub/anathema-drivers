@@ -131,6 +131,9 @@ The default P0 probe and the host tests share the VFCT image lookup in
 `xtx_vbios.h`. It checks the entire declared table before returning an
 image. A duplicate PCI identity, a conflicting device at the same bus,
 device and function, or a truncated trailing record invalidates a match.
+If 1 to 27 bytes remain in the declared table after a complete record,
+P0 logs the count as `trailing bytes` and returns no image. Those bytes
+could be part of another 28-byte record header.
 The tests include the XTX and 610M in the same table. The aperture-only
 probe continues to skip ACPI lookup.
 

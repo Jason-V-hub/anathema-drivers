@@ -798,6 +798,8 @@ static void test_truncation_every_layer(void)
 
 	// 4. Trailing record truncated AFTER a valid match (both header & payload).
 	{
+		struct xtx_vfct_match meta;
+		memset(&meta, 0xa5, sizeof(meta));
 		struct synth_vfct_rec recs[2] = { rec_xtx, rec_xtx };
 		recs[1].bus = 0x75u; recs[1].device = 0x13c0u;
 		size_t v2len = build_vfct(vfct, sizeof(vfct), recs, 2u);
@@ -807,17 +809,20 @@ static void test_truncation_every_layer(void)
 		memcpy(bad, vfct, v2len);
 		w32(bad, XTX_VFCT_OFF_LENGTH, (uint32_t)(v2len - 1u));
 		poison_info(&info);
-		CHECK(xtx_vbios_parse_vfct(bad, v2len, &q_xtx, &info, NULL) ==
+		CHECK(xtx_vbios_parse_vfct(bad, v2len, &q_xtx, &info, &meta) ==
 		      XTX_VBIOS_ERR_TRUNCATED);
 		assert_safe_error(&info, XTX_VBIOS_ERR_TRUNCATED);
+		CHECK(meta.trailing_bytes == 0u);
 
 		// Truncate second record header (only 12 bytes past first record).
 		memcpy(bad, vfct, v2len);
 		w32(bad, XTX_VFCT_OFF_LENGTH, (uint32_t)(vlen + 12u));
 		poison_info(&info);
-		CHECK(xtx_vbios_parse_vfct(bad, v2len, &q_xtx, &info, NULL) ==
+		CHECK(xtx_vbios_parse_vfct(bad, v2len, &q_xtx, &info, &meta) ==
 		      XTX_VBIOS_ERR_TRUNCATED);
 		assert_safe_error(&info, XTX_VBIOS_ERR_TRUNCATED);
+		CHECK(meta.trailing_bytes == 12u);
+		CHECK(meta.image_offset == 0u && meta.image_length == 0u);
 	}
 
 	// 5. VBIOS image truncation at option ROM, ROM header, master data, firmwareinfo.

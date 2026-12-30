@@ -195,16 +195,25 @@ int rp_firmware(const struct rp_result *r, rp_fw_fn fn, void *ctx)
 int rp_vfct_find(const uint8_t *tbl, size_t len, unsigned bus, unsigned dev, unsigned fn, unsigned vendor, unsigned device,
                  const uint8_t **img, uint32_t *imglen)
 {
+	return rp_vfct_find_diag(tbl, len, bus, dev, fn, vendor, device, img, imglen, NULL);
+}
+
+int rp_vfct_find_diag(const uint8_t *tbl, size_t len, unsigned bus, unsigned dev, unsigned fn, unsigned vendor, unsigned device,
+                      const uint8_t **img, uint32_t *imglen, uint32_t *trailing_bytes)
+{
 	// Keep the probe and the offline decoder on the same full-table walk.
 	if (vendor > 0xffffu || device > 0xffffu) {
 		if (img) *img = 0;
 		if (imglen) *imglen = 0;
+		if (trailing_bytes) *trailing_bytes = 0;
 		return -22;
 	}
 	const struct xtx_vfct_query q = {
 		.bus = bus, .dev = dev, .fn = fn, .vendor = (uint16_t)vendor, .device = (uint16_t)device
 	};
-	enum xtx_vbios_status st = xtx_vbios_find_vfct(tbl, len, &q, img, imglen, NULL);
+	struct xtx_vfct_match meta;
+	enum xtx_vbios_status st = xtx_vbios_find_vfct(tbl, len, &q, img, imglen, &meta);
+	if (trailing_bytes) *trailing_bytes = meta.trailing_bytes;
 	if (st == XTX_VBIOS_ERR_NOT_FOUND) return -2;
 	return st == XTX_VBIOS_OK ? 0 : -22;
 }
