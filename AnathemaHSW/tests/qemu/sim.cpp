@@ -1,6 +1,7 @@
 // tests/bdw_sim.h behind QEMU's hd6000-3d. SPDX-License-Identifier: MIT
 #include "../bdw_sim.h"
 #include "sim.h"
+static_assert(BDW_RP_STATE_CAP == RP_STATE_CAP);
 
 static void tell(const char *why, uint64_t a) { fprintf(stderr, "hd6000-3d: VIOLATION %s %llx\n", why, (unsigned long long)a); }
 void *bdwNew(uint64_t *gtt, uint32_t *(*ram)(void *, uint64_t), void *of)
@@ -9,6 +10,8 @@ void *bdwNew(uint64_t *gtt, uint32_t *(*ram)(void *, uint64_t), void *of)
 	s->gtt = gtt; s->ram = ram; s->ramOf = of; s->tell = tell;
 	return s;
 }
+void bdwTable(void *c, uint64_t (*entry)(void *, uint32_t)) { ((Sim *)c)->gttOf = entry; }
+unsigned bdwActed(void *c) { return ((Sim *)c)->acted; }
 static void account(Sim *s) { if (s->skip) s->account([](const char *l) { fprintf(stderr, "hd6000-3d: %s\n", l); }); }
 void bdwEnd(void *c) { account((Sim *)c); delete (Sim *)c; }
 // a reset of the whole device: as after power on. What it has seen so far stays counted
@@ -19,14 +22,14 @@ void bdwPower(void *c)
 	n.gtt = s->gtt; n.ram = s->ram; n.ramOf = s->ramOf; n.tell = s->tell;
 	n.roIgnored = s->roIgnored; n.skip = s->skip; s->skipped.clear(); s->computed.clear(); s->batches = s->written = 0; n.violations = s->violations; n.jobs = s->jobs; n.resets = s->resets; n.irqs = s->irqs; n.t = s->t;
 	std::swap(s->reg, n.reg); std::swap(s->tlb, n.tlb);
-	s->gpr = s->ctx = 0; s->busyUntil = 0; s->hung = s->irq = s->frozen = s->never = false; s->units = 0xdead; s->l3 = 0;
+	s->gpr = s->ctx = 0; s->busyUntil = 0; s->hung = s->irq = s->frozen = s->never = s->ones = s->hangs = false; s->units = 0xdead; s->l3 = 0;
 }
 uint32_t bdwRead(void *c, uint32_t r, uint64_t now) { Sim *s = (Sim *)c; if (now > s->t) s->t = now; return s->rd(r); }
 void bdwWrite(void *c, uint32_t r, uint32_t v, uint64_t now) { Sim *s = (Sim *)c; if (now > s->t) s->t = now; s->wr(r, v); }
 void bdwFault(void *c, const char *what)
 {
 	Sim *s = (Sim *)c; const std::string w = what;
-	s->frozen = w == "frozen"; s->never = w == "never"; if (w == "hang") s->hung = true;
+	s->frozen = w == "frozen"; s->never = w == "never"; s->ones = w == "silent"; s->hangs = w == "hangs"; if (w == "hang") s->hung = true;
 	if (w == "readonly") s->roIgnored = true;          // clients can write to read-only pages: the chip is like that, for good
 	if (w == "skip") s->skip = true;                   // drawing and dispatches are passed over and counted: bdw_skip.h
 	s->oddIn = !strncmp(what, "odd=", 4) ? (uint32_t)atoi(what + 4) : 0;

@@ -36,7 +36,7 @@ struct Sim {
 	uint64_t asked = 0;                                      // whose shader has asked for a thread that hasn't started: every client's does, always. Only a reset forgets it
 	bool hung = false, verbose = false, irq = false;
 	// planted
-	bool never = false, ones = false, loseIrq = false, gdrstStuck = false, frozen = false;
+	bool never = false, ones = false, loseIrq = false, gdrstStuck = false, frozen = false, hangs = false;
 	int lazyThread = -1, lazySlm = -1, lazyTimes = 1 << 30; uint32_t alsoAt = 0; int hole = -1;       // a thread, a local memory that the clearing job doesn't reach; a mark more, at that dword; an instruction of the clearing that does nothing, though it reads as if it were there
 	int failAt = -1; uint32_t oddIn = 0; uint32_t oddReg = 0, oddValue = 0; int oddTimes = 0; uint64_t seed = 1;
 	uint32_t writeCount = 0, loseWriteAt = 0;       // that one write to the global table gets lost
@@ -45,11 +45,13 @@ struct Sim {
 	void bad(const char *why, uint64_t a = 0) { violations++; last = why; if (tell) tell(why, a); if (verbose) printf("  VIOLATION %s %llx\n", why, (unsigned long long)a); }
 	uint32_t rnd() { seed = seed * 6364136223846793005ull + 1442695040888963407ull; return (uint32_t)(seed >> 33); }
 	uint32_t *(*ram)(void *, uint64_t) = nullptr; void *ramOf = nullptr;     // tests/qemu: the pages are a virtual machine's
+	uint64_t (*gttOf)(void *, uint32_t) = nullptr;                           // tests/qemu: the global table is another device's
+	unsigned acted = 0;                                      // how often the driver met the planted fault
 	void (*tell)(const char *, uint64_t) = nullptr;
 	uint32_t *page(uint64_t bus) { if (ram) return ram(ramOf, bus & PTE_ADDR); auto i = mem.find(bus & PTE_ADDR); return i == mem.end() ? nullptr : i->second; }
 	uint32_t *gg(uint32_t a)
 	{
-		const uint64_t e = a >> 12 < HGT_GGTT_END ? gtt[a >> 12] : 0;
+		const uint64_t e = a >> 12 < HGT_GGTT_END ? gttOf ? gttOf(ramOf, a >> 12) : gtt[a >> 12] : 0;
 		uint32_t *p = e & 1 ? page(e) : nullptr;
 		if (!p) { bad("global address without memory", a); hung = true; static uint32_t none; return &none; }
 		return p + (a >> 2 & 1023);
@@ -300,6 +302,7 @@ struct Sim {
 	void run()
 	{
 		while (!hung && !frozen && t >= busyUntil && reg[RING_CTL] & 1 && !(reg[RING_MI_MODE] & STOP_RING) && reg[RING_HEAD] != reg[RING_TAIL]) {
+			if (hangs) { hung = true; acted++; return; }     // every job hangs, also behind a reset
 			uint32_t c[32] = {}, h = reg[RING_HEAD], bytes = HGT_RING_PAGES * 4096;
 			auto dw = [&](uint32_t i) { return *gg(reg[RING_START] + (h + i * 4) % bytes); };
 			c[0] = dw(0);
@@ -345,12 +348,13 @@ struct Sim {
 	uint32_t rd(uint32_t r)
 	{
 		t += 50;
-		if (ones) return ~0u;
+		if (ones) { acted++; return ~0u; }
 		if (!awake(r)) bad("register of a sleeping engine", r);
 		run();
 		if (oddTimes && (!oddReg || oddReg == r)) { oddTimes--; return oddReg ? oddValue : rnd(); }
 		if (oddIn && !(rnd() % oddIn)) return rnd() & 1 ? rnd() : rnd() & 1 ? 0 : ~0u;
 		if (r >= GSM) { const uint64_t e = gtt[(r - GSM) / 8]; return r & 4 ? e >> 32 : (uint32_t)e; }
+		if (r == RING_MI_MODE && (hung || frozen)) acted++;
 		if (r == RING_MI_MODE) return (reg[r] & ~MODE_IDLE) | (!hung && !frozen && t >= busyUntil && ((reg[r] & STOP_RING) || !(reg[RING_CTL] & 1) || reg[RING_HEAD] == reg[RING_TAIL]) ? MODE_IDLE : 0);
 		return reg[r];
 	}
@@ -362,7 +366,7 @@ struct Sim {
 		if (r >= GSM) return pte(r, v);
 		switch (r) {
 		case FORCEWAKE_MT: masked(r, v); reg[FORCEWAKE_ACK] = reg[r] & 1; return;
-		case RESET_CTL: masked(r, v & ~(RESET_READY << 16)); if (v == mEn(RESET_REQUEST) && !never) reg[r] |= RESET_READY; if (v == mDis(RESET_REQUEST)) reg[r] &= ~RESET_READY; return;
+		case RESET_CTL: masked(r, v & ~(RESET_READY << 16)); if (v == mEn(RESET_REQUEST)) { if (never) acted++; else reg[r] |= RESET_READY; } if (v == mDis(RESET_REQUEST)) reg[r] &= ~RESET_READY; return;
 		case GDRST: if (!(v & GRDOM_RENDER)) return; if (!(reg[RESET_CTL] & RESET_READY)) bad("reset of an engine that isn't ready"); if (gdrstStuck) { reg[r] = v; return; } reset(); return;
 		case RING_MI_MODE: case GFX_MODE: case RING_INSTPM: case CACHE_MODE_0: case CACHE_MODE_1: case GT_MODE: case HDC_CHICKEN0: case ROW_CHICKEN: case ROW_CHICKEN2: case HALF_SLICE_CHICKEN3: masked(r, v); break;
 		case 0x4080: case 0x2220: case 0x2228: bad("a register of Haswell's", r); break;
