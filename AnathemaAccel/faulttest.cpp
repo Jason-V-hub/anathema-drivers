@@ -117,6 +117,17 @@ static void frameNeverDone()
 
 static void sizes()
 {
+	// A 64-byte row can hold eight padded BGRX pixels or thirteen shorter pixels.
+	assert(anaCopyFormat(0x42475258u, 8, 64) == kAnaCopyBGR8);  // BGRX
+	assert(anaCopyFormat(0x42475241u, 8, 64) == kAnaCopyBGR8);  // BGRA
+	assert(anaCopyFormat(0, 8, 64) == kAnaCopyBGR8);           // unnamed
+	assert(anaCopyFormat(0x6c313072u, 8, 64) == kAnaCopyBGR10); // l10r
+	assert(anaCopyFormat(0x77333072u, 8, 64) == kAnaCopyBGR10); // w30r
+	assert(anaCopyFormat(0x52474241u, 13, 64) == kAnaCopySkip); // RGBA
+	assert(anaCopyFormat(0x4c303136u, 13, 64) == kAnaCopySkip); // L016
+	assert(anaCopyFormat(0, 17, 64) == kAnaCopySkip);
+	assert(anaCopyFormat(0, 0x40000001, 4) == kAnaCopySkip);
+	assert(anaCopyFormat(0, 0, 64) == kAnaCopySkip);
 	assert(anaRowsInside(1080, 1920 * 4, 7680, 7680 * 1080) == 1080);
 	// the mode is already 3840x2160, the memory still that of 1920x1080
 	const uint64_t size = 7680 * 1080;
@@ -128,6 +139,18 @@ static void sizes()
 	assert(!anaSurfaceInside(0, 1920, 1081, 7680, size) && !anaSurfaceInside(size + 1, 1, 1, 4, size));
 	assert(!anaSurfaceInside(0, 0x40000001, 1, 4, size));   // width * 4 is 4 in 32 bits
 	assert(!anaSurfaceInside(0, 0, 1, 4, size) && !anaSurfaceInside(0, 1, 0, 4, size));
+	// A 6 x 5 screen with eight padding bytes per row. Sweep the mapping end through every byte.
+	// A failed first mapping must leave even a partially visible previous picture alone.
+	for (uint32_t mem = 0; mem <= 160; mem++) for (uint32_t px = 0; px <= 7; px++) for (uint32_t rows = 0; rows <= 6; rows++) {
+		uint8_t b[200];
+		memset(b, 7, sizeof b);
+		anaBlackRest(b, 6, 5, 32, mem, px, rows);
+		for (uint32_t i = 0; i < sizeof b; i++) {
+			const uint32_t y = i / 32, x = i % 32;
+			const bool screen = x < 24 && y < 5 && y * 32 + 24 <= mem, copied = x < px * 4 && y < rows;
+			assert(b[i] == (px && rows && screen && !copied ? 0 : 7));
+		}
+	}
 }
 
 // A pipe that ends while its framebuffer, both timers and the family are busy: nothing reaches it afterwards.

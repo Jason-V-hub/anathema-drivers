@@ -1429,15 +1429,14 @@ static void dp_show(void *self, void *sfc)         // the pipe's surface for pla
 	// the surface's pixels as the framebuffer's 32-bit xRGB: 8-bit BGRA copies as it is; 10-bit ARGB2101010
 	// ('l10r', 'w30r': CoreDisplay's BGR10A2 surfaces) keeps the top 8 bits of each channel; anything else (half
 	// float 'RGhA', 8- or 16-bit formats) is not shown rather than shown wrong
-	const uint32_t fmt = sfc_getPixelFormat(sfc), spp = w ? bpr / w : 0;
-	const bool ten = fmt == 'l10r' || fmt == 'w30r';
-	const bool ok = sc->depthBytes == 4 && spp >= 4 && (ten || fmt == 'BGRA' || fmt == 0 || spp == 4);
-	if (!ok) {
+	const uint32_t fmt = sfc_getPixelFormat(sfc);
+	const AnaCopyFormat format = anaCopyFormat(fmt, w, bpr);
+	if (sc->depthBytes != 4 || format == kAnaCopySkip) {
 		static uint32_t lastBad, changes;
 		if (fmt != lastBad && anaLogNow(changes++)) {
 			lastBad = fmt;
-			IOLog("anathema-dp: surface format %08x (%u bytes/pixel) is not shown on this %u-byte framebuffer\n",
-			      fmt, spp, sc->depthBytes);
+			IOLog("anathema-dp: surface format %08x (%u pixels, %u bytes/row) is not shown on this %u-byte framebuffer\n",
+			      fmt, w, bpr, sc->depthBytes);
 		}
 		return;
 	}
@@ -1449,9 +1448,8 @@ static void dp_show(void *self, void *sfc)         // the pipe's surface for pla
 	// exhaustion"; at least 2000 entries, a 4K frame has 8100 pages).
 	const bool wired = md->prepare() == kIOReturnSuccess;
 	uint64_t mapping = 0;
-	// (AnathemaFB's own writes check must not take this copy for somebody else's)
-	if (p.ops->copyBegin) p.ops->copyBegin(fb);
-	for (uint32_t y = 0; y < rows;) {
+	uint32_t y = 0;
+	while (y < rows) {
 		const uint64_t at = off + (uint64_t)y * bpr;
 		uint64_t start, len;
 		const uint32_t n = anaCopyWindow(at, (uint64_t)px * 4, bpr, rows - y, srcLen, dpCopyWindow, &start, &len);
@@ -1461,12 +1459,14 @@ static void dp_show(void *self, void *sfc)         // the pipe's surface for pla
 		IOMemoryMap *map = wired ? md->createMappingInTask(kernel_task, 0, opt | kIOMapPrefault, start, len) : nullptr;
 		if (!map) map = md->createMappingInTask(kernel_task, 0, opt, start, len);
 		if (!map) break;
+		// Announce only when the first window is ready. Pair every copyBegin with a flush.
+		if (!y && p.ops->copyBegin) p.ops->copyBegin(fb);
 		const uint64_t m1 = mach_absolute_time();
 		const uint8_t *src = (const uint8_t *)map->getVirtualAddress() + (at - start);
 		for (uint32_t k = 0; k < n; k++, y++) {
 			uint8_t *dst = sc->base + (size_t)y * sc->rowBytes;
 			const uint8_t *line = src + (size_t)k * bpr;
-			if (!ten) {
+			if (format == kAnaCopyBGR8) {
 				memcpy(dst, line, (size_t)px * 4);
 				continue;
 			}
@@ -1482,6 +1482,8 @@ static void dp_show(void *self, void *sfc)         // the pipe's surface for pla
 		mapping += m1 - m0 + (mach_absolute_time() - m2);
 	}
 	if (wired) md->complete();
+	if (!y) return;       // no source row was mapped: keep the current picture
+	anaBlackRest(sc->base, sc->width, sc->height, sc->rowBytes, sc->size, px, y);
 	const uint64_t t2 = mach_absolute_time(), t1 = t0 + mapping;
 	dp_noteSurface(sfc_getSurfaceID(sfc), px, rows, fmt, sc->base, sc->rowBytes, sc->size);
 	if (track) dp_logAfter(sc, sfc, false);
