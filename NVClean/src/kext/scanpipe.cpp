@@ -61,6 +61,7 @@ struct ScanPipe {
     bool goHome, home;                  // scan_home, scan_rest: asked for, and done (atSecond says how it went)
     bool over;                          // scan_home: for good
     bool letGo;                         // under the lock: what is drawn now goes into the first surface, so show that one
+    bool saidLetGo[2];                  // the copy thread's: said once each, for an accelerator may have every other frame refused
     bool atSecond;                      // which is shown; pictures are made in the other one
     ScanFlip flip;
     uint64_t asks, askedAgain;          // flips asked for again on a quiet desktop: since the last frame, since the start
@@ -258,7 +259,8 @@ static void showFirst(ScanPipe *p)
     if (p->flip.on) blank(p, &t);
     const bool ok = nvc_head_flip(p->head, 0) == 0;
     if (ok) p->atSecond = false;
-    mk_log("%sdisplay pipe: nobody hands over pictures: the first surface is %s", p->who, ok ? "shown again" : "NOT shown, the flip was refused");
+    if (!p->saidLetGo[ok]) mk_log("%sdisplay pipe: nobody hands over pictures: the first surface is %s", p->who, ok ? "shown again" : "NOT shown, the flip was refused");
+    p->saidLetGo[ok] = true;
     IOLockLock(p->lock);
     p->asks = 0;
 }
