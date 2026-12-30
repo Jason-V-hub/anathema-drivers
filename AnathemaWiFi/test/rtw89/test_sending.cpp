@@ -297,6 +297,44 @@ static void message4Lost()
 	puts("message 4 lost: looked at");
 }
 
+/* The card reports an error that only a full reset cures. That takes the driver's list of keys away first, and stops the card after that, with
+ * sleeps in between: macOS goes on sending in them, an answer to a new handshake may come too, and the card still sends */
+extern "C" { void card_error(uint32_t err); bool card_between(void); void card_other_thread(void); extern void (*card_sent)(const uint8_t *f, unsigned len, bool enc); int rtw_sta_tx(const uint8_t *eth, size_t len); }
+static unsigned between, bareData, bareEapol, sentBetween;
+static void looks(const uint8_t *f, unsigned len, bool enc)     /* (the card's lock is held) */
+{
+	if ((f[0] & 0x0c) != 8 || !(f[1] & 0x40)) return;
+	sentBetween++;
+	if (enc) return;
+	bool eapol = false;
+	for (unsigned i = 24; i + 8 <= len && i <= 34; i += 2) eapol |= f[i] == 0xaa && f[i + 6] == 0x88 && f[i + 7] == 0x8e;
+	(eapol ? bareEapol : bareData)++;
+}
+static void resetSleeps()
+{
+	static const uint8_t d[100] = { 2, 9, 9, 9, 9, 9, 0, 0xe0, 0x4c, 0x12, 0x34, 0x56, 8, 0, 0x45 }, e[113] = { 2, 0, 0, 0, 0, 1, 0, 0xe0, 0x4c, 0x12, 0x34, 0x56, 0x88, 0x8e, 2, 3, 0, 95, 2, 0x13, 0x02 };
+	if (!card_between()) return;
+	between++;
+	for (int i = 0; i < 8; i++) rtw_sta_tx(d, sizeof d);
+	rtw_sta_tx(e, sizeof e);
+	if (getenv("OTHER_THREAD")) card_other_thread();
+	usleep(300);                                            /* (whoever else could send gets the time to) */
+	card_time(40);
+}
+static int resets(uint32_t err)
+{
+	joined(); fill();
+	card_sent = looks; sentBetween = bareData = bareEapol = 0;
+	host_on_worker_sleep = resetSleeps;
+	card_error(err);
+	for (int i = 0; i < 20000 && !card_given_up(); i++) { rtw_os_now_ns(); usleep(100); if (i % 10 == 0) IOSleep(1); }
+	T(card_given_up(), "the reset never ended");
+	card_time(~0u);
+	printf("reset %x: %u sleeps between the keys and the end, %u sent under a key or meant to be, bare: %u data, %u EAPOL\n", err, between, sentBetween, bareData, bareEapol);
+	T(between, "nothing to see: no sleep in between");
+	T(!bareData && !bareEapol, "%u data and %u EAPOL frames without their key", bareData, bareEapol);
+	return bad;
+}
 static void newKey() { wpaSays = ANX_WPA_EV_SEND | ANX_WPA_EV_INSTALL_PTK | ANX_WPA_EV_DONE; b->eapolLen = 99; b->rekey(); }
 
 int main()
@@ -308,6 +346,7 @@ int main()
 	KIT_CHECK(b->attach(), "attach");
 	kitOnSleep = tick; card_on_sleep(tick); host_on_worker_sleep = slowCard; host_clock = [] { return kitNs; };
 	memcpy(b->mac, "\x00\xe0\x4c\x12\x34\x56", 6);
+	if (getenv("RESET")) { resets((uint32_t)strtoul(getenv("RESET"), nullptr, 0)); printf("%d FAILED\n", bad); fflush(stdout); _exit(bad != 0); }
 	leavesInHandshake();
 	message4Lost();
 	if (getenv("MESSAGE4")) { printf("%d FAILED\n", bad); fflush(stdout); _exit(bad != 0); }

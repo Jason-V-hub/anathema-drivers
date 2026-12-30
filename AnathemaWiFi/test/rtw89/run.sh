@@ -51,6 +51,9 @@ for card in 8852C 8852A; do
 	nice -n 39 clang++ -std=gnu++17 -g -O1 -w -fsanitize=address,undefined -fno-access-control ${SENDING_FLAGS:-} $D -I"$O/inc" -Isrc/iwl -c test/rtw89/test_sending.cpp -o "$O/test_sending.o"
 	nice -n 39 clang++ -fsanitize=address,undefined $OBJ "$O"/{sending_card,bss_params,test_sending}.o -lpthread -o "$O/test_sending"
 	env ${fw:+RTW89_FW="$fw"} "$O/test_sending"
+	# a full reset (after an error of level 1 and of level 2) sends nothing without its key, not even if the send work ran in the middle of it
+	for r in 0x1000 0x2000; do env ${fw:+RTW89_FW="$fw"} RESET=$r "$O/test_sending"; done
+	env ${fw:+RTW89_FW="$fw"} RESET=0x2000 OTHER_THREAD=1 "$O/test_sending"
 	# WPA3 and protected management frames, with a whole access point
 	nice -n 39 clang++ -std=gnu++17 -g -O1 -w -fsanitize=address,undefined -fno-access-control $D -I"$O/inc" -Isrc/iwl -c test/rtw89/test_wpa3.cpp -o "$O/test_wpa3.o"
 	nice -n 39 clang++ -fsanitize=address,undefined $OBJ "$O"/{sending_card,bss_params,test_wpa3}.o -lpthread -o "$O/test_wpa3"
