@@ -26,6 +26,7 @@ struct rp_block {
 	uint8_t die, instance, major, minor, revision, variant, subrev, harvest, num_base;
 	uint32_t base0;   // first register base (dwords)
 	uint32_t base2;   // display segment when at least three bases are present
+	uint32_t base1;   // e.g. MMHUB 2.3 framebuffer registers, when num_base >= 2
 };
 
 struct rp_result {

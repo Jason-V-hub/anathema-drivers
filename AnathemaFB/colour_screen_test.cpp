@@ -5,7 +5,7 @@
 #include "colour_screen.cpp"
 #include <assert.h>
 
-namespace kit { void (*sync)(); uint64_t now = 1, slow; int failAt, live, refuse; bool keep; unsigned lines; int task, bootArg = 1; void (*drawing)(); IOMemoryMap *fault; bool soon; void broke(const char *w) { printf("BROKE: %s\n", w); exit(1); } }
+namespace kit { void (*sync)(); uint64_t now = 1, slow; int failAt, live, refuse; bool keep; unsigned lines; int task, bootArg = 1; void (*drawing)(); IOMemoryMap *fault; bool soon; Console console; void broke(const char *w) { printf("BROKE: %s\n", w); exit(1); } }
 std::set<IOMemoryMap *> IOMemoryMap::all; int IOMemoryMap::made; IOMemoryMap *IOMemoryMap::last;
 std::vector<Mem> IODeviceMemory::cards;
 #define CHECK(x) do { if (!(x)) { printf("line %d: %s\n", __LINE__, #x); exit(1); } } while (0)
@@ -254,6 +254,24 @@ int main()
 	}
 	{
 		Screen s(Screen::H, true); kit::task = 1; IODeviceMemory *d = s.video(); kit::task = kernel_task; CHECK(d == s.ap && d->_length == Screen::S * Screen::H); d->release();
+	}
+	for (int mapped = 0; mapped < 3; mapped++) {   // the kernel's console paints all the time (start with -v, shutdown): never into a missing page, and always on the card
+		{
+			Screen s(Screen::H, mapped == 2); IOMemoryMap *f = s.cursor, *anew = nullptr; f->touch(); kit::console = {}; kit::console.base = f->getAddress() + 64;
+			auto onCard = [] { for (IOMemoryMap *m : IOMemoryMap::all) if (kit::console.base >= m->getAddress() && kit::console.base < m->getAddress() + m->getLength()) return m->obj->card && m->obj->pager.lock() == m->of->pager; return false; };
+			s.table(false); s.run(1000); CHECK(!kit::console.moved);                 // no table: not touched
+			for (int round = 0; round < 3; round++) {
+				s.table(true); s.run(2000); CHECK(s.owner->shown && kit::console.moved && onCard() && kit::console.base % (1ull << 32) == 64); kit::paint();
+				if (mapped == 1) { OSSafeReleaseNULL(anew); anew = s.ap->createMappingInTask(kernel_task, 0, 0); }     // the family maps it anew and gives the console that mapping
+				kit::console.base = (mapped == 1 ? anew : f)->getAddress() + 64; kit::paint();
+				if (round < 2) { s.run(1000); CHECK(onCard()); }                 // else the table goes, or the driver, right after
+				if (round < 2) { s.table(false); s.run(3000); CHECK(!s.owner->shown); kit::paint(); }
+				kit::console.base = (mapped == 1 ? anew : f)->getAddress() + 64; kit::paint();
+			}
+			s.c->stop(); kit::paint(); OSSafeReleaseNULL(anew);
+		}
+		for (IOMemoryMap *m : IOMemoryMap::all) if (kit::console.base >= m->getAddress() && kit::console.base < m->getAddress() + m->getLength()) { kit::paint(); kit::console = {}; m->release(); break; }
+		CHECK(!kit::console.base); CHECK(!kit::live);              // the mapping it paints through stayed, and only that
 	}
 	kit::bootArg = 0; CHECK(!AnathemaFBColourScreen::make(nullptr, "test")); CHECK(!AnathemaFBColourScreen::make(nullptr, "test", true));     // ancolour=0
 	kit::bootArg = -1; CHECK(!AnathemaFBColourScreen::make(nullptr, "test"));     // without it: only a chip with a table of its own, and that one never exchanges

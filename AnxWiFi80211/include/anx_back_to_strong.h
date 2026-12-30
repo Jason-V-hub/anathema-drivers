@@ -29,10 +29,11 @@ struct AnxBackToStrong {
 		kCalmMs = 1800000,                      /* no move for this long: the next pause is a short one again */
 		kLeftAloneMs = 600000, kLeftAloneMaxMs = 36000000,
 		kHelpMs = 10000,                        /* macOS is shown the way to the new one no longer than this */
+		kFaintMs = 10000,                       /* the one that asked us to go is shown to macOS as a faint one */
 		kCameBackMs = 20000,                    /* macOS takes a second or two; later than this it wasn't macOS by itself */
 		kLookLostMs = 15000,                    /* a card that never says that its scan has ended */
 	};
-	enum { kRefusers = 4 };
+	enum { kRefusers = 4, kFaintAs = -92, kFewChannels = 6 };
 
 	bool off = false;               /* boot-arg anroam=0 */
 
@@ -58,6 +59,8 @@ struct AnxBackToStrong {
 	uint8_t target[6] = {};
 	bool moved = false, awaiting = false;
 	bool helping = false;
+	bool fading = false;            /* the last move was asked for by the access point */
+	bool brief = false;             /* ... and macOS has not listened on all channels since */
 	uint8_t bestChannel = 0, targetChannel = 0;
 	uint64_t movedMs = 0, notBeforeMs = 0;
 	uint32_t pause = kPauseMs;
@@ -146,10 +149,22 @@ struct AnxBackToStrong {
 	/*
 	 * After a loss macOS first listens on the channel it was on, and joins again what it hears there: the weak one
 	 * we just left. So its scans take in the channel of the new one; of two it hears it takes the stronger.
+	 * Of a weaker one on a channel it had not named it takes no notice, and listens on all of them at once: 4 s without
+	 * a network (seen in 27.3). After a move that was asked for the first such scan is kept to where this name was
+	 * heard. Only the first: if nothing comes of it the next one is whole.
 	 */
 	void lead(anxwifi::WiFiScanRequest *q, uint64_t now)
 	{
 		helping = helping && now - movedMs < kHelpMs;
+		if (helping && brief && (!q->nChannels || q->nChannels > kFewChannels)) {
+			brief = false;
+			q->nChannels = 1;
+			q->channels[0] = targetChannel;
+			for (int c = 1; c < 256 && q->nChannels < kFewChannels; c++)
+				if (c != targetChannel && channels[c / 32] >> (c % 32) & 1)
+					q->channels[q->nChannels++] = (uint8_t)c;
+			return;
+		}
 		if (!helping || !q->nChannels || q->nChannels >= anxwifi::kWiFiMaxScanChannels)
 			return;         /* 0: every channel */
 		for (int i = 0; i < q->nChannels; i++)
@@ -163,6 +178,7 @@ struct AnxBackToStrong {
 	/* it was cut short: what it didn't hear says nothing */
 	void cut() { listening = false; }
 
+	bool sameName(const anxwifi::WiFiScanResult &r) const { return nameLen && r.ssidLen == nameLen && !memcmp(r.ssid, name, nameLen); }
 	void heard(const anxwifi::WiFiScanResult &r, uint64_t now)
 	{
 		if (!linked || r.ssidLen != nameLen || memcmp(r.ssid, name, nameLen) || r.rssi >= 0)
@@ -217,19 +233,39 @@ struct AnxBackToStrong {
 		lookedMs = now;
 		if (++hits < 2)
 			return false;
+		go(bestBssid, bestChannel, false, now);
+		return true;
+	}
+
+	/* the access point asks us to move (anx_btm.h): one limit for both kinds of moves */
+	bool mayMove(uint64_t now) const { return !off && linked && now >= notBeforeMs && now >= strayMs; }
+	/* the link, on channel ours if that is known, is given up for this one */
+	void go(const uint8_t *bssid, uint8_t channel, bool asked, uint64_t now, uint8_t ours = 0)
+	{
+		if (ours)
+			channels[ours / 32] |= 1u << (ours % 32);
 		if (!moved || now - movedMs >= kCalmMs)
 			pause = kPauseMs;
 		notBeforeMs = now + pause;
 		pause = 2 * pause > kPauseMaxMs ? (uint32_t)kPauseMaxMs : 2 * pause;
 		moved = awaiting = helping = true;
+		fading = brief = asked;
 		movedMs = now;
-		memcpy(target, bestBssid, 6);
-		targetChannel = bestChannel;
+		memcpy(target, bssid, 6);
+		targetChannel = channel;
 		hits = 0;
-		return true;
+	}
+	/*
+	 * How strong macOS is told that this one is. The one that asked us to go may be the strongest still, and macOS would
+	 * join it again: for a moment it is called faint. Leaving it out doesn't help: macOS then goes by what it remembers
+	 * of it (seen in 27.3). It stays in the list, so if the new one refuses us macOS still has it.
+	 */
+	int8_t shown(const uint8_t *bssid, int8_t rssi, uint64_t now) const
+	{
+		bool faint = fading && awaiting && !linked && now - movedMs < kFaintMs && !memcmp(bssid, own, 6);
+		return faint && rssi > kFaintAs ? (int8_t)kFaintAs : rssi;
 	}
 
-private:
 	bool leftAlone(const uint8_t *b, uint64_t now) const
 	{
 		for (auto &x : refuser)
@@ -237,6 +273,7 @@ private:
 				return now < x.untilMs;
 		return false;
 	}
+private:
 	void leaveAlone(const uint8_t *b, uint64_t now)
 	{
 		auto *e = &refuser[0];

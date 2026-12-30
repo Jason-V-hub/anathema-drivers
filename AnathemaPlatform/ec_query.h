@@ -97,11 +97,12 @@ static inline void ec_query_method(uint8_t query, char out[5]) {
     out[0] = '_'; out[1] = 'Q'; out[2] = hex[query >> 4]; out[3] = hex[query & 15]; out[4] = 0;
 }
 
-/* How often to look for events: boot-arg anec_query=<ms>, 0 turns it off, 10 at least, 1000 at most. Without it every 100 ms
- * where the caller knows the firmware (asus), and not at all on another maker's until a log from such a laptop says it is safe.
- * The battery, the adapter and the lid are read by the clock anyway. */
-static inline uint32_t ec_query_period(int given, uint32_t ms, int asus) {
-    if (!given) return asus ? 100 : 0;
+/* How often to look for events: every 100 ms, on every maker's laptop; boot-arg anec_query=<ms> changes it, 10 at least, 1000
+ * at most, and 0 turns it off. Reading the battery, the adapter and the lid by the clock is no substitute: much firmware keeps
+ * what they say in variables that only its query methods write. The _PSR of a MacBookAir7,2 returns PWRS, which _REG, _Q21 and
+ * _WAK set: until its event was answered, a pulled charger stayed connected, and the battery "charged", for good. */
+static inline uint32_t ec_query_period(int given, uint32_t ms) {
+    if (!given) return 100;
     if (!ms) return 0;
     return ms < 10 ? 10 : ms > 1000 ? 1000 : ms;
 }

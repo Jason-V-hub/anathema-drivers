@@ -283,6 +283,14 @@ static void wmi_down(const u8 *p, u32 len)
 	switch (id) {
 	case WMI_TLV_INIT_CMDID: {
 		struct wmi_tlv_rdy_ev e = { 0 };
+		const u8 *all = tlv(p, len, WMI_TLV_TAG_ARRAY_STRUCT, 0, &m), *k;
+		card_n.chunks = card_n.chunk_bytes = card_n.chunk_most = 0;
+		for (int i = 0; all && (k = tlv(all, m, WMI_TLV_TAG_STRUCT_WLAN_HOST_MEMORY_CHUNK, i, &n)); i++) {
+			const struct host_memory_chunk_tlv *h = (const void *)k; u32 l = le32_to_cpu(h->size);
+			if (le32_to_cpu(h->req_id) != 1 || !l || !host_dma(le32_to_cpu(h->ptr), l)) FAULT("memory for the firmware: request %u, %u bytes at %x", le32_to_cpu(h->req_id), l, le32_to_cpu(h->ptr));
+			card_n.chunks++; card_n.chunk_bytes += l; card_n.chunk_most = max(card_n.chunk_most, l);
+		}
+		if (card_n.chunks != le32_to_cpu(((const struct wmi_tlv_init_cmd *)c)->num_host_mem_chunks)) FAULT("%u chunks of memory, it says %u", card_n.chunks, le32_to_cpu(((const struct wmi_tlv_init_cmd *)c)->num_host_mem_chunks));
 		memcpy(e.mac_addr.addr, card_mac, 6);
 		if (!card_sw.no_ready) wmi_up(WMI_TLV_READY_EVENTID, WMI_TLV_TAG_STRUCT_READY_EVENT, &e, sizeof e, 0, NULL, 0);
 		break; }

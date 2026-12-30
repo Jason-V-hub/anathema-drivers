@@ -62,6 +62,11 @@ void rtw88_given_up(struct ieee80211_hw *hw)
 	rtw88_lose_station(dev);
 	mutex_unlock(&dev->mutex);
 }
+#ifdef RTW88_USB
+#define IS_USB(dev) (rtw_hci_type(dev) == RTW_HCI_TYPE_USB)
+#else
+#define IS_USB(dev) false
+#endif
 /* A card that lost its power, or that was pulled, answers every read with ones. This register lies in the part that is never switched
  * off, so a card that sleeps answers too */
 bool rtw88_gone(struct rtw_dev *dev) { return rtw_hci_type(dev) == RTW_HCI_TYPE_PCIE && rtw_read32(dev, REG_SYS_CFG1) == ~0u; }
@@ -69,6 +74,8 @@ bool rtw88_gone(struct rtw_dev *dev) { return rtw_hci_type(dev) == RTW_HCI_TYPE_
 bool rtw_firmware_silent(struct ieee80211_hw *hw)
 {
 	struct rtw_dev *dev = hw->priv;
+	if (IS_USB(dev) && rtw_usb_silent(dev))
+		return true;
 	if (rtw88_gone(dev)) {
 		rtw_os_log(RTW_LOG_NAME ": it answers nothing but ones: the card is gone or has no power\n");
 		return true;
@@ -132,7 +139,7 @@ bool rtw_tx_idle(struct ieee80211_hw *hw)
 	bool idle;
 	mutex_lock(&dev->mutex);
 	rtw_leave_lps_deep(dev);
-	idle = rtw_pci_rings_sent(dev);
+	idle = IS_USB(dev) ? rtw_usb_all_sent(dev) : rtw_pci_rings_sent(dev);
 	for (int q = 0; q < RTW_DMA_MAPPING_MAX && idle; q++) {
 		if (!a->prio[q].rsvd)
 			continue;
@@ -150,7 +157,7 @@ u32 rtw_take_back(struct ieee80211_hw *hw)
 	u32 n;
 	mutex_lock(&dev->mutex);
 	rtw_leave_lps_deep(dev);
-	n = rtw_pci_look_at_rings(dev);
+	n = IS_USB(dev) ? rtw_usb_look(dev) : rtw_pci_look_at_rings(dev);
 	mutex_unlock(&dev->mutex);
 	return n + rtw_tx_report_give_back(dev);
 }
@@ -165,3 +172,38 @@ static const struct pci_driver driver = {
 	.name = "rtw88", .id_table = cards, .probe = rtw_pci_probe, .remove = rtw_pci_remove, .driver.pm = &rtw_pm_ops, .shutdown = rtw_pci_shutdown,
 };
 const struct pci_driver *const rtw88_pci_driver_any = &driver;
+
+/* USB sticks: "vendor" and "device" are their USB ids. From Realtek's rtw8822bu.c, rtw8821cu.c and rtw8822cu.c. (13b1:0043 is in the lists of
+ * the 8822B and the 8822C: it is taken for the one that has been seen working) */
+#ifdef RTW88_USB
+#include "linux/usb.h"
+#define B(v, d) { PCI_DEVICE(v, d), .driver_data = (kernel_ulong_t)&rtw8822b_hw_spec }
+#define G(v, d) { PCI_DEVICE(v, d), .driver_data = (kernel_ulong_t)&rtw8821c_hw_spec }
+#define C(v, d) { PCI_DEVICE(v, d), .driver_data = (kernel_ulong_t)&rtw8822c_hw_spec }
+static const struct pci_device_id sticks[] = {
+	B(0x0bda, 0xb812), B(0x0bda, 0xb82c), B(0x0bda, 0x2102), B(0x0bda, 0xb81a), B(0x7392, 0xb822), B(0x7392, 0xc822), B(0x7392, 0xd822),
+	B(0x7392, 0xe822), B(0x7392, 0xf822), B(0x0b05, 0x1841), B(0x0b05, 0x184c), B(0x0b05, 0x19aa), B(0x0b05, 0x1870), B(0x0b05, 0x1874),
+	B(0x2001, 0x331e), B(0x2001, 0x331c), B(0x2001, 0x331f), B(0x2001, 0x3322), B(0x13b1, 0x0043), B(0x13b1, 0x0045), B(0x2357, 0x012d),
+	B(0x2357, 0x0138), B(0x2357, 0x0115), B(0x2357, 0x012e), B(0x2357, 0x0116), B(0x2357, 0x0117), B(0x0846, 0x9055), B(0x0e66, 0x0025),
+	B(0x04ca, 0x8602), B(0x20f4, 0x808a), B(0x20f4, 0x805a), B(0x056e, 0x4011), B(0x2c4e, 0x0107), B(0x2c4e, 0x010a), B(0x0411, 0x03d1),
+	B(0x0411, 0x03d0),
+	G(0x0bda, 0x2006), G(0x0bda, 0x8731), G(0x0bda, 0x8811), G(0x0bda, 0xb820), G(0x0bda, 0xb82b), G(0x0bda, 0xc80c), G(0x0bda, 0xc811),
+	G(0x0bda, 0xc820), G(0x0bda, 0xc821), G(0x0bda, 0xc82a), G(0x0bda, 0xc82b), G(0x2001, 0x331d), G(0x7392, 0xc811), G(0x7392, 0xd811),
+	G(0x2c4e, 0x0105),
+	C(0x0bda, 0xc82c), C(0x0bda, 0xc812), C(0x0bda, 0xc82e), C(0x0bda, 0xd820), C(0x0bda, 0xd82b), C(0x2001, 0x3329), {}
+};
+static const struct pci_driver usb = { .name = "rtw88", .id_table = sticks, .probe = rtw_usb_probe, .remove = rtw_usb_disconnect };
+#else
+static const struct pci_device_id sticks[] = { {} };
+static const struct pci_driver usb = { .name = "rtw88", .id_table = sticks };
+#endif
+const struct pci_driver *const rtw88_usb_driver_any = &usb;
+
+/* the firmware's name for a stick, or NULL: not one of ours */
+const char *rtw88_usb_firmware(u16 vendor, u16 device)
+{
+	for (const struct pci_device_id *i = sticks; i->vendor; i++)
+		if (i->vendor == vendor && i->device == device)
+			return ((const struct rtw_chip_info *)i->driver_data)->fw_name;
+	return NULL;
+}

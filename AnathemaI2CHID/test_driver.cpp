@@ -137,7 +137,10 @@ struct IOBufferMemoryDescriptor : IOMemoryDescriptor {
     static IOBufferMemoryDescriptor *withCapacity(size_t n, int) { if (refused()) return nullptr; auto *d = new IOBufferMemoryDescriptor; d->b.resize(n); return d; }
     void *getBytesNoCopy() { return b.data(); } void setLength(size_t n) { b.resize(n); }
 };
+struct IOWorkLoop;
 struct IOHIDDevice : IOService {
+    virtual bool init(OSDictionary * = nullptr) { return IOService::init(); }
+    virtual IOWorkLoop *getWorkLoop() const { return nullptr; }      // the provider's
     bool stopped; unsigned got, late;       // reports; those that came after it was stopped
     virtual IOReturn newReportDescriptor(IOMemoryDescriptor **) const = 0;
     virtual OSString *newTransportString() const { return nullptr; } virtual OSString *newManufacturerString() const { return nullptr; }
@@ -157,7 +160,6 @@ struct IOHIDDevice : IOService {
     }
     void stop(IOService *p) override { stopped = true; IOService::stop(p); }
 };
-struct IOWorkLoop;
 struct IOEventSource : OSObject { IOWorkLoop *in; bool on; void enable() { on = true; } void disable() { on = false; } };
 struct IOWorkLoop : OSObject {
     typedef IOReturn (*Action)(OSObject *, void *, void *, void *, void *);

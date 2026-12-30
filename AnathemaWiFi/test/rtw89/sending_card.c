@@ -16,6 +16,7 @@ int card_lose, card_dumb;	/* LOSE: one report in so many gets lost, -1: the last
 unsigned card_lazy, card_tuned(void);		/* the frames stay in the card for as long as it is on this channel */
 int card_stuck, card_has_key, card_slow;		/* SLOW: so many rounds of card_time() until a change of keys is done and told */
 static struct { int left; bool key, gone; u8 number; } change;
+unsigned card_changes, card_soon;		/* changes of keys done; answers to the access point that left before one, or while one was under way */
 
 static void take(struct sk_buff *s, bool enc)
 {
@@ -47,6 +48,7 @@ static void changed(void)
 		cpu_to_le32(1u | H2C_CL_MAC_ADDR_CAM_UPDATE << 2 | H2C_FUNC_MAC_ADDR_CAM_UPD << 8 | (u32)change.number << 24) } };
 	struct sk_buff c2h = { .data = (u8 *)&a, .len = sizeof a };
 	card_has_key = change.key;
+	card_changes++;
 	rtw_firmware_spoke(dev, &c2h);
 }
 
@@ -84,6 +86,7 @@ static void out(unsigned n, bool sent)
 		if (sent && ieee80211_is_data(h->frame_control)) {
 			if (s->len > at + 8 && s->data[at + 6] == 0x88 && s->data[at + 7] == 0x8e) {
 				card_seen.eapol++;
+				card_soon += !card_changes || change.left;
 				card_seen.open += !enc && !(h->frame_control & IEEE80211_FCTL_PROTECTED);	/* readable without the key */
 			} else {
 				card_seen.data++;
@@ -135,6 +138,12 @@ void card_time(unsigned n)
 }
 /* N commands that have nothing to do with keys: a real driver sends some ten a second */
 void card_commands(unsigned n) { rtw_os_lock(); dev->fw.h2c_seq += n; rtw_os_unlock(); }
+/* the card reports the error ERR; true once its reset has begun to take the keys away and hasn't ended */
+int rtw89_ser_notify(struct rtw89_dev *rtwdev, u32 err);
+void card_error(u32 err) { rtw_os_lock(); rtw89_ser_notify(dev, err); rtw_os_unlock(); }
+/* the work that hands data over, run in the gap as if neither the one thread it shares with the reset nor RTW89_FLAG_RUNNING kept it out: shows that this test would see data */
+void card_other_thread(void) { rtw_os_lock(); bool r = test_and_set_bit(RTW89_FLAG_RUNNING, dev->flags); for (int t = 0; t < NTIDS; t++) if (S.sta && !skb_queue_empty(&S.sta->txq[t]->q)) ieee80211_schedule_txq(S.hw, S.sta->txq[t]); dev->txq_work.func(&dev->txq_work); if (!r) clear_bit(RTW89_FLAG_RUNNING, dev->flags); rtw_os_unlock(); }
+bool card_between(void) { bool b; rtw_os_lock(); b = S.ptk && !S.dead && !dev->cam_info.sec_entries[S.ptk->hw_key_idx]; rtw_os_unlock(); return b; }
 unsigned card_unreported(void) { unsigned n; rtw_os_lock(); n = ngone; rtw_os_unlock(); return n; }
 unsigned card_keeps(void) { unsigned n; rtw_os_lock(); n = to - from; rtw_os_unlock(); return n; }
 unsigned card_waiting(void) { unsigned n; rtw_os_lock(); n = S.queued + to - from; rtw_os_unlock(); return n; }	/* in the driver and in the card */
@@ -160,6 +169,7 @@ void card_ones(void (*fatal)(void))
 	}
 }
 /* power off and on */
+int card_scanning(void) { return S.scanning; }
 void card_anew(void) { rtw_os_lock(); out(~0u, false); back(); card_stuck = card_lose = card_dumb = 0; card_lazy = 0; regs[TXEN / 4] = ~0u; S.dead = false; rtw_os_unlock(); }
 
 int card_begin(void)

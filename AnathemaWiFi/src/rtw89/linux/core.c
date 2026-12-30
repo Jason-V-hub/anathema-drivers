@@ -1434,6 +1434,14 @@ static int rtw89_core_tx_write_link(struct rtw89_dev *rtwdev,
 	rtw89_traffic_stats_accu(rtwdev, rtwvif, skb, true, true);
 	rtw89_wow_parse_akm(rtwdev, skb);
 	rtw89_core_tx_update_desc_info(rtwdev, &tx_req);
+
+	/* ANX: a data frame with a key the card has no entry for (a full reset takes the entries away before it stops the card) would go
+	 * out marked as protected and in the clear: the caller gets it back
+	 */
+	if (IEEE80211_SKB_CB(skb)->control.hw_key && !tx_req.desc_info.sec_en &&
+	    ieee80211_is_data(((struct ieee80211_hdr *)skb->data)->frame_control))
+		return -ENOKEY;
+
 	rtw89_core_tx_wake(rtwdev, &tx_req);
 
 	rcu_assign_pointer(skb_data->wait, wait);

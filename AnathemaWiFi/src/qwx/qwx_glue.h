@@ -95,6 +95,7 @@ int	qwx_card_rssi(struct qwx_softc *);			/* dBm, 0: not known */
 
 /* what the chip code needs from below: declared in qwx_compat.h for C */
 void	qwx_os_dma_free(void *handle);
+bool	qwx_os_dma_room(size_t size);
 
 /* mbufs, for the station code (no lock needed) */
 uint8_t	*qwx_frame_data(struct mbuf *, int *len);

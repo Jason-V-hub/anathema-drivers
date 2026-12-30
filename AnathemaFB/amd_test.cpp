@@ -26,6 +26,8 @@ static void pass(uint64_t us)
 #include "amd_kit.h"
 class IOService;
 #include "hw_amd.cpp"
+#include "probe_policy.h"
+#include "../shared/radeon_sleep.h"
 #ifdef AMD_TEST_OLD          // against the source before these four existed: what AnathemaFB.cpp did then
 static uint32_t amdLook(FBHW *) { return 200; }
 static void amdFlipPush(FBHW *) {}
@@ -256,20 +258,28 @@ int main()
 		const RadeonOffer o = radeonDeskOffer(have, l);
 		CHECK(o.screens == ((have & 1) && !l) && o.gpu == (have == 3 && !l));
 	}
-	// Barcelo shares the Cezanne display registers. It still needs its own panel test before taking the desktop.
+	// Barcelo shares the Cezanne display registers but never ran here: nobody takes it without radeonbarcelo=1, then everybody as Cezanne
 	const struct { uint16_t vendor, device; bool panel; } cases[] = {
-		{0x1002, 0x1638, true}, {0x1002, 0x15e7, false}, {0x1002, 0x1637, false}, {0x8086, 0x1638, false},
+		{0x1002, 0x1638, true}, {0x1002, 0x15e7, false}, {0x1002, 0x1637, false}, {0x1002, 0x1114, false}, {0x8086, 0x1638, false},
 	};
 	auto checkPanel = [](uint16_t vendor, uint16_t device, bool panel) {
 		CHECK(radeonPanelChip(vendor, device) == panel);
 		CHECK(radeonDeskDefault(vendor, device) == panel);
 		for (uint32_t apps = 0; apps <= 3; ++apps)
-			CHECK(radeonDeskAsked(vendor, device, apps) == (panel && (apps == 1 || apps == 2)));
+			CHECK(radeonDeskAsked(vendor, device, apps) == ((panel || (vendor == 0x1002 && device == 0x1114)) && (apps == 1 || apps == 2)));   // the 860M: programs only
 	};
 	for (auto c : cases) checkPanel(c.vendor, c.device, c.panel);
 	// The 610M and RX 7900 XTX copy tests say nothing about the panel.
 	checkPanel(0x1002, 0x13c0, false);
 	checkPanel(0x1002, 0x744c, false);
+	CHECK(radeonLeftAlone(0x1002, 0x15e7) && !radeonLeftAlone(0x1002, 0x1638) && !radeonLeftAlone(0x1002, 0x1114) && !radeonLeftAlone(0x8086, 0x15e7));
+	CHECK(!radeonSleeps(0x1002, 0x15e7, 2, true) && fbProbeWay(0x1002, 0x15e7, false, 0) == kFBWayOptIn);
+	radeonBarceloAsked() = true;
+	for (auto c : cases) checkPanel(c.vendor, c.device, c.panel || (c.vendor == 0x1002 && c.device == 0x15e7));
+	checkPanel(0x8086, 0x15e7, false);
+	checkPanel(0x1002, 0x13c0, false);
+	CHECK(!radeonLeftAlone(0x1002, 0x15e7) && radeonSleeps(0x1002, 0x15e7, 2, true) && fbProbeWay(0x1002, 0x15e7, false, 0) == kFBWayDefault);
+	radeonBarceloAsked() = false;
 #endif
 
 	up(true);                                                   // the desktop, 60 frames, each read back from what the chip shows

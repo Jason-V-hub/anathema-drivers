@@ -27,7 +27,11 @@ inline OSBoolean *kOSBooleanTrue = new OSBoolean(true), *kOSBooleanFalse = new O
 struct Coll : OSObject { std::vector<OSObject *> v; ~Coll() { for (auto o : v) o->release(); } unsigned getCount() { return v.size(); } OSObject *getObject(unsigned i) { return i < v.size() ? v[i] : nullptr; } bool setObject(OSObject *o) { o->retain(); v.push_back(o); return true; } };
 struct OSArray : Coll { static OSArray *withCapacity(unsigned) { return new OSArray; } };
 struct OSOrderedSet : Coll {};
-struct OSDictionary : OSObject { std::map<std::string, OSObject *> m; OSObject *getObject(const char *k) { auto i = m.find(k); return i == m.end() ? nullptr : i->second; } };
+inline bool gNoMemory;
+struct OSDictionary : OSObject { std::map<std::string, OSObject *> m; OSObject *getObject(const char *k) { auto i = m.find(k); return i == m.end() ? nullptr : i->second; }
+	~OSDictionary() { for (auto &p : m) p.second->release(); }
+	static OSDictionary *withDictionary(OSDictionary *o) { if (gNoMemory) return nullptr; auto *d = new OSDictionary; for (auto &p : o->m) { p.second->retain(); d->m[p.first] = p.second; } return d; }
+	void removeObject(const char *k) { auto i = m.find(k); if (i != m.end()) { i->second->release(); m.erase(i); } } };
 struct IORegistryPlane {}; inline IORegistryPlane *gIOServicePlane = nullptr;
 enum { kIORegistryIterateRecursively = 1, kIORegistryIterateParents = 2 };
 struct IORegistryEntry : OSObject {
@@ -72,6 +76,8 @@ enum { kIODirectionIn = 1 };
 struct IOBufferMemoryDescriptor : OSObject { std::vector<uint8_t> b; size_t len; static IOBufferMemoryDescriptor *withCapacity(size_t n, int) { auto *d = new IOBufferMemoryDescriptor; d->b.resize(n); d->len = n; return d; } size_t getLength() { return len; } void setLength(size_t n) { if (n > b.size()) abort(); len = n; } void *getBytesNoCopy() { return b.data(); } };
 enum { kIOStorageAccessReader = 1, kIOStorageAccessReaderWriter = 3 };
 #define kIOMediaWritableKey "Writable"
+#define kIOStorageFeaturesKey "IOStorageFeatures"
+#define kIOStorageFeatureUnmap "Unmap"
 #define kIOPropertyProtocolCharacteristicsKey "Protocol Characteristics"
 #define kIOPropertyDeviceCharacteristicsKey "Device Characteristics"
 #define kIOPropertyProductSerialNumberKey "Serial Number"
@@ -100,5 +106,5 @@ struct IOMedia : IOStorage {
 	// the driver reports other parameters: writable again, first the drive, then through the partition map what is below, then who asked to be told
 	void initAgain() { _isWritable = true; setProperty(kIOMediaWritableKey, true); for (auto *e : down) if (auto *m = dynamic_cast<IOMedia *>(e)) m->initAgain(); tellInterested(kIOMessageMediaParametersHaveChanged); }
 };
-extern std::string gArg;
-static inline bool PE_parse_boot_arg_str(const char *, char *v, int n) { if (gArg.empty()) return false; snprintf(v, n, "%s", gArg.c_str()); return true; }
+extern std::string gArg, gTrimArg;
+static inline bool PE_parse_boot_arg_str(const char *k, char *v, int n) { auto &a = strcmp(k, "antrim") ? gArg : gTrimArg; if (a.empty()) return false; snprintf(v, n, "%s", a.c_str()); return true; }

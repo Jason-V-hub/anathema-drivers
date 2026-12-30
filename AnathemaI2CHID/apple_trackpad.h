@@ -152,7 +152,7 @@ struct AppleTrackpad {
             const uint32_t v = (uint32_t)(f[i].x & 0x1fff) | (uint32_t)(f[i].y & 0x1fff) << 13 | (uint32_t)type << 26 |
                                (uint32_t)(zero ? kInactive : f[i].state) << 29;
             p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24);
-            if (touching) { p[4] = p[5] = 20; p[6] = 10; p[7] = button ? 120 : 5; }     // a finger's size and pressure
+            if (touching) { p[4] = p[5] = 20; p[6] = 10; p[7] = button ? 120 : 5; }     // a finger's size and pressure: this makes the click, not b[1]
             p[8] = (uint8_t)((f[i].id + 1) & 15) | (4 << 5);    // contact ID, and an angle of a quarter turn
         }
         r.length[r.count++] = (uint8_t)(kHeader + kFinger * nf);

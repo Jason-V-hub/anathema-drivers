@@ -10,8 +10,9 @@ display core (DC/DCN stays off, the panel stays on the boot framebuffer). Nothin
 `radeon=<mode>`, but on the chips of `shared/radeon_desk.h` (today Cezanne, 1002:1638): there `radeon=sdma radeonapps=1` is the default
 together with AnathemaFB on the panel; `radeon=off` or `anfb=0` turns it off. Seen on one laptop's chip, in a virtual machine; macOS
 started straight on such a laptop is not tested. `anx_off=radeon` leaves the screen to macOS' own display driver, as before.
-`Info.plist` names those chips and no others, so macOS never offers this driver any other card. To try the stages below on another chip,
-add its id to `IOPCIMatch` in a kext of your own.
+`Info.plist` names those chips and the 860M, so macOS never offers this driver any other card. On the 860M nothing starts without
+`radeon=`; with `radeon=sdma radeonapps=1` programs get Metal (AnathemaAccel) while the screen stays on the boot framebuffer without display pipes.
+To try the stages below on another chip, add its id to `IOPCIMatch` in a kext of your own.
 
 | Mode | What it does | Status |
 |---|---|---|
@@ -90,10 +91,17 @@ sent it is out, the others go on (`xkpi_sched.c`). The whole GPU is never reset:
 **Tests without the chip**: `tests/cez/README.md`, amdgpu's own code on a pretend Cezanne, as a Linux program and in macOS.
 
 **Vega APUs** (Raven, Raven2, Picasso, Renoir, Lucienne, Cezanne, Barcelo) are in the chip table and compile; Cezanne has run on one laptop's chip in a virtual machine (desktop on the panel), the others never.
+**Barcelo** (1002:15e7) is off: without the boot argument `radeonbarcelo=1` this driver, AnathemaFB and AnathemaAccel leave it alone, whatever `radeon=` and `anfb=` say; with it they
+treat it exactly as Cezanne, screen and desktop included. amdgpu's sources know no difference between the two but the PCI id. So far only the pretend chip has run as Barcelo (`CEZ_DEVICE=15e7`).
 Their firmware: `fetch_firmware.py OUT green_sardine` (Cezanne and Barcelo), `renoir`, `picasso`, `raven`, `raven2`.
 
 **Licences.** The build fails when the compiler read a file that is GPL only (`check_licences` in build.py). Four such headers of
 drm-kmod are replaced by our own in `own/`, written from the code that uses them.
+
+The offsets and command numbers named in `probe/xtx_smu_plan.h` and `probe/README.md` come from
+[tinygrad](https://github.com/tinygrad/tinygrad/tree/a65049c3d2c8bb025b05ab706630c6c42f49cc06) (commit a65049c3), MIT
+licence ([LICENSE](https://github.com/tinygrad/tinygrad/blob/a65049c3d2c8bb025b05ab706630c6c42f49cc06/LICENSE)):
+"Copyright (c) 2024, the tiny corp".
 
 Who may connect with `radeonapps=1`: root, WindowServer's account (`_windowserver`, it composites on this GPU) and programs signed
 with the entitlement `net.summyt.anathema.radeon`. Everyone else gets `kIOReturnNotPrivileged`. `radeonapps=2` lets every local
@@ -126,10 +134,13 @@ The standalone Vulkan test above only checks the stages it runs.
 The [desktop test](https://github.com/destinal/anathema/blob/9a6a87ea8c69c104b7bc84593dc1ce4cbd04158f/PROGRESS.md#L86)
 used a real Cezanne GPU (`1002:1638`) passed through to a virtual machine, with the laptop's own panel.
 Bare metal and other panels still need testing. [Barcelo](xkpi_amdgpu.c) (`1002:15e7`) shares the GC9, DCN 2.1
-and SMU 12 entries with Cezanne. Only Cezanne is selected by [the PCI match](Info.plist) and
+and SMU 12 entries with Cezanne. [The PCI match](Info.plist) has Cezanne, Barcelo and the 860M, and only Cezanne (and Barcelo with `radeonbarcelo=1`) is in
 [the panel and desktop defaults](../shared/radeon_desk.h). A chip table entry alone cannot enable the desktop.
 
 ## Sleep (`radeonsleep=<n>`, off by default)
+
+**On the 860M sleep is untested: don't let the PC sleep in a start with `radeon=` set** (close no lid, turn off automatic sleep). This driver
+isn't told about sleep there, and nothing stops the programs' jobs first. The rest of this section is about Cezanne.
 
 Without it macOS refuses to sleep with this GPU, as before. `radeonsleep=1` lets it sleep where the platform keeps the devices' power
 (`AnathemaIdleSleep`, laptops without S3); `radeonsleep=2` also in S3, for a VM that keeps the chip's power. Going down (`xkpi_sleep.c`):
@@ -195,7 +206,8 @@ Use the default fetch to add it to the same source directory.
 
 ## Firmware
 
-No AMD firmware is in the repo, and the kext embeds none unless asked. Without firmware every amdgpu stage on the
+No AMD firmware is in the repo. `build.sh`, which makes the kext installers carry, embeds the files for the chips in `Info.plist` (Cezanne
+8, the 860M 12; the 860M's add 2.3 MB) and puts AMD's `LICENSE.amdgpu` into the kext; `build.py` embeds none unless asked. Without firmware every amdgpu stage on the
 hardware stops at PSP's first `request_firmware`; QEMU needs none. For the hardware:
 
     python3 -I fetch_firmware.py FW [krackan,strix]   # 12 files per chip from linux-firmware 20261019, SHA-256 pinned
@@ -204,5 +216,5 @@ hardware stops at PSP's first `request_firmware`; QEMU needs none. For the hardw
 On Strix Point the `discovery` stage has not run yet; the first run should be `radeon=discovery`.
 
 `OUT/firmware.txt` lists what was embedded (sha256, size, name). DCN's DMCUB is never embedded (no display core), and
-the layer refuses every `amdgpu/dcn*` request. A kext built with firmware carries AMD's binaries: do not commit or
+the layer refuses every `amdgpu/dcn*` request. A kext built with firmware carries AMD's binaries: do not commit it, and do not
 redistribute it without `LICENSE.amdgpu`.

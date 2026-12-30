@@ -324,8 +324,14 @@ struct qwx_pci_softc {
 	 * This memory must remain available to the device until
 	 * the device is powered down.
 	 */
-	struct qwx_dmamem	*amss_data;
+#define	QWX_AMSS_SEG_MIN	65536
+	struct qwx_dmamem	*amss_data[128];
+	int			 amss_nseg;
+	size_t			 amss_len;
 	struct qwx_dmamem	*amss_vec;
+
+	/* the second boot loader: 512 KB that the card wants in one piece at every start, so it is asked for once */
+	struct qwx_dmamem	*sbl_data;
 
 	struct qwx_dmamem	 *rddm_vec;
 	struct qwx_dmamem	 *rddm_data;
@@ -2782,7 +2788,11 @@ qwx_mhi_fw_load_bhi(struct qwx_pci_softc *psc, uint8_t *data, size_t len)
 	uint64_t paddr;
 	int ret;
 
-	data_adm = qwx_dmamem_alloc(sc->sc_dmat, len, 0);
+	if (psc->sbl_data == NULL || QWX_DMA_LEN(psc->sbl_data) < len) {
+		qwx_dmamem_free(sc->sc_dmat, psc->sbl_data);
+		psc->sbl_data = qwx_dmamem_alloc(sc->sc_dmat, len, 0);
+	}
+	data_adm = psc->sbl_data;
 	if (data_adm == NULL) {
 		printf("%s: could not allocate BHI DMA data buffer\n",
 		    sc->sc_dev.dv_xname);
@@ -2828,8 +2838,17 @@ qwx_mhi_fw_load_bhi(struct qwx_pci_softc *psc, uint8_t *data, size_t len)
 		    __func__, status, psc->bhi_ee);
 	}
 
-	qwx_dmamem_free(sc->sc_dmat, data_adm);
 	return ret;
+}
+
+static void
+qwx_pci_amss_free(struct qwx_pci_softc *psc)
+{
+	while (psc->amss_nseg > 0) {
+		qwx_dmamem_free(psc->sc_sc.sc_dmat, psc->amss_data[--psc->amss_nseg]);
+		psc->amss_data[psc->amss_nseg] = NULL;
+	}
+	psc->amss_len = 0;
 }
 
 int
@@ -2839,28 +2858,48 @@ qwx_mhi_fw_load_bhie(struct qwx_pci_softc *psc, uint8_t *data, size_t len)
 	struct qwx_dma_vec_entry *vec;
 	uint32_t seq, reg, state = MHI_BHIE_TXVECSTATUS_STATUS_RESET;
 	uint64_t paddr;
-	const size_t chunk_size = MHI_DMA_VEC_CHUNK_SIZE;
 	size_t nseg, remain, vec_size;
 	int i, ret;
 
-	nseg = howmany(len, chunk_size);
-	if (nseg == 0) {
+	if (len == 0) {
 		printf("%s: BHIE data too short, have only %zu bytes\n",
 		    sc->sc_dev.dv_xname, len);
 		return 1;
 	}
 
-	if (psc->amss_data == NULL || QWX_DMA_LEN(psc->amss_data) < len) {
-		if (psc->amss_data)
-			qwx_dmamem_free(sc->sc_dmat, psc->amss_data);
-		psc->amss_data = qwx_dmamem_alloc(sc->sc_dmat, len, 0);
-		if (psc->amss_data == NULL) {
-			printf("%s: could not allocate BHIE DMA data buffer\n",
-			    sc->sc_dev.dv_xname);
-			return 1;
+	/*
+	 * The card finds the image by the table below, so it need not be in one piece: minutes after the start of macOS there
+	 * is no such piece. Segments of 512 KB as ath11k has them; smaller ones only where macOS has none of those either.
+	 */
+	if (psc->amss_len != len) {
+		size_t most = MHI_DMA_VEC_CHUNK_SIZE;
+
+		qwx_pci_amss_free(psc);
+		while (psc->amss_len < len) {
+			struct qwx_dmamem *seg = NULL;
+			size_t size;
+
+			if (psc->amss_nseg < nitems(psc->amss_data))
+				while ((seg = qwx_dmamem_alloc(sc->sc_dmat,
+				    size = MIN(len - psc->amss_len, most), 0)) == NULL &&
+				    most > QWX_AMSS_SEG_MIN)
+					most /= 2;
+			if (seg == NULL) {
+				printf("%s: could not allocate BHIE DMA data buffer: "
+				    "%zu of %zu bytes\n", sc->sc_dev.dv_xname,
+				    psc->amss_len, len);
+				qwx_pci_amss_free(psc);
+				return 1;
+			}
+			psc->amss_data[psc->amss_nseg++] = seg;
+			psc->amss_len += size;
 		}
+		if (most < MHI_DMA_VEC_CHUNK_SIZE)
+			printf("%s: the firmware is loaded in %d pieces, the smallest %zu KB\n",
+			    sc->sc_dev.dv_xname, psc->amss_nseg, most >> 10);
 	}
 
+	nseg = psc->amss_nseg;
 	vec_size = nseg * sizeof(*vec);
 	if (psc->amss_vec == NULL || QWX_DMA_LEN(psc->amss_vec) < vec_size) {
 		if (psc->amss_vec)
@@ -2869,33 +2908,25 @@ qwx_mhi_fw_load_bhie(struct qwx_pci_softc *psc, uint8_t *data, size_t len)
 		if (psc->amss_vec == NULL) {
 			printf("%s: could not allocate BHIE DMA vec buffer\n",
 			    sc->sc_dev.dv_xname);
-			qwx_dmamem_free(sc->sc_dmat, psc->amss_data);
-			psc->amss_data = NULL;
+			qwx_pci_amss_free(psc);
 			return 1;
 		}
 	}
 
-	/* Copy firmware image to DMA memory. */
-	memcpy(QWX_DMA_KVA(psc->amss_data), data, len);
+	/* Copy firmware image to DMA memory, and tell where each segment is. */
+	vec = QWX_DMA_KVA(psc->amss_vec);
+	for (i = 0, remain = len; i < nseg; i++) {
+		size_t size = MIN(remain, QWX_DMA_LEN(psc->amss_data[i]));
 
-	bus_dmamap_sync(sc->sc_dmat, QWX_DMA_MAP(psc->amss_data), 0, len,
-	    BUS_DMASYNC_PREWRITE);
+		memcpy(QWX_DMA_KVA(psc->amss_data[i]), data + (len - remain), size);
+		bus_dmamap_sync(sc->sc_dmat, QWX_DMA_MAP(psc->amss_data[i]), 0,
+		    size, BUS_DMASYNC_PREWRITE);
+		vec[i].paddr = QWX_DMA_DVA(psc->amss_data[i]);
+		vec[i].size = size;
+		remain -= size;
+	}
 	bus_dmamap_sync(sc->sc_dmat, QWX_DMA_MAP(psc->amss_vec), 0, vec_size,
 	    BUS_DMASYNC_PREWRITE);
-
-	/* Create vector which controls chunk-wise DMA copy in hardware. */
-	paddr = QWX_DMA_DVA(psc->amss_data);
-	vec = QWX_DMA_KVA(psc->amss_vec);
-	remain = len;
-	for (i = 0; i < nseg; i++) {
-		vec[i].paddr = paddr;
-		if (remain >= chunk_size) {
-			vec[i].size = chunk_size;
-			remain -= chunk_size;
-			paddr += chunk_size;
-		} else
-			vec[i].size = remain;
-	}
 
 	/* Set vector physical address and length. */
 	paddr = QWX_DMA_DVA(psc->amss_vec);
@@ -2951,6 +2982,12 @@ qwx_rddm_prepare(struct qwx_pci_softc *psc)
 
 	if (psc->rddm_data != NULL)
 		return; /* already allocated */
+	/* (nothing reads the dump: it must not take what the card's rings need) */
+	if (!qwx_os_dma_room(len)) {
+		printf("%s: no room for the firmware's crash dump, started without\n",
+		    sc->sc_dev.dv_xname);
+		return;
+	}
 
 	nseg = howmany(len, chunk_size);
 	if (nseg == 0) {
@@ -3632,7 +3669,8 @@ qwx_card_detach(struct qwx_softc *sc)
 	qwx_dmamem_free(sc->sc_dmat, psc->event_ctxt);
 	qwx_dmamem_free(sc->sc_dmat, psc->chan_ctxt);
 	qwx_dmamem_free(sc->sc_dmat, psc->cmd_ctxt);
-	qwx_dmamem_free(sc->sc_dmat, psc->amss_data);
+	qwx_dmamem_free(sc->sc_dmat, psc->sbl_data);
+	qwx_pci_amss_free(psc);
 	qwx_dmamem_free(sc->sc_dmat, psc->amss_vec);
 	qwx_dmamem_free(sc->sc_dmat, psc->rddm_data);
 	qwx_dmamem_free(sc->sc_dmat, psc->rddm_vec);

@@ -295,10 +295,11 @@ static void ownLife()
 int main()
 {
 	kitQuiet = !getenv("LOUD");
+	if (getenv("BTM")) { allMoveAsks(); printf(bad ? "test_wpa3_mt76, 802.11v: %d FAILED\n" : "test_wpa3_mt76, 802.11v: ok\n", bad); fflush(stdout); _exit(bad != 0); }
 	own();
 	once();
 	allWpa3();
-	allLife(); ownLife();
+	allLife(); ownLife(); allMoveAsks();
 	T(!away && !unkeyed, "%u frames after the channel was gone, %u to be protected without a key", away, unkeyed);
 	printf(bad ? "test_wpa3_mt76: %d FAILED\n" : "test_wpa3_mt76: ok\n", bad);
 	fflush(stdout); _exit(bad != 0);

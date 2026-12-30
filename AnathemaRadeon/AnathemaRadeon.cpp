@@ -187,6 +187,8 @@ AnathemaRadeon::probe(IOService *provider, SInt32 *score)
 	IOPCIDevice *pci = OSDynamicCast(IOPCIDevice, provider);
 	const bool ours = pci != NULL &&
 	    radeonDeskDefault(pci->configRead16(kIOPCIConfigVendorID), pci->configRead16(kIOPCIConfigDeviceID));
+	if (pci != NULL && radeonLeftAlone(pci->configRead16(kIOPCIConfigVendorID), pci->configRead16(kIOPCIConfigDeviceID)))
+		return NULL;
 	if (aks_boot_arg("radeon", mode, sizeof(mode)) <= 0) {
 		if (!ours)
 			return NULL;
@@ -262,17 +264,20 @@ AnathemaRadeon::offerDesk()
 	IOPCIDevice *pci = device.pci;
 	RadeonScreens s = { 0, 0, 3, kRadeonScreensVersion };
 	const int have = xkpi_desk_state(&s.off, &s.room);
-	if (!radeonPanelChip(pci->configRead16(kIOPCIConfigVendorID), pci->configRead16(kIOPCIConfigDeviceID)))
-		return;
-	const bool late = pci->getProperty(kIntelDeskLate) != NULL;
-	const RadeonOffer offer = radeonDeskOffer(have, late);
-	OSData *d = offer.screens ? OSData::withBytes(&s, sizeof(s)) : NULL;
-	if (d != NULL)
-		pci->setProperty(kRadeonScreensKey, d);
-	OSSafeReleaseNULL(d);
-	IOLog("AnathemaRadeon: desk: screens %s, programs %s%s\n", have & 1 ? "there" : "none", have & 2 ? "may" : "may not",
-	    late ? "; too late, WindowServer is there already: software in this start" : "");
-	if (!offer.gpu)
+	bool gpu = have & 2;
+	if (radeonPanelChip(pci->configRead16(kIOPCIConfigVendorID), pci->configRead16(kIOPCIConfigDeviceID))) {
+		const bool late = pci->getProperty(kIntelDeskLate) != NULL;
+		const RadeonOffer offer = radeonDeskOffer(have, late);
+		OSData *d = offer.screens ? OSData::withBytes(&s, sizeof(s)) : NULL;
+		if (d != NULL)
+			pci->setProperty(kRadeonScreensKey, d);
+		OSSafeReleaseNULL(d);
+		IOLog("AnathemaRadeon: desk: screens %s, programs %s%s\n", have & 1 ? "there" : "none", have & 2 ? "may" : "may not",
+		    late ? "; too late, WindowServer is there already: software in this start" : "");
+		gpu = offer.gpu;
+	} else		// the screen stays IONDRV's, programs get the 3D side (radeonapps=)
+		IOLog("AnathemaRadeon: desk: the screen stays the firmware's, programs %s\n", gpu ? "may" : "may not");
+	if (!gpu)
 		return;
 	setProperty("AnathemaGPU3D", true);
 	pci->setProperty(kRadeonGPUKey, true);

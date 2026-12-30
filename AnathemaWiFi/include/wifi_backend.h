@@ -52,6 +52,14 @@ static inline void anxWipe(void *p, size_t n)
 		*q++ = 0;
 }
 
+/*
+ * Time for the driver's own 4-way handshake, from the association on: as long as wpa_supplicant gives it, for there are honest
+ * access points that need 6 s. macOS 27.3 gives one attempt to join a network 10 s as well, with every access point it tries in it
+ * (airportd: "Auto-join association timed out", -3905): that the next attempt doesn't begin with the same silent one is the front
+ * end's part (AnxWiFi80211/include/anx_set_aside.h).
+ */
+enum : uint32_t { kWiFiHandshakeMs = 10000 };
+
 enum { kWiFiMaxSSID = 32, kWiFiMaxPassphrase = 63, kWiFiPMKLen = 32, kWiFiMaxScanChannels = 64 };
 
 /* security of a network (bit mask in scan results, one value in JoinParams) */
@@ -127,6 +135,7 @@ struct WiFiJoinParams {
 };
 enum : uint32_t {
 	kJoinExternalSupplicant = 1u << 0, /* the front end does the key agreement (EAPOL up, setKey down) */
+	kJoinMoves = 1u << 1,         /* (1.10) the front end follows 802.11v requests to move: say so in the association request (wpa/btm_cap.h) */
 };
 
 enum WiFiLinkState : uint32_t {
@@ -204,6 +213,9 @@ public:
 	 * frame from its frame control on, without the check sum; valid during the call. Only a beacon says whether a
 	 * network hides its name: a probe response to that name always carries it. */
 	virtual void wifiBeacon(const uint8_t *frame, size_t len) { (void)frame; (void)len; }
+	/* (1.10) an 802.11v action frame (category 10) from the access point we are with, to us alone, that anx_pmf_rx() let pass:
+	 * from its category on, without the MIC; valid during the call. SEALED: this link has protected management frames. */
+	virtual void wifiMoveAsked(const uint8_t *body, size_t len, bool sealed) { (void)body; (void)len; (void)sealed; }
 };
 
 class WiFiBackend {
@@ -267,6 +279,10 @@ public:
 	 * Any time, before powerOn() too; returns at once. Pass only what someone said (the user, macOS): never a guess. */
 	virtual int setCountry(const char cc[2]) { (void)cc; return kWiFiErrUnsupported; }
 
+	/* (1.10) send an action frame to the access point we are with, BODY from its category on; protected where the link has
+	 * protected management frames. Only while the link is up. Copies it and never blocks; a disconnect() after it comes after it. */
+	virtual int sendAction(const uint8_t *body, size_t len) { (void)body; (void)len; return kWiFiErrUnsupported; }
+
 protected:
 	/* (1.9) the gate of send(). Shut until the backend says otherwise: one that never does sends nothing */
 	enum TxGate : int {
@@ -317,6 +333,9 @@ anxwifi::WiFiBackend *anxwifi_ath10k_create(IOService *owner, void *pci, anxwifi
 anxwifi::WiFiBackend *anxwifi_dvm_create(IOService *owner, void *pci, anxwifi::WiFiBackendClient *client);
 /* (1.4) the backend for whatever card PCI is, among those this kext was built with (src/backend_select.cpp): what a
  * front end calls */
-anxwifi::WiFiBackend *anxwifi_backend_create(IOService *owner, void *pci, anxwifi::WiFiBackendClient *client);
+/* DEV: an IOPCIDevice, or an IOUSBHostInterface that is open */
+anxwifi::WiFiBackend *anxwifi_backend_create(IOService *owner, void *dev, anxwifi::WiFiBackendClient *client);
+/* the device is being pulled (willTerminate): whatever is under way to it ends now */
+void anxwifi_backend_gone(IOService *dev);
 
 #endif /* ANX_WIFI_BACKEND_H */

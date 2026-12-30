@@ -41,4 +41,10 @@ mistake "one serial number frees every drive" $C 's/if \(serialListed\(gArgument
 mistake "no list, no kernel" $C 's/early \&\& early->setObject/early->setObject/' crash
 mistake "no lock, no kernel" $C 's/^\t\t\tif \(!gLock\) return nullptr;//' crash
 mistake "Intel's mark one sector off" raid_marks.h 's/MARK\(2, 0, "496e74656c/MARK(3, 0, "496e74656c/'
+mistake "antrim has no effect" $C 's/d->removeObject\(kIOStorageFeatureUnmap\)/(void)d/'
+mistake "antrim=0 isn't every drive" $C 's/!strcmp\(gNoTrim, "0"\) \|\| //'
+mistake "antrim with one serial number is every drive" $C 's/serialListed\(gNoTrim, serial\)/true/'
+mistake "antrim changes the driver's own list" $C 's/OSDictionary::withDictionary\(has\)/(has->retain(), has)/'
+mistake "antrim only with the guard on" $C 's/if \(media && PE_parse/if (media \&\& strcmp(gArgument, "0") \&\& PE_parse/'
+mistake "antrim without memory" $C 's/if \(d\) d->remove/d->remove/' crash
 echo "$n deliberate mistakes, all noticed"

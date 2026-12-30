@@ -11,8 +11,26 @@
 #define kRadeonDeskWait "AnathemaRadeonWait"
 struct RadeonScreens { uint64_t off, room; uint32_t n, version; };       // offsets from the start of the card's memory
 static const uint32_t kRadeonScreensVersion = 1;
-static inline bool radeonPanelChip(uint16_t vendor, uint16_t device) { return vendor == 0x1002 && device == 0x1638; }     // Cezanne: DCN 2.1
-static inline bool radeonDeskAsked(uint16_t vendor, uint16_t device, uint32_t apps) { return radeonPanelChip(vendor, device) && (apps == 1 || apps == 2); }
+// Barcelo is Cezanne with another PCI id (AnathemaRadeon/README.md) but never ran here: with the boot argument radeonbarcelo=1 every driver
+// takes it as Cezanne, without it none does, whatever radeon=, radeonapps= and anfb= say. Asked in this one place, so that they never disagree
+#ifdef KERNEL
+#include <pexpert/pexpert.h>
+static inline bool radeonBarceloAsked() { uint32_t v = 0; return PE_parse_boot_argn("radeonbarcelo", &v, sizeof(v)) && v == 1; }
+#else
+static inline bool &radeonBarceloAsked() { static bool asked; return asked; }       // the host tests set it
+#endif
+static inline bool radeonBarcelo(uint16_t vendor, uint16_t device) { return vendor == 0x1002 && device == 0x15e7; }
+// The laptop chips with DCN 2.1 whose screen AnathemaFB may take: Cezanne, and Barcelo when asked for
+static inline bool radeonPanelChip(uint16_t vendor, uint16_t device)
+{
+	return (vendor == 0x1002 && device == 0x1638) || (radeonBarcelo(vendor, device) && radeonBarceloAsked());
+}
+// What AnathemaRadeon's probe leaves alone even when radeon= names a stage
+static inline bool radeonLeftAlone(uint16_t vendor, uint16_t device) { return radeonBarcelo(vendor, device) && !radeonBarceloAsked(); }
+// The 860M: its screen stays the firmware's, programs get the 3D side with radeon= and radeonapps=
+static inline bool radeonAppsOnlyChip(uint16_t vendor, uint16_t device) { return vendor == 0x1002 && device == 0x1114; }
+// An accelerator may come: AnathemaAccel keeps its software Metal off the card until that is decided (metal_policy.h)
+static inline bool radeonDeskAsked(uint16_t vendor, uint16_t device, uint32_t apps) { return (radeonPanelChip(vendor, device) || radeonAppsOnlyChip(vendor, device)) && (apps == 1 || apps == 2); }
 // The chips whose panel is ours without a word on the command line; what turns it off: radeon=off or anfb=0. Both leave
 // the screen to IONDRV; anfb=1 with radeon=off: the panel without the 3D side
 static inline bool radeonDeskDefault(uint16_t vendor, uint16_t device) { return radeonPanelChip(vendor, device); }

@@ -23,4 +23,9 @@ if not dvm <= {x >> 16 for x in a if x & 0xffff == 0x8086} or dvm & rows: sys.ex
 rows |= dvm
 none = [x >> 16 for x in a if x & 0xffff == 0x8086 and x >> 16 not in rows]
 if none: sys.exit("test_ids: no row in iwl_devices.c: " + " ".join(f"{x:04x}" for x in none))
-print(f"test_ids: {len(a)} ids, the same in both front ends")
+# the USB sticks: in the list of the front end that drives them, and in the back end's
+card = (K / "AnathemaWiFi/src/rtw88/rtw88_card.c").read_text(); card = card[card.index("sticks[] = {"):]
+sticks = {(int(v, 16), int(p, 16)) for v, p in re.findall(r"\b[BGC]\(0x(\w+), 0x(\w+)\)", card[:card.index("};")])}
+listed = {(d["idVendor"], x) for d in plistlib.loads((K / "AnxWiFi80211/Info.plist").read_bytes())["IOKitPersonalities"].values() for x in d.get("idProductArray", [])}
+if len(sticks) < 50 or sticks != listed: sys.exit("test_ids: sticks in one list only: " + " ".join(f"{v:04x}:{p:04x}" for v, p in sorted(sticks ^ listed)))
+print(f"test_ids: {len(sticks)} sticks, {len(a)} ids, the same in both front ends")

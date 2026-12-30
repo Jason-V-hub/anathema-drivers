@@ -31,6 +31,7 @@ extern "C" {
 #include "../../../shared/fw_file.h"
 #include "../../../shared/irq_storm_wifi.h"
 #include "../../../shared/pci_quiet.h"
+#include "../rtw88/rtw88_usb_xnu.h"
 
 #define LOG(fmt, ...) IOLog("AnathemaWiFi: " fmt "\n", ##__VA_ARGS__)
 extern "C" uint64_t rtw_os_now_ns(void);
@@ -46,7 +47,8 @@ OSDefineMetaClassAndStructors(AnxRtw89Target, OSObject)
 namespace {
 
 struct Os {
-	IOPCIDevice *pci;
+	IOPCIDevice *pci;                       /* or none: */
+	IOUSBHostInterface *usb;
 	IOMemoryMap *map;
 	IOWorkLoop *wl;
 	IOInterruptEventSource *irq, *soft;
@@ -99,7 +101,7 @@ void onIrq(OSObject *, IOInterruptEventSource *, int count)
 }
 
 /* rtw_os_kick(): the driver scheduled its poll function from another thread; rtw_xnu_kick(): there are events */
-void onSoft(OSObject *, IOInterruptEventSource *, int) { work(false); }
+void onSoft(OSObject *, IOInterruptEventSource *, int) { work(!card.pci); }      /* (all a stick has: its transfers end in a kick) */
 
 /* a backstop for a lost interrupt, and the only way without one */
 void onTimer(OSObject *, IOTimerEventSource *)
@@ -112,7 +114,7 @@ void onTimer(OSObject *, IOTimerEventSource *)
 		LOG("the card has had work %u times and never interrupted: polling only", card.polled);
 	}
 	if (card.polling)
-		card.poller->setTimeoutMS(storming ? 1 : card.irq && !card.irqDead ? kPollMs : kPollOnlyMs);
+		card.poller->setTimeoutMS(storming ? 1 : !card.pci || (card.irq && !card.irqDead) ? kPollMs : kPollOnlyMs);
 }
 
 void worker(void *which, wait_result_t)
@@ -159,6 +161,13 @@ bool start()
 	card.target = OSTypeAlloc(AnxRtw89Target);
 	if (!card.lock || !card.wl || !card.target || !card.target->initTarget())
 		return false;
+	if (!card.pci) {
+#ifdef RTW88_USB
+		if (!rtw88_usb_open(card.usb))
+			return false;
+#endif
+		goto sources;
+	}
 	anaPCIQuiet(card.pci);                  /* (on: rtw89_pci_ops_mac_pre_init_ax()) */
 	card.pci->setMemoryEnable(true);
 	card.map = card.pci->mapDeviceMemoryWithRegister(kBar);
@@ -168,6 +177,7 @@ bool start()
 	}
 	/* registering a message interrupt switches bus mastering on, and the card may hold the rings of an earlier system */
 	haltTransfers((volatile uint8_t *)card.map->getVirtualAddress());
+sources:
 	/* before the card's own interrupt: whatever that starts may kick */
 	card.soft = IOInterruptEventSource::interruptEventSource(card.target, onSoft);
 	card.poller = IOTimerEventSource::timerEventSource(card.target, onTimer);
@@ -176,7 +186,7 @@ bool start()
 		return false;
 	card.soft->enable();
 	int index = -1;
-	for (int i = 0, type = 0; card.pci->getInterruptType(i, &type) == kIOReturnSuccess; i++)
+	for (int i = 0, type = 0; card.pci && card.pci->getInterruptType(i, &type) == kIOReturnSuccess; i++)
 		if ((type & kIOInterruptTypePCIMessaged) && index < 0)
 			index = i;
 	if (index >= 0) {
@@ -187,7 +197,7 @@ bool start()
 		} else {
 			card.irq->enable();
 		}
-	} else {
+	} else if (card.pci) {
 		LOG("no message-signalled interrupt: polling only");
 	}
 	anaPCIQuiet(card.pci);
@@ -217,7 +227,7 @@ void rtw_xnu_reserve(void)
 	taken = 0;
 }
 
-bool rtw_xnu_attach(IOPCIDevice *pci, void (*service)(void *), void *ctx)
+bool rtw_xnu_attach(IOPCIDevice *pci, void (*service)(void *), void *ctx, IOUSBHostInterface *usb)
 {
 	if (!OSCompareAndSwap(0, 1, &taken)) {
 		LOG("a second %s card: only one is driven", kMaker);
@@ -225,6 +235,7 @@ bool rtw_xnu_attach(IOPCIDevice *pci, void (*service)(void *), void *ctx)
 	}
 	bzero(&card, sizeof card);
 	card.pci = pci;
+	card.usb = usb;
 	card.service = service;
 	card.ctx = ctx;
 	if (start())
@@ -251,10 +262,14 @@ void rtw_xnu_run(bool on)
 void rtw_xnu_detach(void)
 {
 	rtw_xnu_run(false);
-	anaStormOver(&card.storm, card.pci, nullptr);   /* (as macOS left it, for the next driver) */
+	if (card.pci)
+		anaStormOver(&card.storm, card.pci, nullptr);   /* (as macOS left it, for the next driver) */
 	if (card.irq) { card.irq->disable(); card.wl->removeEventSource(card.irq); OSSafeReleaseNULL(card.irq); }
 	if (card.poller) { card.wl->removeEventSource(card.poller); OSSafeReleaseNULL(card.poller); }
-	if (card.soft) { card.soft->disable(); card.wl->removeEventSource(card.soft); }
+	if (card.soft) {                        /* (the work that is under way ends first) */
+		card.soft->disable();
+		card.wl->runAction([](OSObject *, void *, void *, void *, void *) -> IOReturn { return kIOReturnSuccess; }, card.target);
+	}
 	if (card.threads) {
 		IOLockLock(card.lock);
 		rtw_lnx_stop();
@@ -264,9 +279,16 @@ void rtw_xnu_detach(void)
 			IOSleep(1);
 		IOSleep(10);
 	}
+#ifdef RTW88_USB
+	if (card.usb)
+		rtw88_usb_close();
+#endif
+	/* The threads, the last transfers and rtw88_usb_gone() may kick until here, and a source without a work loop doesn't survive that */
+	if (card.soft)
+		card.wl->removeEventSource(card.soft);
 	OSSafeReleaseNULL(card.soft);
 	/* A card that doesn't confirm it may still write received frames into our buffers: those stay with it, 17 MB less until the restart */
-	card.loose = !anaPCIOff(card.pci) && card.ran;
+	card.loose = card.pci && !anaPCIOff(card.pci) && card.ran;
 	if (card.lock) {
 		IOLockLock(card.lock);
 		rtw_skb_free_all();
@@ -294,7 +316,7 @@ void rtw_xnu_counts(struct rtw_xnu_counts *c)
 {
 	c->irqs = card.irqs;
 	c->polled = card.polled;
-	c->msi = card.irq != nullptr && !card.irqDead;
+	c->msi = !card.pci || (card.irq != nullptr && !card.irqDead);
 }
 
 extern "C" {
@@ -464,13 +486,16 @@ void rtw_os_dma_free(void *handle)
 	IOFree(d, sizeof *d);
 }
 
-void *rtw_os_bar(void *) { return (void *)card.map->getVirtualAddress(); }
-size_t rtw_os_bar_len(void *) { return card.map->getLength(); }
+/* (none for a stick, nor a configuration space: only linux/pci.c asks) */
+void *rtw_os_bar(void *) { return card.map ? (void *)card.map->getVirtualAddress() : nullptr; }
+size_t rtw_os_bar_len(void *) { return card.map ? card.map->getLength() : 0; }
 
 /* (config space above 256 bytes too: the ASPM L1 substates are there) */
 uint32_t rtw_os_cfg_read(void *, int off, int size)
 {
 	IOByteCount o = (IOByteCount)off;
+	if (!card.pci)
+		return ~0u;
 	return size == 1 ? card.pci->extendedConfigRead8(o) : size == 2 ? card.pci->extendedConfigRead16(o) :
 	    card.pci->extendedConfigRead32(o);
 }
@@ -478,6 +503,8 @@ uint32_t rtw_os_cfg_read(void *, int off, int size)
 void rtw_os_cfg_write(void *, int off, int size, uint32_t v)
 {
 	IOByteCount o = (IOByteCount)off;
+	if (!card.pci)
+		return;
 	if (size == 1)
 		card.pci->extendedConfigWrite8(o, (UInt8)v);
 	else if (size == 2)

@@ -10,6 +10,20 @@
 #define R_(x) reg##x
 #include "../xkpi_regs_dcn.h"
 
+/* The decoder applies the masks checked for pipe 0 in xkpi_regs_dcn.h
+ * to every pipe. Check the other three against the same definitions. */
+#define SAME_MASK(unit, field) \
+	_Static_assert(unit##0##field##_MASK == unit##1##field##_MASK && \
+	               unit##0##field##_MASK == unit##2##field##_MASK && \
+	               unit##0##field##_MASK == unit##3##field##_MASK, #field)
+SAME_MASK(OTG, _OTG_CONTROL__OTG_MASTER_EN);
+SAME_MASK(HUBP, _DCHUBP_CNTL__HUBP_BLANK_EN);
+SAME_MASK(HUBP, _DCSURF_SURFACE_CONFIG__SURFACE_PIXEL_FORMAT);
+SAME_MASK(HUBP, _DCSURF_PRI_VIEWPORT_DIMENSION__PRI_VIEWPORT_WIDTH);
+SAME_MASK(HUBP, _DCSURF_PRI_VIEWPORT_DIMENSION__PRI_VIEWPORT_HEIGHT);
+SAME_MASK(HUBPREQ, _DCSURF_SURFACE_PITCH__PITCH);
+SAME_MASK(HUBPREQ, _DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH__PRIMARY_SURFACE_ADDRESS_HIGH);
+
 #define HUB(x) H_(x)
 #ifdef HUB23
 #define H_(x) mmMMMC_VM_##x

@@ -55,6 +55,8 @@ struct FakeClient : WiFiBackendClient {
 	void wifiLinkChanged(uint32_t s, int r) override { state = s; reason = r; downs += s == kLinkDown; }
 	void wifiRxPacket(const uint8_t *f, size_t n) override { packets++; lastLen = n; memcpy(last, f, n < sizeof last ? n : sizeof last); }
 	void wifiFatalError(int) override { fatal++; }
+	unsigned asks = 0; bool askSealed = false; uint8_t ask[64]; size_t askLen = 0;       /* 802.11v: a request to move */
+	void wifiMoveAsked(const uint8_t *p, size_t n, bool s) override { asks++; askSealed = s; askLen = n; memcpy(ask, p, n < sizeof ask ? n : sizeof ask); }
 };
 
 /* shared/fw_file.h: the files a driver without firmware in it reads from the disk */
