@@ -15,6 +15,15 @@ export JOBS=${JOBS:-$(nproc)} DRMKMOD=$src/drm-kmod FBSD_SYS=$src/freebsd-src/sy
 export UBSAN_OPTIONS=print_stacktrace=1
 SAN="-fsanitize=address,undefined -fno-sanitize-recover=all -g"
 
+# The earlier scanout suite runs before the pinned AMD headers are fetched.
+echo "== desktop display register layouts"
+(
+  export CC CXX ASIC_REG="$DRMKMOD/drivers/gpu/drm/amd/include/asic_reg"
+  bash "$T/run_desktop_regs.sh"
+  bash "$T/run_xtx_guard.sh"
+  bash "$T/run_mes_gate.sh"
+)
+
 echo "== rules of single files"
 cd "$T"
 for t in screens_test gate_rules smu_rules; do
