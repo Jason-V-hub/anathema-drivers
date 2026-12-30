@@ -16,6 +16,9 @@
 #include "kern.h"
 #include <atomic>
 #include <errno.h>
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 #include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -918,11 +921,20 @@ static void start(void)
     gpu.up = true;
     pthread_create(&t, nullptr, gpuThread, nullptr);
 }
+static void longChain(int);
 static int inChild(void (*fn)(int), int arg)
 {
     fflush(stdout);
     pid_t p = fork();
-    if (!p) { alarm(120 * patience()); start(); fn(arg); CHECK(within(clean)); fflush(stdout); _exit(fails ? 1 : 0); }
+    if (!p) {
+        alarm(120 * patience());
+#if defined(__GLIBC__) && defined(M_MXFAST)
+        // Keep the cost of freeing transfers in the batches that free them.
+        // Otherwise glibc can consolidate the whole chain in a single free at close.
+        if (fn == longChain) mallopt(M_MXFAST, 0);
+#endif
+        start(); fn(arg); CHECK(within(clean)); fflush(stdout); _exit(fails ? 1 : 0);
+    }
     return (int)p;
 }
 static int result(int pid) { int st = 0; waitpid(pid, &st, 0); return st; }
@@ -1587,14 +1599,19 @@ static void closing(int)
     model_hang = 0;
 }
 // PREEMPT: a channel whose job keeps the card gets buffers, and from then on the others go on beside it. ws and good never get any
+static void queueJobs(Party &p, int jobs)
+{
+    C = p.c;
+    agpu_sync s = { AGPU_SYNC_TIMELINE, p.sync, 0 };
+    for (int i = 0; i < jobs; i++) { s.timeline_value = ++p.n; CHECK(!execN((uint32_t)p.ch, nullptr, 0, nullptr, 0, &s, 1)); }
+}
 static Party slowParty(int ms, int jobs, bool first = true)
 {
     model_slow_ms = ms;
     Party p = party(501, (task_t)2);
     model_slow_ms = 0;
     if (first) CHECK(turn(p, 5000) != ~0ull);
-    agpu_sync s = { AGPU_SYNC_TIMELINE, p.sync, 0 };
-    for (int i = 0; i < jobs; i++) { s.timeline_value = ++p.n; CHECK(!execN((uint32_t)p.ch, nullptr, 0, nullptr, 0, &s, 1)); }
+    queueJobs(p, jobs);
     return p;
 }
 static bool finished(Party &p, uint64_t ms) { agpu_sync_point q = { p.sync, 0, p.n }; C = p.c; return !waitPoints(&q, 1, ms * 1000000ull); }
@@ -1756,8 +1773,10 @@ static void longJobFull(int)
     C = hog.c;
     CHECK(boNew(AGPU_BO_DOMAIN_VRAM, 50 << 20, &none));             // about 105 left: less than 22 and 100
     const uint64_t video = glimit_used(GL_VIDEO), system = glimit_used(GL_SYSTEM);
-    Party late = slowParty(150, 12, false);
+    // Measure the cost of opening the channel before its first job can trigger a late allocation.
+    Party late = slowParty(150, 0, false);
     CHECK(glimit_used(GL_VIDEO) - video < 2u << 20 && glimit_used(GL_SYSTEM) - system < 22u << 20);
+    queueJobs(late, 12);
     CHECK(bound(3, 3000) && finished(late, 10000));
     for (Party *p : { &ws, &hog, &one, &late }) CHECK(!IOServiceClose(p->c));
     CHECK(!model_bound() && !glimit_used(GL_VIDEO) && !glimit_used(GL_SYSTEM));
