@@ -861,6 +861,9 @@ IOReturn AnathemaPlatform::getDevicePowerState(IOACPIPlatformDevice *device, UIn
 
 int AnathemaPlatform::haltRestart(unsigned int type) {
     if (type == kPERestartCPU) {
+        // The kernel ends a panic here too. Its last words are in RAM for our loader's next start, but a reset drops
+        // what is still only in the caches (seen on a real PC: such logs ended early)
+        __asm__ volatile("wbinvd" ::: "memory");
         AcpiReset();
         out8(0xcf9, 0x06);
     } else if (type == kPEHaltCPU || type == kPEUPSDelayHaltCPU) {
