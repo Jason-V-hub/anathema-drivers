@@ -34,17 +34,40 @@ static bool simulate(const Discovery &ip, unsigned width, unsigned height)
     return true;
 }
 
+// Match P0's first-instance summary. Printed versions do not imply that
+// the table is complete or that either block is usable.
+static void reportVersion(const rp_result &table, unsigned id, const char *name)
+{
+    const int v=rp_version(&table,id);
+    if (v<0) std::fprintf(stderr,", %s unknown",name);
+    else std::fprintf(stderr,", %s %d.%d.%d",name,v>>16,(v>>8)&255,v&255);
+}
+
 int main(int argc, char **argv)
 {
     const bool apu=argc==2 && !std::strcmp(argv[1],"--610m");
     if (argc!=1 && !apu) return 2;
     uint8_t data[RP_DISCOVERY_TMR_SIZE+1]{};
     size_t n=std::fread(data,1,sizeof data,stdin);
-    if (!n || n==sizeof data || std::ferror(stdin)) return 2;
+    const char *profile=apu ? "610M" : "XTX";
+    if (std::ferror(stdin) || !n || n==sizeof data) {
+        const char *problem=std::ferror(stdin) ? "input read error" :
+                            !n ? "empty input" : "input exceeds 10 KiB";
+        std::fprintf(stderr,"%s: %s\n",profile,problem);
+        return 2;
+    }
     rp_result scratch{};
     auto ip=discover(0x1002,apu ? 0x13c0 : 0x744c,data,n,scratch);
     if (ip.engine!=(apu ? Engine::V52 : Engine::V60)) {
-        std::fputs("Discovery record does not match the selected GPU\n",stderr);
+        if (!scratch.count) {
+            std::fprintf(stderr,"%s: no usable IP records\n",profile);
+        } else {
+            std::fprintf(stderr,"%s rejected IP table v%u (%u %s, %d records",profile,scratch.ip_version,
+                         scratch.num_dies,scratch.num_dies==1 ? "die" : "dies",scratch.count);
+            reportVersion(scratch,11,"GC");
+            reportVersion(scratch,42,"SDMA");
+            std::fputs(")\n",stderr);
+        }
         return 1;
     }
     std::printf("IP table v%u, %d records, GC %u.%u.%u, SDMA %u.%u.%u\n",
