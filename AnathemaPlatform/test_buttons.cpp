@@ -75,6 +75,21 @@ int main() {
         ButtonHold h; ok(h.tick(kButtonPower, 250, sleeps, true) && h.left > 0 && h.left < 300, "a dark display: a mistake to loginwindow, which leaves it lit");
         ok(h.tick(0, 250, sleeps, true) && !h.down && h.tick(kButtonPower, 250, sleeps) && h.left >= 500, "and the next press counts as ever");
     }
+    {   // the silence after a wake, and who asks for the sleep
+        ButtonRest r; ok(r.counts(kButtonPower, 5) == kButtonPower, "no wake yet: a press counts at once");
+        r.begin(100); ok(!r.counts(kButtonPower, 101) && !r.counts(kButtonPower, 102), "told of the press that woke it, twice: not counted");
+        ok(!r.counts(0, 103) && r.counts(kButtonPower, 104) == kButtonPower && r.counts(kButtonPower, 104) == kButtonPower, "silent for two seconds: counts again, and stays so");
+        r.begin(200); ok(r.counts(kButtonSleep, 260) == kButtonSleep, "nobody asked in between (no polling): counts");
+        r.begin(300); int n = 0; for (int s = 300; s < 900; s++) n += !!r.counts(kButtonPower, s); ok(!n, "a stuck button that says pressed for ten minutes: never");
+        ok(r.counts(kButtonPower, 902) == kButtonPower, "let go: works");
+        const uint16_t P = kButtonPower, S = kButtonSleep; using B = bool;
+        ok(!sleepsByItself(P, true, false, false) && !sleepsByItself(S, true, false, false), "unlocked and lit: macOS's own business");
+        ok(sleepsByItself(P, true, false, true) && sleepsByItself(S, true, false, true), "locked: both sleep it");
+        ok(!sleepsByItself(P, true, true, true) && !sleepsByItself(P, true, true, false), "a dark display: the power button only lights it");
+        ok(sleepsByItself(S, true, true, true) && sleepsByItself(S, true, true, false), "a dark display: the Sleep button sleeps");
+        bool any = false; for (int i = 0; i < 8; i++) any |= sleepsByItself(i & 1 ? P : S, false, B(i & 2), B(i & 4)) || sleepsByItself(0, true, B(i & 2), B(i & 4));
+        ok(!any, "a PC that can't sleep, or nothing pressed: never asks");
+    }
     puts(bad ? "buttons: FAILED" : "buttons: ok");
     return bad != 0;
 }

@@ -38,5 +38,13 @@ dark ? kLight : =>
         down = pressed; =>        down |= kButtonPower;
 if (down) { =>if (down && !pressed) {
 down = 0; left = 0; return was; =>left = 0; return was;
+if (waiting && pressed) since = now; =>
+now - since >= kSilence => pressed && now - since >= 1
+return waiting ? 0 : pressed; =>return pressed;
+!pressed || !canSleep =>!pressed
+!pressed || !canSleep =>!canSleep
+(pressed & kButtonSleep) != 0 : locked =>true : locked
+return dark ? =>return false ?
+(pressed & kButtonSleep) != 0 : locked =>false : locked
 M
 echo "every mistake noticed"

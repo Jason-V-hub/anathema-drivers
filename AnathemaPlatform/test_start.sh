@@ -38,10 +38,15 @@ s.levels[i] < least) continue; => false) continue;
         listen([](IOACPIPlatformDevice *d) { return named(d, "PNP0C0C"); }, kButtonPower); =>
 "PNP0C0E"); }, kButtonSleep => "PNP0C0E"); }, kButtonPower
 (uint16_t)OSBitAndAtomic(0, &notified) => (uint16_t)notified
-if (uptime() - wokeAt >= kSettle) pressed => pressed
+rest.counts(raw, uptime()) => raw
+            rest.begin(uptime()); =>
+if (root && !held.down => if (!held.down
+pressed && locked() => false
+getProperty("IOConsoleLocked") == kOSBooleanTrue => getProperty("IOConsoleLocked")
+            rest.begin(uptime());       // the =>            // the
         hurry = held.down ? (held.left < kEvery ? held.left : kEvery) : 0; =>
 held.left < kEvery ? held.left : kEvery => kEvery
-pressed && dark() => false
+pressed && dark(), can => false, can
 getPowerState() < 3 => getPowerState() < 4
 getPowerState() < 3 => getPowerState() < 2
         OSSafeReleaseNULL(e);\n        return off; =>        return off;
