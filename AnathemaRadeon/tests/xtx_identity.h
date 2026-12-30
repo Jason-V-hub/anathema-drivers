@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MIT
-// Host prototype derived from Claude's MIT XTX-01 admission test.
 // A pass only binds a parsed discovery profile to a simulated provider.
 // Never use it alone to authorize initialization, mapping or submission.
 #ifndef XTX_IDENTITY_H

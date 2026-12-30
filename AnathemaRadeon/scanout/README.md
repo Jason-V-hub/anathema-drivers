@@ -20,11 +20,30 @@ and an independent destination. The owner must handle alias tracking,
 cache coherency and synchronization until completion. Never derive GPU VAs
 from a CPU pointer or the PCI aperture.
 
+After validating all mappings, the planner combines adjacent GPU virtual
+addresses into runs before splitting at the 4 MiB packet limit. A gap ends
+a run. Physical adjacency is irrelevant. Row padding stays untouched.
+
+The host suite replays synthetic 610M and 7900 XTX discovery records on
+separate address spaces. It checks packet addresses, pixel bytes, sentinels
+and rejection of stale or cross-adapter bindings. For a tightly packed
+1024 × 768 frame backed by 768 consecutive 4 KiB mappings, one packet now
+covers all 3 MiB. A caller already passing a single span sees no change.
+
 This code registers no framebuffer and submits no packets. Firmware, queues,
 residency management and a real display backend remain separate work.
 
 Adapted from the [MIT scanout tests](https://github.com/Jason-V-hub/anathema-drivers/tree/63aea5006b4290a74c416c1a866bffb6582a45a4/tests/gpu)
 and their original packet format references. The repository MIT license applies.
+
+When discovery and mapping come from separate snapshots, use
+`planDiscovered` in `discovered_copy.h`. Stamp the bytes with the boot,
+adapter cookie, reset epoch and PCI IDs at capture. Supply the current
+provider independently. Its cookie must also match the active VM, even
+when the other card has the same PCI IDs. Keep cookies unique, advance
+the epoch on reset and invalidate old mappings before reuse. The caller
+must serialize changes throughout planning and use. This checks consistency
+of supplied records only. It cannot prove who captured the bytes.
 
 The display guard checks all eight memory-hub addresses before sampling
 them. A missing register read, an invalid location pair or a changed BAR5

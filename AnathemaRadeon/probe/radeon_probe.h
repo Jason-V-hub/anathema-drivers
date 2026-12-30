@@ -48,6 +48,10 @@ int rp_firmware(const struct rp_result *r, rp_fw_fn fn, void *ctx);
 // Invalid or ambiguous data returns -22. On failure both outputs are cleared.
 int rp_vfct_find(const uint8_t *tbl, size_t len, unsigned bus, unsigned dev, unsigned fn, unsigned vendor, unsigned device,
                  const uint8_t **img, uint32_t *imglen);
+// Same result, optionally reporting bytes left inside the declared table after
+// a complete record but too few for another header. Zero in all other cases.
+int rp_vfct_find_diag(const uint8_t *tbl, size_t len, unsigned bus, unsigned dev, unsigned fn, unsigned vendor, unsigned device,
+                      const uint8_t **img, uint32_t *imglen, uint32_t *trailing_bytes);
 // register access for rp_read_discovery; rd/wr take dword indices, out-of-range reads return ~0
 struct rp_mmio {
 	void *ctx;
