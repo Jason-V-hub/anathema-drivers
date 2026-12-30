@@ -18,6 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.normpath(os.path.join(HERE, '..', '..', '..', '..'))
+BUILD_OUT = None  # main() sets it
 sys.path[:0] = [HERE]
 import fbsd_build as fb  # noqa: E402  (the drm-kmod Makefile parser)
 
@@ -122,6 +123,15 @@ def run(cmd, **kw):
     return r.returncode, r.stdout + r.stderr
 
 
+def prefix_maps():
+    """__FILE__ and debug names say where a file is within its sources, not where this computer keeps them.
+    The later flag wins, so the wider folders come first."""
+    maps = [(os.environ.get('HOME'), 'home'), (os.environ.get('SDK'), 'sdk'), (os.path.dirname(HERE), 'kext'),
+            (HERE, 'AnathemaRadeon'), (os.environ.get('FBSD_SYS'), 'freebsd-src/sys'), (os.environ.get('DRMKMOD'), 'drm-kmod'),
+            (BUILD_OUT, 'build')]
+    return [f'-ffile-prefix-map={os.path.abspath(d)}={n}' for d, n in maps if d and os.path.abspath(d) != '/']
+
+
 def fbsd_flags(obj, sysdir, shim):
     """The kmod.mk flags of the spike's Mach-O build: Apple target, soft-float, shims first."""
     f = ['clang', '-target', 'x86_64-apple-macos12', '-mkernel', '-c', '-O2', '-pipe', '-fno-strict-aliasing',
@@ -135,7 +145,7 @@ def fbsd_flags(obj, sysdir, shim):
          '-include', f'{sysdir}/compat/linuxkpi/common/include/linux/compiler_types.h',
          '-include', f'{sysdir}/compat/linuxkpi/common/include/linux/kconfig.h']
     f += ['-DCONFIG_' + k for k in KCONFIG]
-    return f + ['-MD', '-ivfsoverlay', overlay(shim)]
+    return f + prefix_maps() + ['-MD', '-ivfsoverlay', overlay(shim)]
 
 
 def overlay(shim):
@@ -474,7 +484,7 @@ def xnu_flags():
         inc = [f'-I{HERE}/include', f'-I{xnu}/EXTERNAL_HEADERS', f'-I{xnu}/bsd', f'-I{xnu}/osfmk', f'-I{xnu}/libkern',
                f'-I{xnu}/iokit', f'-I{xnu}/pexpert', f'-I{iokit}', f'-I{xnu}/osfmk/libsa']
     c = ['clang', '-target', 'x86_64-apple-macos12', '-mkernel', '-nostdinc', '-fno-builtin', '-fno-common',
-         '-fno-asynchronous-unwind-tables', '-DKERNEL', '-DAPPLE', '-DNeXT', '-O2', '-Wall', '-c'] + inc
+         '-fno-asynchronous-unwind-tables', '-DKERNEL', '-DAPPLE', '-DNeXT', '-O2', '-Wall', '-c'] + prefix_maps() + inc
     cxx = ['clang++'] + c[1:] + ['-fapple-kext', '-std=gnu++17', '-fno-rtti', '-fno-exceptions', '-fno-use-cxa-atexit',
                                  '-mllvm', '-disable-atexit-based-global-dtor-lowering']
     return c, cxx
@@ -610,6 +620,8 @@ def main():
         return host_test(os.path.abspath(sys.argv[2]), chip=True)
     out = os.path.abspath(sys.argv[1]) if len(sys.argv) == 2 else sys.exit('usage: build.py [--host-test] OUT')
     njobs = int(os.environ.get('JOBS', os.cpu_count()))
+    global BUILD_OUT
+    BUILD_OUT = out
     drm, sysdir, obj_root, base = setup(out)
     jobs = drmkmod_jobs(drm, sysdir, obj_root)
     bad = compile_all([(s, o, e) for _, s, o, e in jobs], lambda src: base, 'drmkmod', obj_root, njobs)
