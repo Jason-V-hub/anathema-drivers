@@ -358,7 +358,8 @@ static void holdOver(uint64_t end, Chan *ended)
         for (Chan *x = liveChans; x; x = x->nextLive) if (x->uid != kWindowServer && !x->lost && !x->cut && workOut(x) && nvc_accel_chan_inside(x->nv)) { in = x; n++; }
         if (n != 1) in = nullptr;
     }
-    if (in && !in->lost && workOut(in) && cardAt > holdFrom) { in->heldAt = heldTill; in->heldJob = in->jobDone; }
+    // The poller already counted jobs that just ended. Their successors start with that same count.
+    if (in && !in->lost && workOut(in) && cardAt > holdFrom && in->jobSince <= holdFrom) { in->heldAt = heldTill; in->heldJob = in->jobDone; }
     holdFrom = 0; holder = nullptr; holderSeen = 0; holdSure = holdBlind = holdMany = looked = false;
 }
 static uint64_t limitNs(void) { return (limitNow ? limitNow : nvc_accel_limit_ms()) * 1000000ull; }
