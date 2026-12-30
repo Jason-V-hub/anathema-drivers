@@ -459,6 +459,14 @@ int main(void)
 	// or truncated trailing record (header or payload) must all be rejected with -22.
 	{
 		uint8_t dup[0x300];
+		uint32_t trailing = 99;
+		// Storage past the declared table is not part of the walk.
+		assert(rp_vfct_find_diag(v, sizeof(v), 3, 0, 0, 0x1002, 0x744c, &img, &il, &trailing) == 0);
+		assert(!trailing && img == v + 0x68 && il == 16);
+		trailing = 99;
+		assert(rp_vfct_find_diag(v, sizeof(v), 7, 0, 0, 0x1002, 0x744c, &img, &il, &trailing) == -2);
+		assert(!trailing && !img && !il);
+
 		// Duplicate XTX match after valid XTX match.
 		memcpy(dup, v, sizeof(v));
 		uint32_t hdr3[] = { 3, 0, 0, 0x744c1002, 0, 0, 0x10 };
@@ -466,6 +474,9 @@ int main(void)
 		size_t dlen = tlen + 0x1c + 0x10;
 		dup[4] = dlen & 0xff; dup[5] = dlen >> 8;
 		assert(rp_vfct_find(dup, sizeof(dup), 3, 0, 0, 0x1002, 0x744c, &img, &il) == -22 && !img && !il);
+		trailing = 99;
+		assert(rp_vfct_find_diag(dup, sizeof(dup), 3, 0, 0, 0x1002, 0x744c, &img, &il, &trailing) == -22);
+		assert(!trailing && !img && !il);
 		// Non-duplicated 610M in the same table still resolves cleanly.
 		assert(rp_vfct_find(dup, sizeof(dup), 117, 0, 0, 0x1002, 0x13c0, &img, &il) == 0 && il == 128);
 
@@ -484,16 +495,34 @@ int main(void)
 		dup[4] = clen & 0xff; dup[5] = clen >> 8;
 		assert(rp_vfct_find(dup, sizeof(dup), 3, 0, 0, 0x1002, 0x744c, &img, &il) == -22 && !img && !il);
 
-		// Valid XTX match followed by truncated trailing record header (12 bytes) or truncated payload.
+		// Every partial header size, including the reported 4..24 stray bytes.
 		memcpy(dup, v, sizeof(v));
-		size_t cut_hdr = tlen + 12;
-		dup[4] = cut_hdr & 0xff; dup[5] = cut_hdr >> 8;
-		assert(rp_vfct_find(dup, sizeof(dup), 3, 0, 0, 0x1002, 0x744c, &img, &il) == -22 && !img && !il);
+		memset(dup + tlen, 0xa5, 0x1c);
+		for (uint32_t n = 1; n < 0x1c; n++) {
+			size_t cut_hdr = tlen + n;
+			dup[4] = cut_hdr & 0xff; dup[5] = cut_hdr >> 8;
+			img = img2; il = 128;
+			assert(rp_vfct_find_diag(dup, sizeof(dup), 117, 0, 0, 0x1002, 0x13c0, &img, &il, &trailing) == -22);
+			assert(trailing == n && !img && !il);
+			assert(rp_vfct_find(dup, sizeof(dup), 3, 0, 0, 0x1002, 0x744c, &img, &il) == -22 && !img && !il);
+			// The malformed table also takes precedence over a miss.
+			trailing = 0;
+			assert(rp_vfct_find_diag(dup, sizeof(dup), 7, 0, 0, 0x1002, 0x744c, &img, &il, &trailing) == -22);
+			assert(trailing == n && !img && !il);
+			// A short first header is truncation, with no trailing bytes.
+			dup[4] = 0x4c + n; dup[5] = 0;
+			assert(rp_vfct_find_diag(dup, sizeof(dup), 3, 0, 0, 0x1002, 0x744c, &img, &il, &trailing) == -22);
+			assert(!trailing && !img && !il);
+		}
+		// A complete header with a truncated payload is a different failure.
 		uint32_t h_trunc[] = { 9, 0, 0, 0x13c01002, 0, 0, 0x40 };
 		memcpy(dup + tlen, h_trunc, sizeof(h_trunc));
 		size_t cut_pay = tlen + 0x1c + 0x20;
 		dup[4] = cut_pay & 0xff; dup[5] = cut_pay >> 8;
 		assert(rp_vfct_find(dup, sizeof(dup), 3, 0, 0, 0x1002, 0x744c, &img, &il) == -22 && !img && !il);
+		trailing = 99;
+		assert(rp_vfct_find_diag(dup, sizeof(dup), 3, 0, 0, 0x1002, 0x744c, &img, &il, &trailing) == -22);
+		assert(!trailing && !img && !il);
 
 		// ImageLength overflow (0xffffffff).
 		h_trunc[6] = 0xffffffffu;

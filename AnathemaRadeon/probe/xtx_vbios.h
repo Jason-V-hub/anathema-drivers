@@ -147,6 +147,7 @@ struct xtx_vfct_match {
 	uint32_t image_length;
 	uint32_t record_index;
 	uint32_t total_records;
+	uint32_t trailing_bytes; // partial header after at least one complete record
 };
 
 static inline uint16_t xtx_vbios_rd16(const uint8_t *p)
@@ -246,6 +247,7 @@ static inline void xtx_vfct_match_reset(struct xtx_vfct_match *meta)
 	meta->image_length = 0;
 	meta->record_index = 0;
 	meta->total_records = 0;
+	meta->trailing_bytes = 0;
 }
 
 static inline int xtx_vbios_ranges_overlap(size_t a_off, size_t a_len,
@@ -475,6 +477,7 @@ static inline enum xtx_vbios_status xtx_vbios_find_vfct(
 		size_t payload_off;
 
 		if ((size_t)acpi_len - off < XTX_VFCT_IMG_HDR_SIZE) {
+			if (meta && rec_idx) meta->trailing_bytes = acpi_len - (uint32_t)off;
 			return XTX_VBIOS_ERR_TRUNCATED;
 		}
 		hdr = tbl + off;
