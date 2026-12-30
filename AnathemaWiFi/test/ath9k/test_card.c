@@ -29,7 +29,7 @@ static struct { u8 d[2400]; u32 len, key, air, aes; bool has_key; } sent[2048]; 
 static bool answers = true, no_irq, stuck, stuck_for_good, dead; static u32 lose_report, lose_status, lost_reports, seed = 1, slow = 3, pace;	/* PACE: turns per chain */
 /* loss_card.h: the registers are gone. CUT_OLD: chains the card had before; NAKED: frames behind them without a key; GIVEN: chains the card gets while it has none; SET_UP: how often our address was written */
 static u32 dead_skip, dead_reads, own_type;	/* silence.h: only ones for DEAD_READS reads, after DEAD_SKIP more; OWN_TYPE: bits the chip adds to a key entry */
-static void comes_back(int as); static int back_as;
+static void comes_back(int as); static int back_as; static u64 dead_till;	/* the turn at which the card answers again by itself, as BACK_AS */
 static bool cut, key_hidden; static u32 looks_all, looks_key, cut_old, naked, given, set_up, blink, loss_c, loss_right, loss_wrong;
 static u32 rnd(u32 n) { seed = seed * 1103515245 + 12345; return (seed >> 16 & 0x7fff) % n; }
 /* what the card was given it reads when it sends: until then nobody may write there */
@@ -347,6 +347,7 @@ static void *irq_thread(void *x)
 		for (int q = 0; q < 10; q++) work |= txn[q] != 0;
 		if (nap && work) { nap = false; rtw_os_unlock(); usleep(200000); rtw_os_lock(); }	/* its thread gets no processor, with chains in hand */
 		if (dead_reads && !dead_skip) { if (dead_reads > TURN_US) dead_reads -= TURN_US; else comes_back(back_as); }	/* a read takes about a microsecond; time goes on without them too */
+		if (dead && dead_till && turns >= dead_till) comes_back(back_as);
 		if (!dead && !(dead_reads && !dead_skip)) {
 			card_tx();
 			if (net.nowed && round % 4 == 0 && host_master && rxn[0]) { card_rx(net.owed[0].d, net.owed[0].len, 0x0b); memmove(net.owed, net.owed + 1, --net.nowed * sizeof net.owed[0]); }
@@ -822,7 +823,7 @@ static int plug(unsigned c)
 {
 	int r;
 	rtw_os_lock();
-	dead = stuck = stuck_for_good = no_irq = false; dead_skip = dead_reads = own_type = 0; lose_report = lose_status = 0; died = 0;
+	dead = stuck = stuck_for_good = no_irq = false; dead_skip = dead_reads = own_type = 0; dead_till = 0; lose_report = lose_status = 0; died = 0;
 	memset(regs, 0, sizeof regs); off_with_you(); srev = say_srev ? say_srev : cards_known[c].srev; rom_burn(cards_known[c].id); master_on = 0; memset(&net, 0, sizeof net);
 	rtw_os_unlock();
 	r = rtw_sta_probe(NULL, 0x168c, cards_known[c].id, 0x168c, cards_known[c].id, &ev, NULL);

@@ -7,7 +7,7 @@ enum { DO_TRAFFIC, DO_IDLE, DO_SCAN, DO_REKEY, DO_JOIN, DOINGS };
 static const char *const doing_name[] = { "traffic both ways", "idle", "a scan", "a new key", "a join" };
 static void comes_back(int as)			/* (locked) */
 {
-	dead = false; dead_reads = 0;
+	dead = false; dead_reads = 0; dead_till = 0;
 	if (as == BACK_KEPT) return;
 	const u32 n = naked, g = given;
 	cut_off(true); naked = n; given = g;
@@ -21,15 +21,19 @@ static void both_ways(void)
 	if (!dead && !dead_reads && host_master && rxn[0]) { card_rx_as(f, data_in(f, i, in_sn, in_pn + 1, false), 0x80, key_word(ptk), 0, false); in_pn++; in_sn = (in_sn + 1) & 0xfff; }
 	rtw_os_unlock(); i++;
 }
+/* silent from now on, for so long by the card's own time: were it for the test's thread to end it, 400 ms would become more than the driver's half a
+ * second whenever other work keeps that thread waiting (locked) */
+static void silent_till(u32 us, int as) { back_as = as; dead_till = card_turns() + us / TURN_US + 1; dead = true; }
+static void answers_again(void) { for (bool is = true; is; ) { rtw_os_lock(); is = dead; rtw_os_unlock(); if (is) card_time(100); } }
 static void silence_for(u32 us, int as, bool busy)
 {
 	rtw_os_lock();
 	cut = false; naked = given = 0;
 	if (us < TURN_US) { dead_reads = us; back_as = as; }		/* shorter than a turn: a read takes the driver about a microsecond */
-	else dead = true;
+	else silent_till(us, as);
 	rtw_os_unlock();
 	for (u32 t = 0; us >= TURN_US && t < us; t += 1000) { if (busy) both_ways(); card_time(us - t < 1000 ? us - t - 1 : 999); }
-	rtw_os_lock(); if (us >= TURN_US) comes_back(as); rtw_os_unlock();
+	if (us >= TURN_US) answers_again();
 }
 /* until frames get through under the right key: ms, or MOST */
 static u32 goes_on(u32 most)
@@ -45,11 +49,11 @@ static u32 join_in_silence(u32 us, int as)
 	static const u8 rsc[6] = { 0 }; static u32 at;
 	int r = 0; const u32 where = at++ % 5;
 	b.ies = beacon_ht + 36; b.ies_len = sizeof beacon_ht - 36; memcpy(b.bssid, ap, 6);
-	rtw_os_lock(); ht = true; memset(&net, 0, sizeof net); net.keys[0] = key_word(ptk); if (us < TURN_US) dead_reads = us, back_as = as; else dead = where == 0; rtw_os_unlock();
+	rtw_os_lock(); ht = true; memset(&net, 0, sizeof net); net.keys[0] = key_word(ptk); if (us < TURN_US) dead_reads = us, back_as = as; else if (where == 0) silent_till(us, as); rtw_os_unlock();
 	for (u32 k = 0; k < 5 && !r; k++) {
-		if (k && k == where) { rtw_os_lock(); dead = us >= TURN_US; rtw_os_unlock(); }
+		if (k && k == where) { rtw_os_lock(); if (us >= TURN_US) silent_till(us, as); rtw_os_unlock(); }
 		r = k == 0 ? rtw_sta_join(&b) : k == 1 ? rtw_sta_authenticated() : k == 2 ? rtw_sta_associated(1, b.ies, b.ies_len) : k == 3 ? rtw_sta_set_key(1, 0, ptk, NULL) : rtw_sta_set_key(0, 1, gtk, rsc);
-		if (k == where && us >= TURN_US) { card_time(us - 1); rtw_os_lock(); comes_back(as); rtw_os_unlock(); }
+		if (k == where && us >= TURN_US) answers_again();
 	}
 	if (r) printf("  join, silent at step %u: %d, last word: %s\n", where, r, host_last);
 	rtw_os_lock(); net.secure = true; rtw_os_unlock();
@@ -69,11 +73,11 @@ static bool silences(unsigned c, int doing, u32 us, int as, u32 times)
 		if (doing == DO_REKEY) {
 			for (int i = 0; i < 30; i++) send_one(0);
 			silence_for(us < TURN_US ? us : us / 2, BACK_KEPT, false);
-			rtw_os_lock(); if (us >= TURN_US) dead = true;
+			rtw_os_lock(); if (us >= TURN_US) silent_till(us / 2, as);
 			ptk[0]++; ptk[5]++; net.keys[1] = net.keys[0]; net.keys[0] = key_word(ptk); net.by_key[0] = net.by_key[1] = 0; rtw_os_unlock();
 			if (us < TURN_US) { rtw_os_lock(); dead_reads = us; back_as = as; rtw_os_unlock(); }
 			OK(rtw_sta_set_key(1, 0, ptk, NULL) == 0);
-			if (us >= TURN_US) { card_time(us / 2 + 1); rtw_os_lock(); comes_back(as); rtw_os_unlock(); }
+			if (us >= TURN_US) answers_again();
 		} else if (doing == DO_JOIN) OK(!join_in_silence(us, as) || us >= 600000);
 		else silence_for(us, as, doing == DO_TRAFFIC || doing == DO_SCAN);
 		for (int i = 0; us >= 600000 && i < 20; i++) { card_time(100000); rtw_sta_poll(); }
