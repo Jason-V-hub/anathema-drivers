@@ -13,6 +13,7 @@
 #include "../rtw89/rtw89_80211.h"
 #include "ath9k_hal.h"
 #include "ath9k_rate.h"
+#include "../mlme/card_silent.h"
 
 #define LOG(f, a...) rtw_os_log("ath9k: " f, ##a)
 
@@ -21,7 +22,7 @@ enum {
 	BUF_SIZE = 2048, RX_SIZE = 4096, CHUNK = 32768, RX_HIGH = 16, RX_LOW = 128, RX_ALL = RX_HIGH + RX_LOW,
 	TS_ENTRIES = 512, AGGR_MOST = 32, AGGR_QUEUED = 2, TRIES = 10, TIDS = 17, NO_TID = 16, GROUP_SLOTS = 4, PAIR_SLOT = 4,
 	TICK_MS = 100, STUCK_MS = 2000, SILENT_MS = 2000, CAL_MS = 30000, FAULT_MS = 10000,
-	SCAN_ACTIVE_MS = 40, SCAN_PASSIVE_MS = 110,
+	SCAN_ACTIVE_MS = 40, SCAN_PASSIVE_MS = 110, SCAN_LOST_MS = 20, STOP_WAIT_MS = 20,
 };
 enum { FROM_STATION, OWN_NULL, OWN_PROBE, OWN_BAR };
 
@@ -58,7 +59,7 @@ struct ath9k {
 	struct ieee80211_channel chan[2][40];
 	void *dma[64];
 	int n_dma;
-	struct buf bufs[BUFS], *free;
+	struct buf bufs[BUFS], *free, *later;	/* LATER: free once the chip was reset (buf_put) */
 	u16 n_free, id;
 	struct queue q[A9K_QUEUES];
 	struct tid t[TIDS];
@@ -72,7 +73,11 @@ struct ath9k {
 	struct { u8 key[16], mac[6]; bool on; } keys[PAIR_SLOT + 1];
 	u8 bssid[6];
 	u16 aid, own_sn;
-	bool up, muted, gone, mastered, irq, assoc, all_beacons, short_slot, cal_done, restarting, fatal, look_far, napi_on;
+	bool up, muted, gone, mastered, irq, assoc, all_beacons, short_slot, cal_done, restarting, fatal, lost, asking, look_far, napi_on;
+	/* LOST: it didn't answer, or not with what we wrote. Until it is set up anew (tick) nothing is sent and nothing written: what the
+	 * station wants meanwhile is only noted here, and go() writes all of it */
+	uint64_t silent_ms;			/* since when it hasn't answered (card_silent.h) */
+	u16 tuned;				/* the MHz its radio is set to; NOW may be ahead of it */
 	u8 pumping, again, futile;		/* futile: restarts since a frame was last reported sent */
 	u8 faults;				/* faults the chip reported, one restart each; one is forgotten every FAULT_MS */
 	u64 fault_ns;
@@ -86,7 +91,25 @@ struct ath9k {
 static struct ath9k *A;				/* one card per kext, as the station has it */
 
 /* ---- what the hardware layer asks of us ---- */
-uint32_t a9k_os_read32(void *os, unsigned off) { return readl((u8 *)rtw_os_bar(os) + off); }
+static void silent(void);
+/* Nothing but ones: is that this register, or a card that doesn't answer just now? Then what was written is lost too, also when it comes in the
+ * middle of a reset and is over before anybody else looks. It may be over with this very read: so the register is asked again, and must say the
+ * same once more; and the number of the chip, which the hardware layer asks for several times, is never ones */
+uint32_t a9k_os_read32(void *os, unsigned off)
+{
+	uint32_t v = readl((u8 *)rtw_os_bar(os) + off);
+	if (v == ~0u && A && A->up && !A->lost) {
+		if (A->asking) {
+			silent();
+		} else {
+			A->asking = true;
+			if (!a9k_hal_there(A->hal) || readl((u8 *)rtw_os_bar(os) + off) != ~0u)
+				silent();
+			A->asking = false;
+		}
+	}
+	return v;
+}
 void a9k_os_write32(void *os, unsigned off, uint32_t v) { writel(v, (u8 *)rtw_os_bar(os) + off); }
 void *a9k_os_zalloc(size_t n) { return rtw_kzalloc(n); }
 void a9k_os_free(void *p) { kfree(p); }
@@ -147,7 +170,26 @@ static struct buf *buf_get(bool urgent)
 	b->counted = b->secret = b->noack = false;
 	return b;
 }
-static void buf_put(struct buf *b) { b->next = A->free; A->free = b; A->n_free++; }
+/* What a card that doesn't answer was given it may still send when it is back, before we get to its reset: until then nothing else goes into that
+ * memory. (A frame of ours without a cipher, filled with somebody's data, would go out in clear text) */
+static void buf_put(struct buf *b)
+{
+	struct buf **to = A->up && A->lost ? &A->later : &A->free;
+	b->next = *to;
+	*to = b;
+	A->n_free += to == &A->free;
+}
+static void buf_later(void)				/* the chip was reset: it has nothing of ours any more */
+{
+	struct buf *b, *next = A->later;
+	A->later = NULL;
+	while ((b = next)) {
+		next = b->next;
+		b->next = A->free;
+		A->free = b;
+		A->n_free++;
+	}
+}
 
 /* header, filler up to four bytes, packet number for the cipher, the rest */
 static bool fill(struct buf *b, struct sk_buff *skb, struct ieee80211_key_conf *key)
@@ -214,6 +256,27 @@ static struct a9k_rate plain_rate(void)
 	return A->rates.basic;
 }
 
+static void silent(void)
+{
+	if (!A->lost)
+		mod_delayed_work(NULL, &A->tick, 0);
+	A->lost = true;
+}
+/* may something be written to the card? And afterwards: did it get there */
+static bool answers(void)
+{
+	if (A->up && !A->lost && !a9k_hal_there(A->hal))
+		silent();
+	return !A->lost;
+}
+
+/* does the card still have what we wrote into it, our key too */
+static bool kept(void)
+{
+	bool key = A->keys[PAIR_SLOT].on;
+	return a9k_hal_kept(A->hal, key ? PAIR_SLOT : -1);
+}
+
 /* N frames from FIRST on, as one: into the descriptors and to the card. DELIMS only for aggregates */
 static void send_ppdu(u8 ac, struct buf *first, u8 n, const struct a9k_choice *c, const u8 *delims, u32 aggr_len)
 {
@@ -247,7 +310,11 @@ static void send_ppdu(u8 ac, struct buf *first, u8 n, const struct a9k_choice *c
 	}
 	q->n++;
 	q->aggrs += n > 1;
-	a9k_hal_tx_put(A->hal, q->hw, first->desc_bus);
+	/* the card encrypts, not we: without its key the frame would go out readable. It stays with us, and the tick sets the card up anew */
+	if (!A->lost && !kept())
+		silent();
+	if (!A->lost)
+		a9k_hal_tx_put(A->hal, q->hw, first->desc_bus);
 }
 
 static bool own_frame(struct sk_buff *skb, u8 kind, u8 ac)
@@ -408,17 +475,17 @@ static void pump(void)
 	A->pumping = 1;
 	do {
 		A->again = 0;
-		for (int ac = A9K_QUEUES - 1; ac >= 0 && A->up && !A->muted && !A->restarting; ac--) {
+		for (int ac = A9K_QUEUES - 1; ac >= 0 && A->up && !A->muted && !A->restarting && !A->lost; ac--) {
 			struct queue *q = &A->q[ac];
 			int idle = 0;
-			while (q->n < A9K_FIFO && q->pending.first) {
+			while (q->n < A9K_FIFO && !A->lost && q->pending.first) {
 				struct buf *b = take_first(&q->pending);
 				struct a9k_choice c;
 				b->next = NULL;
 				basic_code(&c);
 				send_ppdu((u8)ac, b, 1, &c, NULL, 0);
 			}
-			while (q->n < A9K_FIFO && idle < TIDS && !A->scan.req) {
+			while (q->n < A9K_FIFO && !A->lost && idle < TIDS && !A->scan.req) {
 				u8 tid = q->turn;
 				q->turn = (u8)((q->turn + 1) % TIDS);
 				idle = A->t[tid].ac == ac && send_tid(tid) ? 0 : idle + 1;
@@ -539,8 +606,8 @@ static void rx_frame(struct rx_buf *rb, const struct a9k_rx_report *r)
 	memcpy(skb_put(s, len), d, len);
 	st = IEEE80211_SKB_RXCB(s);
 	memset(st, 0, sizeof *st);
-	st->freq = A->now.freq;
-	st->band = A->now.freq < 5000 ? NL80211_BAND_2GHZ : NL80211_BAND_5GHZ;
+	st->freq = A->tuned;
+	st->band = A->tuned < 5000 ? NL80211_BAND_2GHZ : NL80211_BAND_5GHZ;
 	if (r->rssi != -128)					/* only the last frame of an aggregate has one */
 		A->signal = (s8)max(-110, min(0, a9k_hal_noise(A->hal) + r->rssi));
 	st->signal = A->signal;
@@ -617,11 +684,13 @@ static void hw_queues(void)
 			LOG("queue %d not set\n", ac);
 	}
 }
-static void hw_keys(void)
+static void hw_keys(bool all)			/* ALL: take out the others too, one may have been given up while the card didn't answer */
 {
 	for (unsigned i = 0; i <= PAIR_SLOT; i++)
 		if (A->keys[i].on)
 			a9k_hal_key_set(A->hal, i, A->keys[i].key, A->keys[i].mac);
+		else if (all)
+			a9k_hal_key_clear(A->hal, i);
 }
 
 /* every frame we have goes back to the station; the card is told nothing: it is quiet, or it is gone */
@@ -663,16 +732,22 @@ static void quiet(bool keep)
 	A->restarting = was;
 }
 
-/* from standing still to running, on the channel in A->now */
+/* from standing still to running, on the channel in A->now. LOST afterwards: it fell silent meanwhile, and the tick does it again */
 static int go(bool only_channel)
 {
-	int ret = a9k_hal_reset(A->hal, A->now.freq, A->now.ht, A->now.ht40, only_channel);
+	const bool was = A->lost;
+	int ret;
+	A->lost = false;
+	ret = a9k_hal_reset(A->hal, A->now.freq, A->now.ht, A->now.ht40, only_channel);
 	if (ret && only_channel)
 		ret = a9k_hal_reset(A->hal, A->now.freq, A->now.ht, A->now.ht40, false);
 	if (ret) {
 		LOG("reset on %u MHz failed: %d\n", A->now.freq, ret);
 		return -EIO;
 	}
+	if (!A->lost)
+		buf_later();
+	A->tuned = A->now.freq;
 	a9k_hal_power_limit(A->hal, A->now.max_dbm * 2);
 	a9k_hal_rx_size(A->hal, RX_SIZE - A9K_RX_HEAD);
 	a9k_hal_rx_enable(A->hal);
@@ -689,13 +764,15 @@ static int go(bool only_channel)
 		A->mastered = true;
 	}
 	hw_queues();
-	hw_keys();
+	hw_keys(was);
 	a9k_hal_bss(A->hal, A->bssid, A->aid);
 	a9k_hal_slot(A->hal, A->short_slot || A->now.freq > 5000);
 	a9k_hal_rx_filter(A->hal, A->all_beacons || A->scan.req);
 	a9k_hal_rx_run(A->hal, A->scan.req != NULL);
 	A->cal_done = false;
 	a9k_hal_int_on(A->hal);
+	if (!answers() || !kept())
+		silent();
 	return 0;
 }
 static void gone(const char *why)
@@ -716,23 +793,26 @@ static void restart(const char *why)
 {
 	if (!A->up || A->restarting)
 		return;
+	if (!a9k_hal_there(A->hal))
+		return silent();
 	A->count.resets++;
 	LOG("%s: the chip is set up anew (%u)\n", why, A->count.resets);
 	quiet(true);
-	if (!a9k_hal_there(A->hal) || go(false))
+	if (go(false) && !A->lost)
 		gone(why);
 	pump();
 }
 static int channel(u16 freq, bool ht, int ht40, int max_dbm)
 {
+	if (A->up && answers())
+		quiet(true);				/* what is still in the ring was heard on the old one */
 	A->now.freq = freq;
 	A->now.ht = ht;
 	A->now.ht40 = ht40;
 	A->now.max_dbm = max_dbm;
-	if (!A->up)
-		return 0;
-	quiet(true);
-	if (go(true)) {
+	if (!A->up || A->lost)
+		return 0;				/* (the tick sets it up on what is in A->now) */
+	if (go(true) && !A->lost) {
 		gone("channel");
 		return -EIO;
 	}
@@ -746,9 +826,9 @@ static void drop_all(const char *why)
 		tx_reports();
 	for (int ac = 0; ac < A9K_QUEUES; ac++)
 		busy |= A->q[ac].n != 0;
-	if (busy && A->up) {
+	if (busy && A->up && answers()) {
 		quiet(false);
-		if (!A->muted && go(false))
+		if (!A->muted && !A->lost && go(false) && !A->lost)
 			gone(why);
 	} else
 		all_back();
@@ -766,7 +846,7 @@ static irqreturn_t interrupt(int irq, void *arg)
 	if (!what)
 		return IRQ_NONE;
 	if (what & A9K_INT_GONE) {
-		gone("it answers nothing but ones");
+		silent();				/* for a moment or for good: the tick finds out */
 		return IRQ_HANDLED;
 	}
 	if (what & A9K_INT_FATAL) {
@@ -823,16 +903,29 @@ static void faulty(const char *why)
 
 static void tick(struct work_struct *w)
 {
+	bool there;
 	(void)w;
 	if (!A->up)
 		return;
 	ieee80211_queue_delayed_work(A->hw, &A->tick, TICK_MS);
-	if (!a9k_hal_there(A->hal))
-		return gone("no answer");
+	/* a link to the PC that recovers, or a dip in the power, is over in milliseconds: only half a second without an answer is the end */
+	there = a9k_hal_there(A->hal);
+	if (cardSilent(&A->silent_ms, !there, rtw_os_now_ns() / 1000000)) {
+		gone("no answer for half a second");
+		all_back();				/* a stop that waits for them needn't wait longer */
+		tell();
+		return;
+	}
+	if (!there) {
+		A->lost = true;
+		return;
+	}
 	if (A->fatal) {
 		A->fatal = false;
 		return faulty("the chip reports a fatal fault");
 	}
+	if (A->lost || !kept())
+		return faulty("the card lost its registers");
 	/* a lost interrupt costs a tenth of a second, not the connection */
 	A->look_far = true;
 	napi_schedule(&A->napi);
@@ -866,7 +959,8 @@ static void tick(struct work_struct *w)
 		bool lengthy = A->cal_done, done = false;
 		if (!a9k_hal_calibrate(A->hal, lengthy, &done)) {
 			A->cal_ns = rtw_os_now_ns();
-			faulty("calibration failed");
+			if (!A->lost)
+				faulty("calibration failed");
 			return;
 		}
 		if (done || lengthy) {
@@ -905,6 +999,13 @@ static void probe(void)
 	}
 	pump();
 }
+static void filter(void)
+{
+	if (A->up && answers()) {
+		a9k_hal_rx_filter(A->hal, A->all_beacons || A->scan.req);
+		answers();
+	}
+}
 static void scan_end(bool aborted)
 {
 	struct cfg80211_scan_info i = { .aborted = aborted };
@@ -916,8 +1017,8 @@ static void scan_end(bool aborted)
 			A->nulls = 0;
 			null_frame(false);
 		}
-	} else if (A->up)
-		a9k_hal_rx_filter(A->hal, A->all_beacons);
+	} else
+		filter();
 	ieee80211_scan_completed(A->hw, &i);
 	pump();
 }
@@ -930,6 +1031,10 @@ static void scan_step(struct work_struct *w)
 		return;
 	if (!A->up || A->scan.abort)
 		return scan_end(true);
+	if (A->lost) {						/* it hears nothing now: the scan waits, it doesn't skip channels */
+		ieee80211_queue_delayed_work(A->hw, &A->scan_work, SCAN_LOST_MS);
+		return;
+	}
 	r = &A->scan.req->req;
 	if (A->scan.step == S_LEAVE) {
 		A->scan.step = S_CHANNEL;
@@ -950,6 +1055,11 @@ static void scan_step(struct work_struct *w)
 	c = r->channels[A->scan.at];
 	if (A->scan.step == S_CHANNEL && channel((u16)c->center_freq, true, 0, c->max_power))
 		return scan_end(true);
+	if (A->lost) {
+		A->scan.step = S_CHANNEL;
+		ieee80211_queue_delayed_work(A->hw, &A->scan_work, SCAN_LOST_MS);
+		return;
+	}
 	if ((c->flags & (IEEE80211_CHAN_NO_IR | IEEE80211_CHAN_RADAR)) || !r->n_ssids) {
 		A->scan.step = S_NEXT;				/* here we only listen */
 		ieee80211_queue_delayed_work(A->hw, &A->scan_work, SCAN_PASSIVE_MS);
@@ -1012,6 +1122,7 @@ static int op_start(struct ieee80211_hw *hw)
 		A->now.max_dbm = b->channels[0].max_power;
 	}
 	A->futile = A->faults = 0;
+	A->silent_ms = 0;
 	napi_enable(&A->napi);
 	A->napi_on = true;
 	if ((ret = go(false))) {
@@ -1025,6 +1136,9 @@ static int op_start(struct ieee80211_hw *hw)
 static void op_stop(struct ieee80211_hw *hw, bool suspend)
 {
 	(void)hw; (void)suspend;
+	/* one that is silent for a moment hears no "stop". (One that lost its link for longer was reset by that, and one without power sends nothing) */
+	for (int i = 0; i < STOP_WAIT_MS && A->up && !a9k_hal_there(A->hal); i++)
+		rtw_os_sleep_us(1000);
 	if (A->scan.req) {
 		struct cfg80211_scan_info i = { .aborted = true };
 		A->scan.req = NULL;
@@ -1053,8 +1167,13 @@ static int op_add_interface(struct ieee80211_hw *hw, struct ieee80211_vif *vif)
 	a9k_hal_mac(A->hal, vif->addr);
 	if (!A->up)
 		return 0;
-	quiet(false);
-	return go(false);
+	if (answers()) {
+		quiet(false);
+		if (go(false) && !A->lost)
+			return -EIO;
+	} else
+		all_back();
+	return 0;
 }
 static void op_remove_interface(struct ieee80211_hw *hw, struct ieee80211_vif *vif)
 {
@@ -1068,8 +1187,7 @@ static void op_filter(struct ieee80211_hw *hw, unsigned changed, unsigned *flags
 	(void)hw; (void)changed; (void)mc;
 	*flags &= FIF_ALLMULTI | FIF_BCN_PRBRESP_PROMISC | FIF_CONTROL;
 	A->all_beacons = *flags & FIF_BCN_PRBRESP_PROMISC;
-	if (A->up)
-		a9k_hal_rx_filter(A->hal, A->all_beacons || A->scan.req);
+	filter();
 }
 static int op_conf_tx(struct ieee80211_hw *hw, struct ieee80211_vif *vif, unsigned link, u16 ac, const struct ieee80211_tx_queue_params *p)
 {
@@ -1079,14 +1197,19 @@ static int op_conf_tx(struct ieee80211_hw *hw, struct ieee80211_vif *vif, unsign
 	q->cw_min = p->cw_min;
 	q->cw_max = p->cw_max;
 	q->txop = p->txop * 32;
-	if (A->up && !a9k_hal_queue_set(A->hal, q->hw, q->aifs, q->cw_min, q->cw_max, q->txop))
-		return -EIO;
+	if (A->up && answers()) {
+		bool set = a9k_hal_queue_set(A->hal, q->hw, q->aifs, q->cw_min, q->cw_max, q->txop);
+		if (answers() && !set)
+			return -EIO;
+	}
 	return 0;
 }
 static void bss(void)
 {
-	if (A->up)
+	if (A->up && answers()) {
 		a9k_hal_bss(A->hal, A->bssid, A->aid);
+		answers();
+	}
 }
 static void op_link_info(struct ieee80211_hw *hw, struct ieee80211_vif *vif, struct ieee80211_bss_conf *c, u64 changed)
 {
@@ -1099,8 +1222,10 @@ static void op_link_info(struct ieee80211_hw *hw, struct ieee80211_vif *vif, str
 	}
 	if (changed & BSS_CHANGED_ERP_SLOT) {
 		A->short_slot = c->use_short_slot;
-		if (A->up)
+		if (A->up && answers()) {
 			a9k_hal_slot(A->hal, A->short_slot || A->now.freq > 5000);
+			answers();
+		}
 	}
 }
 static void op_vif_cfg(struct ieee80211_hw *hw, struct ieee80211_vif *vif, u64 changed)
@@ -1161,17 +1286,21 @@ static int op_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd, struct ieee
 	if (cmd == DISABLE_KEY) {
 		A->keys[slot].on = false;
 		memset(A->keys[slot].key, 0, 16);
-		if (!A->gone)
+		/* (one that isn't quiet may still have frames for this key: then only go() may take it out, after the reset) */
+		if (!A->gone && answers()) {
 			a9k_hal_key_clear(A->hal, slot);
+			answers();
+		}
 		return 0;
 	}
 	memcpy(A->keys[slot].key, k->key, 16);
 	memcpy(A->keys[slot].mac, pair && sta ? sta->addr : A->bssid, 6);
 	if (!pair)
 		A->keys[slot].mac[0] |= 1;			/* found by its number, for frames to many */
-	if (!a9k_hal_key_set(A->hal, slot, A->keys[slot].key, A->keys[slot].mac))
+	if (answers() && !a9k_hal_key_set(A->hal, slot, A->keys[slot].key, A->keys[slot].mac))
 		return -EIO;
 	A->keys[slot].on = true;
+	answers();
 	k->hw_key_idx = (u8)slot;
 	return 0;
 }
@@ -1241,7 +1370,7 @@ static void op_flush(struct ieee80211_hw *hw, struct ieee80211_vif *vif, u32 que
 	(void)hw; (void)vif; (void)queues;
 	if (drop)
 		return drop_all("flush");
-	while (A->up && !A->muted && ms_since(since) < 200) {
+	while (A->up && !A->muted && !A->lost && ms_since(since) < 200) {
 		bool more = outstanding();
 		for (int i = 0; i < TIDS; i++)
 			more |= A->t[i].waiting.first != NULL;
@@ -1574,7 +1703,8 @@ bool rtw_mute(struct ieee80211_hw *hw)
 	A->muted = true;
 	if (A->up)
 		a9k_hal_tx_stop(A->hal, ~0u);
-	return A->up && a9k_hal_there(A->hal);
+	/* (silent for a moment is as good as stopped: it gets nothing more, and is reset before anything else happens to it) */
+	return A->up;
 }
 bool rtw_tx_idle(struct ieee80211_hw *hw)
 {
