@@ -43,7 +43,7 @@ data pipe not released|s/\tOSSafeReleaseNULL\(dp\);\n//
 wrapper not released|s/\tOSSafeReleaseNULL\(wrapper\);\n//
 work queue not released|s/\tOSSafeReleaseNULL\(q\);\n//
 family's pipes left as they are|s/\t\tterminatePipes\(this\);[^\n]*\n//
-family's pipes ended after its stop|s/(\t\tterminatePipes\(this\);[^\n]*\n)(\t\tsuper::stop\(provider\);\n)/$2$1/
+family's pipes ended after its stop|s/(\t\tterminatePipes\(this\);[^\n]*\n)((?:[^\n]*\n)*?\t\tsuper::stop\(provider\);\n)/$2$1/
 agent keeps the log stream|s/\t\t\tanx_IO80211RNGAgent_freeResources\(rng\);\n//
 no wait before the family's pipes end|s/\t\tanxSleepOpen\(wq, kPipeNotifyMs \+ 200\);\n(\t\tterminatePipes)/$1/
 the wait is shorter than the timer|s/kPipeNotifyMs \+ 200/kPipeNotifyMs - 200/g
