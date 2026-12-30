@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /* scanout/xtx_guard.h on a synthetic register BAR and made-up addresses. Builds as C and as C++. */
 #include "../scanout/xtx_guard.h"
+#include "../scanout/xtx_console.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -230,6 +231,87 @@ training(void)
 	assert(run() == XTX_GUARD_OK && !plan.training_overlap);
 	memory.boot_fb = bar0 + memory.vram_bytes;
 	assert(run() == XTX_GUARD_PARTIAL_BOOT_FB);
+}
+
+/* A generous allocation hides changes to the first pixel, pitch and dimensions from the reservation. */
+static void
+console_picture(void)
+{
+	const struct xtx_guard_console c = { 4096, 1920, 1080, 8192, 32 };
+	struct xtx_guard_console other;
+	uint32_t n;
+	const uint64_t start = 40 * MIB, pixel = start + c.offset, span = 10 * MIB;
+
+	for (n = 0; n < XTX_PIPES; n++) {
+		card(HIGH_BAR);
+		*hubp(0, XTX_HUBP_CNTL) = 1;
+		*otg(0) = 0;
+		if (n & 1)
+			memory.bar0_bytes = 32 * 1024 * MIB;
+		memory.boot_fb += start;
+		memory.boot_fb_bytes = span;
+		light(n, 1920, 1080, 2048, pixel);
+		assert(kept(start + span, 1, 1));
+		assert(xtx_guard_matches_console(&state, &memory, &c));
+		other = c;
+		other.offset += 4;
+		assert(!xtx_guard_matches_console(&state, &memory, &other));
+		other = c;
+		other.width += (uint64_t)1 << 32;
+		assert(!xtx_guard_matches_console(&state, &memory, &other));
+		other = c;
+		other.depth = 24;
+		assert(!xtx_guard_matches_console(&state, &memory, &other));
+		light(n, 1920, 1080, 2048, pixel - 4);
+		assert(kept(start + span, 1, 1) && !xtx_guard_matches_console(&state, &memory, &c));
+		light(n, 1920, 1080, 1920, pixel);
+		assert(kept(start + span, 1, 1) && !xtx_guard_matches_console(&state, &memory, &c));
+		light(n, 1919, 1080, 2048, pixel);
+		assert(kept(start + span, 1, 1) && !xtx_guard_matches_console(&state, &memory, &c));
+		light(n, 1920, 1079, 2048, pixel);
+		assert(kept(start + span, 1, 1) && !xtx_guard_matches_console(&state, &memory, &c));
+		light(n, 1920, 1080, 2048, pixel);
+		*hubp(n, XTX_SURFACE_CONFIG) = 10;	/* same bytes per pixel, different format */
+		assert(kept(start + span, 1, 1) && !xtx_guard_matches_console(&state, &memory, &c));
+		*hubp(n, XTX_SURFACE_CONFIG) = 8;
+		memory.boot_fb_bytes = c.offset + c.row_bytes * c.height;
+		assert(run() == XTX_GUARD_OK && xtx_guard_matches_console(&state, &memory, &c));
+		memory.boot_fb_bytes--;
+		assert(run() == XTX_GUARD_OK && !xtx_guard_matches_console(&state, &memory, &c));
+	}
+	/* Tight, unpadded console. No picture and two identical pictures are both ambiguous. */
+	card(LOW_BAR);
+	other = c;
+	other.offset = 0;
+	other.row_bytes = 7680;
+	memory.boot_fb_bytes = other.row_bytes * other.height;
+	light(0, 1920, 1080, 1920, 0);
+	assert(run() == XTX_GUARD_OK && xtx_guard_matches_console(&state, &memory, &other));
+	point(0, 1, 0, 32, 32, 128 * MIB);
+	assert(run() == XTX_GUARD_OK && !xtx_guard_matches_console(&state, &memory, &other));
+	*hubp(0, XTX_CURSOR_CONTROL) = 0;
+	light(1, 1920, 1080, 1920, 0);
+	assert(run() == XTX_GUARD_OK && plan.lit == 2 && !xtx_guard_matches_console(&state, &memory, &other));
+	*hubp(1, XTX_HUBP_CNTL) = 1;
+	assert(run() == XTX_GUARD_OK && plan.lit == 1 && !xtx_guard_matches_console(&state, &memory, &other));
+	*otg(0) = *otg(1) = 0;
+	*hubp(0, XTX_HUBP_CNTL) = 1;
+	assert(run() == XTX_GUARD_OK && !plan.lit && !xtx_guard_matches_console(&state, &memory, &other));
+	/* Same relative offset, but the CPU allocation lies beyond the current BAR0. */
+	memory.boot_fb += 300 * MIB;
+	light(0, 1920, 1080, 1920, 300 * MIB);
+	assert(run() == XTX_GUARD_OK && !plan.boot_fb_here && !xtx_guard_matches_console(&state, &memory, &other));
+	/* At 14 bits, 16383 is a width and 16383 encodes a pitch of 16384 pixels. */
+	card(HIGH_BAR);
+	memory.bar0_bytes = 32 * 1024 * MIB;
+	other.width = other.height = 16383;
+	other.row_bytes = 65536;
+	memory.boot_fb_bytes = other.row_bytes * other.height;
+	light(0, 16383, 16383, 16384, 0);
+	assert(run() == XTX_GUARD_OK && xtx_guard_matches_console(&state, &memory, &other));
+	assert(!xtx_guard_matches_console(NULL, &memory, &c));
+	assert(!xtx_guard_matches_console(&state, NULL, &c));
+	assert(!xtx_guard_matches_console(&state, &memory, NULL));
 }
 
 static void
@@ -471,6 +553,7 @@ main(void)
 {
 	boot_fb(LOW_BAR);
 	boot_fb(HIGH_BAR);
+	console_picture();
 	surfaces();
 	cursors();
 	training();

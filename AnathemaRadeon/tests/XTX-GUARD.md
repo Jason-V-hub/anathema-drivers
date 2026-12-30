@@ -5,6 +5,24 @@ Run `bash tests/run_scanout.sh` in `AnathemaRadeon`. The only planner change
 rejects inconsistent graphics and SDMA versions when a caller bypasses
 `identify()`. The new display guard and identity model run in host tests only.
 
+## Comparing the boot picture
+
+The display reservation can stay the same when the first pixel moves.
+`xtx_guard_matches_console` in [xtx_console.h](../scanout/xtx_console.h)
+compares one linear ARGB8888 primary with a boot console in the current
+BAR0. Set `memory.boot_fb` to the CPU address of the allocation and
+`memory.boot_fb_bytes` to its size. Measure the offset from the start of
+that allocation. Row bytes include padding on every row.
+
+Both pictures must start at the same offset in VRAM and agree on width,
+height and pitch. The check excludes active cursors and other running pipes.
+
+Use one observation from one adapter. A BAR move requires fresh data.
+Confirm ownership, routing, layout and settled primary addresses separately.
+A match says nothing about training overlap, allocation or access to VRAM.
+
+## Checks before relying on a result
+
 * **Aperture.** With 24 GiB of VRAM, discovery starts at offset
   `0x5ffff0000`. The test exercises the actual P0 callback with a 10 KiB
   mock mapping. A 256 MiB BAR cannot reach it. A 32 GiB BAR covers the
