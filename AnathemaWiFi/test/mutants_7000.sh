@@ -36,7 +36,6 @@ try $I ' && rd(CSR_HW_REV); }' '; }'
 try $G $'		busOn();                                /* (the others: in confMsix()) */\n' ''
 try $E 'return f8000 ? rd(CSR_INT) & intMask : IwlBackend::causesWait();' 'return IwlBackend::causesWait();'
 RUN="storm"
-try $E 'gone = cardSilent(&silentAt, none, nowMs())' 'gone = none'
 try $E 'if (count > 0 && irqOn &&' 'if (false &&'
 try $E '(rxRead - before) & (kRxQueueSize - 1)' '0'
 try $E '		poller->setTimeoutMS(1);' ''
@@ -134,6 +133,9 @@ try $I 'if (!storming || ++stormLooks % 10 == 0)' 'if (!storming)'
 try $E 'if (count > 0 && irqOn &&' 'if (f7000 && count > 0 && irqOn &&'
 try $E 'return f8000 && anaStormTick(' 'return f7000 && anaStormTick('
 try $E '		anaStormOver(&b->storm, b->pci, nullptr);' ''
+RUN=aMoment; whole
+try $E 'gone = cardSilent(&silentAt, none, nowMs())' 'gone = none'
+try $E 'gone = cardSilent(&silentAt, none, nowMs())' 'gone = false'
 RUN=ringFull; whole         # (the timer looks at the causes and at the ring, either is enough here: only without both it is deaf)
 try $I '			interrupt(nullptr, 0);
 			irqCount = n;                   /* (it counts the card'"'"'s own) */
