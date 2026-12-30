@@ -13,7 +13,7 @@ GPU for each frame (dragging a window there went from 23-30 to 56-59 frames a se
 AnathemaXe is the kernel half: address spaces, buffers, the render and the copy engine, sync objects, behind the
 AnathemaGPU interface (`NVClean/src/uapi/AnathemaGPU.h`). The other parts:
 
-- `AnathemaFB` (`hw_intel.cpp`): the running display pipe, page flips and the panel's backlight on Gen12
+- `AnathemaFB` (`hw_gen12.cpp`): the running display pipe, page flips and the panel's backlight on Gen12
 - `AnathemaAccel`: the accelerator and display pipes for this chip
 - Vulkan: Mesa's ANV with a backend for this driver, `tools/m27/virtio3d/mesa/anv` in the main repository
 - Metal: AnathemaMetal on that Vulkan driver
@@ -41,8 +41,13 @@ What it measures while running is in `ioreg -l | grep AnathemaXe` (clock, job ti
 - no interrupts: finished jobs are found by polling, and there is a wait of up to 0.4 ms between two jobs
 - one job in flight per channel and per engine; no compute or video engine; no sleep and wake
 - the GPU is asked for its top clock all the time, which costs battery
-- a wait without a time limit on a sync that nobody signals cannot be interrupted
+- a job that never ends holds the driver for 2 seconds before the engine is reset. If the engine does not come back from that, no more
+  jobs run until the next start, and what the job could reach stays allocated
 - no video decoding, no external displays
+
+## Test without the hardware
+
+`test/run.sh` runs the driver's own source, core and user client, on a made-up IOKit and a simulated chip.
 
 ## Origin
 
