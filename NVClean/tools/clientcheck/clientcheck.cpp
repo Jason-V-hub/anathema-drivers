@@ -1982,6 +1982,70 @@ static void solidBlame(int)
     CHECK(!slow && !lost && !charged[503] && !turns[503]);
     for (Party *p : { &ws, &bad, &calm, &late }) CHECK(!IOServiceClose(p->c));
 }
+// Whose long job it was, where the card doesn't show it, when a harmless job is on the card's list right beside each long one. how: 0 in front of it, from
+// another channel of the same program; 1 in front, another program's; 2 the same, but only once that program is let off again; 3 another program's, right
+// behind it; 4 two programs of one user take turns with the long job; 5 no harmless job at all, to compare; 6 one long job, once, a harmless one in front. calm: so many other programs draw as well,
+// 2 ms every 16. Nobody harmless pays, whoever has the long jobs is known soon, and WindowServer has the card most of the time
+static void solidHide(int arg)
+{
+    const int how = arg % 10, calms = arg / 10;
+    ruleArg(); model_solid = 1; model_fair = 1; model_start_short = 1;
+    auto send = [](Party &p) { agpu_sync s = { AGPU_SYNC_TIMELINE, p.sync, ++p.n }; C = p.c; CHECK(!execN((uint32_t)p.ch, nullptr, 0, nullptr, 0, &s, 1)); };
+    auto make = [](int pid, uint32_t prog, uint32_t uid, int ms) { test_pid = pid; programAdd = prog; model_slow_ms = ms; Party p = party(uid, (task_t)(uintptr_t)pid); model_slow_ms = 0; return p; };
+    test_pid = 1; programAdd = 0;
+    Party ws = party(88, (task_t)99), calm[4] = {};
+    // the lengths of the two are changed below: no two channels here have the same one otherwise
+    Party front = make(3, how ? 3 : 4, how == 4 ? 504 : 503, 5), slow = make(4, 4, 504, 400);
+    for (int i = 0; i < calms; i++) calm[i] = make(5 + i, 5 + i, 505 + i, 2);
+    CHECK(turn(front, 5000) != ~0ull && turn(slow, 5000) != ~0ull);
+    for (int i = 0; i < calms; i++) CHECK(turn(calm[i], 5000) != ~0ull);
+    auto chan = [](int pid, bool (*what)(Chan *)) { bool r = false; IOLockLock(pollLock); for (Chan *c = liveChans; c; c = c->nextLive) if (c->pid == pid && what(c)) r = true; IOLockUnlock(pollLock); return r; };
+    auto known = [](Chan *c) { return slowPrograms.has(c->program.id, mk_now_ns()) || c->owes; };
+    auto inside = [](Chan *c) { return !!nvc_accel_chan_inside(c->nv); };
+    auto both = [&](Party &a, int pid, Party &b) { send(a); for (const uint64_t t = msNow(); !chan(pid, inside) && !finished(a, 0) && msNow() - t < 20; ) usleep(100); send(b); };
+    uint64_t draw = 0, again = 0, next[4] = {}, sent[4] = {}, most[4] = {}, sentWs = 0, mostWs = 0;
+    int jobs = 0, found = -1, pics = 0, did[4] = {};
+    bool blamed = false, swapped = false;
+    const uint64_t t0 = msNow();
+    while (msNow() - t0 < 20000) {
+        if (finished(ws, 0)) {
+            if (sentWs) { pics++; if (msNow() - sentWs > mostWs) mostWs = msNow() - sentWs; sentWs = 0; }
+            if (msNow() > draw) { sentWs = msNow(); send(ws); draw = msNow() + 16; }
+        }
+        for (int i = 0; i < calms; i++) {
+            if (!finished(calm[i], 0)) continue;
+            if (sent[i]) { did[i]++; if (msNow() - sent[i] > most[i]) most[i] = msNow() - sent[i]; sent[i] = 0; }
+            if (msNow() > next[i]) { sent[i] = msNow(); send(calm[i]); next[i] = msNow() + 16; }
+            if (chan(5 + i, known)) blamed = true;
+        }
+        const bool idle = finished(front, 0) && finished(slow, 0);
+        if (idle && how == 6 && jobs == 1) { if (msNow() > again) { send(front); again = msNow() + 16; } }      // goes on drawing
+        else if (idle) {
+            if (how == 2 && chan(3, [](Chan *c) { return c->blocks; })) { send(front); continue; }
+            if (how == 4 && jobs) { model_slow_all(400, 401); model_slow_all(5, 400); model_slow_all(401, 5); swapped = !swapped; }
+            if (how == 5) send(slow);
+            else if (how == 3) both(slow, 4, front);
+            else if (swapped) both(slow, 4, front);         // the harmless one is in front, whichever that is
+            else both(front, 3, slow);
+            jobs++;
+        }
+        if (found < 0 && (chan(4, known) || (how == 4 && chan(3, known)))) found = jobs;
+        if (how && how != 4 && how != 5 && chan(3, known)) blamed = true;
+        usleep(300);
+    }
+    IOLockLock(pollLock);
+    for (const LostTime::One &u : lostTime.one) { uint64_t id; memcpy(&id, u.id, 8); if (u.lost && ((id == 3003 && how && how != 4 && how != 5) || (id >= 3005 && id < 3009))) blamed = true; }
+    IOLockUnlock(pollLock);
+    for (int u : { 503, 505, 506, 507, 508 }) if (charged[u] || (turns[u] && (u != 503 || how))) blamed = true;
+    printf("clientcheck: whose long job, way %d, %d others: found at %d of %d long jobs, harmless ones %s, %d pictures, longest wait %llu ms", how, calms, found, jobs,
+           blamed ? "BLAMED" : "not blamed", pics, (unsigned long long)mostWs);
+    for (int i = 0; i < calms; i++) printf("%s %d (%llu ms)", i ? "," : "; the others' jobs:", did[i], (unsigned long long)most[i]);
+    puts("");
+    if (how) CHECK(!blamed);
+    CHECK(jobs <= 9 && pics >= 800);
+    for (Party *p : { &ws, &front, &slow }) CHECK(!IOServiceClose(p->c));
+    for (int i = 0; i < calms; i++) CHECK(!IOServiceClose(calm[i].c));
+}
 // RM doesn't put one channel back on the runlist: all others come back all the same
 static void solidRefused(int)
 {
@@ -2928,7 +2992,7 @@ int main(int argc, char **argv)
         { "EXEC on a freed channel", execAndFree, 0 }, { "a report on freed channels", dumpAndFree, 0 },
         { "whose turn", levels, 0 }, { "a draw that never ends", endlessDraw, 0 }, { "a program that is out", strikesOut, 0 }, { "one job, one charge", oneCharge, 0 }, { "long jobs are no offence", longNoOffence, 0 }, { "one job, one charge, and it closes", oneCharge, 1 }, { "one job, one charge, after a paid one", oneCharge, 2 }, { "a program that ends with its job on the card", quits, 0 }, { "a program that does so again and again gets the short limit", quitsShort, 0 }, { "what is left for WindowServer", reserve, 0 }, { "a program that ends", closing, 0 }, { "what is known of WindowServer's work", serverWork, 0 }, { "WindowServer behind other programs", serverBehind, 0 }, { "a long job", longJob, 0 }, { "a long job without the boot argument", longJobAsIs, 0 }, { "the chip's name", chipName, 0 }, { "a long job without video memory", longJobPoor, 0 }, { "a long job without memory", longJobPoor, 1 },
         { "endless jobs queued by a program that is out", outQueued, 0 }, { "endless jobs and a look at the monitors", offLast, 0 }, { "endless jobs without buffers", offLast, 1 }, { "a turn that was passed over", passedOver, 0 }, { "who pays at 1 s", whoPays, 1000 }, { "who pays at 2 s", whoPays, 2000 }, { "who pays beside a still desktop at 1 s", whoPays, -1000 }, { "who pays beside a still desktop at 2 s", whoPays, -2000 }, { "a long job and ever new ones", newcomers, 0 }, { "long jobs one by one", oneByOne, 0 }, { "long jobs told 100 ms late", oneByOne, 100 }, { "long jobs told 500 ms late", oneByOne, 500 }, { "three programs that draw long pictures", drawers, 3 }, { "four programs that draw long pictures", drawers, 4 }, { "jobs of many long pieces", manyPieces, 5000 }, { "jobs of many long pieces beside a fast desktop", manyPieces, 500 }, { "jobs of many long pieces beside a slow desktop", manyPieces, 16000 },
-        { "a long job's channel ends", longJobEnds, 0 }, { "a program's first long job", longJobFirst, 0 }, { "a long job with little video memory", longJobFull, 0 }, { "a long job beside thirty programs", longJobMany, 0 }, { "jobs that can't be interrupted", solidJobs, 1 }, { "four such programs each get their turn", solidFair, 0 }, { "four such programs come at once", solidNew, 4 }, { "sixteen such programs come at once", solidNew, 16 }, { "such programs come back as others", solidBack, 0 }, { "such programs with a short job first", solidTrick, 12 }, { "another program is opened beside such a one", solidGuest, 0 }, { "eight programs are opened beside such a one", solidGuests, 0 }, { "a harmless program and whose long job it is", solidBlame, 0 }, { "a channel that does not come back on the runlist", solidRefused, 0 }, { "the trouble is over", solidOver, 0 }, { "one long job counts once", solidOnce, 0 }, { "one program with many channels and a short job first in each", solidTrick, -6 }, { "buffers from the start while others have the card", solidEarly, 0 }, { "a program is opened beside jobs near the limit", solidGuest, 1800 }, { "such jobs again and again", solidOften, 0 }, { "three programs with such jobs", solidJobs, 3 }, { "such jobs are all done", solidDone, 0 }, { "such a channel ends", solidEnds, 0 }, 
+        { "a long job's channel ends", longJobEnds, 0 }, { "a program's first long job", longJobFirst, 0 }, { "a long job with little video memory", longJobFull, 0 }, { "a long job beside thirty programs", longJobMany, 0 }, { "jobs that can't be interrupted", solidJobs, 1 }, { "four such programs each get their turn", solidFair, 0 }, { "four such programs come at once", solidNew, 4 }, { "sixteen such programs come at once", solidNew, 16 }, { "such programs come back as others", solidBack, 0 }, { "such programs with a short job first", solidTrick, 12 }, { "another program is opened beside such a one", solidGuest, 0 }, { "eight programs are opened beside such a one", solidGuests, 0 }, { "a harmless program and whose long job it is", solidBlame, 0 }, { "a harmless job in front of each long one", solidHide, 0 }, { "another program's harmless job in front of each long one", solidHide, 1 }, { "another program's harmless job in front, once it is let off", solidHide, 2 }, { "another program's harmless job behind each long one", solidHide, 3 }, { "two programs of one user take turns with the long job", solidHide, 4 }, { "long jobs and nothing else", solidHide, 5 }, { "another program's harmless job in front of each long one, beside others", solidHide, 21 }, { "another program's harmless job in front, once it is let off, beside others", solidHide, 22 }, { "another program's harmless job behind each long one, beside others", solidHide, 23 }, { "two programs of one user take turns with the long job, beside others", solidHide, 24 }, { "long jobs and nothing else, beside others", solidHide, 25 }, { "one long job and never again, beside others", solidHide, 26 }, { "a channel that does not come back on the runlist", solidRefused, 0 }, { "the trouble is over", solidOver, 0 }, { "one long job counts once", solidOnce, 0 }, { "one program with many channels and a short job first in each", solidTrick, -6 }, { "buffers from the start while others have the card", solidEarly, 0 }, { "a program is opened beside jobs near the limit", solidGuest, 1800 }, { "such jobs again and again", solidOften, 0 }, { "three programs with such jobs", solidJobs, 3 }, { "such jobs are all done", solidDone, 0 }, { "such a channel ends", solidEnds, 0 }, 
         { "several first programs at once", firstOpens, 0 }, { "one that ends while it frees a channel", endsInFree, 0 }, { "one that waits while the culprit ends", waits, 0 }, { "one that waits and ends", waits, 1 }, { "one that waits beside long jobs", waits, 2 }, { "the account of lost time", account, 0 },
 #if LIMITS
         { "who may open", access, 0 }, { "the limits from the boot line", limitArgs, 0 }, { "the limits' edges", edges, 0 },
