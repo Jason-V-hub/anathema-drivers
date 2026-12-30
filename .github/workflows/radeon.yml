@@ -13,6 +13,7 @@ on:
       - shared/anx_off.h
       - shared/fw_check.c
       - shared/fw_file.h
+      - shared/intel_desk.h
       - shared/radeon_desk.h
       - .github/workflows/radeon.yml
   pull_request:
@@ -57,6 +58,13 @@ jobs:
           bash tests/run_scanout.sh
           SANITIZE=1 bash tests/run_xtx_sdma.sh
           sh user/vktest/test_xtx.sh
+          # These suites arrive in independent driver PRs.
+          if [[ -f tests/run_xtx_service.sh ]]; then
+            SANITIZE=1 bash tests/run_xtx_service.sh
+          fi
+          if [[ -f tests/test_xtx_c8_pins.py ]]; then
+            python3 -IB tests/test_xtx_c8_pins.py
+          fi
       - name: XTX boot and BAR32 fixtures
         working-directory: AnathemaRadeon
         run: |
