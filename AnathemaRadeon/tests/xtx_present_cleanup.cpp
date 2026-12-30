@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: MIT
-// Simulate the failure of the page-address allocation after cache eviction.
+// Test presentation source retention across eviction and failed copies.
 #include <cassert>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include "../present_pages.h"
 
 using IOByteCount = uint64_t;
 using IOReturn = int;
-enum { PAGE_SIZE = 4096, kIODirectionOut = 1, kIOMemoryMapperNone = 0, kIOReturnSuccess = 0 };
+enum { kIOReturnSuccess, kIOReturnUnsupported, kIOReturnNotReady, kIOReturnBadArgument, kIOReturnError };
+enum { PAGE_SIZE = 4096, kIODirectionOut = 1, kIOMemoryMapperNone = 0 };
 #define IOLog(...) ((void)0)
 
 struct IOMemoryDescriptor;
@@ -75,8 +77,14 @@ struct IOMemoryDescriptor {
     }
 };
 
+static bool locked;
+static unsigned copies;
+static int copyResult;
+static IOMemoryDescriptor *expectedSource;
 struct gate_call {
-    enum { BIND, UNBIND } what;
+    enum { BIND, UNBIND, COPY } what;
+    uint64_t offset, addr;
+    uint32_t row, w, h;
     void *cookie;
     uint64_t *data;
     unsigned size;
@@ -84,6 +92,14 @@ struct gate_call {
 
 static int gate_enter(gate_call *call)
 {
+    if (call->what == gate_call::COPY) {
+        auto *md = static_cast<IOMemoryDescriptor *>(call->cookie);
+        assert(locked && md == expectedSource && md->bound && md->retains == md->releases + 1);
+        assert(call->offset == PAGE_SIZE - 4 && call->addr == 0x700000);
+        assert(call->row == 20 && call->w == 5 && call->h == 1);
+        ++copies;
+        return copyResult;
+    }
     if (call->what == gate_call::BIND) {
         assert(pending && !pending->bound && call->size == 2 && call->data == allocation);
         assert(call->data[0] == pending->base && call->data[1] == pending->base + PAGE_SIZE);
@@ -101,8 +117,68 @@ static int gate_enter(gate_call *call)
 
 #include "present_source.inc"
 
-int main()
+// Exercise the caller as well as the cache. The caller must keep a timed-out
+// source wired even when enough new surfaces arrive to evict every old entry.
+static bool *presentLock = &locked;
+static void IOLockLock(bool *p) { assert(p == &locked && !locked); locked = true; }
+static void IOLockUnlock(bool *p) { assert(p == &locked && locked); locked = false; }
+struct OSSymbol {
+    bool isEqualTo(const char *s) const { return !std::strcmp(s, "AnathemaRadeonPresent"); }
+};
+struct IOService {
+    IOReturn callPlatformFunction(const OSSymbol *, bool, void *, void *, void *, void *) {
+        std::abort();
+    }
+};
+struct AnathemaRadeon : IOService {
+    IOReturn callPlatformFunction(const OSSymbol *, bool, void *, void *, void *, void *);
+};
+IOReturn
+#include "present_call.inc"
+
+static void retention(const char *path)
 {
+    constexpr size_t slots = sizeof(sources) / sizeof(sources[0]);
+    IOMemoryDescriptor md[slots + 1];
+    AnathemaRadeon service;
+    OSSymbol name;
+    auto present = [&](size_t i, int result, IOReturn want) {
+        md[i].base = (i + 1) * 2 * PAGE_SIZE;
+        copyResult = result;
+        expectedSource = &md[i];
+        const auto r = service.callPlatformFunction(&name, true, &md[i],
+            reinterpret_cast<void *>(PAGE_SIZE - 4),
+            reinterpret_cast<void *>((0x700000ULL << 32) | 20),
+            reinterpret_cast<void *>((1ULL << 32) | 5));
+        assert(r == want && !locked && !pending && !allocation);
+    };
+
+    // Temporary refusals can retry the same binding.
+    present(0, ENXIO, kIOReturnNotReady);
+    present(0, EINVAL, kIOReturnBadArgument);
+    assert(!presentDead && binds == 1 && copies == 2);
+    const bool ok = !std::strcmp(path, "success");
+    const bool timeout = !std::strcmp(path, "timeout");
+    assert(ok || timeout || !std::strcmp(path, "error"));
+    present(0, ok ? 0 : timeout ? ETIMEDOUT : EIO, ok ? kIOReturnSuccess : kIOReturnError);
+    assert(presentDead == !ok && copies == 3 && binds == 1 && !unbinds);
+    for (size_t i = 1; i <= slots; ++i)
+        present(i, 0, ok ? kIOReturnSuccess : kIOReturnUnsupported);
+    assert(copies == (ok ? 3 + slots : 3) && binds == (ok ? 1 + slots : 1));
+    assert(unbinds == (ok ? 1u : 0u));
+    assert(md[0].bound == !ok && md[0].prepares == 1 && md[0].retains == 1);
+    assert(md[0].completes == unbinds && md[0].releases == unbinds);
+    for (size_t i = 1; i <= slots; ++i)
+        assert(md[i].prepares == (ok ? 1u : 0u) && md[i].bound == ok);
+    std::printf("Host presentation %s: copy calls=%u binds=%u unbinds=%u\n", path, copies, binds, unbinds);
+}
+
+int main(int argc, char **argv)
+{
+    if (argc == 2) {
+        retention(argv[1]);
+        return 0;
+    }
     constexpr size_t slots = sizeof(sources) / sizeof(sources[0]);
     static_assert(slots >= 3);
     IOMemoryDescriptor md[slots + 1];
