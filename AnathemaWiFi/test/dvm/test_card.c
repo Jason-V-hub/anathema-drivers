@@ -229,7 +229,8 @@ static void second(void)
 	rtw_sta_poll();
 }
 static u32 waiting(void) { u32 n; rtw_os_lock(); n = S.queued + S.in_flight; rtw_os_unlock(); return n; }
-static bool drained(int ms) { while (waiting() && ms--) card_time(1000); return !waiting(); }
+/* (one look decides: with a second one after it the driver's own next frame, queued in between, read as "never drained", in one run of ten) */
+static bool drained(int ms) { bool more; while ((more = waiting()) && ms--) card_time(1000); return !more; }
 static u8 join_on = 1;							/* the channel of the next access point */
 static u8 ptk[16] = { 7, 7, 1, 2, 3 }, gtk[16] = { 9 };
 static void test_join(bool with_ht)
@@ -699,7 +700,7 @@ static void test_dies(unsigned c)		/* it falls silent at one read after the othe
 		dies_at = k; nread = 0; alarm(20);
 		r = plug(c);
 		if (r) refused++; else { rtw_sta_start(NULL); card_time(300); rtw_sta_poll(); rtw_sta_stop(); rtw_sta_remove(); }
-		dies_at = 0; dead = false; gone(__LINE__);
+		rtw_os_lock(); dies_at = 0; off_with_you(); dead = false; rtw_os_unlock(); gone(__LINE__);	/* back without power: one still running would send its report with nobody there */
 	}
 	printf("  silent from one of %u places on (%u reads for the probe, %u with the start): refused %u times\n", n, probe, start, refused);
 	OK(refused && refused < n);

@@ -401,7 +401,7 @@ static void second(void)
 	rtw_sta_poll();
 }
 static u32 waiting(void) { u32 n; rtw_os_lock(); n = S.queued + S.in_flight; rtw_os_unlock(); return n; }
-static bool drained(int ms) { while (waiting() && ms--) card_time(1000); return !waiting(); }
+static bool drained(int ms) { bool more; while ((more = waiting()) && ms--) card_time(1000); return !more; }	/* one look decides, as in test/dvm */
 static u8 ptk[16] = { 7, 7, 1, 2, 3 }, gtk[16] = { 9 };
 /* The access point's key messages before there is a key: in clear. One with a new signal right behind it is whole and counts; one that is
  * damaged is lost, and its repeat comes through */
