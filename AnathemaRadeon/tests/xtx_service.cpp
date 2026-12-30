@@ -126,6 +126,14 @@ int main()
         assert(xkpi_gate_enable(&a) == (i == 15));
         assert(gate_dev == (i == 15 ? &a.drm : nullptr));
     }
+    // A ready SDMA ring in the middle suffices. A second ready ring is also valid.
+    for (bool extra : {false, true}) {
+        amdgpu_ring g{{true}, &gfx}, d{{true}, &sdma}, second{{true}, &sdma};
+        amdgpu_device a{{&g}, 1, 3, {extra ? &second : nullptr, &d, &g}};
+        gate_dev = nullptr;
+        assert(xkpi_gate_enable(&a) == 1);
+        assert(gate_dev == &a.drm);
+    }
     check_vm();
-    puts("Host only: default probe, chip list, 8 display guard, 16 ring gate and 4 VM setup combinations passed");
+    puts("Host only: default probe, chip list, 8 display guard, 18 ring gate and 4 VM setup combinations passed");
 }
