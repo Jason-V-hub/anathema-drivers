@@ -3842,6 +3842,12 @@ void Mt76Backend::groupRekey()
 	}
 	if ((ev & ANX_WPA_EV_DONE) && !(ev & ANX_WPA_EV_INSTALL_PTK))
 		LOG("message 3 again: answered, the pairwise key stays as it is");
+	/* the group key first, then the answer (IEEE 802.11 12.7.7): the access point waits for it before it uses the key, so no
+	 * broadcast comes under a key the card does not have yet. A card that refuses it holds nothing up: the answer goes all the same */
+	if (ev & ANX_WPA_EV_INSTALL_GTK) {
+		int r = installKey(false, (uint8_t)wpa.gtk_idx, wpa.gtk, (uint32_t)wpa.gtk_len, wpa.gtk_rsc);
+		LOG("group key %d from the AP (%s)", wpa.gtk_idx, r ? "not installed" : "installed");
+	}
 	/* message 4 goes out under the old key, behind the frames already queued; held first, so that it finds room */
 	if ((ev & ANX_WPA_EV_INSTALL_PTK) && !holdTx()) {
 		LOG("pairwise rekey: the card does not let go of its frames, leaving");
@@ -3853,10 +3859,6 @@ void Mt76Backend::groupRekey()
 	if ((ev & ANX_WPA_EV_INSTALL_PTK) && changePairwise(anx_wpa_tk(&wpa), 16)) {
 		doDisconnect(1, true);
 		return;
-	}
-	if (ev & ANX_WPA_EV_INSTALL_GTK) {
-		int r = installKey(false, (uint8_t)wpa.gtk_idx, wpa.gtk, (uint32_t)wpa.gtk_len, wpa.gtk_rsc);
-		LOG("group key %d from the AP (%s)", wpa.gtk_idx, r ? "not installed" : "installed");
 	}
 	if (w3.protect && (ev & (ANX_WPA_EV_INSTALL_IGTK | ANX_WPA_EV_INSTALL_GTK)))
 		installIgtk();

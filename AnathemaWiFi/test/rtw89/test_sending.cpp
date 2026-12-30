@@ -28,7 +28,7 @@ enum { DEVICE = 0xc852 };
 
 extern "C" {
 extern struct card_counts { unsigned long data, clear, keyless, eapol, bye, early, lost, back, thrown, orphans, open; } card_seen;
-extern unsigned card_asked, card_answers;
+extern unsigned card_asked, card_answers, card_changes, card_soon;
 extern void (*card_on_mgmt)(void), card_pull(bool out), (*card_answer)(const uint8_t *f, unsigned len);
 extern int card_lose, card_dumb, card_stuck, card_has_key, card_slow;
 uint64_t rtw_os_now_ns(void); void host_settle(void); extern void (*host_on_worker_sleep)(void); int card_begin(void); int card_associate(uint8_t bssid[6]); void card_time(unsigned); unsigned card_keeps(void); unsigned card_waiting(void); unsigned card_unreported(void); void card_anew(void);
@@ -44,11 +44,16 @@ bool rtw_xnu_attach(IOPCIDevice *, void (*)(void *), void *) { return true; }
 void rtw_xnu_counts(struct rtw_xnu_counts *c) { memset(c, 0, sizeof *c); }
 
 static int bad, wpaSays;
+static uint8_t groupNumber = 1;
 static bool keyData;                     /* the answer is no message 4: it has key data */
 int testWpaInput(struct anx_wpa *w, const uint8_t *in, size_t len, uint8_t *out, size_t *n)
 {
 	if (wpaSays & ANX_WPA_EV_INSTALL_PTK)
 		for (unsigned i = 0; i < 16; i++) w->ptk[32 + i] = (uint8_t)rand();
+	if (wpaSays & ANX_WPA_EV_INSTALL_GTK) {
+		w->gtk_idx = groupNumber; w->gtk_len = 16;
+		for (unsigned i = 0; i < 16; i++) w->gtk[i] = (uint8_t)rand();
+	}
 	memset(out, 0x11, 99); *n = 99;
 	static const uint8_t head[7] = { 2, 3, 0, 95, 2, 0x03, 0x0a };    /* message 4: only that may leave in clear once the keys are set */
 	memcpy(out, head, 7); out[97] = 0; out[98] = keyData;
@@ -299,6 +304,34 @@ static void message4Lost()
 
 static void newKey() { wpaSays = ANX_WPA_EV_SEND | ANX_WPA_EV_INSTALL_PTK | ANX_WPA_EV_DONE; b->eapolLen = 99; b->rekey(); }
 
+/* The access point uses a new group key as soon as it has our answer: that leaves once the card has said that the key is in, and it leaves
+ * all the same when the card refuses the key or never says anything. (200 ms of a change: this card never calls its queues
+ * empty, and Realtek's code waits that long for it before an old key goes) */
+static void groupKeys()
+{
+	joined(); load = false; while (card_keeps()) IOSleep(1);
+	auto change = [&](const char *what, unsigned most) {
+		card_changes = card_soon = 0; memset(&card_seen, 0, sizeof card_seen);
+		wpaSays = ANX_WPA_EV_SEND | ANX_WPA_EV_INSTALL_GTK; b->eapolLen = 99;
+		uint64_t t = cardMs(); b->rekey(); t = cardMs() - t;
+		for (int j = 0; j < 50 && (card_keeps() || !card_seen.eapol); j++) IOSleep(1);
+		T(card_seen.eapol == 1, "%s: %lu answers", what, card_seen.eapol);
+		T(t <= most, "%s: %llu ms until the answer", what, (unsigned long long)t);
+		T(b->linkState == kLinkUp, "%s: the link ended", what);
+		return card_soon;
+	};
+	for (int i = 0; i < 40; i++) {
+		groupNumber = (uint8_t)(1 + (i & 1)); card_slow = i % 4 * 5;
+		T(!change("a new group key", 300), "the answer to group key %d left before the card had the key", i);
+		IOSleep(20);
+	}
+	card_slow = 0; groupNumber = 5; change("a group key that is refused", 100);
+	groupNumber = 3; card_slow = 5000; change("a group key the card says nothing about", 1200);
+	card_slow = 0; b->doDisconnect(3, false); IOSleep(1); b->events = 0;
+	memset(&card_seen, 0, sizeof card_seen); groupNumber = 1;
+	puts("group keys: looked at");
+}
+
 int main()
 {
 	kitQuiet = !getenv("LOUD");
@@ -310,6 +343,7 @@ int main()
 	memcpy(b->mac, "\x00\xe0\x4c\x12\x34\x56", 6);
 	leavesInHandshake();
 	message4Lost();
+	groupKeys();
 	if (getenv("MESSAGE4")) { printf("%d FAILED\n", bad); fflush(stdout); _exit(bad != 0); }
 	joined();
 

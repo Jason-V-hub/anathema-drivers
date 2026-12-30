@@ -1726,6 +1726,11 @@ void Rtw89Backend::rekey()
 		doDisconnect(ANX_WPA_REASON_IE_DIFFERS, true);
 		return;
 	}
+	/* the group key first, then the answer (IEEE 802.11 12.7.7): the access point waits for it before it uses the key, so no
+	 * broadcast comes under a key the card does not have yet. A card that refuses it holds nothing up: the answer goes all the same */
+	if (ev & ANX_WPA_EV_INSTALL_GTK)
+		LOG("group key %d from the AP: %s", wpa.gtk_idx, installKey(false, (uint8_t)wpa.gtk_idx, wpa.gtk,
+		    (uint32_t)wpa.gtk_len, wpa.gtk_rsc) ? "not installed" : "installed");
 	/* message 4 goes out under the old key, behind the frames already queued */
 	if ((ev & ANX_WPA_EV_INSTALL_PTK) && !holdTx()) {
 		LOG("pairwise rekey: the card does not let go of its frames, leaving");
@@ -1741,9 +1746,6 @@ void Rtw89Backend::rekey()
 			return;
 		}
 	}
-	if (ev & ANX_WPA_EV_INSTALL_GTK)
-		LOG("group key %d from the AP: %s", wpa.gtk_idx, installKey(false, (uint8_t)wpa.gtk_idx, wpa.gtk,
-		    (uint32_t)wpa.gtk_len, wpa.gtk_rsc) ? "not installed" : "installed");
 	if (ev & ANX_WPA_EV_INSTALL_IGTK)
 		installIgtk();
 }
