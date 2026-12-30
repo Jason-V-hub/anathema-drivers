@@ -152,6 +152,12 @@ void card_ones(void (*fatal)(void))
 	if (fatal) on_fatal = fatal, was = *r;
 	*r = fatal ? ~0u : was; S.ev.fatal = fatal ? says_fatal : NULL;
 	rtw_os_unlock();
+	/* the scan that was given up ends in the driver's own thread, on a busy PC later than the next join; only a start anew forgets it at once */
+	for (int i = 0; !fatal && i < 5000; i++) {
+		rtw_os_lock(); bool scanning = S.scanning; rtw_os_unlock();
+		if (!scanning) break;
+		usleep(1000);
+	}
 }
 /* power off and on */
 void card_anew(void) { rtw_os_lock(); out(~0u, false); back(); card_stuck = card_lose = card_dumb = 0; card_lazy = 0; regs[TXEN / 4] = ~0u; S.dead = false; rtw_os_unlock(); }
