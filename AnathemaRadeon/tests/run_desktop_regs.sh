@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
-# Point ASIC_REG at AMD's MIT-licensed asic_reg include tree from Linux v6.12.
+# Point ASIC_REG at AMD's MIT-licensed asic_reg headers, e.g. in the pinned drm-kmod tree.
 # No chip assignment, address-space mapping or hardware access.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
