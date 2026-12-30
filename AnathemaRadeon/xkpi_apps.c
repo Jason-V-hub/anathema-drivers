@@ -119,6 +119,73 @@ discharge(struct xkpi_app *a, uint64_t bytes)
 		kfree(a);
 }
 
+int
+xkpi_app_pay(struct xkpi_app *a, int64_t bytes)
+{
+	unsigned long f;
+	int r = 0;
+
+	spin_lock_irqsave(&xkpi_apps_lock, f);
+	if (bytes > 0 && !room(a, bytes))
+		r = -ENOMEM;
+	else {
+		a->bytes += bytes;
+		*(a->system ? &system_bytes : &apps_bytes) += bytes;
+	}
+	spin_unlock_irqrestore(&xkpi_apps_lock, f);
+	return (r);
+}
+
+/* amdgpu keeps a record of every place a buffer is mapped at, and one small buffer can have millions. Many ways lead to one more or one less
+ * (GEM_VA's four operations, a buffer that goes), so a->maps only grows here, by the most a call can add; at what is paid for, the records are
+ * counted for real, and only what is still missing then is paid. */
+int
+xkpi_app_maps(struct xkpi_app *a, unsigned int n)
+{
+	struct amdgpu_vm *vm = &a->fpriv->vm;
+	struct amdgpu_bo_va_mapping *m;
+	struct rb_node *node;
+	uint64_t have = 0, more;
+	int r;
+
+	a->maps += n;
+	if (a->maps <= a->maps_paid)
+		return (0);
+	r = amdgpu_bo_reserve(vm->root.bo, true);
+	if (r != 0)
+		return (r);
+	for (node = rb_first_cached(&vm->va); node != NULL; node = rb_next(node))
+		have++;
+	list_for_each_entry(m, &vm->freed, list)
+		have++;
+	amdgpu_bo_unreserve(vm->root.bo);
+	a->maps = have + n;
+	more = a->maps_paid / 8 > 4096 ? a->maps_paid / 8 : 4096;
+	if (a->maps + more / 2 <= a->maps_paid)
+		return (0);
+	if (xkpi_app_pay(a, more * XKPI_MAP_BYTES) == 0)
+		a->maps_paid += more;
+	return (a->maps <= a->maps_paid ? 0 : -ENOMEM);
+}
+
+/* A program at its limit may still give places back. Taking a range away (CLEAR) needs a new record only where it leaves something on both
+ * sides of one mapping: true if this one doesn't. Without DELAY_UPDATE the records taken away are freed within the same call. */
+int
+xkpi_app_only_frees(struct xkpi_app *a, const struct drm_amdgpu_gem_va *v)
+{
+	struct amdgpu_vm *vm = &a->fpriv->vm;
+	struct amdgpu_bo_va_mapping *m;
+	uint64_t at = (v->va_address & AMDGPU_GMC_HOLE_MASK) / AMDGPU_GPU_PAGE_SIZE, last = at + v->map_size / AMDGPU_GPU_PAGE_SIZE - 1;
+	int r;
+
+	if (v->operation != AMDGPU_VA_OP_CLEAR || (v->flags & AMDGPU_VM_DELAY_UPDATE) != 0 || amdgpu_bo_reserve(vm->root.bo, true) != 0)
+		return (0);
+	m = amdgpu_vm_bo_lookup_mapping(vm, at);
+	r = m == NULL || m->start >= at || m->last <= last;
+	amdgpu_bo_unreserve(vm->root.bo);
+	return (r);
+}
+
 /* makes a buffer that counts: create() is amdgpu's */
 static int
 create_owned(uint64_t bytes, int (*create)(void *), void *arg, struct amdgpu_bo **bo)
@@ -333,6 +400,7 @@ xkpi_app_gone(struct xkpi_app *a)
 	unsigned long f;
 	int last;
 
+	xkpi_app_pay(a, -(int64_t)(a->maps_paid * XKPI_MAP_BYTES));
 	spin_lock_irqsave(&xkpi_apps_lock, f);
 	list_del(&a->link);
 	unref(a);

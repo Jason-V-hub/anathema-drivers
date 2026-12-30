@@ -26,6 +26,7 @@ struct xkpi_app {
 	int busy;			/* its fpriv is in use by the time-out code; xkpi_app_close waits */
 	uint64_t bytes;
 	int ctxs, lists, syncs;
+	uint64_t maps, maps_paid;	/* places its buffers are mapped at: at most so many, and how many its bytes hold already */
 };
 
 extern struct list_head xkpi_apps;
@@ -41,6 +42,12 @@ extern int xkpi_block_resets;			/* xkpi_block.c */
 struct xkpi_app_call { struct list_head link; uint64_t thread; struct xkpi_app *app; };
 void xkpi_app_enter(struct xkpi_app_call *c, struct xkpi_app *a);
 void xkpi_app_leave(struct xkpi_app_call *c);
+/* the kernel's own records of what a program does count as the program's memory */
+enum { XKPI_MAP_BYTES = 128, XKPI_UMAP_BYTES = 1024 };	/* a place on the GPU (amdgpu_bo_va_mapping), one in the program (umap, IOMemoryMap) */
+struct drm_amdgpu_gem_va;
+int xkpi_app_only_frees(struct xkpi_app *a, const struct drm_amdgpu_gem_va *v);	/* 1: this command makes no new record, so the limit of xkpi_app_maps() is no reason to refuse it */
+int xkpi_app_pay(struct xkpi_app *a, int64_t bytes);	/* negative: gives back; 0 or -ENOMEM */
+int xkpi_app_maps(struct xkpi_app *a, unsigned int n);	/* before n more places on the GPU; one call at a time for each program */
 int xkpi_gpu_is_lost(void);
 void xkpi_end(struct amdgpu_device *adev, const char *why);	/* gives the GPU up: software draws */
 struct work_struct;

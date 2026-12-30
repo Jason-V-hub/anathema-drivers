@@ -14,6 +14,7 @@
  * nobody can here). Then all work of the program holds all its buffers. Without it work holds only those the program names, and the
  * memory of another, unmapped and closed, goes to somebody else while the GPU still writes to it. */
 /* 0x52, WAIT_FENCES: at most XKG_FENCES of them. dma_fence_wait_any_timeout() has a record for each and trusts malloc to find room for all */
+/* Sync objects (0xc3 to 0xcd): at most XKG_FENCES in a list, which is all a program may have (XKPI_SYNCS): drm_syncobj.c makes a record for each */
 enum { XKG_NO, XKG_YES, XKG_WAIT, XKG_FENCE, XKG_CTX, XKG_LIST, XKG_NEW };
 #define XKG_ALWAYS_VALID (1ull << 6)
 enum { XKG_ENTRIES = 128 * 1024, XKG_FENCES = 64 * 1024, XKG_CHUNKS = 64, XKG_CHUNK_DWORDS = 1 << 20 };	/* the last two: xkpi_gate.c, command submission */
@@ -81,6 +82,13 @@ xkg_ib_ok(unsigned long long va, unsigned int bytes)
 	return ((va & 3) == 0 && (bytes & 3) == 0 && bytes / 4 <= 0xfffff);
 }
 
+/* where a command says how many sync objects its list has; 0: it has no list */
+static inline unsigned int
+xkg_sync_count(unsigned int nr)
+{
+	return (nr == 0xc3 || nr == 0xcb || nr == 0xcd ? 16 : nr == 0xca ? 24 : nr == 0xc4 || nr == 0xc5 ? 8 : 0);
+}
+
 /* 1: let the command through, with data (size bytes, a kernel copy) adjusted; 0: refuse it */
 static inline int
 xkg_check(unsigned int cmd, void *data, unsigned int size, unsigned long long now, unsigned long long slice)
@@ -96,6 +104,14 @@ xkg_check(unsigned int cmd, void *data, unsigned int size, unsigned long long no
 			r = &xkg_rules[i];
 	if (r == 0)
 		return (0);
+	i = xkg_sync_count(r->nr);
+	if (i != 0) {
+		if (size < i + sizeof(what))
+			return (0);
+		__builtin_memcpy(&what, (char *)data + i, sizeof(what));
+		if (what > XKG_FENCES)
+			return (0);
+	}
 	if (r->kind == XKG_WAIT) {
 		if (size < r->off + sizeof(t))
 			return (0);

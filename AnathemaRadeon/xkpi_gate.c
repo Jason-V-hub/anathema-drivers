@@ -39,6 +39,11 @@ CTASSERT(NR(DRM_IOCTL_AMDGPU_BO_LIST) == 0x43 && offsetof(union drm_amdgpu_bo_li
 CTASSERT(AMDGPU_FENCE_TO_HANDLE_GET_SYNCOBJ == 0);
 CTASSERT(NR(DRM_IOCTL_SYNCOBJ_WAIT) == 0xc3 && offsetof(struct drm_syncobj_wait, timeout_nsec) == 8);
 CTASSERT(NR(DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT) == 0xca && offsetof(struct drm_syncobj_timeline_wait, timeout_nsec) == 16);
+CTASSERT(offsetof(struct drm_syncobj_wait, count_handles) == 16 && offsetof(struct drm_syncobj_timeline_wait, count_handles) == 24 &&
+    offsetof(struct drm_syncobj_array, count_handles) == 8 && offsetof(struct drm_syncobj_timeline_array, count_handles) == 16);
+CTASSERT(NR(DRM_IOCTL_SYNCOBJ_RESET) == 0xc4 && NR(DRM_IOCTL_SYNCOBJ_SIGNAL) == 0xc5 && NR(DRM_IOCTL_SYNCOBJ_QUERY) == 0xcb &&
+    NR(DRM_IOCTL_SYNCOBJ_TIMELINE_SIGNAL) == 0xcd && XKG_FENCES == XKPI_SYNCS);
+CTASSERT(sizeof(struct amdgpu_bo_va_mapping) <= XKPI_MAP_BYTES);
 CTASSERT(NR(DRM_IOCTL_GET_CAP) == 0x0c && NR(DRM_IOCTL_GEM_CLOSE) == 0x09);
 CTASSERT(NR(DRM_IOCTL_AMDGPU_VM) == 0x53 && NR(DRM_IOCTL_AMDGPU_GEM_OP) == 0x50 && NR(DRM_IOCTL_AMDGPU_GEM_VA) == 0x48);
 
@@ -136,7 +141,10 @@ xkpi_gate_open(int pid, int system, void **out)
 	}
 	c->app = xkpi_app_new(((struct drm_file *)c->filp.private_data)->driver_priv, pid, system);
 	if (c->app == NULL) {
-		printf("AnathemaRadeon: gate: process %d gets no connection: too many, or its jobs hung too often\n", pid);
+		static unsigned int logged;
+
+		if (logged++ < 64)
+			printf("AnathemaRadeon: gate: process %d gets no connection: too many, or its jobs hung too often\n", pid);
 		drm_release(NULL, &c->filp);
 		mutex_destroy(&c->lock);
 		kfree(c);
@@ -150,8 +158,9 @@ xkpi_gate_open(int pid, int system, void **out)
 }
 
 static void
-umap_drop(struct umap *m)
+umap_drop(struct client *c, struct umap *m)
 {
+	xkpi_app_pay(c->app, -XKPI_UMAP_BYTES);
 	xb_user_unmap(m->handle);	/* first: nothing may reach the pages once they can move */
 	if (amdgpu_bo_reserve(m->bo, true) == 0) {
 		amdgpu_bo_unpin(m->bo);
@@ -171,7 +180,7 @@ xkpi_gate_close(void *cookie)
 
 	list_for_each_entry_safe(m, n, &c->maps, link) {
 		list_del(&m->link);
-		umap_drop(m);
+		umap_drop(c, m);
 	}
 	xkpi_app_close(drm_to_adev(c->ddev), c->app);
 	drm_release(NULL, &c->filp);
@@ -331,6 +340,16 @@ xkpi_gate_ioctl(void *cookie, unsigned int cmd, void *data)
 		if (s == NULL)
 			return (n);
 	}
+	if ((cmd & 0xff) == 0x48) {	/* CLEAR splits a mapping in two, REPLACE does that and makes one */
+		mutex_lock(&c->lock);
+		r = IOCPARM_LEN(cmd) == sizeof(struct drm_amdgpu_gem_va) && ((struct drm_amdgpu_gem_va *)data)->operation == AMDGPU_VA_OP_UNMAP ?
+		    0 : xkpi_app_maps(c->app, 2);
+		if (r == -ENOMEM && IOCPARM_LEN(cmd) == sizeof(struct drm_amdgpu_gem_va) && xkpi_app_only_frees(c->app, data))
+			r = 0;
+		mutex_unlock(&c->lock);
+		if (r != 0)
+			return ((int)-r);
+	}
 	xkpi_app_enter(&call, c->app);
 	t->bsd_ioctl_data = s != NULL ? (void *)s : data;
 	t->bsd_ioctl_len = s != NULL ? sizeof(*s) : IOCPARM_LEN(cmd);
@@ -418,21 +437,29 @@ xkpi_gate_mmap(void *cookie, void *task, uint64_t offset, uint64_t size, uint64_
 	int r;
 
 	if (size == 0 || ((offset | size | fixed) & (PAGE_SIZE - 1)) != 0) {	/* linuxkpi's PAGE_MASK is Linux's, the inverse */
-		printf("AnathemaRadeon: gate: mmap: bad request: %#llx bytes at %#llx, address %#llx\n",
-		    (unsigned long long)size, (unsigned long long)offset, (unsigned long long)fixed);
+		if (first_time(1, 0))	/* no command has these small numbers */
+			printf("AnathemaRadeon: gate: mmap: bad request: %#llx bytes at %#llx, address %#llx\n",
+			    (unsigned long long)size, (unsigned long long)offset, (unsigned long long)fixed);
 		return (EINVAL);
 	}
 	bo = bo_at(c, offset, size);
 	if (bo == NULL) {
-		printf("AnathemaRadeon: gate: mmap: no buffer of %#llx bytes at %#llx\n", (unsigned long long)size,
-		    (unsigned long long)offset);
+		if (first_time(2, 0))
+			printf("AnathemaRadeon: gate: mmap: no buffer of %#llx bytes at %#llx\n", (unsigned long long)size,
+			    (unsigned long long)offset);
 		return (EINVAL);
 	}
 	if (size > bo->tbo.base.size || (bo->flags & AMDGPU_GEM_CREATE_NO_CPU_ACCESS) || amdgpu_ttm_tt_get_usermm(bo->tbo.ttm)) {
-		printf("AnathemaRadeon: gate: mmap: buffer of %#llx bytes (flags %#llx) is not for the processor\n",
-		    (unsigned long long)bo->tbo.base.size, (unsigned long long)bo->flags);
+		if (first_time(3, 0))
+			printf("AnathemaRadeon: gate: mmap: buffer of %#llx bytes (flags %#llx) is not for the processor\n",
+			    (unsigned long long)bo->tbo.base.size, (unsigned long long)bo->flags);
 		drm_gem_object_put(&bo->tbo.base);
 		return (EPERM);
+	}
+	r = xkpi_app_pay(c->app, XKPI_UMAP_BYTES);
+	if (r != 0) {
+		drm_gem_object_put(&bo->tbo.base);
+		return (-r);
 	}
 	m = kzalloc(sizeof(*m), GFP_KERNEL);
 	if (m == NULL) {
@@ -473,8 +500,10 @@ xkpi_gate_mmap(void *cookie, void *task, uint64_t offset, uint64_t size, uint64_
 	}
 	return (0);
 out:
-	printf("AnathemaRadeon: gate: mmap: %s failed: %d (%zu pages, domains %#x of %#x)\n", what, r, n,
-	    bo->preferred_domains, bo->allowed_domains);
+	if (first_time(4 + (unsigned char)what[0], r))
+		printf("AnathemaRadeon: gate: mmap: %s failed: %d (%zu pages, domains %#x of %#x)\n", what, r, n,
+		    bo->preferred_domains, bo->allowed_domains);
+	xkpi_app_pay(c->app, -XKPI_UMAP_BYTES);
 	kfree(m);
 	drm_gem_object_put(&bo->tbo.base);
 	return (r < 0 ? -r : r);
@@ -497,6 +526,6 @@ xkpi_gate_munmap(void *cookie, uint64_t addr)
 	mutex_unlock(&c->lock);
 	if (found == NULL)
 		return (EINVAL);
-	umap_drop(found);
+	umap_drop(c, found);
 	return (0);
 }
