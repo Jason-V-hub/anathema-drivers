@@ -86,8 +86,8 @@ static void decide() // with the lock
 {
 	uint32_t arg = 0;
 	const bool wait = toCome();
-	const AnaAppsNamer who = anaAppsNamer(PE_parse_boot_argn("anametal", &arg, sizeof arg), gCards, gNoLayer, gDisplay, gScreen && !wait,
-	                                      gNoDisplay && !gScreen && !wait ? gNub : nullptr);
+	const bool headless = gNoDisplay && !gScreen && !wait && gNub;
+	const AnaAppsNamer who = anaAppsNamer(PE_parse_boot_argn("anametal", &arg, sizeof arg), gCards, gNoLayer, gDisplay, gScreen && !wait, headless);
 	if (who == kAnaAppsDisplayNub && !gOnCard) gOnCard = onCard(gScreen);
 	IOService *want = who == kAnaAppsDisplay ? gDisplay : who == kAnaAppsDisplayNub ? gOnCard : who == kAnaAppsNub ? gNub : nullptr;
 	if (want == gNamed) return;
@@ -104,7 +104,7 @@ static void decide() // with the lock
 	}
 	gNamed = want;
 	if (!want) {
-		IOLog("anathema-metalapps: %s\n", gNoLayer ? "the Metal layer is not installed" : "a graphics card has Metal: not needed");
+		IOLog("anathema-metalapps: %s\n", anaAppsWhyOff(gCards, gNoLayer, wait));
 		return;
 	}
 	if (!want->getProperty("IOAccelRevision")) want->setProperty("IOAccelRevision", 2ull, 32);
