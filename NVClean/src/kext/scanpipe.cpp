@@ -60,6 +60,8 @@ struct ScanPipe {
     bool saidFirst, saidBad;
     bool goHome, home;                  // scan_home, scan_rest: asked for, and done (atSecond says how it went)
     bool over;                          // scan_home: for good
+    bool letGo;                         // under the lock: what is drawn now goes into the first surface, so show that one
+    bool saidLetGo[2];                  // the copy thread's: said once each, for an accelerator may have every other frame refused
     bool atSecond;                      // which is shown; pictures are made in the other one
     ScanFlip flip;
     uint64_t asks, askedAgain;          // flips asked for again on a quiet desktop: since the last frame, since the start
@@ -245,6 +247,24 @@ static void say(ScanPipe *p, uint64_t now)              // under the lock
     p->saidAt = now;
 }
 
+// The accelerator let go of the display, or copies a frame itself: from here on everything is drawn into the first surface, which console and framebuffer
+// have. While the second one is on the screen nobody would see it. The copy thread, under the lock, which it gives up meanwhile. A flip that is not
+// reported is asked for again like any other (worker).
+static void showFirst(ScanPipe *p)
+{
+    p->letGo = false;
+    if (!p->atSecond) return;
+    IOLockUnlock(p->lock);
+    uint64_t t;
+    if (p->flip.on) blank(p, &t);
+    const bool ok = nvc_head_flip(p->head, 0) == 0;
+    if (ok) p->atSecond = false;
+    if (!p->saidLetGo[ok]) mk_log("%sdisplay pipe: nobody hands over pictures: the first surface is %s", p->who, ok ? "shown again" : "NOT shown, the flip was refused");
+    p->saidLetGo[ok] = true;
+    IOLockLock(p->lock);
+    p->asks = 0;
+}
+
 static void worker(void *ctx)
 {
     ScanPipe *p = (ScanPipe *)ctx;
@@ -262,6 +282,7 @@ static void worker(void *ctx)
         }
         if (p->home && !p->over) { IOLockSleep(p->lock, &p->q, THREAD_UNINT); continue; }     // scan_rest: the newest frame waits
         if (!p->q.take(&p->cur)) {
+            if (p->letGo) { showFirst(p); continue; }
             // The desktop may stay quiet from here: if the last picture's flip never happens, nobody would see that picture. Asked for again
             // after a second, three times at most
             uint64_t until;
@@ -417,6 +438,8 @@ ScanPipe *scan_create(int head, void *va, uint32_t width, uint32_t height, uint3
     return nullptr;
 }
 
+static void clear(ScanPipe *p);
+
 void scan_destroy(ScanPipe *p)
 {
     if (!p) return;
@@ -424,7 +447,7 @@ void scan_destroy(ScanPipe *p)
     if (pipes[p->head] == p) pipes[p->head] = nullptr;
     IOLockUnlock(pipeLock);
     scan_events(p, nullptr, nullptr);
-    scan_release(p);
+    clear(p);
     IOLockLock(p->lock);
     p->quit = true;
     IOLockWakeup(p->lock, &p->q, false);
@@ -439,10 +462,18 @@ void scan_destroy(ScanPipe *p)
     const bool ended = p->ended;
     IOLockUnlock(p->lock);
     if (!ended) { mk_log("%sdisplay pipe: its thread has not ended in 10 s, it is left behind", p->who); return; }
-    scan_release(p);                                    // one that came in between
+    clear(p);                                           // one that came in between
     card_copy_destroy(p->card);
     IOLockFree(p->lock);
     IOFree(p, sizeof(ScanPipe));
+}
+
+static void lettingGo(ScanPipe *p)
+{
+    IOLockLock(p->lock);
+    p->letGo = true;
+    IOLockWakeup(p->lock, &p->q, false);
+    IOLockUnlock(p->lock);
 }
 
 IOReturn scan_show(ScanPipe *p, AnaScanoutFrame *f)
@@ -453,6 +484,7 @@ IOReturn scan_show(ScanPipe *p, AnaScanoutFrame *f)
         IOLockLock(p->lock);
         const bool first = !p->refused++;
         IOLockUnlock(p->lock);
+        lettingGo(p);
         if (first) mk_log("%sdisplay pipe: frame %ux%u, format %08x, layout %u/%u not taken: the accelerator copies it", p->who, f->w,
                           f->h, f->format, f->addressFormat, f->compression);
         return kIOReturnUnsupported;
@@ -465,6 +497,7 @@ IOReturn scan_show(ScanPipe *p, AnaScanoutFrame *f)
     uint64_t oldSeq;
     IOLockLock(p->lock);
     f->seq = p->q.put(n, now, &old, &oldSeq);
+    p->letGo = false;
     if (oldSeq) p->dropped++;
     uint32_t at = 0;
     for (uint32_t i = 0; i < 8; i++) if (p->shown[i].at < p->shown[at].at) at = i;
@@ -558,9 +591,8 @@ bool scan_done(ScanPipe *p, uint64_t seq)
     return done;
 }
 
-void scan_release(ScanPipe *p)
+static void clear(ScanPipe *p)                          // the frame that waits is not shown any more
 {
-    if (!p) return;
     ScanFrame old = {};
     IOLockLock(p->lock);
     const uint64_t seq = p->q.clear(&old);
@@ -568,6 +600,13 @@ void scan_release(ScanPipe *p)
     if (!seq) return;
     drop(&old);
     tell(p, seq);
+}
+
+void scan_release(ScanPipe *p)
+{
+    if (!p) return;
+    clear(p);
+    lettingGo(p);
 }
 
 IOReturn scan_events(ScanPipe *p, AnaScanoutEventFn *fn, void *arg)
