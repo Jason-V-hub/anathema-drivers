@@ -10,6 +10,10 @@
 #include <string.h>
 
 #define BTNAME_SHOWN "Bluetooth USB Host Controller"
+/* A Mac's own adapter (and an AR3012) really is called that. To the service it means: a controller built into this Mac, with Apple's
+ * firmware (vendor commands fc79, fcfe), whatever its number; without the right answers it gives up. An adapter that already goes under
+ * a number that isn't its own is to be an ordinary one, so it doesn't get that name back, but this */
+#define BTNAME_PLAIN "Bluetooth USB Adapter"
 enum { BTNAME_MS = 120000 };
 
 static const char *const btname_values[2] = { "bluetoothExternalDongleFailed", "bluetoothInternalControllerInfo" };
@@ -36,6 +40,9 @@ static inline enum btname_next btname_next(bool gone, bool first, bool second, u
 {
 	return gone ? BTNAME_LEFT : first && second ? BTNAME_BACK_WRITTEN : ms >= BTNAME_MS ? BTNAME_BACK_LATE : BTNAME_WAIT;
 }
+
+/* does its own name (NULL: none) have to stay away? `lent`: it is shown under a number that isn't its own */
+static inline bool btname_internal(bool lent, const char *own) { return lent && own && !strcmp(own, BTNAME_SHOWN); }
 
 /* Many adapters have no name of their own (Intel's: iProduct 0): `own` = there was one, `kept` = and it was put aside. */
 enum btname_undo { BTNAME_KEEP, BTNAME_RESTORE, BTNAME_REMOVE };

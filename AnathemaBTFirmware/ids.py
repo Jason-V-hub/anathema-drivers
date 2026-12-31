@@ -13,7 +13,7 @@ REALTEK = {
     0x3555, 0x3570, 0x3571, 0x3572, 0x3586, 0x3587, 0x3591, 0x3592, 0x3600, 0x3612, 0x3616, 0x3617], 0x2357: [0x0604], 0x2550: [0x8761],
     0x2b89: [0x8761], 0x2c4e: [0x0115], 0x2ff8: [0x3051, 0xb011], 0x6655: [0x8771], 0x7392: [0xa611, 0xc611]}
 ID = 'net.summyt.anathema.btfirmware'
-VERSION = '1.6.9'     # info.c has it too (ids.py check)
+VERSION = '1.6.10'    # info.c has it too (ids.py check)
 
 # usb.ids 2026.12.25 (GPL-2+ or BSD-3-Clause) and FreeBSD's ng_ubt.c (BSD-2-Clause); MediaTek's own vendor number goes by the Bluetooth class
 MEDIATEK = {'0489:e0c8': 'MT7921', '0489:e0cd': 'MT7921 or MT7922', '0489:e0d8': 'MT7922', '0489:e0f1': 'MT7921 or MT7922', '0489:e111': 'MT7925', '04ca:3802': 'MT7921',
@@ -45,6 +45,10 @@ for t in QUALCOMM_ALIKE, QUALCOMM_ALIKE_AR3012, QUALCOMM_WCN:
     for v, l in t.items():
         QUALCOMM_UNTESTED[v] = QUALCOMM_UNTESTED.get(v, []) + l
 
+# Built into Macs, with its own firmware: it is only asked whether it answers, and shown as an ordinary adapter. 828f: MacBookAir7,2.
+# Others of Apple's are not here because nobody has seen what they do
+APPLE = {0x05ac: [0x828f]}
+
 
 def plist():
     def row(**k):
@@ -65,6 +69,7 @@ def plist():
     rows('MediaTek', mtk, AnathemaMediaTek=True)
     rows('Qualcomm', QUALCOMM, AnathemaQualcomm=True)
     rows('Qualcomm untested', QUALCOMM_UNTESTED, AnathemaQualcomm=True, AnathemaUntested=True)
+    rows('Apple', APPLE, AnathemaRuns=True)
     p['Realtek and MediaTek Bluetooth class'] = row(bDeviceClass=0xe0, bDeviceSubClass=1, bDeviceProtocol=1, AnathemaOwnIdsOnly=True)
     # a row with idVendor and a class is never matched (26C62), so probe() looks at the vendor
     p['MediaTek, class told by the interfaces'] = row(bDeviceClass=0xef, bDeviceSubClass=2, bDeviceProtocol=1, AnathemaLookInside=True)
@@ -84,6 +89,7 @@ if __name__ == '__main__':
         print('mediatek 0e8d:0000-ffff', *MEDIATEK)
         print('qualcomm', *(f'{v:04x}:{i:04x}' for v, l in QUALCOMM.items() for i in l))
         print('qualcomm, untested', *(f'{v:04x}:{i:04x}' for v, l in sorted(QUALCOMM_UNTESTED.items()) for i in l))
+        print('apple, needs no firmware', *(f'{v:04x}:{i:04x}' for v, l in APPLE.items() for i in l))
         print('realtek 0bda:0000-ffff', *(f'{v:04x}:{i:04x}' for v, l in sorted(REALTEK.items()) for i in l))
     elif sys.argv[1:] == ['check']:
         here = os.path.dirname(os.path.abspath(__file__))

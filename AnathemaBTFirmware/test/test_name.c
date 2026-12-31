@@ -42,6 +42,13 @@ int main(void)
 	IS(btname_undo(true, true), BTNAME_RESTORE);
 	IS(btname_undo(false, false), BTNAME_KEEP);
 	IS(btname_undo(true, false), BTNAME_KEEP);
+	/* a Mac's own adapter is never to be found under its own name again, one that keeps its number is not renamed */
+	IS(btname_internal(true, BTNAME_SHOWN), true);
+	IS(btname_internal(false, BTNAME_SHOWN), false);
+	IS(btname_internal(true, "BCM20702A0"), false);
+	IS(btname_internal(true, BTNAME_PLAIN), false);
+	IS(btname_internal(true, 0), false);
+	IS(!strcmp(BTNAME_PLAIN, BTNAME_SHOWN), false);
 	printf("name: %u checks, %u failed\n", n, bad);
 	return bad != 0;
 }
