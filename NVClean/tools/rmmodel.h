@@ -102,6 +102,7 @@ int model_next_any;     /* 1: the next one on the card may be anybody's channel,
 int model_report_ms;    /* a job's completion comes so long after its end */
 int model_endless;      /* 1: the next work that starts is a draw that never ends, and nothing else runs until the time limit ends it */
 int model_interleaved, model_limit_ms = 4295;   /* the policy; RM's own limit */
+int model_kill_all;     /* the time limit ends every channel of the culprit's connection, not only its own */
 int model_late_error;   /* so many ms after the time limit has ended a job the channel's error is written: the others' jobs run meanwhile */
 static int stuckChan = -1, firstChan;
 static NvU64 stuckSince;
@@ -648,6 +649,7 @@ int model_gpu(void)
             else if (modelMs() - stuckSince >= (NvU64)model_limit_ms) {
                 if (model_late_error) s->errorAt = modelMs() + (NvU64)model_late_error; else limitError(s);
                 s->dead = 1;
+                for (int i = 0; model_kill_all && i < NCHAN; i++) if (chans[i].h && chans[i].client == s->client && !chans[i].dead) { limitError(&chans[i]); chans[i].dead = 1; }
                 stuckChan = -1;
             }
         }
