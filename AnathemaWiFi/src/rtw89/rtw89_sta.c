@@ -1638,6 +1638,7 @@ static void scan_finish(int error)
 		S.ev.scan_done(S.evctx, error);
 }
 
+#define RTW_LISTEN_MS	105	/* RTW_PASS_CHAN_TIME, RTW89_DFS_CHAN_TIME */
 /* the next channels of one kind (with or without probes). Not joined: all of them. Joined: a tenth of a second's worth (two channels
  * with probes, or one that is only listened to), so that a call goes on: with six and three, whatever macOS sent meanwhile waited for
  * half a second, again and again while the list of networks is open. Nothing goes out from the moment the card may leave its channel
@@ -1667,8 +1668,15 @@ static int scan_pass(void)
 	r->req.ie_len = sizeof S.scan_ies[0];
 	r->req.wiphy = w;
 	r->req.n_channels = n;
-	for (u32 i = 0; i < n; i++)
+	for (u32 i = 0; i < n; i++) {
 		r->req.channels[i] = S.todo[S.todo_at + i].ch;
+		/* both drivers stay 105 ms where the rules forbid to send, 45 ms elsewhere: enough for an answer. Nobody asks here, and a
+		 * network speaks every 102 ms; macOS looks this way for the network it has lost */
+		if (!probe && !(r->req.channels[i]->flags & (IEEE80211_CHAN_NO_IR | IEEE80211_CHAN_RADAR))) {
+			r->req.duration = RTW_LISTEN_MS;
+			r->req.duration_mandatory = true;
+		}
+	}
 	eth_broadcast_addr(r->req.bssid);
 	if (probe) {
 		r->req.ssids = &S.scan_ssid;

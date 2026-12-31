@@ -58,6 +58,7 @@ static struct { u32 fw_bytes, fw_gaps, downloads, h2c, frames, kicks, rx_full, i
 static const u8 *fwpos; static bool fw_header;
 static int fw_fault;					/* 1: no path for commands, 2: bad checksum, 3: silent mailbox */
 static bool hold;					/* releases wait */
+static u8 stay[256];			/* ms on each channel in the last scan */
 static volatile bool away; static u32 scans;		/* the firmware has the card on another channel; scans begun */
 static bool hung;					/* the firmware answers nothing any more */
 static struct { u16 seq; u8 qsel, macid; } rel[8192]; static u32 nrel, relout;
@@ -186,6 +187,9 @@ static void card_command(const u8 *b, u32 len)
 			if (nrel != relout) FAULT("a scan begins while %u frames are in the card", nrel - relout);
 			away = true; scans++;
 		}
+		if ((get_unaligned_le32(b) & 0xffff) == (1 | 9 << 2 | 0x16 << 8))	/* the channels of a scan: how long on each */
+			for (u32 i = 0, at = 12; i < b[8] && at + 4 <= len; i++, at += b[9] * 4)
+				if (b[at + 2]) stay[b[at + 2]] = b[at];
 		if (!hung && get_unaligned_le32(b + 4) >> 14 & 1) {	/* "received", with the command's first word */
 			u32 c[3] = { 1, 12, get_unaligned_le32(b) };
 			card_rx(0, 10, 0, 0, c, 12);
@@ -926,6 +930,21 @@ static void test_rekey(void)
 	watch_keys = false; rk.step = 0;
 }
 
+/* macOS looks for a network it has lost by listening only: a network speaks every 102 ms, less than that on a channel misses it */
+static void finish_scan(void);
+static void test_scan_listens(void)
+{
+	struct rtw_sta_scan q = { .nchannels = 3, .channels = (const u8[]){ 1, 11, 36 } };
+	for (int passive = 0; passive < 2; passive++) {
+		memset(stay, 0, sizeof stay);
+		q.passive = passive;
+		OK(rtw_sta_scan(&q) == 0); finish_scan();
+		printf("  a scan %s: %u, %u, %u ms on channels 1, 11, 36\n", passive ? "that only listens" : "with probes", stay[1], stay[11], stay[36]);
+		OK(passive ? stay[1] >= 105 && stay[11] >= 105 : stay[1] == 45 && stay[11] == 45);
+		OK(stay[36] >= 105 || !passive);
+	}
+}
+
 /* what Linux did in the reference run: up, two scans, WPA2 on channel 36, some data, away and down */
 /* The access point falls silent. The RTL8852C's firmware counts beacons itself and reports it, once for each time it is told to watch:
  * we pass it on, have it watch again, and don't count a second time. The RTL8852A's doesn't count, so rtw89_sta.c does, every second */
@@ -1355,6 +1374,7 @@ int main(void)
 			test_commands();
 		}
 		if (round == 2) {
+			test_scan_listens();
 			memcpy(b.bssid, ap, 6);
 			a_beacon();
 			OK((r = rtw_sta_join(&b)) == 0); OK(rtw_sta_authenticated() == 0); OK(rtw_sta_associated(1, beacon + 36, 36) == 0); OK(rtw_sta_set_key(1, 0, key, NULL) == 0); OK(rtw_sta_authorize() == 0);
