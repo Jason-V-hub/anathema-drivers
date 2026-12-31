@@ -632,6 +632,23 @@ static void shareLook(void)
     holdSure = true;
     if (!holder->yielding) blocksLocked(holder);        // off already now: its next job, queued behind this one, must not start
 }
+// Is another channel at work on the card? c is kept meanwhile
+static bool othersAtWork(Chan *c)
+{
+    bool at = false;
+    uint32_t below = ~0u;               // as above: the list may change at each question
+    while (!at) {
+        Chan *x = liveChans;
+        while (x && (x->id >= below || x == c || x->cut || !workOut(x))) x = x->nextLive;
+        if (!x) break;
+        below = x->id;
+        c->sharing = true;
+        at = (shareAsk(x, -1) & 3) == 1;
+    }
+    c->sharing = false;
+    IOLockWakeup(pollLock, &c->sharing, false);
+    return at;
+}
 static void shareThread(void *)
 {
     IOLockLock(pollLock);
@@ -715,7 +732,9 @@ static void shareThread(void *)
             if (off && gates() && c != holder) {
                 const uint64_t job = c->jobDone;
                 const int on = shareAsk(c, -1);
-                atWork = on > 0 && (on & 3) == 1;
+                // The next one behind the one at work, or itself at work: the host stays with a job until its time slice is over, also when
+                // another one has just come. RM must not be asked then: it would answer when that job is over
+                atWork = on > 0 && ((on & 3) == 1 || ((on & 3) == 3 && !othersAtWork(c)));
                 if (c->yielding || c->lost || c->leaving || c->jobDone != job || !cut(c)) continue;        // it changed meanwhile
                 // Not known on this card: of those past their gates the one at work was first
                 bool first = on < 0 && holdFrom;

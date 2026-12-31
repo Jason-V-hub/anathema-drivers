@@ -82,7 +82,7 @@ extern "C" void model_call(void);
 extern "C" int model_channels(int level), model_bound(void);
 extern "C" void model_slow_all(int was, int ms);
 extern "C" int model_start_short, model_pieces, model_then_ms;
-extern "C" int model_slow_ms, model_solid, model_next_any, model_late_error, model_kill_all;
+extern "C" int model_slow_ms, model_solid, model_lone_ms, model_next_any, model_late_error, model_kill_all;
 }
 
 static const size_t kStack = STACK, kIOKit = 1536, kRm = 12288;      // IOKit's frames: measured in a panic's backtrace
@@ -1838,6 +1838,7 @@ static void quitsKnown(int)
     int unpaid = 0, inPause = 0, there = 0;
     for (int i = 0; i < 2; i++) {
         processAdd = 90 + 2 * i;
+        model_lone_ms = i * 5;                  // in the 2nd round it still reads as one that waits when the desktop comes: as the host's time slice makes it
         model_slow_ms = 400; model_start_short = 1;
         Party known = party(501, (task_t)3);
         model_slow_ms = 0;
@@ -1879,7 +1880,7 @@ static void quitsKnown(int)
         if (t > gone) gone = t;
         unpaid += strikesOf((task_t)3) != had + 1;
     }
-    model_start_short = 0;
+    model_start_short = model_lone_ms = 0;
     printf("clientcheck: a known program killed with its endless job on the card (%d of 2 in a pause, %d of 2 still at it): RM locked for %llu ms at most, the desktop goes on after %llu ms at most, %d not paid for\n",
            inPause, there, (unsigned long long)locked, (unsigned long long)gone, unpaid);
     if (model_turing != 1) CHECK(inPause == 2);           // Turing goes by time alone, and its pauses are shorter
