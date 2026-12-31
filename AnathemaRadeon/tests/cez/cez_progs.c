@@ -2021,6 +2021,32 @@ sh_send(struct sh *s, int ip, int gate)
 
 static int sh_end(struct sh *s, int ip);
 
+/* What a real chip may say of the endless shader (r) and of the program's other work (w; ran: it left its result). The kill may spare the other: it may
+ * say "cut off" and have come through, never the other way round. next = 0, endless ones on both rings: the driver catches the one that began first,
+ * and if neighbours held up the other until then, that one never runs: "thrown out" (round j2, 12-31: 85 and 61) */
+static int
+kill_told(int next, int r, int w, int ran)
+{
+	if (!next && r == K_ECANCELED)
+		return (w == K_ENODATA);
+	return (r == K_ENODATA && w != ETIME && (ran || w != 0));
+}
+
+static void
+kill_told_table(void)
+{
+	static const struct { int next, r, w, ran, right; } t[] = {
+		{ 1, K_ENODATA, K_ENODATA, 1, 1 }, { 1, K_ENODATA, 0, 1, 1 }, { 1, K_ENODATA, 0, 0, 0 }, { 1, K_ENODATA, ETIME, 0, 0 },
+		{ 1, 0, K_ENODATA, 1, 0 }, { 1, K_ECANCELED, K_ENODATA, 1, 0 },
+		{ 0, K_ENODATA, K_ENODATA, 0, 1 }, { 0, K_ENODATA, K_ECANCELED, 0, 1 }, { 0, K_ENODATA, 0, 0, 0 }, { 0, K_ENODATA, ETIME, 0, 0 },
+		{ 0, K_ECANCELED, K_ENODATA, 0, 1 }, { 0, K_ECANCELED, K_ECANCELED, 0, 0 }, { 0, K_ECANCELED, 0, 0, 0 }, { 0, 0, K_ENODATA, 0, 0 }, { 0, ETIME, K_ENODATA, 0, 0 },
+	};
+
+	for (unsigned i = 0; i < nitems(t); i++)
+		if (kill_told(t[i].next, t[i].r, t[i].w, t[i].ran) != t[i].right)
+			printf("FAILED kill_told row %u\n", i), bad++;
+}
+
 /* The kill goes by address space. next: the shader right behind the endless one on the ring is hit as well; else one that the program has on
  * the other ring. Neither may be told as good. CEZ_FINE=1, the control: nothing hangs, and both are good */
 static void
@@ -2033,6 +2059,7 @@ tell_kill(int ip, int next)
 	uint64_t bad_seq = 0, seq2;
 	int r = 0, w, ran;
 
+	kill_told_table();
 	cez_break(cez_host_chip(), CEZ_KILL_NEXT);
 	if (!sh_open(&a) || !sh_open(&b))
 		return;
@@ -2055,8 +2082,8 @@ tell_kill(int ip, int next)
 	if (cez_host_chip() != NULL) {
 		CHECK(fine ? ran && w == 0 : r == K_ENODATA && !ran && w != 0 && w != ETIME);
 		CHECK(fine || s->waves_killed >= 2);
-	} else	/* a real chip's kill may spare it: it may say "cut off" and have come through, never the other way round */
-		CHECK(fine ? ran && w == 0 : r == K_ENODATA && w != ETIME && (ran || w != 0));
+	} else
+		CHECK(fine ? ran && w == 0 : kill_told(next, r, w, ran));
 	CHECK(sh_send(&b, COMP, 0) == 0 && sh_end(&b, COMP) == 0);
 	xkpi_gate_close(a.p.cl);
 	xkpi_gate_close(b.p.cl);
