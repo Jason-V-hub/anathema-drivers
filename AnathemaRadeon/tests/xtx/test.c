@@ -10,9 +10,19 @@ enum scenario { OK,PROBE,IGPU,NO_RING,NO_BLOCKS,FAIL_DEVICE,FAIL_GFX,FAIL_DMA,
 static enum scenario test;
 static unsigned created,mapped,released,submitted,waited;
 static uint64_t va[NOBJ];
+static unsigned fail_object;
+static unsigned alias_at=DEST, alias_of=SOURCE;
+static unsigned long fail_ioctl;
+// Per-object tokens deliberately unrelated to allocation order and GPU VA.
+static const uint32_t handles[NOBJ]={73,11,29};
+static const uint64_t offsets[NOBJ]={0x70000,0x20000,0x50000};
+static uint32_t expected_handle(unsigned i) {
+    assert(i<NOBJ);
+    return test==ALIAS && i==alias_at ? handles[alias_of] : handles[i];
+}
 static _Alignas(4096) uint8_t data[NOBJ][XTX_SIZE];
 static void *map_mock(int fd,uint64_t off) {
-    assert(fd==7 && off==(mapped+1)*4096 && mapped<NOBJ);
+    assert(fd==7 && mapped<NOBJ && off==offsets[mapped]);
     unsigned i=mapped++;
     if (test==CPU_ALIAS && i==DEST) return data[SOURCE];
     if (test==MAP_NULL && i==IB) return NULL;
@@ -65,20 +75,31 @@ static int call(int fd,unsigned long cmd,void *arg) {
         union drm_amdgpu_gem_create *a=arg;
         assert(a->in.bo_size==XTX_SIZE && a->in.domains==AMDGPU_GEM_DOMAIN_GTT);
         ++created;
-        a->out.handle=test==ALIAS?1:created;
+        a->out.handle=expected_handle(created-1);
     } else if (cmd==DRM_IOCTL_AMDGPU_GEM_VA) {
         struct drm_amdgpu_gem_va *v=arg;
         assert(created>0 && created<=NOBJ && v->map_size==XTX_SIZE && !v->offset_in_bo);
-        assert(v->operation==AMDGPU_VA_OP_MAP && (v->flags&AMDGPU_VM_PAGE_READABLE));
-        assert(!!(v->flags&AMDGPU_VM_PAGE_WRITEABLE)==(created-1==DEST));
+        const unsigned i=created-1;
+        assert(test!=ALIAS || i<alias_at);
+        const uint32_t flags=AMDGPU_VM_PAGE_READABLE |
+            (i==DEST ? AMDGPU_VM_PAGE_WRITEABLE : 0) |
+            (i==IB ? AMDGPU_VM_PAGE_EXECUTABLE : 0);
+        assert(v->handle==expected_handle(i) && v->operation==AMDGPU_VA_OP_MAP);
+        assert(v->flags==flags && v->va_address==START_VA+(uint64_t)i*XTX_SIZE);
+        if (created==fail_object && cmd==fail_ioctl) return -1;
         va[created-1]=v->va_address;
     } else if (cmd==DRM_IOCTL_AMDGPU_GEM_MMAP) {
-        union drm_amdgpu_gem_mmap *m=arg; m->out.addr_ptr=created*4096;
+        union drm_amdgpu_gem_mmap *m=arg;
+        assert(test!=ALIAS || created<=alias_at);
+        assert(created>0 && created<=NOBJ && m->in.handle==expected_handle(created-1));
+        if (created==fail_object && cmd==fail_ioctl) return -1;
+        m->out.addr_ptr=offsets[created-1];
     } else if (cmd==DRM_IOCTL_AMDGPU_BO_LIST) {
         union drm_amdgpu_bo_list *l=arg;
+        assert(!fail_object && created==NOBJ && mapped==NOBJ);
         assert(l->in.bo_number==3 && l->in.operation==AMDGPU_BO_LIST_OP_CREATE);
         struct drm_amdgpu_bo_list_entry *e=(void*)(uintptr_t)l->in.bo_info_ptr;
-        for(unsigned i=0;i<NOBJ;i++) assert(e[i].bo_handle==i+1);
+        for(unsigned i=0;i<NOBJ;i++) assert(e[i].bo_handle==handles[i]);
         if (test==NO_LIST) return -1;
         l->out.list_handle=8;
     } else if (cmd==DRM_IOCTL_AMDGPU_CS) {
@@ -115,7 +136,10 @@ int main(void) {
         const char *e=run_copy(&t,test!=PROBE,0x12597631u+test);
         assert((e==NULL)==(test==OK||test==PROBE));
         // Count map attempts separately from the unique views requiring cleanup.
-        if (test==CPU_ALIAS || test==MAP_NULL) {
+        if (test==ALIAS) {
+            assert(created==2 && mapped==1 && released==1);
+            assert(e && !strcmp(e,"private buffer allocation, mapping or identity failed"));
+        } else if (test==CPU_ALIAS || test==MAP_NULL) {
             unsigned attempts=test==CPU_ALIAS ? 2 : 3;
             assert(created==attempts && mapped==attempts && released==attempts-1);
             assert(e && !strcmp(e,"private buffer allocation, mapping or identity failed"));
@@ -132,5 +156,27 @@ int main(void) {
         assert(submitted==(test==OK||test>=NO_FENCE));
         assert(waited==(test==OK||test>=TIMEOUT));
     }
+    // The third handle must be distinct from both preceding handles.
+    test=ALIAS;
+    alias_at=IB;
+    for (alias_of=SOURCE;alias_of<IB;alias_of++) {
+        created=mapped=released=submitted=waited=0;
+        const char *e=run_copy(&t,1,0x12597631u);
+        assert(e && !strcmp(e,"private buffer allocation, mapping or identity failed"));
+        assert(created==3 && mapped==2 && released==2 && !submitted && !waited);
+    }
+    // A failed mapping ioctl must release only the preceding CPU views.
+    test=OK;
+    for (unsigned i=0;i<NOBJ;i++) {
+        for (unsigned stage=0;stage<2;stage++) {
+            created=mapped=released=submitted=waited=0;
+            fail_object=i+1;
+            fail_ioctl=stage ? DRM_IOCTL_AMDGPU_GEM_MMAP : DRM_IOCTL_AMDGPU_GEM_VA;
+            const char *e=run_copy(&t,1,0x12597631u);
+            assert(e && !strcmp(e,"private buffer allocation, mapping or identity failed"));
+            assert(created==i+1 && mapped==i && released==i && !submitted && !waited);
+        }
+    }
+    printf("Mapping failures: %u cases passed.\n",2u*NOBJ);
     printf("Host transport only: %u scenarios passed. No GPU used.\n",(unsigned)COUNT);
 }
