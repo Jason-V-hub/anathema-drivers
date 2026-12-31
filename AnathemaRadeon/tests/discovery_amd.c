@@ -1,6 +1,11 @@
 /* SPDX-License-Identifier: MIT */
 /* Compiled with amdgpu's flags for the Linux host test only. */
 #include "amdgpu.h"
+#include "amdgpu_smu.h"
+#include "atomfirmware.h"
+#include "smu13_driver_if_v13_0_0.h"
+#include "smu_v13_0_0_pptable.h"
+extern void smu_v13_0_0_set_ppt_funcs(struct smu_context *);
 #include "amdgpu_discovery.h"
 #include "gfxhub_v2_1.h"
 #include "mmhub_v2_3.h"
@@ -75,6 +80,98 @@ static int framebuffer(int apu)
 	return 0;
 }
 
+/* CPU fixture only. Exercise the linked Navi 31 setup callback with a
+ * synthetic PMFW reply. Never send a mailbox command or read a device. */
+static struct smu_context combo_smu;
+static struct smu_13_0_0_powerplay_table reply;
+static unsigned combo_calls;
+static int combo_error;
+static unsigned board_calls;
+static int board_error;
+static struct {
+	struct atom_common_table_header header;
+	BoardTable_t board;
+} board_fixture;
+
+int __wrap_amdgpu_atombios_get_data_table(struct amdgpu_device *adev, uint32_t index,
+    uint16_t *size, uint8_t *frev, uint8_t *crev, uint8_t **addr)
+{
+	if (adev != combo_smu.adev || index != 2 || !addr || size || frev || crev) {
+		unexpected++;
+		return -EINVAL;
+	}
+	++board_calls;
+	if (board_error) return board_error;
+	*addr = (uint8_t *)&board_fixture;
+	return 0;
+}
+
+int __wrap_smu_cmn_get_combo_pptable(struct smu_context *smu)
+{
+	if (smu != &combo_smu) return -EINVAL;
+	++combo_calls;
+	if (combo_error) return combo_error;
+	if (!smu->smu_table.combo_pptable) return -EINVAL;
+	memcpy(smu->smu_table.combo_pptable, &reply, sizeof(reply));
+	return 0;
+}
+
+static int check_combo_path(void)
+{
+	static struct amdgpu_device model;
+	static uint32_t segments[8];
+	static struct smu_13_0_0_powerplay_table fixture;
+	static PPTable_t extracted;
+	struct smu_context *smu = &combo_smu;
+	struct smu_table_context *t = &smu->smu_table;
+
+	/* Exercise both paths without assigning a security mode to the card. */
+	model.reg_offset[MP1_HWIP][0] = segments;
+	model.scpm_enabled = true;
+	smu->adev = &model;
+	smu_v13_0_0_set_ppt_funcs(smu);
+	CHECK(smu->ppt_funcs && smu->ppt_funcs->setup_pptable);
+	t->boot_values.pp_table_id = 3900;
+	t->combo_pptable = &fixture;
+	t->driver_pptable = &extracted;
+	memset(&reply.smc_pptable.SkuTable, 0x35, sizeof(reply.smc_pptable.SkuTable));
+	memset(&reply.smc_pptable.BoardTable, 0x69, sizeof(reply.smc_pptable.BoardTable));
+	memset(&extracted, 0xa5, sizeof(extracted));
+	combo_error = -EIO;
+	CHECK(smu->ppt_funcs->setup_pptable(smu) == -EIO);
+	CHECK(combo_calls == 1 && !t->power_play_table && !t->power_play_table_size);
+	CHECK(extracted.SkuTable.Version == 0xa5a5a5a5u && extracted.BoardTable.Version == 0xa5a5a5a5u);
+	combo_error = 0;
+	CHECK(!smu->ppt_funcs->setup_pptable(smu));
+	CHECK(combo_calls == 2 && t->power_play_table == &fixture);
+	CHECK(t->power_play_table_size == sizeof(fixture));
+	CHECK(!memcmp(&extracted, &reply.smc_pptable, sizeof(extracted)));
+	CHECK(!board_calls);
+	model.scpm_enabled = false;
+	memset(&board_fixture.board, 0x47, sizeof(board_fixture.board));
+	t->power_play_table = NULL;
+	t->power_play_table_size = 0;
+	memset(&extracted, 0xa5, sizeof(extracted));
+	board_error = -ENOENT;
+	CHECK(smu->ppt_funcs->setup_pptable(smu) == -ENOENT);
+	CHECK(combo_calls == 3 && board_calls == 1);
+	/* A late error may leave the PMFW bytes in the destination.
+	 * The return code, never the presence of bytes, decides success. */
+	memset(&extracted, 0xa5, sizeof(extracted));
+	memset(&fixture, 0, sizeof(fixture));
+	t->power_play_table = NULL;
+	t->power_play_table_size = 0;
+	reply.smc_pptable.SkuTable.Version = 123;
+	board_error = 0;
+	CHECK(!smu->ppt_funcs->setup_pptable(smu));
+	CHECK(combo_calls == 4 && board_calls == 2);
+	CHECK(!memcmp(&extracted.SkuTable, &reply.smc_pptable.SkuTable, sizeof(extracted.SkuTable)));
+	CHECK(!memcmp(&extracted.BoardTable, &board_fixture.board, sizeof(extracted.BoardTable)));
+	CHECK(!memcmp(&fixture, &reply, sizeof(reply)) && !unexpected);
+	printf("CPU C8: linked SMU setup, combo error, board error and both synthetic board paths passed\n");
+	return 0;
+}
+
 int amd_discovery_test(const uint8_t *input, size_t n, unsigned int gc, unsigned int sdma, int apu, unsigned int slot)
 {
 	struct amdgpu_ip_block *copy = &gpu.ip_blocks[6], *selected;
@@ -106,6 +203,7 @@ int amd_discovery_test(const uint8_t *input, size_t n, unsigned int gc, unsigned
 	/* One firmware trial per process. The APU SMU requests no image. */
 	CHECK(slot < gpu.num_ip_blocks && ((slot >= 3 && slot <= 6) || slot == 9));
 	selected = &gpu.ip_blocks[slot];
+	if (!apu && selected->version->type == AMD_IP_BLOCK_TYPE_SMC) CHECK(!check_combo_path());
 	CHECK(!discovery_requests && selected->adev == &gpu && selected->version->funcs->early_init);
 	const int no_file = apu && selected->version->type == AMD_IP_BLOCK_TYPE_SMC;
 	CHECK(selected->version->funcs->early_init(selected) == (no_file ? 0 : -ENODEV));

@@ -462,7 +462,8 @@ def link_discovery(out, hdir, hbase, cjobs, ren, hobjs):
     subprocess.run(['clang', '-O1', '-g', '-fno-pic', '-no-pie', '-I' + HERE, '-o', os.path.join(out, 'discovery'),
                     os.path.join(HERE, 'xb', 'xb_host.c'), os.path.join(HERE, 'probe', 'radeon_probe.c'),
                     os.path.join(tests, 'discovery_host.c'), obj] + hobjs +
-                   ['-lpthread', '-Wl,--wrap=amdgpu_device_rreg,--wrap=amdgpu_device_vram_access,--wrap=xb_firmware'],
+                   ['-lpthread', '-Wl,--wrap=smu_cmn_get_combo_pptable,--wrap=amdgpu_atombios_get_data_table',
+                    '-Wl,--wrap=amdgpu_device_rreg,--wrap=amdgpu_device_vram_access,--wrap=xb_firmware'],
                    check=True)
 
 
