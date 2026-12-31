@@ -357,6 +357,35 @@ static void fuzz(double seconds)
 	hswLock(); while (!hgtIdle(h)) { sim->t = now(); hgtPump(h); } const uint32_t over = hgtLeftovers(h); hswUnlock();
 	printf("fuzz: %d connections closed in the middle, %llu calls, %llu of them accepted; left over: %u connections, %u entries\n", 2 * rounds, (unsigned long long)calls, (unsigned long long)good, left, over); CHECK(!left && !over);
 }
+// What a program is told about each job: one that ends, one that never does (cut off after HGT_JOB_MS beside others), two behind it on the same channel, and one never
+// submitted. And an honest program beside it: every job of its ended well. A driver without the question leaves SYNC_WAIT's answer: a point that is reached
+static int how(Conn &c, uint64_t s, uint64_t point, uint64_t ns)
+{
+	struct { uint32_t handle, pad; uint64_t value, timeout_ns; } q = {(uint32_t)s, 0, point, ns}; uint64_t o = 9; const IOReturn e = c.call(0x23, {}, &q, sizeof q, &o, 1);
+	if (!e) return (int)o;
+	if (e == kIOReturnTimeout) return 8;                                             // still at work
+	return c.wait(s, point) ? 3 : 0;
+}
+static void told()
+{
+	std::atomic<bool> stop{false}; int asked = 0, wrong = 0;
+	std::thread v([&] { program = (task_t)3; test_uid = 88; Conn d; CHECK(d.ready()); d.store(); const uint64_t s = d.sync(); for (uint64_t k = 1; !stop; k++) { if (d.exec(s, k)) { wrong++; break; } asked++; wrong += how(d, s, k, 20000000000ull) != 0; usleep(2000); } });
+	{
+		program = (task_t)2; test_uid = 501; Conn a; CHECK(a.ready()); const uint64_t s = a.sync(); int got[5];
+		a.store(); CHECK(!a.exec(s, 1)); got[0] = how(a, s, 1, 5000000000ull);
+		a.spin(60000000); CHECK(!a.exec(s, 2)); CHECK(!a.exec(s, 3)); CHECK(!a.exec(s, 4));
+		// hasvk asks after each wait with an empty EXEC (anv_device_check_status): it must be refused by the time the wait for the lost job returns
+		const auto lives = [&] { agpu_exec e = {}; e.channel = a.ch; return a.call(AGPU_EXEC, {}, &e, sizeof e); };
+		const IOReturn before = lives(); const int early = how(a, s, 2, 0); while (a.wait(s, 2)) {} const IOReturn after = lives();
+		printf("told: an empty EXEC while it hangs %#x, after the wait for it %#x\n", before, after); CHECK(!before && after == kIOReturnNoDevice);
+		for (int i = 1; i < 4; i++) got[i] = how(a, s, (uint64_t)i + 1, 20000000000ull);
+		got[4] = how(a, s, 9, 0); const int again = how(a, s, 1, 0);
+		usleep(1000000); stop = true; v.join();                                  // the honest one goes on after the reset
+		printf("told: ended %d, cut off %d (while at work: %d), behind it %d %d, never submitted %d, the first again %d; an honest program beside it: %d jobs, %d wrong answers\n", got[0], got[1], early, got[2], got[3], got[4], again, asked, wrong);
+		if (got[0] || got[1] != 1 || got[2] != 2 || got[3] != 2 || got[4] != 3 || again || wrong || asked < 20) { printf("FAIL open: a program isn't told how its job ended\n"); fails++; }
+	}
+	program = (task_t)2;
+}
 int main(int argc, char **argv)
 {
 	setvbuf(stdout, nullptr, _IOLBF, 0);
@@ -382,6 +411,7 @@ int main(int argc, char **argv)
 	if (asked(argc, argv, "code")) codeGone();
 	if (asked(argc, argv, "crowd")) crowd();
 	if (asked(argc, argv, "points")) points();
+	if (asked(argc, argv, "told")) told();
 	if (asked(argc, argv, "herd")) for (int n : {0, 100, 1000, 2000}) herd(n);
 	if (argc > 1 && !strcmp(argv[1], "fuzz")) fuzz(argc > 2 ? atof(argv[2]) : 10);
 	CHECK(!glimit_used(GL_HOOKS) && !glimit_used(GL_CLIENTS) && !glimit_used(GL_CHANNELS));

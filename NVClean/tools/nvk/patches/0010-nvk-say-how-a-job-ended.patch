@@ -1,0 +1,175 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Anathema contributors <anathema@localhost>
+Date: Wed, 30 Dec 2026 19:00:00 -0700
+Subject: [PATCH] nvk: say how a job ended (vk_icdAnathemaJobStatus)
+
+The points of a dead channel are signalled, so that nobody waits for ever, and
+vkWaitSemaphores then says success for work the card never finished.  The kernel
+driver knows how each job ended (interface 1.6, AGPU_SYNC_STATUS); this export
+passes it on to the Metal layer.  With an older kernel driver the answer is
+"not known", as it is without the export.
+
+License: MIT
+---
+ src/nouveau/vulkan/meson.build                     |  3 +-
+ src/nouveau/vulkan/nvk_device.c                    | 33 ++++++++++++++++++++++
+ src/nouveau/vulkan/nvkmd/anathema/AnathemaGPU.h    | 14 +++++++++
+ src/nouveau/vulkan/nvkmd/anathema/nvkmd_anathema.h | 10 +++++++
+ .../vulkan/nvkmd/anathema/nvkmd_anathema_sync.c    | 26 +++++++++++++++++
+ 5 files changed, 85 insertions(+), 1 deletion(-)
+
+diff --git a/src/nouveau/vulkan/meson.build b/src/nouveau/vulkan/meson.build
+index 186ac63..37b3f0a 100644
+--- a/src/nouveau/vulkan/meson.build
++++ b/src/nouveau/vulkan/meson.build
+@@ -113,7 +113,8 @@ if with_nvk_anathema
+   nvk_kmd_deps += dependency('appleframeworks', modules : ['IOKit', 'CoreFoundation'])
+   # The entrypoints nothing implements are weak: null at run time
+   nvk_link_args += ['-Wl,-undefined,dynamic_lookup', '-Wl,-dead_strip', '-Wl,-adhoc_codesign']
+-  foreach f : ['vk_icdGetInstanceProcAddr', 'vk_icdGetPhysicalDeviceProcAddr', 'vk_icdNegotiateLoaderICDInterfaceVersion']
++  foreach f : ['vk_icdGetInstanceProcAddr', 'vk_icdGetPhysicalDeviceProcAddr', 'vk_icdNegotiateLoaderICDInterfaceVersion',
++               'vk_icdAnathemaJobStatus']
+     nvk_link_args += '-Wl,-exported_symbol,_' + f
+   endforeach
+   endif
+diff --git a/src/nouveau/vulkan/nvk_device.c b/src/nouveau/vulkan/nvk_device.c
+index a0b6280..e05b504 100644
+--- a/src/nouveau/vulkan/nvk_device.c
++++ b/src/nouveau/vulkan/nvk_device.c
+@@ -11,11 +11,17 @@
+ #include "nvk_sampler.h"
+ #include "nvk_shader.h"
+ #include "nvkmd/nvkmd.h"
++#if NVK_ANATHEMA
++#include "nvkmd/anathema/nvkmd_anathema.h"
++#endif
++
++#include <errno.h>
+ 
+ #include "vk_app_workarounds.h"
+ #include "vk_common_entrypoints.h"
+ #include "vk_drm_syncobj.h"
+ #include "vk_pipeline_cache.h"
++#include "vk_semaphore.h"
+ #include "vk_debug_utils.h"
+ #include "util/u_printf.h"
+ #include "vulkan/wsi/wsi_common.h"
+@@ -380,3 +386,30 @@ nvk_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
+    vk_device_finish(&dev->vk);
+    vk_free(&dev->vk.alloc, dev);
+ }
++
++#if NVK_ANATHEMA
++/* For the Metal layer: did the work behind this value of a timeline semaphore
++ * end well?  vkWaitSemaphores can't tell: a dead channel's syncs are signalled,
++ * too.  Works on a lost device as well.  0, ETIME, ENODATA (cut off),
++ * ECANCELED (never ran) or ENOENT (not known), see anathema_gpu_sync_status().
++ */
++PUBLIC int
++vk_icdAnathemaJobStatus(VkDevice _device, VkSemaphore _semaphore,
++                        uint64_t value, uint64_t timeout_ns);
++
++PUBLIC int
++vk_icdAnathemaJobStatus(VkDevice _device, VkSemaphore _semaphore,
++                        uint64_t value, uint64_t timeout_ns)
++{
++   VK_FROM_HANDLE(nvk_device, dev, _device);
++   VK_FROM_HANDLE(vk_semaphore, semaphore, _semaphore);
++   const struct vk_sync *sync = vk_semaphore_get_active_sync(semaphore);
++
++   if (!vk_sync_type_is_drm_syncobj(sync->type))
++      return ENOENT;
++
++   return anathema_gpu_sync_status(nvkmd_anathema_dev(dev->nvkmd)->conn,
++                                   ((const struct vk_drm_syncobj *)sync)->syncobj,
++                                   value, timeout_ns);
++}
++#endif
+diff --git a/src/nouveau/vulkan/nvkmd/anathema/AnathemaGPU.h b/src/nouveau/vulkan/nvkmd/anathema/AnathemaGPU.h
+index 03f367f..9d90c10 100644
+--- a/src/nouveau/vulkan/nvkmd/anathema/AnathemaGPU.h
++++ b/src/nouveau/vulkan/nvkmd/anathema/AnathemaGPU.h
+@@ -55,6 +55,7 @@ enum agpu_selector {
+     AGPU_SYNC_TRANSFER     = 0x20, /* struct in: agpu_sync_transfer                           (DRM_IOCTL_SYNCOBJ_TRANSFER) */
+     AGPU_SYNC_EXPORT       = 0x21, /* in: handle  struct out: agpu_token                (SYNCOBJ_HANDLE_TO_FD, opaque) */
+     AGPU_SYNC_IMPORT       = 0x22, /* struct in: agpu_token  out: handle                (SYNCOBJ_FD_TO_HANDLE, opaque) */
++    AGPU_SYNC_STATUS       = 0x23, /* 1.6: struct in: agpu_sync_status  out: AGPU_JOB_* */
+     AGPU_BO_NEW            = 0x40, /* struct in/out: agpu_bo_new                               (DRM_NOUVEAU_GEM_NEW) */
+     AGPU_BO_CPU_PREP       = 0x42, /* in: handle, flags (AGPU_BO_CPU_PREP_*)              (DRM_NOUVEAU_GEM_CPU_PREP) */
+     AGPU_BO_INFO           = 0x44, /* in: handle  struct out: agpu_bo_info                    (DRM_NOUVEAU_GEM_INFO) */
+@@ -304,6 +305,19 @@ struct agpu_sync_wait {                         /* anvgpu_sync_wait */
+     uint32_t count;                             /* agpu_sync_point entries that follow (<= AGPU_PARAM_SYNC_MAX) */
+ };
+ 
++/* A wait says that a point is reached. This says how: a lost channel's points are reached, too, so that nobody waits for ever.
++ * Waits as SYNC_WAIT does; kIOReturnTimeout: the work is known and hasn't ended. */
++#define AGPU_JOB_ENDED     0                    /* it came to its end (or the CPU signalled the point) */
++#define AGPU_JOB_CUT_OFF   1                    /* the card or the driver ended it */
++#define AGPU_JOB_NEVER_RAN 2                    /* it stood behind such a one on its channel */
++#define AGPU_JOB_NOT_KNOWN 3                    /* nothing submitted signals the point, or it's too long ago */
++struct agpu_sync_status {
++    uint32_t handle;
++    uint32_t pad;                               /* 0 */
++    uint64_t value;                             /* a timeline point, 1 for a binary object; not 0 */
++    uint64_t timeout_ns;                        /* relative; 0: poll; UINT64_MAX: for ever */
++};
++
+ struct agpu_sync_transfer {                     /* drm_syncobj_transfer */
+     uint32_t src_handle, dst_handle;
+     uint64_t src_point, dst_point;              /* 0: the binary point 1 */
+diff --git a/src/nouveau/vulkan/nvkmd/anathema/nvkmd_anathema.h b/src/nouveau/vulkan/nvkmd/anathema/nvkmd_anathema.h
+index 174b3e9..eb890cf 100644
+--- a/src/nouveau/vulkan/nvkmd/anathema/nvkmd_anathema.h
++++ b/src/nouveau/vulkan/nvkmd/anathema/nvkmd_anathema.h
+@@ -205,4 +205,14 @@ int anathema_gpu_sync_wait(uint32_t conn, uint32_t max_syncs,
+                            uint32_t count, uint32_t flags,
+                            int64_t abs_timeout_ns, uint32_t *first);
+ 
++/**
++ * How the work ended that a point of a sync object stands for.
++ *
++ * 0: well.  ETIME: still at work after the timeout.  ENODATA: cut off.
++ * ECANCELED: never ran.  ENOENT: not known, as with every kernel driver
++ * before interface 1.6.
++ */
++int anathema_gpu_sync_status(uint32_t conn, uint32_t handle, uint64_t value,
++                             uint64_t timeout_ns);
++
+ #endif /* NVKMD_ANATHEMA_H */
+diff --git a/src/nouveau/vulkan/nvkmd/anathema/nvkmd_anathema_sync.c b/src/nouveau/vulkan/nvkmd/anathema/nvkmd_anathema_sync.c
+index a17410b..6a26bdb 100644
+--- a/src/nouveau/vulkan/nvkmd/anathema/nvkmd_anathema_sync.c
++++ b/src/nouveau/vulkan/nvkmd/anathema/nvkmd_anathema_sync.c
+@@ -101,6 +101,32 @@ anathema_gpu_sync_wait(uint32_t conn, uint32_t max_syncs,
+    }
+ }
+ 
++int
++anathema_gpu_sync_status(uint32_t conn, uint32_t handle, uint64_t value,
++                         uint64_t timeout_ns)
++{
++   const struct agpu_sync_status in = {
++      .handle = handle,
++      .value = value,
++      .timeout_ns = timeout_ns,
++   };
++   uint64_t how = AGPU_JOB_NOT_KNOWN;
++
++   int err = anathema_gpu_call(conn, AGPU_SYNC_STATUS, NULL, 0, &in, sizeof(in),
++                               &how, NULL, NULL);
++   if (err == -ETIME || err == -EINTR)
++      return ETIME; /* The caller asks again. */
++   if (err)
++      return ENOENT;
++
++   switch (how) {
++   case AGPU_JOB_ENDED:     return 0;
++   case AGPU_JOB_CUT_OFF:   return ENODATA;
++   case AGPU_JOB_NEVER_RAN: return ECANCELED;
++   default:                 return ENOENT;
++   }
++}
++
+ static int
+ sync_create(struct util_sync_provider *p, uint32_t flags, uint32_t *handle)
+ {

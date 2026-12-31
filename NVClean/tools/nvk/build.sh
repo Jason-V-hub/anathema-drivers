@@ -172,7 +172,7 @@ check() { # driver manifest: what would only be missed on a Mac, or by somebody 
 		grep -vxE '@rpath/libvulkan_nouveau.dylib|/usr/lib/(libSystem\.B|libc\+\+\.1)\.dylib|/System/Library/Frameworks/(IOKit|CoreFoundation)\.framework/Versions/A/(IOKit|CoreFoundation)' || true)
 	[ -z "$bad" ] || die "a library nobody said macOS has: $bad"
 	[ "$(llvm-objdump --macho --dylib-id "$1" | tail -1)" = @rpath/libvulkan_nouveau.dylib ] || die "another install name"
-	[ "$(llvm-nm --defined-only --extern-only "$1" | awk '{ print $3 }' | sort | paste -sd' ')" = "_vk_icdGetInstanceProcAddr _vk_icdGetPhysicalDeviceProcAddr _vk_icdNegotiateLoaderICDInterfaceVersion" ] || die "other exports than the loader's three"
+	[ "$(llvm-nm --defined-only --extern-only "$1" | awk '{ print $3 }' | sort | paste -sd' ')" = "_vk_icdAnathemaJobStatus _vk_icdGetInstanceProcAddr _vk_icdGetPhysicalDeviceProcAddr _vk_icdNegotiateLoaderICDInterfaceVersion" ] || die "other exports than the loader's three and the Metal layer's one"
 	llvm-objdump --macho --private-headers "$1" > log/headers
 	grep -q 'minos 13.0' log/headers || die "another minimum of macOS"
 	for f in LC_UUID LC_CODE_SIGNATURE; do grep -q $f log/headers || die "no $f"; done

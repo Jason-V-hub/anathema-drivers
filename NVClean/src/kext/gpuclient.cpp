@@ -496,7 +496,7 @@ static void pollThread(void *)
             if (!c->lost && nvc_accel_chan_error(c->nv)) {
                 c->lost = true;
                 if (c->uid == kWindowServer) serverLostPid = c->pid;
-                if (gsync_fence_lost(c->fence)) more = true;
+                if (gsync_fence_lost(c->fence, nvc_accel_chan_completed(c->nv))) more = true;       // read again: jobs ended since the look above
                 if (nvc_accel_chan_timed_out(c->nv)) chargeEndedLocked(c, done);     // once, not again when it ends (pollRemove)
                 cardAt = killedAt = now;
                 if (c->uid != kWindowServer) ends++;        // so that one whose job came to its end just after isn't taken for it
@@ -682,7 +682,7 @@ static void shareThread(void *)
         if (c) {                    // nothing of its starts any more. Its job may still be on the card: then that one ends as any other
             const int r = gates() && !nvc_accel_chan_inside(c->nv) ? 0 : shareAsk(c, -1);
             if (r) c->runAt = mk_now_ns() + 5 * kMsec;
-            else if (!c->lost) { c->lost = true; gsync_fence_lost(c->fence); IOLockWakeup(pollLock, &pollEvent, false); }
+            else if (!c->lost) { c->lost = true; gsync_fence_lost(c->fence, nvc_accel_chan_completed(c->nv)); IOLockWakeup(pollLock, &pollEvent, false); }
             continue;
         }
         bool some = false, wait = false;
@@ -1041,6 +1041,7 @@ class NVCleanGPUClient : public IOUserClient {
     IOReturn dispatchLarge(uint32_t sel, IOExternalMethodArguments *a);
     IOReturn getParam(uint64_t p, uint64_t *v);
     IOReturn syncWait(const agpu_sync_wait *w, const agpu_sync_point *p, uint64_t *first);
+    IOReturn syncStatus(const agpu_sync_status *q, uint64_t *how);
     IOReturn syncTransfer(const agpu_sync_transfer *t);
     IOReturn syncExport(uint64_t h, agpu_token *out);
     IOReturn syncImport(const agpu_token *t, uint64_t *h);
@@ -1231,6 +1232,25 @@ IOReturn NVCleanGPUClient::getParam(uint64_t p, uint64_t *v)
 }
 
 // ---- syncs ---------------------------------------------------------------------------------------------------------
+IOReturn NVCleanGPUClient::syncStatus(const agpu_sync_status *q, uint64_t *how)
+{
+    IOLockLock(lock);
+    GSync *s = syncs.get(q->handle);
+    if (s) gsync_ref(s);
+    IOLockUnlock(lock);
+    if (!s) return kIOReturnNotFound;
+    const uint32_t hooks = q->timeout_ns ? 1 : 0;
+    uint32_t h = GSYNC_NOT_KNOWN;
+    IOReturn rc = kIOReturnNoResources;
+    if (!hooks || glimit_take(account, GL_HOOKS, hooks)) {
+        rc = gsync_how(s, q->value, q->timeout_ns, &h, &closing);
+        glimit_give(account, GL_HOOKS, hooks);
+    }
+    gsync_unref(s);
+    *how = h;
+    return rc;
+}
+
 IOReturn NVCleanGPUClient::syncWait(const agpu_sync_wait *w, const agpu_sync_point *p, uint64_t *first)
 {
     SyncRefs r;
@@ -2055,7 +2075,7 @@ IOReturn NVCleanGPUClient::execOn(Chan *c, const agpu_exec *e)
     if (!rc) {
         for (uint32_t i = 0; i < sig.n; i++) if (!gsync_bind(sig.s[i], sig.p[i].value, c->fence, seq)) {     // no memory: then this call waits for the work
             gsync_fence_wait(c->fence, seq, UINT64_MAX);
-            gsync_signal(sig.s[i], sig.p[i].value);
+            gsync_signal_job(sig.s[i], sig.p[i].value, c->fence, seq);
         }
         pollKick(c, t1, t1 - t0);
     }
@@ -2083,7 +2103,7 @@ IOReturn NVCleanGPUClient::dispatch(uint32_t sel, IOExternalMethodArguments *a)
     if (a->structureInputDescriptor || a->structureOutputDescriptor) return kIOReturnBadArgument;
     // without an RM connection (nvc_mock) only parameters, sync objects and taking the desktop off the card
     if (!conn && sel != AGPU_GETPARAM && !(sel >= AGPU_SYNC_CREATE && sel <= AGPU_SYNC_WAIT) &&
-        !(sel >= AGPU_SYNC_TRANSFER && sel <= AGPU_SYNC_IMPORT) && sel != AGPU_SURFACE_WRITE_FENCE && sel != AGPU_METAL_OFF)
+        !(sel >= AGPU_SYNC_TRANSFER && sel <= AGPU_SYNC_STATUS) && sel != AGPU_SURFACE_WRITE_FENCE && sel != AGPU_METAL_OFF)
         return kIOReturnNoDevice;
 
     switch (sel) {
@@ -2139,6 +2159,11 @@ IOReturn NVCleanGPUClient::dispatch(uint32_t sel, IOExternalMethodArguments *a)
             return kIOReturnBadArgument;
         out[0] = 0;
         return syncWait(w, (const agpu_sync_point *)(w + 1), &out[0]);
+    }
+    case AGPU_SYNC_STATUS: {
+        const agpu_sync_status *q = (const agpu_sync_status *)sin;
+        if (!q || !fits<agpu_sync_status>(sinLen) || nout != 1 || q->pad || !q->value) return kIOReturnBadArgument;
+        return syncStatus(q, &out[0]);
     }
     case AGPU_SYNC_TRANSFER:
         if (!fits<agpu_sync_transfer>(sinLen)) return kIOReturnBadArgument;

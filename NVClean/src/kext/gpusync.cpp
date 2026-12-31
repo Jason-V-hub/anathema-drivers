@@ -19,6 +19,10 @@
 struct GXfer { GXfer *next; GSync *dst; uint64_t dstPoint, srcPoint; };
 struct GBind { GBind *next; GSync *s; uint64_t point, seq; };
 
+// Points from+1 to to were not reached by work that came to its end: how it ended (GSYNC_CUT_OFF, GSYNC_NEVER_RAN)
+struct GBad { uint64_t from, to; uint32_t how; };
+enum { kBad = 8 };          // a lost channel leaves two of them at most on an object whose points it signals in order
+
 struct GSyncWaiter {        // a thread asleep, on its stack
     GSyncWaiter *next, **at;
     volatile bool *closing;
@@ -39,6 +43,9 @@ struct GSync {
     GSync *work;            // the list it is on: signals to pass on (onWork), or objects to free
     GSync *look;            // reaches' list
     bool onWork, seen;
+    uint32_t nbad;
+    GBad bad[kBad];         // the oldest first
+    uint64_t forgotten;     // the highest point of those that had to make room: up to here a point without a note is not known
     void (*freed)(void *);  // for whoever counts the memory
     void *freedArg;
 };
@@ -46,6 +53,7 @@ struct GSync {
 struct GFenceCtx {
     uint64_t next, completed;
     bool lost;
+    uint64_t cut;           // lost: the first of its jobs that was bound and didn't end. Those behind it never ran
     GBind *binds, *last;    // ascending seq
     uint32_t pending;       // how many
 };
@@ -151,9 +159,37 @@ static bool raiseTo(GSync *s, uint64_t v)
     return true;
 }
 
-// The value is there at once; what it sets off is for passOn. The list holds a reference on each object in it.
-static void signalLocked(GSync *s, uint64_t v)
+// v is not reached, or not by work that ended: to be noted before raiseTo wakes anybody. What was skipped on the way to v is reached by it, too
+static void note(GSync *s, uint64_t v, uint32_t how, bool reached = true)
 {
+    if (how == GSYNC_ENDED || !v) return;
+    const uint64_t from = reached && v > s->value ? s->value : v - 1;
+    GBad *l = s->nbad ? &s->bad[s->nbad - 1] : nullptr;
+    if (l && l->how == how && l->to == from) { l->to = v; return; }
+    if (s->nbad == kBad) {
+        if (s->bad[0].to > s->forgotten) s->forgotten = s->bad[0].to;
+        for (uint32_t i = 1; i < kBad; i++) s->bad[i - 1] = s->bad[i];
+        s->nbad--;
+    }
+    s->bad[s->nbad++] = { from, v, how };
+}
+static uint32_t howEnded(const GSync *s, uint64_t v)
+{
+    for (uint32_t i = 0; i < s->nbad; i++) if (v > s->bad[i].from && v <= s->bad[i].to) return s->bad[i].how;
+    return v <= s->forgotten || v > s->value ? GSYNC_NOT_KNOWN : GSYNC_ENDED;
+}
+// how the job seq of c ended, once it is due
+static uint32_t jobEnded(GFenceCtx *c, uint64_t seq)
+{
+    if (!c->lost || seq <= c->completed) return GSYNC_ENDED;
+    if (!c->cut) c->cut = seq;
+    return seq <= c->cut ? GSYNC_CUT_OFF : GSYNC_NEVER_RAN;
+}
+
+// The value is there at once; what it sets off is for passOn. The list holds a reference on each object in it.
+static void signalLocked(GSync *s, uint64_t v, uint32_t how = GSYNC_ENDED)
+{
+    note(s, v, how);
     if (!raiseTo(s, v) || !s->xfers || s->onWork) return;
     s->refs++;
     s->onWork = true;
@@ -170,6 +206,7 @@ static void passOn(uint32_t *left)
             *pp = x->next;
             s->nxfers--;
             GSync *d = x->dst;          // with the transfer's reference
+            note(d, x->dstPoint, howEnded(s, x->srcPoint));
             if (raiseTo(d, x->dstPoint) && !d->onWork && d->xfers) {
                 if (!(d->work = s->work)) now.sigEnd = d;
                 s->work = d;
@@ -306,8 +343,8 @@ void gsync_signal(GSync *s, uint64_t v)
 void gsync_reset(GSync *s)
 {
     IOLockLock(gs);
-    if (s->onWork) for (GXfer *x = s->xfers; x; x = x->next) if (x->srcPoint <= s->value) signalLocked(x->dst, x->dstPoint);    // reached before, not yet passed on
-    s->value = s->submitted = 0;
+    if (s->onWork) for (GXfer *x = s->xfers; x; x = x->next) if (x->srcPoint <= s->value) signalLocked(x->dst, x->dstPoint, howEnded(s, x->srcPoint));    // reached before, not yet passed on
+    s->value = s->submitted = s->forgotten = s->nbad = 0;
     dropXfers(s);
     finish();
 }
@@ -318,7 +355,7 @@ IOReturn gsync_transfer(GSync *dst, uint64_t dstPoint, GSync *src, uint64_t srcP
     IOReturn rc = kIOReturnSuccess;
     IOLockLock(gs);
     if (src->value >= srcPoint) {
-        signalLocked(dst, dstPoint);
+        signalLocked(dst, dstPoint, howEnded(src, srcPoint));
     } else if (!x) {
         rc = kIOReturnNoMemory;
     } else if (src->nxfers >= kGSyncTransfersMax || reaches(dst, src)) {
@@ -351,7 +388,8 @@ static bool drain(GFenceCtx *c, uint32_t most, bool all)
         c->binds = b->next;
         c->pending--;
         if (!c->binds) c->last = nullptr;
-        if (due) signalLocked(b->s, b->point);
+        if (due) signalLocked(b->s, b->point, jobEnded(c, b->seq));
+        else note(b->s, b->point, GSYNC_CUT_OFF, false);        // its channel is gone, and nobody will ever signal it
         unrefLocked(b->s);
         IOFree(b, sizeof(*b));
     }
@@ -384,9 +422,10 @@ bool gsync_fence_complete(GFenceCtx *c, uint64_t seq)
     return more;
 }
 
-bool gsync_fence_lost(GFenceCtx *c)
+bool gsync_fence_lost(GFenceCtx *c, uint64_t done)
 {
     IOLockLock(gs);
+    if (done > c->completed && !c->lost) c->completed = done;
     c->lost = true;
     IOLockWakeup(gs, c, false);
     const bool more = drain(c, kStepFew, false);
@@ -401,7 +440,7 @@ bool gsync_bind(GSync *s, uint64_t point, GFenceCtx *c, uint64_t seq)
     b->s = s; b->point = point; b->seq = seq;
     IOLockLock(gs);
     if (c->lost) {              // signalled at once, as gsync_fence_lost does with the points it held
-        signalLocked(s, point);
+        signalLocked(s, point, jobEnded(c, seq));
         finish();
         IOFree(b, sizeof(*b));
         return true;
@@ -425,6 +464,13 @@ bool gsync_bind(GSync *s, uint64_t point, GFenceCtx *c, uint64_t seq)
     }
     IOLockUnlock(gs);
     return true;
+}
+
+void gsync_signal_job(GSync *s, uint64_t point, GFenceCtx *c, uint64_t seq)
+{
+    IOLockLock(gs);
+    signalLocked(s, point, jobEnded(c, seq));
+    finish();
 }
 
 static int sleepUntil(void *event, uint64_t deadline)
@@ -507,6 +553,23 @@ IOReturn gsync_wait(GSyncWaitPoint *p, uint32_t n, uint32_t flags, uint64_t time
         if (w == THREAD_TIMED_OUT) deadline = 0, timeout_ns = 0;     // one last check, then the timeout
         else if (w == THREAD_INTERRUPTED) { rc = kIOReturnAborted; break; }
     }
+    IOLockUnlock(gs);
+    return rc;
+}
+
+IOReturn gsync_how(GSync *s, uint64_t point, uint64_t timeout_ns, uint32_t *how, volatile bool *closing)
+{
+    GSyncWaitPoint p = {};
+    p.s = s; p.value = point;
+    IOLockLock(gs);
+    *how = howEnded(s, point);
+    IOLockUnlock(gs);
+    if (*how == GSYNC_CUT_OFF || *how == GSYNC_NEVER_RAN) return kIOReturnSuccess;       // it may never be reached
+    IOReturn rc = gsync_wait(&p, 1, 0, timeout_ns, nullptr, closing);
+    if (rc && rc != kIOReturnTimeout) return rc;
+    IOLockLock(gs);
+    *how = howEnded(s, point);
+    if (s->value >= point || s->submitted < point || *how != GSYNC_NOT_KNOWN) rc = kIOReturnSuccess;
     IOLockUnlock(gs);
     return rc;
 }

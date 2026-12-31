@@ -66,9 +66,74 @@ static void wakes(void)
     wClosing = false;
     gsync_fence_ctx_destroy(wf); gsync_unref(wa); gsync_unref(wb); settle();
 }
+/* how the work ended that reached a point */
+static uint32_t how(GSync *s, uint64_t v, uint64_t ns = 0)
+{
+    uint32_t h = 9;
+    const IOReturn rc = gsync_how(s, v, ns, &h, nullptr);
+    return rc == kIOReturnTimeout ? 4 : rc ? 5 : h;
+}
+static void ends()
+{
+    enum { good = GSYNC_ENDED, cut = GSYNC_CUT_OFF, never = GSYNC_NEVER_RAN, unknown = GSYNC_NOT_KNOWN, out = 4 };
+    GSync *s = gsync_create(0), *t = gsync_create(0), *b = gsync_create(0);
+    GFenceCtx *c = gsync_fence_ctx_create();
+    /* jobs 1..5; 1 ends, 2 was finished when the loss is seen but nobody had looked, 3 is cut off, 4 and 5 stood behind it. 3 comes in two pieces */
+    CHECK(gsync_bind(s, 10, c, 1) && gsync_bind(s, 20, c, 2) && gsync_bind(s, 30, c, 4) && gsync_bind(t, 1, c, 4) && gsync_bind(s, 40, c, 5));
+    CHECK(!gsync_transfer(b, 1, s, 40) && how(b, 1) == out);
+    CHECK(how(s, 10) == out && how(s, 41) == unknown);
+    gsync_fence_complete(c, 1);
+    CHECK(how(s, 10) == good && how(s, 20) == out);
+    gsync_fence_lost(c, 2);
+    CHECK(how(s, 10) == good && how(s, 20) == good && how(s, 30) == cut && how(t, 1) == cut && how(s, 40) == never && how(b, 1) == never);
+    CHECK(how(s, 5) == good && how(s, 15) == good && how(s, 21) == cut && how(s, 31) == never && how(s, 41) == unknown);     /* what was skipped */
+    CHECK(gsync_bind(s, 50, c, 6) && how(s, 50) == never && how(s, 40) == never);       /* its EXEC crossed the loss */
+    gsync_signal_job(s, 55, c, 7);
+    gsync_signal_job(s, 56, c, 2);
+    CHECK(how(s, 55) == never && how(s, 56) == good);
+    gsync_signal(s, 60);
+    CHECK(how(s, 60) == good && how(s, 30) == cut);
+    /* a transfer after the fact, and a reset */
+    GSync *d = gsync_create(0);
+    CHECK(!gsync_transfer(d, 1, s, 30) && how(d, 1) == cut);
+    gsync_reset(d);
+    CHECK(how(d, 1) == unknown && !gsync_transfer(d, 1, s, 60) && how(d, 1) == good);
+    /* the points of a channel that is overtaken: 70 fails when 80 is reached already */
+    GFenceCtx *e = gsync_fence_ctx_create();
+    CHECK(gsync_bind(s, 70, e, 1));
+    gsync_signal(s, 80);
+    CHECK(how(s, 70) == good);
+    gsync_fence_lost(e);
+    CHECK(how(s, 70) == cut && how(s, 69) == good && how(s, 80) == good);
+    gsync_fence_ctx_destroy(e);
+    /* a channel freed with work out: never signalled, and that is told, without a wait */
+    e = gsync_fence_ctx_create();
+    CHECK(gsync_bind(s, 90, e, 1) && how(s, 90) == out);
+    gsync_fence_ctx_destroy(e);
+    CHECK(how(s, 90, 1000000) == cut && gsync_value(s) == 80);
+    /* more lost channels than an object has notes for: the oldest say that they aren't known, never that they ended */
+    gsync_reset(t);
+    for (uint64_t i = 1; i <= 40; i++) {
+        e = gsync_fence_ctx_create();
+        CHECK(gsync_bind(t, 3 * i - 1, e, 1));
+        gsync_fence_lost(e);
+        gsync_fence_ctx_destroy(e);
+        gsync_signal(t, 3 * i);
+    }
+    for (uint64_t i = 1; i <= 40; i++) CHECK(how(t, 3 * i - 1) == (i > 32 ? cut : unknown) && how(t, 3 * i) == (i > 31 ? good : unknown));
+    /* one long queue takes one note for all that never ran */
+    gsync_reset(t);
+    e = gsync_fence_ctx_create();
+    for (uint64_t i = 1; i <= 5000; i++) CHECK(gsync_bind(t, i, e, i));
+    if (gsync_fence_lost(e, 7)) while (gsync_fence_complete(e, 7));
+    for (uint64_t i = 1; i <= 5000; i++) CHECK(how(t, i) == (i <= 7 ? good : i == 8 ? cut : never));
+    gsync_fence_ctx_destroy(e); gsync_fence_ctx_destroy(c);
+    gsync_unref(s); gsync_unref(t); gsync_unref(b); gsync_unref(d);
+}
 int main()
 {
     CHECK(gsync_init());
+    ends();
     wakes();
     GSync *s = gsync_create(0), *t = gsync_create(0);
     GFenceCtx *c = gsync_fence_ctx_create();
