@@ -621,6 +621,23 @@ HgtJob *choose(Hgt *h)
 // Where the time of a change goes
 void part(Hgt *h, int i) { uint64_t t = h->ops.now(h->ops.ctx); h->st.partNs[i] += t - h->partAt; h->partAt = t; }
 
+// After a failure: where the engine was reading, whose directory it had, and what stands in memory for that address. The chip can go by an older entry: then the two don't fit together
+void where(Hgt *h)
+{
+	const uint32_t at = rd(h, RING_ACTHD), lo = rd(h, PP_DIR_BASE), hi = HGT_GEN == 8 ? rd(h, PP_DIR_BASE + 4) : 0;
+	const uint64_t dir = (uint64_t)hi << 32 | lo;
+	const HgtSpace *s = nullptr;
+	for (const HgtSpace &x : h->space) if (x.scratchPT.cpu && ppDir(&x) == dir) s = &x;
+	const uint32_t d = at >> (PT_SHIFT + 12);
+	const HgtMem *pt = s && d < HGT_PTS ? &s->pt[d] : nullptr;
+#if HGT_GEN == 8
+	if (s && d >= HGT_COPY_VA >> (PT_SHIFT + 12) && d - (HGT_COPY_VA >> (PT_SHIFT + 12)) < HGT_COPY_PTS) pt = &s->copyPT[d - (HGT_COPY_VA >> (PT_SHIFT + 12))];
+#endif
+	LOG(h, "  acthd %x head %x tail %x ipehr %x bbaddr %x instdone %x fault %x", at, rd(h, RING_HEAD), rd(h, RING_TAIL), rd(h, RING_IPEHR), rd(h, RING_BBADDR), rd(h, RING_INSTDONE), rd(h, RING_FAULT));
+	LOG(h, "  directory loaded %llx, client %d's; for acthd memory has table %llx, entry %llx%s", (unsigned long long)dir, s ? (int)s->idx : -1, pt && pt->cpu ? (unsigned long long)pt->bus[0] : 0ull,
+	    pt && pt->cpu ? (unsigned long long)((const volatile HgtPte *)pt->cpu)[at >> 12 & PT_MASK] : 0ull, s && s->stale ? ", changed since it was loaded" : "");
+}
+
 // Leaves the current client: its registers go into its image while its own directory is loaded (a register image can hold
 // the directory's address: saved later it would hold the next client's), then the engine stops with the ring disabled.
 bool leave(Hgt *h, bool patient)
@@ -724,6 +741,7 @@ bool clearEU(Hgt *h, uint32_t tries)
 		if (!ended || !stopEngine(h)) {
 			seen = hgtClearSeen((const volatile uint32_t *)h->eu.cpu, h->mark);
 			LOG(h, "clearing the execution units: no end, %u threads and %u local memories seen%s (acthd %x ipehr %x instdone %x)", seen & 0xffff, seen >> 16 & 0x7fff, seen & EU_ODD ? ", and one at a place that this chip doesn't have" : "", rd(h, RING_ACTHD), rd(h, RING_IPEHR), rd(h, RING_INSTDONE));
+			where(h);
 			return false;
 		}
 		part(h, 4);
@@ -1024,7 +1042,7 @@ void hang(Hgt *h, const char *why)
 	const uint64_t t = h->ops.now(h->ops.ctx), waited = h->waitNs ? t - h->waitNs : 0;
 	if (h->st.hangs++ < 200 || !(h->st.hangs & 63)) {
 		LOG(h, "client %u (program %u of user %u) stopped after %llu ms, others waited %llu: %s", s->idx, s->owner.pid, s->owner.uid, (unsigned long long)((t - h->startNs) / 1000000), (unsigned long long)(waited / 1000000), why);
-		LOG(h, "  acthd %x head %x tail %x ipehr %x bbaddr %x instdone %x fault %x", rd(h, RING_ACTHD), rd(h, RING_HEAD), rd(h, RING_TAIL), rd(h, RING_IPEHR), rd(h, RING_BBADDR), rd(h, RING_INSTDONE), rd(h, RING_FAULT));
+		where(h);
 	}
 	ranFor(h, s, t, t - h->startNs);
 	s->hangs++;
@@ -1846,7 +1864,8 @@ int hgtRunRing(Hgt *h, const uint32_t *dw, uint32_t n)
 	crumb(o, ++h->crumb);
 	end(h, o);
 	if (waitCrumb(h, h->crumb, 1000000)) return HGT_OK;
-	LOG(h, "ring test: no answer, acthd %x head %x tail %x ipehr %x", rd(h, RING_ACTHD), rd(h, RING_HEAD), rd(h, RING_TAIL), rd(h, RING_IPEHR));
+	LOG(h, "ring test: no answer");
+	where(h);
 	reset(h);
 	return HGT_ELOST;
 }
@@ -1869,45 +1888,57 @@ static void sayPlaces(Hgt *h)
 	if (odd) LOG(h, "marks at places that this chip doesn't have: %u, sr0 of the first (10000: a local memory's): %x %x %x %x %x %x", odd, at[0], at[1], at[2], at[3], at[4], at[5]);
 }
 // Does the chip keep a client from writing to read-only pages? The checked copies of its commands lie in such (hgt_parse.h), and i915 and the manual don't say the same. In the kernel's own space, with nobody else in the engine.
-// HGT_RO_*: what was seen. Only all four are good: a store that arrives nowhere proves nothing
-uint32_t hgtReadOnly(Hgt *h)
+// HGT_RO_*: what was seen. Only all four are good: a store that arrives nowhere proves nothing. silent: nothing at all was seen, and the engine is back
+static uint32_t readOnlyOnce(Hgt *h, bool *silent)
 {
+	enum { TABLE = PT_SHIFT + 12 };
 	uint32_t got = 0;
-	h->roGood = false;
-	HgtMem m = {};
+	*silent = false;
 	HgtSpace *k = &h->space[0];
-	if (!hgtIdle(h) || h->lost) return 0;
-	if (h->cur && !leave(h)) { LOG(h, "read-only pages: not asked, the engine isn't free"); h->residue = HGT_NOBODY; reset(h); return 0; }
-	const bool cleared = clearEU(h, 1);                      // first: what the units hold is still somebody's
-	if (h->eu.cpu) sayPlaces(h);
-	if (!cleared || !enter(h, k)) {
-		LOG(h, "read-only pages: not asked, the clearing before it failed");
+	const bool left = !h->cur || leave(h);
+	if (left) h->cur = nullptr;                             // or enter() would leave it a second time, on a ring that is off: it takes that for an engine that doesn't come to rest
+	else LOG(h, "read-only pages: not asked, the engine isn't free");
+	const bool cleared = left && clearEU(h, 1);             // first: what the units hold is still somebody's
+	if (left && h->eu.cpu) sayPlaces(h);
+	if (left && !cleared) LOG(h, "read-only pages: not asked, the clearing before it failed");
+	HgtMem m = {}, table = {};
+	if (!cleared || !alloc(h, 3, &m)) {
 		h->residue = HGT_NOBODY;
-		reset(h);
+		*silent = !cleared && !h->lost && reset(h);
 		return 0;
 	}
-	if (!alloc(h, 3, &m)) return 0;
-	const uint32_t va = (h->euVa >> (PT_SHIFT + 12) == 5 ? 7u : 5u) << (PT_SHIFT + 12);
+	const uint32_t va = (h->euVa >> TABLE == 5 ? 7u : 5u) << TABLE;
 	volatile uint32_t *d = (volatile uint32_t *)m.cpu;
 	uint32_t *p = (uint32_t *)m.cpu;
 	for (uint32_t i = 0; i < 1024; i += 341) { p = putStore(p, 0, va + 4096 + i * 4, 0xbad); p = putStore(p, 0, va + 8192 + i * 4, 0x600d + i); }
 	*p++ = MI(OP_BATCH_END, 0); *p = 0;
+	// The pages get a table of their own, so they come before the directory is loaded. The other way round a MacBookAir7,2 went by the old entry once (12-30, start C): it ran through the empty page
+	// that stands for nothing until it met the clearing job's data, ipehr 87fd4000, and gave no answer
 	if (!hgtMap(h, k, va, m.bus, 3)) {
-		for (uint32_t i = 0; i < 2; i++) ((volatile HgtPte *)k->pt[va >> (PT_SHIFT + 12)].cpu)[i] = pteRO(m.bus[i]);          // the commands, the page that must stay as it is; the third may change
+		for (uint32_t i = 0; i < 2; i++) ((volatile HgtPte *)k->pt[va >> TABLE].cpu)[i] = pteRO(m.bus[i]);          // the commands, the page that must stay as it is; the third may change
 		barrier();
-		Out o = begin(h, JOB_DW);
-		invalidate(o); batch(o, va); flush(o); invalidate(o);
-		crumb(o, ++h->crumb);
-		end(h, o);
-		if (waitCrumb(h, h->crumb, 1000000)) {
-			got = HGT_RO_COMMAND | HGT_RO_COMMAND_RW;
-			for (uint32_t i = 0; i < 1024; i++) { if (d[1024 + i]) got &= ~HGT_RO_COMMAND; if (d[2048 + i] != (i % 341 ? 0 : 0x600d + i)) got &= ~HGT_RO_COMMAND_RW; }
-		} else { LOG(h, "read-only pages: no answer, ipehr %x", rd(h, RING_IPEHR)); reset(h); }
-		hgtUnmap(h, k, va, 3);
-		if (!h->lost && h->cur == k && got && leave(h)) {                     // the same from the execution units: the clearing job's marks
+		const bool in = enter(h, k);
+		if (in) {
+			Out o = begin(h, JOB_DW);
+			invalidate(o); batch(o, va); flush(o); invalidate(o);
+			crumb(o, ++h->crumb);
+			end(h, o);
+		}
+		const bool answer = in && waitCrumb(h, h->crumb, 1000000);
+		if (answer) got = HGT_RO_COMMAND | HGT_RO_COMMAND_RW;
+		else { LOG(h, "read-only pages: no answer%s; asked at %x, the clearing's data at %x", in ? "" : ", the engine didn't take the directory", va, h->euVa); where(h); }
+		bool through = false;
+		for (uint32_t i = 0; i < 1024; i++) { if (d[1024 + i]) { got &= ~HGT_RO_COMMAND; through = true; } if (d[2048 + i] != (i % 341 ? 0 : 0x600d + i)) got &= ~HGT_RO_COMMAND_RW; }
+		*silent = !answer && !through;                      // a store that went through is an answer, too
+		if (through) LOG(h, "read-only pages: a command wrote to one");
+		if (answer && !h->lost && h->cur == k && got && leave(h)) {              // the same from the execution units: the clearing job's marks
 			h->cur = nullptr;
+			// out of the directory before the clearing job's table moves, which may come to the same place
+			dirEntry(h, k, va >> TABLE, k->scratchPT.bus[0]);
+			table = k->pt[va >> TABLE]; k->pt[va >> TABLE] = HgtMem{};
 			if (clearEU(h, 1)) {
 				got |= HGT_RO_UNITS_RW;
+				LOG(h, "read-only pages: now a clearing whose marks can't be written, it has to fail");
 				h->marksRO = true;
 				const bool all = clearEU(h, 1);
 				h->marksRO = false;
@@ -1915,9 +1946,26 @@ uint32_t hgtReadOnly(Hgt *h)
 			}
 		}
 	}
+	if (!table.cpu && k->pt[va >> TABLE].cpu) {
+		dirEntry(h, k, va >> TABLE, k->scratchPT.bus[0]);
+		table = k->pt[va >> TABLE]; k->pt[va >> TABLE] = HgtMem{};
+	}
 	if (!h->lost && !reset(h, true)) lose(h);               // whatever that has left behind; no translation of the three pages lives on
 	h->residue = HGT_NOBODY;                                // the first client gets cleared units: here a clearing was made to fail
-	drop(h, &m);
+	drop(h, &m); drop(h, &table);
+	*silent = *silent && !h->lost;
+	return got;
+}
+uint32_t hgtReadOnly(Hgt *h)
+{
+	h->roGood = false;
+	if (!hgtIdle(h) || h->lost) return 0;
+	bool silent;
+	uint32_t got = readOnlyOnce(h, &silent);
+	if (silent) {                                           // nothing was shown either way: once more, on an engine that has been reset. What was shown stands
+		LOG(h, "read-only pages: nothing seen, the engine is reset: second and last try");
+		got = readOnlyOnce(h, &silent);
+	}
 	LOG(h, "read-only pages: a command's store %s, a shader's %s (%x)", ~got & HGT_RO_COMMAND_RW ? "arrives nowhere, nothing shown" : got & HGT_RO_COMMAND ? "is stopped" : "GOES THROUGH",
 	    ~got & HGT_RO_UNITS_RW ? "arrives nowhere, nothing shown" : got & HGT_RO_UNITS ? "is stopped" : "GOES THROUGH", got);
 	h->roGood = got == HGT_RO_GOOD && !h->lost;

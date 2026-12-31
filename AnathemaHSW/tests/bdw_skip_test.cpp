@@ -17,6 +17,7 @@ struct Rig {
 		for (uint32_t i = 0; i < 4; i++) { s.reg[0x2270 + i * 8] = (uint32_t)dir.bus[i]; s.reg[0x2274 + i * 8] = (uint32_t)(dir.bus[i] >> 32); }
 		s.reg[GFX_MODE] = PPGTT_ENABLE;
 		((uint64_t *)dir.cpu)[0] = table.bus[0] | 3;
+		for (uint32_t i = 0; i < 4; i++) s.holdDirs(0x2270 + i * 8);               // loaded, as a write from the ring would do it
 		uint64_t *t = (uint64_t *)table.cpu;
 		t[AT >> 12] = page[0].bus[0] | 3; t[OUT >> 12] = page[1].bus[0] | 3; t[RO >> 12] = page[2].bus[0] | 1;
 		memset(page[1].cpu, 0xee, 4096);

@@ -319,9 +319,59 @@ static void readOnly()
 		OK(!r.h.lost && hgtIdle(&r.h) && !r.h.marksRO);
 		r.s.roIgnored = false;
 		OK(r.open(0) == !bad);                  // nobody gets the engine of a chip that fails
-		if (!bad) OK(!r.send(0, store(0x40000000, 5)) && r.settle() && *r.word(0, 0) == 5);
+		if (!bad && r.c[0]) OK(!r.send(0, store(0x40000000, 5)) && r.settle() && *r.word(0, 0) == 5);
 		clean(r);
 		r.stop();
+	}
+	auto said = [](Rig &r, const char *x) { int n = 0; for (size_t at = 0; (at = r.s.said.find(x, at)) != std::string::npos; at++) n++; return n; };
+	// The pages' own table comes before the directory is loaded, whether the chip keeps old entries or not and wherever the clearing job lies; nothing is left twice, one reset, no memory stays behind
+	static const std::vector<uint32_t> at[] = {{5, 7, 5}, {9, 5, 7}, {7, 5, 1}, {1023, 7, 5}};
+	for (int i = 0; i < 8; i++) {
+		Rig r; r.s.fresh = i & 1; r.s.places = at[i / 2];
+		const int live = r.s.live, resets = r.s.resets;
+		OK(!r.e && hgtReadOnly(&r.h) == HGT_RO_GOOD && r.h.roGood);
+		OK(r.s.live == live && r.s.resets == resets + 1 && !r.s.staleDirs);
+		OK(!said(r, "come to rest") && !said(r, "no answer") && !said(r, "last try"));
+		int tables = 0; for (const HgtMem &m : r.h.space[0].pt) tables += m.cpu != nullptr;
+		OK(tables == 1);
+		OK(r.open(0) && !r.send(0, store(0x40000000, 5)) && r.settle() && *r.word(0, 0) == 5);
+		clean(r); r.stop();
+	}
+	// No answer once: a second try after a reset, which has to show all four itself. Twice: nobody gets the engine. A write that went through is an answer, and there is no second try
+	for (int n = 1; n < 4; n++) {
+		Rig r; r.s.mute = n;
+		const int live = r.s.live;
+		const uint32_t got = hgtReadOnly(&r.h);
+		OK(got == (n == 1 ? HGT_RO_GOOD : 0) && r.h.roGood == (n == 1) && !r.h.lost && r.s.live == live);
+		OK(said(r, "last try") == 1 && said(r, "no answer") == (n == 1 ? 1 : 2) && said(r, "directory loaded ") == said(r, "no answer") && said(r, "client 0's; for acthd memory has table") == said(r, "no answer"));
+		r.s.mute = 0;
+		OK(r.open(0) == (n == 1));
+		if (r.c[0]) OK(!r.send(0, store(0x40000000, 5)) && r.settle() && *r.word(0, 0) == 5);
+		clean(r); r.stop();
+	}
+	for (int bad = 0; bad < 2; bad++) {
+		Rig r; r.s.mute = 1; r.s.muteLate = true; r.s.roIgnored = bad;
+		const uint32_t got = hgtReadOnly(&r.h);
+		OK(r.h.roGood == !bad && said(r, "last try") == !bad && said(r, "a command wrote to one") == bad);
+		if (bad) OK(got != HGT_RO_GOOD && !r.open(0)); else OK(got == HGT_RO_GOOD);
+		clean(r); r.stop();
+	}
+	{ Rig r; r.s.lazyThread = 100; r.s.lazyTimes = 1; OK(hgtReadOnly(&r.h) == HGT_RO_GOOD && said(r, "last try") == 1); clean(r); r.stop(); }        // a clearing that missed one thread once
+	// Whoever has the engine gets more memory: new tables, which the chip sees only when the directory is loaded again. Before a job, while one runs, and for the copies' own window
+	for (int runs = 0; runs < 2; runs++) {
+		Rig r; OK(!r.e && r.open(0));
+		HgtMem m[6] = {};
+		for (uint32_t i = 0; i < 6; i++) {
+			const uint32_t va = 0x50000000 + i * 0x200000;
+			OK(!r.send(0, runs ? std::vector<uint32_t>{MI(OP_WORK, 0), 300} + store(0x40000000 + i * 4, i + 1) : store(0x40000000 + i * 4, i + 1)));
+			if (!runs) OK(r.settle());
+			OK(r.s.alloc(2, &m[i]) && !hgtMap(&r.h, r.c[0], va, m[i].bus, 2) && !r.send(0, store(va + 4096, i + 77)));
+			if (!runs) OK(r.settle());
+		}
+		OK(r.settle());
+		for (uint32_t i = 0; i < 6; i++) OK(*r.word(0, i) == i + 1 && ((uint32_t *)m[i].cpu)[1024] == i + 77);
+		OK(!r.s.staleDirs && !r.h.st.hangs);
+		clean(r); r.stop(); for (HgtMem &x : m) if (x.cpu) r.s.free(&x);
 	}
 	Rig r([](Sim &s) { (void)s; });         // a chip that answers nothing is no good chip
 	r.s.frozen = true;
@@ -427,6 +477,7 @@ static uint32_t stageMax, stageNow; static std::map<uint32_t, uint32_t> stageWro
 }
 int main(int argc, char **argv)
 {
+	setvbuf(stdout, nullptr, _IOLBF, 0);
 #ifdef HGT_MARKS_TEST_NEVER_SHIP
 	marksBuild();
 #elif defined(REAL_CHECKER)
@@ -435,6 +486,7 @@ int main(int argc, char **argv)
 	places(); alone(); readOnly(); stages();
 #else
 	places(); readOnly();
+	if (argc > 1 && !strcmp(argv[1], "readonly")) { printf("bdw: %d checks, %d failed\n", checks, failed); return failed != 0; }
 	for (int i = 0; i < 2; i++) { Sim::thin = !i; works(); pieces(); secrets(); clearing(); }      // first with a reset that clears no more than it must: it comes before every other client and would hide what the switch itself forgets
 	faults(); stages();
 #endif

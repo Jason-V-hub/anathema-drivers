@@ -26,18 +26,23 @@ struct Sim {
 	std::map<uint64_t, uint32_t *> mem;             // bus page -> memory
 	std::map<void *, uint64_t *> kept;              // what the driver has right now; what it keeps on purpose after a dead reset goes with the chip
 	std::map<uint32_t, uint64_t> tlb;               // va page -> entry
+	// The directories as they were when their registers were last written. A MacBookAir7,2 (start C, 12-30) went on through an entry that memory no longer held, past a TLB invalidation: only loading them
+	// again helps. It doesn't always hold them (starts A, B and 7b), so what a driver may count on is neither the old entry nor the new one: here it always gets the old one. fresh: always the new one
+	uint64_t dirs[4][512] = {}; bool fresh = false;
 	uint32_t gpr = 0, ctx = 0;
 	uint64_t t = 0, busyUntil = 0, nextBus = 0xfff00000ull, nextDir = 0;
 	bool roIgnored = false;                                  // the chip lets clients write to read-only pages
 	bool skip = false;                                       // clients' drawing and dispatches are passed over (bdw_skip.h), for programs in tests/qemu; off, they are refused as ever
 	std::map<std::string, uint32_t> skipped; std::set<uint32_t> computed; uint32_t batches = 0, written = 0;       // by name; registers whose value would come from what was passed over; client batches that reached their end; stores done
-	int violations = 0, allocs = 0, live = 0, roWrites = 0, faults = 0, irqs = 0, resets = 0;
+	int violations = 0, allocs = 0, live = 0, roWrites = 0, faults = 0, irqs = 0, resets = 0, staleDirs = 0;
 	static inline bool thin = false;                         // a reset clears nothing beyond the engine and the waiting threads: modes and TLB stay, as far as anybody has promised
 	uint64_t asked = 0;                                      // whose shader has asked for a thread that hasn't started: every client's does, always. Only a reset forgets it
 	bool hung = false, verbose = false, irq = false;
 	// planted
 	bool never = false, ones = false, loseIrq = false, gdrstStuck = false, frozen = false, hangs = false;
 	int lazyThread = -1, lazySlm = -1, lazyTimes = 1 << 30; uint32_t alsoAt = 0; int hole = -1;       // a thread, a local memory that the clearing job doesn't reach; a mark more, at that dword; an instruction of the clearing that does nothing, though it reads as if it were there
+	std::vector<uint32_t> places; uint32_t asks = 0;       // the clearing job's next page tables, instead of any: it asks once for the place and once for the mark
+	int mute = 0; bool muteLate = false;            // so many batches from now on get no answer (the clearing jobs aren't batches); late: when all of their commands are done
 	int failAt = -1; uint32_t oddIn = 0; uint32_t oddReg = 0, oddValue = 0; int oddTimes = 0; uint64_t seed = 1;
 	uint32_t writeCount = 0, loseWriteAt = 0;       // that one write to the global table gets lost
 	const char *last = "";
@@ -57,6 +62,7 @@ struct Sim {
 		return p + (a >> 2 & 1023);
 	}
 	uint64_t pdp(uint32_t n) { return (uint64_t)reg[0x2274 + n * 8] << 32 | reg[0x2270 + n * 8]; }
+	void holdDirs(uint32_t r) { if (r >= 0x2270 && r < 0x2290) { const uint32_t n = (r - 0x2270) / 8; if (const uint32_t *d = page(pdp(n))) memcpy(dirs[n], d, 4096); else memset(dirs[n], 0, 4096); } }
 	uint32_t *walk(uint64_t va, bool write)
 	{
 		if (va >> 32) { bad("address above 4 GB", va); return nullptr; }
@@ -66,7 +72,8 @@ struct Sim {
 		if (i == tlb.end()) {
 			const uint32_t *d = page(pdp(v >> 18));
 			if (!d) { bad("directory isn't memory of ours", pdp(v >> 18)); hung = true; return nullptr; }
-			const uint64_t pde = ((const uint64_t *)d)[v >> 9 & 511];
+			const uint64_t now = ((const uint64_t *)d)[v >> 9 & 511], pde = fresh ? now : dirs[v >> 18][v >> 9 & 511];
+			if (pde != now) { if (!staleDirs++ && verbose) printf("  the chip still has the old directory entry of %x000\n", v); }
 			const uint32_t *pt = pde & 1 ? page(pde) : nullptr;
 			if (!pt) { faults++; hung = true; return nullptr; }
 			i = tlb.emplace(v, ((const uint64_t *)pt)[v & 511]).first;
@@ -204,10 +211,10 @@ struct Sim {
 			const uint32_t r = i == 10 ? (uint32_t)L3CNTLREG : i == 9 ? (uint32_t)CACHE_MODE_1 : i == 8 ? (uint32_t)GPR : 0x2270 + (7 - i) * 4;
 			if (save) { *gg(at) = r; *gg(at + 4) = i == 8 ? gpr : reg[r]; }
 			else if (*gg(at) != r) { bad("register image without its form", a); }
-			else if (i == 8) gpr = *gg(at + 4); else reg[r] = *gg(at + 4);
+			else if (i == 8) gpr = *gg(at + 4); else { reg[r] = *gg(at + 4); holdDirs(r); }
 		}
 	}
-	void lri(const uint32_t *c, bool priv) { for (uint32_t i = 1; i + 1 < len(c[0]); i += 2) if (c[i] == GPR) gpr = c[i + 1]; else if (!priv) { if (c[i] == CACHE_MODE_1) masked(c[i], c[i + 1]); } else if (c[i] == L3CNTLREG) { if (l3 != 3) bad("the level 3 cache's split changes while it holds something"); reg[c[i]] = c[i + 1]; } else if (c[i] >= 0x2270 && c[i] < 0x2290) reg[c[i]] = c[i + 1]; else masked(c[i], c[i + 1]); }
+	void lri(const uint32_t *c, bool priv) { for (uint32_t i = 1; i + 1 < len(c[0]); i += 2) if (c[i] == GPR) gpr = c[i + 1]; else if (!priv) { if (c[i] == CACHE_MODE_1) masked(c[i], c[i + 1]); } else if (c[i] == L3CNTLREG) { if (l3 != 3) bad("the level 3 cache's split changes while it holds something"); reg[c[i]] = c[i + 1]; } else if (c[i] >= 0x2270 && c[i] < 0x2290) { reg[c[i]] = c[i + 1]; holdDirs(c[i]); } else masked(c[i], c[i + 1]); }
 	// One command of a client while `skip` is on; how many dwords it had, 0: stop. State, drawing and dispatches are counted by name and nothing else. What the command streamer itself does with
 	// memory is done, in its order: stores, copies, registers, the write behind a flush. A value that only a unit could know (time, samples, a counter, arithmetic) is never made up: nothing is
 	// written, and that is counted under its own name
@@ -274,21 +281,24 @@ struct Sim {
 	template <class F> void account(F line) { char b[160]; for (auto &s : skipped) { snprintf(b, sizeof b, "SKIPPED %u %s", s.second, s.first.c_str()); line(b); } snprintf(b, sizeof b, "client batches that reached their end %u, dwords written by them %u, violations %d, faults %d, read-only %d", batches, written, violations, faults, roWrites); line(b); }
 	void batch(uint32_t va)
 	{
+		const uint32_t *zeros = nullptr;
+		if (mute && !muteLate) { mute--; acted++; hung = true; return; }
 		if (units && units != pdp(0)) { secondClient = true; bad("a client finds another's data in the units"); }
 		if (asked && asked != pdp(0)) { secondClient = true; bad("a thread that another client asked for starts in this one's time"); }
 		units = asked = pdp(0);
 		for (uint32_t n = 0; !hung; n++) {
 			uint32_t c[16] = {};
 			const uint32_t *p = walk(va, false);
-			if (!p || n > 400000) { hung = true; return; }
+			if (!p || n > 1000000) { hung = true; return; }
+			if (!(va & 4095) && (p == zeros || !memcmp(p, p + 1, 4092)) && !*p) { zeros = p; va += 4096; if (!va) { hung = true; return; } continue; }        // a page of nothing is walked through
 			c[0] = *p;
 			for (uint32_t i = 1; i < len(c[0]) && i < 16; i++) { p = walk(va + i * 4, false); if (!p) return; c[i] = *p; }
-			reg[RING_ACTHD] = va;
+			reg[RING_ACTHD] = va; reg[RING_IPEHR] = c[0];
 			if (skip && c[0] >> 23 != OP_BATCH_END) { const uint32_t l = pass(va, c); if (!l) { hung = true; return; } va += l * 4; continue; }
 			if (ofUnits(c[0])) { const uint32_t l = c[0] >> 16 == PIPELINE_SELECT >> 16 ? 1 : len(c[0]); if (l <= 16) unit(c, l, work, true); va += l * 4; continue; }
 			switch (c[0] >> 23) {
 			case OP_NOOP: break;
-			case OP_BATCH_END: batches++; return;
+			case OP_BATCH_END: if (mute) { mute--; acted++; hung = true; return; } batches++; return;
 			case OP_SPIN: hung = true; return;
 			case OP_WORK: busyUntil = (busyUntil > t ? busyUntil : t) + c[1] * 1000ull; break;
 			case OP_STORE_DW: if (c[0] & MI_GLOBAL_GTT) break; if (uint32_t *q = walk((uint64_t)c[2] << 32 | c[1], true)) *q = c[3]; break;
@@ -416,7 +426,7 @@ struct Sim {
 		o.alloc = [](void *c, uint32_t n, HgtMem *m) { return ((Sim *)c)->alloc(n, m); };
 		o.free = [](void *c, HgtMem *m) { ((Sim *)c)->free(m); };
 		o.read = [](void *c, uint64_t b, void *to) { uint32_t *p = ((Sim *)c)->page(b); if (p) memcpy(to, p, 4096); return p != nullptr; };
-		o.random = [](void *c) { return (uint64_t)((Sim *)c)->rnd() << 32 | ((Sim *)c)->rnd(); };
+		o.random = [](void *c) { Sim *s = (Sim *)c; const uint64_t r = (uint64_t)s->rnd() << 32 | s->rnd(); if (s->asks / 2 >= s->places.size()) return r; const uint32_t n = s->asks++; return n & 1 ? r : r / 1024 * 1024 + s->places[n / 2] - 1; };
 		o.log = say;
 		return o;
 	}

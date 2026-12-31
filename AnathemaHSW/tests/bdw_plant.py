@@ -47,10 +47,21 @@ plants = [
  # the probe for read-only pages
  ("the probe's page is writable", ".cpu)[i] = pteRO(m.bus[i]);", ".cpu)[i] = pteOf(m.bus[i]);"),
  ("the probe's marks are writable", "if (h->marksRO) for", "if (false) for"),
- ("the probe doesn't look at the page", "if (d[1024 + i]) got &= ~HGT_RO_COMMAND;", ""),
+ ("the probe doesn't look at the page", "if (d[1024 + i]) { got &= ~HGT_RO_COMMAND; through = true; }", ""),
  ("the probe doesn't look at the marks", "if (!all && !h->lost && !hgtClearSeen((const volatile uint32_t *)h->eu.cpu, h->mark)) got", "if (!h->lost) got"),
  ("a chip that fails the probe is opened", "if (!h->roGood) {", "if (false) {"),
  ("the probe's answer is always good", "h->roGood = got == HGT_RO_GOOD && !h->lost;", "h->roGood = true;"),
+ # the chip goes by the directory as it was when it was loaded (start C, 2026-12-30)
+ ("directory: the probe maps behind its loading", ("\tif (!hgtMap(h, k, va, m.bus, 3)) {\n", "const bool in = enter(h, k);"), ("\tif (enter(h, k) && !hgtMap(h, k, va, m.bus, 3)) {\n", "const bool in = true;")),
+ ("directory: more memory isn't noted", "\t\tif (h->cur == s) s->stale = true;                   // the chip read", "\t\t// the chip read"),
+ ("directory: the copies' tables aren't noted", "\t\tif (h->cur == s) s->stale = true;\n\t}\n\treturn true;", "\t}\n\treturn true;"),
+ ("directory: the note is ignored", "if (j.s != h->cur || j.s->stale) {", "if (j.s != h->cur) {"),
+ ("directory: not loaded where the clearing's table moved", "\t\tload(o, k);\n\t\tinvalidate(o);\n\t\tstate8(o);", "\t\tinvalidate(o);\n\t\tstate8(o);"),
+ ("probe: the kernel's space is left twice", "\tif (left) h->cur = nullptr; ", "\tif (left) ; "),
+ ("probe: no second try", "\tif (silent) { ", "\tif (false) { "),
+ ("probe: a second try behind a write that went through", "*silent = !answer && !through;", "*silent = !answer;"),
+ ("probe: a second try whatever was seen", "*silent = !answer && !through;", "*silent = true;"),
+ ("probe: its table stays, the clearing's comes on top", "\t\t\ttable = k->pt[va >> TABLE]; k->pt[va >> TABLE] = HgtMem{};\n\t\t\tif", "\t\t\tif"),
  # for one program (HGT_CLEAR_PROVEN 0)
  ("a second program gets in", "if (h->taken && (", "if (false && (", "one"),
  ("the first program is forgotten", "\t\th->taken = true;\n", "", "one"),

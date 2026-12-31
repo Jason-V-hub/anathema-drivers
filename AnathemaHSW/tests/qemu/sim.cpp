@@ -21,7 +21,7 @@ void bdwPower(void *c)
 	Sim *s = (Sim *)c, n;
 	account(s);
 	n.gtt = s->gtt; n.ram = s->ram; n.ramOf = s->ramOf; n.tell = s->tell;
-	n.roIgnored = s->roIgnored; n.skip = s->skip; s->skipped.clear(); s->computed.clear(); s->batches = s->written = 0; n.violations = s->violations; n.jobs = s->jobs; n.resets = s->resets; n.irqs = s->irqs; n.t = s->t;
+	n.roIgnored = s->roIgnored; n.skip = s->skip; n.fresh = s->fresh; std::memset(s->dirs, 0, sizeof s->dirs); s->skipped.clear(); s->computed.clear(); s->batches = s->written = 0; n.violations = s->violations; n.jobs = s->jobs; n.resets = s->resets; n.irqs = s->irqs; n.t = s->t;
 	std::swap(s->reg, n.reg); std::swap(s->tlb, n.tlb);
 	s->gpr = s->ctx = 0; s->busyUntil = 0; s->hung = s->irq = s->frozen = s->never = s->ones = s->hangs = false; s->units = 0xdead; s->l3 = 0;
 }
@@ -29,14 +29,18 @@ uint32_t bdwRead(void *c, uint32_t r, uint64_t now) { Sim *s = (Sim *)c; if (now
 void bdwWrite(void *c, uint32_t r, uint32_t v, uint64_t now) { Sim *s = (Sim *)c; if (now > s->t) s->t = now; s->wr(r, v); }
 void bdwFault(void *c, const char *what)
 {
+	if (const char *more = strchr(what, '+')) { bdwFault(c, std::string(what, more - what).c_str()); bdwFault(c, more + 1); return; }      // skip+mute=1
 	Sim *s = (Sim *)c; const std::string w = what;
 	s->frozen = w == "frozen"; s->never = w == "never"; s->ones = w == "silent"; s->hangs = w == "hangs"; if (w == "hang") s->hung = true;
 	if (w == "readonly") s->roIgnored = true;          // clients can write to read-only pages: the chip is like that, for good
 	if (w == "skip") s->skip = true;                   // drawing and dispatches are passed over and counted: bdw_skip.h
+	if (sscanf(what, "mute=%d", &s->mute) > 0) s->muteLate = false;       // so many batches get no answer at all, then it answers again
+	if (sscanf(what, "mutelate=%d", &s->mute) > 0) s->muteLate = true;    // the same with all of their commands done
+	if (w == "fresh") s->fresh = true;                                            // it always sees the newest directory entry
 	s->oddIn = !strncmp(what, "odd=", 4) ? (uint32_t)atoi(what + 4) : 0;
 }
 void bdwSaid(void *c, char *to, size_t n)
 {
 	Sim *s = (Sim *)c;
-	snprintf(to, n, "violations %d last '%s' clearings %d resets %d interrupts %d faults %d read-only %d%s", s->violations, s->last, s->jobs, s->resets, s->irqs, s->faults, s->roWrites, s->hung ? " HUNG" : "");
+	snprintf(to, n, "violations %d last '%s' clearings %d resets %d interrupts %d faults %d read-only %d old directory entries %d%s", s->violations, s->last, s->jobs, s->resets, s->irqs, s->faults, s->roWrites, s->staleDirs, s->hung ? " HUNG" : "");
 }
