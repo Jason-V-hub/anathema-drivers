@@ -946,7 +946,8 @@ static void test_given_calls(void) {
 #define OK(e) ((e) == 0)
 static int named(struct proc *p, const char *name) { uint64_t r[3] = { (uintptr_t)name }; return call(p, 1, r); }
 static void test_given_names(void) {
-    struct fsock t4 = { AF_INET, 1, 6 }, sys = { AF_SYSTEM, 2, 2 };
+    struct fsock t4 = { AF_INET, 1, 6 }, t6 = { AF_INET6, 1, 6 }, sys = { AF_SYSTEM, 2, 2 };
+    static const char one6[16] = { 0x20, 1, [15] = 1 };
     static const struct { const char *name; int inet, other, write, read, fork; } c[] = { /* 1: allowed */
         { "no-internet", 0, 1, 1, 1, 1 }, { "no-network", 0, 0, 1, 1, 1 }, { "no-write", 1, 1, 0, 1, 1 }, { "pure-computation", 0, 0, 0, 0, 0 } };
     for (int i = 0; i < 4; i++) {
@@ -954,6 +955,8 @@ static void test_given_names(void) {
         p->tc = 1, p->ident = "com.apple.sandbox-exec";
         assert(!named(p, c[i].name));
         assert(OK(CON(t4, sa(AF_INET, "\1\2\3\4", 80))) == c[i].inet && OK(CON(sys, (struct sockaddr *)0)) == c[i].other && OK(AS(p, file_case(25))) == (i == 0 || i == 2));
+        /* the older and the newer internet alike: a profile that shut only one of them would shut nothing */
+        assert(OK(CON(t6, sa(AF_INET6, one6, 80))) == c[i].inet && OK(SND(t6, sa(AF_INET6, one6, 80))) == c[i].inet && OK(NEW(AF_INET6)) == OK(NEW(AF_INET)));
         assert(OK(AS(p, file_case(10))) == c[i].write && OK(AS(p, file_case(19))) == c[i].write && OK(AS(p, file_case(0))) == c[i].read && opens(p, G_f) == c[i].read);
         assert(OK(forks(p, kid)) == c[i].fork);
         if (c[i].fork) assert(OK(CON(t4, sa(AF_INET, "\1\2\3\4", 80))) == c[i].inet), exits(kid);
