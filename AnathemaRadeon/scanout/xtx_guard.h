@@ -113,9 +113,19 @@ xtx_guard_in_use(uint64_t requested, uint32_t lo, uint32_t hi)
 	return (!(hi & 0xf0000000u) && (((uint64_t)(hi & 0xffff) << 32) | lo) == requested);
 }
 
+/* Capture status alongside the programmed bits from the same register reads.
+ * The display planner still uses the programmed state, never these hints. */
+enum {
+	XTX_HUBP_NO_REQ = 0x2, XTX_HUBP_IN_BLANK = 0x8,
+	XTX_HUBP_XRQ_EMPTY = 0xf0000, XTX_OTG_CURRENT = 0x10000
+};
+struct xtx_pipe_controls {
+	uint32_t hubp[XTX_PIPES], otg[XTX_PIPES];
+};
+
 /* Takes the state from the registers. On a refusal *state is all zeros. */
 static inline enum xtx_guard_result
-xtx_guard_sample(const struct xtx_guard_regs *io, struct xtx_guard_state *state)
+xtx_guard_observe(const struct xtx_guard_regs *io, struct xtx_guard_state *state, struct xtx_pipe_controls *controls)
 {
 	static const struct xtx_guard_state none = { 0, 0, 0, { { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
 	    { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
@@ -127,8 +137,10 @@ xtx_guard_sample(const struct xtx_guard_regs *io, struct xtx_guard_state *state)
 	    XTX_INUSE, XTX_INUSE_HIGH };
 	const uint32_t ones = UINT32_MAX;
 	struct xtx_guard_state now = none;
+	struct xtx_pipe_controls raw = { { 0 }, { 0 } };
 	uint32_t n, i, cntl, otg, v[8];
 
+	if (controls) *controls = raw;
 	if (!state)
 		return (XTX_GUARD_BAD_INPUT);
 	*state = none;
@@ -148,6 +160,8 @@ xtx_guard_sample(const struct xtx_guard_regs *io, struct xtx_guard_state *state)
 		if (!xtx_guard_read1(io, io->dcn_base, XTX_HUBP_CNTL + n * XTX_HUBP_STRIDE, &cntl) || cntl == ones ||
 		    !xtx_guard_read1(io, io->dcn_base, XTX_OTG_CONTROL + n * XTX_OTG_STRIDE, &otg) || otg == ones)
 			return (XTX_GUARD_UNREADABLE);
+		raw.hubp[n] = cntl;
+		raw.otg[n] = otg;
 		p->blank = cntl & 1;
 		p->timing = cntl >> 4 & 15;
 		p->running = otg & 1;
@@ -182,7 +196,14 @@ xtx_guard_sample(const struct xtx_guard_regs *io, struct xtx_guard_state *state)
 		p->cursor_address = (uint64_t)(v[2] & 0xffff) << 32 | v[1];
 	}
 	*state = now;
+	if (controls) *controls = raw;
 	return (XTX_GUARD_OK);
+}
+
+static inline enum xtx_guard_result
+xtx_guard_sample(const struct xtx_guard_regs *io, struct xtx_guard_state *state)
+{
+	return xtx_guard_observe(io, state, 0);
 }
 
 /* the RGB formats the display controller is given for a desktop; 0: another one, such as planar video with a second surface */

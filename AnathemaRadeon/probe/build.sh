@@ -10,6 +10,17 @@ here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../../../../.." && pwd)
 kextld=${KEXTLD:-$repo/target/release/anathema-kextld}
 out=$here/build
+case "${RADEON_P0_XTX_ONLY:-0}" in
+    0) ;;
+    1)
+        if [[ ${RADEON_P0_APERTURE_ONLY-1} != 1 ]]; then
+            echo "XTX P0 requires RADEON_P0_APERTURE_ONLY=1" >&2; exit 2
+        fi
+        RADEON_P0_APERTURE_ONLY=1
+        out=$here/build-xtx
+        ;;
+    *) echo "RADEON_P0_XTX_ONLY must be 0 or 1" >&2; exit 2 ;;
+esac
 rm -rf "$out" && mkdir -p "$out/AnathemaRadeonP0.kext/Contents/MacOS"
 # libsa last: it supplies string.h, and its machine/ headers must not shadow bsd's
 inc=(-I"$here" -I"$here/../include" -I"$XNU/EXTERNAL_HEADERS" -I"$XNU/bsd" -I"$XNU/osfmk" -I"$XNU/libkern"
@@ -22,9 +33,26 @@ case "${RADEON_P0_APERTURE_ONLY:-0}" in
     1) cflags+=(-DRADEON_P0_APERTURE_ONLY=1) ;;
     *) echo "RADEON_P0_APERTURE_ONLY must be 0 or 1" >&2; exit 2 ;;
 esac
+if [[ ${RADEON_P0_XTX_ONLY:-0} == 1 ]]; then
+    cflags+=(-DRADEON_P0_XTX_ONLY=1)
+fi
 clang "${cflags[@]}" -c "$here/radeon_probe.c" -o "$out/radeon_probe.o"
 clang "${cflags[@]}" -c "$here/info.c" -o "$out/info.o"
 clang++ "${cflags[@]}" "${cxxflags[@]}" -c "$here/AnathemaRadeonP0.cpp" -o "$out/AnathemaRadeonP0.o"
 "$kextld" -o "$out/AnathemaRadeonP0.kext/Contents/MacOS/AnathemaRadeonP0" "$out"/*.o
-cp "$here/Info.plist" "$out/AnathemaRadeonP0.kext/Contents/"
+plist="$out/AnathemaRadeonP0.kext/Contents/Info.plist"
+if [[ ${RADEON_P0_XTX_ONLY:-0} == 1 ]]; then
+    sed 's/0x00001002\&amp;0x0000ffff/0x744c1002/' "$here/Info.plist" > "$plist"
+    python3 - "$plist" <<'PYPLIST'
+import plistlib, sys
+from pathlib import Path
+p = Path(sys.argv[1])
+info = plistlib.loads(p.read_bytes())
+info['OSBundleLibraries']['com.apple.iokit.IOPCIFamily'] = '2.9'
+p.write_bytes(plistlib.dumps(info, sort_keys=False))
+PYPLIST
+    grep -Fq '<string>0x744c1002</string>' "$plist" || { echo "unexpected PCI match template" >&2; exit 2; }
+else
+    cp "$here/Info.plist" "$plist"
+fi
 echo "$out/AnathemaRadeonP0.kext"

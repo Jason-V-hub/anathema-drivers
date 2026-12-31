@@ -33,6 +33,9 @@ struct rp_result {
 	uint16_t bin_major, bin_minor, bin_size, ip_version, num_dies;
 	int count;
 	struct rp_block block[RP_MAX_BLOCKS];
+#ifdef RADEON_P0_XTX_ONLY
+	int has_harvest_table;
+#endif
 };
 
 // 0 publishes all retained blocks. Excess blocks are an error. A negative
