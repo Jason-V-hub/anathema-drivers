@@ -189,6 +189,22 @@ static void anx_note(int kind, int id, uint64_t sub, const char *what, const cha
 /* appends " name=value" pieces to a summary */
 static size_t anx_cat(char *b, size_t cap, size_t at, const char *s) { return at + anx_strlcpy(b + at, s, cap - at); }
 
+#define ANX_PATH_MAX 1024
+/* A file's whole path for a log line, to be freed with IOFreeData(, ANX_PATH_MAX); 0: it has none, or no memory.
+ * vn_getpath gives nothing at all (ENOSPC) when the buffer is too small, not the part that fits: with a short one on
+ * the stack, programs deep inside an app (/System/Applications/X.app/Contents/PlugIns/...) were logged as "?". */
+static char *anx_log_path(struct vnode *vp) {
+    char *b = vp ? IOMallocZeroData_external(ANX_PATH_MAX) : 0;
+    int len = ANX_PATH_MAX;
+    if (b && vn_getpath(vp, b, &len)) IOFreeData(b, ANX_PATH_MAX), b = 0;
+    return b;
+}
+/* the end of a long path: that is the part that tells files apart */
+static const char *anx_tail(const char *s, size_t max) {
+    size_t n = strlen(s);
+    return n > max ? s + n - max : s;
+}
+
 /* ---- MAC hooks: logging stubs (hooks.h) ---- */
 static void anx_hook_args(const char *desc, const uint64_t *a, char *out, size_t cap) {
     char t[64];
@@ -198,11 +214,9 @@ static void anx_hook_args(const char *desc, const uint64_t *a, char *out, size_t
         t[0] = 0;
         switch (desc[i]) {
         case 'v': {
-            int len = sizeof t;
-            if (!a[i] || vn_getpath((struct vnode *)a[i], t, &len)) anx_strlcpy(t, a[i] ? "?" : "-", sizeof t);
-            /* keep the end of a long path: that is the part that tells files apart */
-            size_t n = strlen(t);
-            if (n > 40) anx_strlcpy(t, t + n - 40, sizeof t);
+            char *path = anx_log_path((struct vnode *)a[i]);
+            anx_strlcpy(t, path ? anx_tail(path, 40) : a[i] ? "?" : "-", sizeof t);
+            if (path) IOFreeData(path, ANX_PATH_MAX);
             break;
         }
         case 'p':
@@ -396,7 +410,6 @@ struct anx_cx {
     uint32_t ents; /* the size of the process's XML entitlements + 1, 0: not looked up yet */
 };
 #define ANX_COST_ENT_PARSE 16 /* steps a byte when a string entitlement is held: the whole XML is parsed for its value */
-#define ANX_PATH_MAX 1024
 #define ANX_DPATH_MAX (3 * ANX_PATH_MAX) /* a folded path: NFD may be longer than its input */
 
 /* entitlement name's string value into buf (cap bytes; buf NULL: only asked): its length, -1 when it is not a string */
@@ -895,17 +908,14 @@ static void anx_scopy(char *d, size_t cap, const char *s, uint32_t n) {
 }
 static void anx_exec_line(struct proc *p, struct vnode *vp, const struct anx_spawnattr *a, const char *name, uint32_t nlen,
                           const char *ent, int app, int plat, const char *what, int e) {
-    char many[40] = "", path[160], an[ANX_SA_NAME_MAX + 1], ac[100], pn[ANX_SA_NAME_MAX + 1];
-    int pl = sizeof path;
-    if (!vp || vn_getpath(vp, path, &pl)) anx_strlcpy(path, "?", sizeof path);
-    size_t n = strlen(path);
-    const char *tail = n > 100 ? path + n - 100 : path;
+    char many[40] = "", an[ANX_SA_NAME_MAX + 1], ac[100], pn[ANX_SA_NAME_MAX + 1], *path = anx_log_path(vp);
+    const char *tail = path ? anx_tail(path, 100) : "?";
     if (!e) {
-        uint32_t nth = anx_said_again(&anx_sa_said, anx_log_key(path, app, plat, anx_log_key(what, 0, 0, 0)));
-        if (!nth) return;
+        uint32_t nth = anx_said_again(&anx_sa_said, anx_log_key(path ? path : "?", app, plat, anx_log_key(what, 0, 0, 0)));
+        if (!nth) goto out;
         anx_many(many, sizeof many, nth);
     }
-    if (__atomic_fetch_sub(&anx_sa_lines, 1, __ATOMIC_RELAXED) <= 0) return;
+    if (__atomic_fetch_sub(&anx_sa_lines, 1, __ATOMIC_RELAXED) <= 0) goto out;
     anx_scopy(an, sizeof an, a ? a->name : "", a ? a->nlen : 0);
     anx_scopy(ac, sizeof ac, a ? a->ctr : "", a ? a->clen : 0);
     anx_scopy(pn, sizeof pn, name ? name : "", name ? nlen : 0);
@@ -915,6 +925,8 @@ static void anx_exec_line(struct proc *p, struct vnode *vp, const struct anx_spa
     anx_say(kprintf, "AnathemaSandbox: exec pid %d %s: spawn attribute name \"%s\" container \"%s\"; profile \"%s\"%s%s%s, app-sandbox %d, platform %d -> %s%s%s\n",
             proc_pid(p), tail, an, ac, pn, ent ? " (" : "", ent ? ent : "", ent ? ")" : "", app, plat, what,
             e ? (anx_spawnattr_on ? ": exec killed (EINVAL)" : ": would kill the exec (EINVAL), ansb_spawnattr=0") : "", many);
+out:
+    if (path) IOFreeData(path, ANX_PATH_MAX);
 }
 
 /* mpo_cred_check_label_update_execve: an exec with our attribute changes the label (the kernel then calls the hook
