@@ -496,6 +496,20 @@ static unsigned readFile(RecFile *f, char *buf, unsigned len)
     return n;
 }
 
+// Only open(2) looks at O_TRUNC, vnode_open() in a kext does not: the end of a longer file would stay behind what is written now.
+// Not inlined: the attributes are 400 bytes of stack, which the file system below persist_open() needs
+static __attribute__((noinline)) int cutFile(RecFile *f, off_t size)
+{
+    struct vnode_attr a;
+    int e = f->v ? vnode_getwithvid(f->v, f->vid) : ENOENT;
+    if (e) return e;
+    VATTR_INIT(&a);
+    VATTR_SET(&a, va_data_size, size);
+    e = vnode_setattr(f->v, &a, ctx);
+    vnode_put(f->v);
+    return e;
+}
+
 // ---- the history ----------------------------------------------------------------------------------------------
 static void histCompose(char *l)
 {
@@ -528,21 +542,16 @@ void mk_date(char *to, size_t size)
              s / 60 % 60, s % 60);
 }
 
-// Reads the history, keeps its last kHistMax - 1 boots, adds this one and writes it back (lock held). The file is only cut
-// when it was longer than it ever gets from us: a crash here otherwise leaves the old lines.
+// Reads the history, keeps its last kHistMax - 1 boots, adds this one and writes it back (lock held). A file that was longer (somebody
+// wrote into it, or lines were damaged) is cut after that, so this boot's line is the last one and a crash here leaves the old lines.
 static void histOpen(void)
 {
-    const unsigned cap = (kHistMax + 1) * kHistLine;        // a comment line and the boots
-    char *in = (char *)IOMallocZero(cap + 1), *out = (char *)IOMallocZero(cap);
+    const unsigned cap = (kHistMax + 1) * kHistLine, most = 2 * cap;        // a comment line and the boots; the newest are at the end of a longer file
+    char *in = (char *)IOMallocZero(most), *out = (char *)IOMallocZero(cap);
     int e = ENOMEM;
     mk_date(histDate, sizeof(histDate));
     if (in && out && !(e = openFile(&hist, kHistPath, O_CREAT))) {
-        unsigned got = readFile(&hist, in, cap + 1), n = 0, skip, k = 0;
-        if (got > cap) {
-            closeFile(&hist);
-            e = openFile(&hist, kHistPath, O_CREAT | O_TRUNC);
-            got = cap;
-        }
+        unsigned got = readFile(&hist, in, most), n = 0, skip, k = 0;
         // twice over the lines: count the boots, then copy the last ones
         for (int pass = 0; pass < 2 && hist.v; pass++) {
             skip = n > kHistMax - 1 ? n - (kHistMax - 1) : 0;
@@ -576,12 +585,14 @@ static void histOpen(void)
             histCompose(out + k * kHistLine);
             e = writeAt(&hist, "history file", out, (k + 1) * kHistLine, 0);
             histAt = k * kHistLine;
+            const int cut = !e && got > (k + 1) * kHistLine ? cutFile(&hist, (k + 1) * kHistLine) : 0;
+            if (cut) mk_log("history file: not cut (%d), older lines follow this boot's", cut);
             if (e) closeFile(&hist);    // a later line alone would leave a hole in the file
             else flushFile(&hist);      // the new length too: the flushes of the record do not cover it
         }
     }
     if (!hist.v) mk_trace_error("no history line for this boot: %s could not be written (%d)", kHistPath, e);
-    if (in) IOFree(in, cap + 1);
+    if (in) IOFree(in, most);
     if (out) IOFree(out, cap);
 }
 
