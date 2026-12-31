@@ -10,6 +10,8 @@ extern void smu_v13_0_0_set_ppt_funcs(struct smu_context *);
 #include "gfxhub_v2_1.h"
 #include "mmhub_v2_3.h"
 #include "mmhub_v3_0.h"
+#include "amdgpu_job.h"
+#include "xtx_model_cases.h"
 
 extern int discovery_requests;
 static struct amdgpu_device gpu;
@@ -18,10 +20,18 @@ static struct device dev;
 static const uint8_t *table;
 static unsigned int ready, size_reads, copies, unexpected, fb_reads;
 enum { VRAM_MB = 512 };
+#include "xtx_sdma_model.h"
+
+void __wrap_amdgpu_device_wreg(struct amdgpu_device *adev, uint32_t reg, uint32_t value, uint32_t flags)
+{
+	if (sim.active) model_io(adev, reg, flags, true, value);
+	else unexpected++;
+}
 
 /* Discovery and the framebuffer callbacks read only these synthetic words. */
 uint32_t __wrap_amdgpu_device_rreg(struct amdgpu_device *adev, uint32_t reg, uint32_t flags)
 {
+	if (sim.active) return model_io(adev, reg, flags, false, 0);
 	if (adev == &gpu && !flags) {
 		if (reg == 0x16061) { ready++; return 0x80000000; } /* MP0_SMN_C2PMSG_33 */
 		if (reg == 0xde3) { size_reads++; return VRAM_MB; } /* RCC_CONFIG_MEMSIZE */
@@ -172,6 +182,9 @@ static int check_combo_path(void)
 	return 0;
 }
 
+#include "xtx_model_amd.h"
+#include "xtx_model_order.h"
+
 int amd_discovery_test(const uint8_t *input, size_t n, unsigned int gc, unsigned int sdma, int apu, unsigned int slot)
 {
 	struct amdgpu_ip_block *copy = &gpu.ip_blocks[6], *selected;
@@ -199,6 +212,10 @@ int amd_discovery_test(const uint8_t *input, size_t n, unsigned int gc, unsigned
 	CHECK(apu || gpu.ip_blocks[9].version->type == AMD_IP_BLOCK_TYPE_MES);
 
 	CHECK(!framebuffer(apu));
+	if (discovery_model) {
+		CHECK(!apu && slot == 6);
+		return test_model(copy);
+	}
 
 	/* One firmware trial per process. The APU SMU requests no image. */
 	CHECK(slot < gpu.num_ip_blocks && ((slot >= 3 && slot <= 6) || slot == 9));

@@ -3,10 +3,14 @@
 #ifdef NDEBUG
 #error "This comparison requires active assertions"
 #endif
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include <assert.h>
 #include <stdio.h>
 #include "probe/host-tests/discovery_fixture.h"
 
+int discovery_model_order(void);
 int xkpi_init(int);
 int amd_discovery_test(const uint8_t *, size_t, unsigned gc, unsigned sdma, int apu, unsigned slot);
 
@@ -47,9 +51,24 @@ static void candidate(void *ctx, const char *block, const char *file)
 		if (expected[i] && !strcmp(expected[i], file)) listed[i]++;
 }
 
-// Never look up a file, even with a firmware directory set in the environment.
+// An empty harvest table for the v3 and v4 records.
+static size_t add_empty_harvest(size_t n)
+{
+	const unsigned bytes = 8 + 32 * 4;
+	assert(n + bytes <= sizeof(bin));
+	w32(n, 0x56524148); w32(n + 4, 1);
+	w16(28, n); w16(30, sum(n, bytes)); w16(32, bytes);
+	n += bytes;
+	w16(10, n); w16(8, sum(10, n - 10));
+	return n;
+}
+
+#include "xtx_model_host.h"
+
+// Only the explicit model modes supply an image. Ignore firmware search paths.
 int __wrap_xb_firmware(const char *name, const void **data, size_t *size)
 {
+	if (discovery_model) return model_firmware(name, data, size);
 	char path[64];
 	(void)data;
 	(void)size;
@@ -66,6 +85,12 @@ int main(int argc, char **argv)
 	struct rp_result result;
 	char error[128], prefix[32];
 	setvbuf(stdout, NULL, _IOLBF, 0);
+	if (argc == 2 && !strcmp(argv[1], "sdma-order")) {
+		if (discovery_model_order()) return 1;
+		puts("CPU model rejected high-bit truncation, late programming and an early halt");
+		return 0;
+	}
+	if (argc == 3 && select_model(argv[1])) return run_model(argv[1], argv[2]);
 	if ((argc != 2 && argc != 3) || (strcmp(argv[1], "apu") && strcmp(argv[1], "dgpu"))) return 2;
 	const int integrated = !strcmp(argv[1], "apu");
 	const char *which = argc == 3 ? argv[2] : "sdma";
@@ -76,14 +101,7 @@ int main(int argc, char **argv)
 	expected[1] = trial->retry;
 	_Static_assert(sizeof(apu) == sizeof(dgpu), "same number of blocks");
 	size_t n = build(integrated ? apu : dgpu, sizeof(apu) / sizeof(*apu), integrated ? 4 : 3, integrated);
-
-	// An empty harvest table for the v3 and v4 records.
-	const unsigned bytes = 8 + 32 * 4;
-	assert(n + bytes <= sizeof(bin));
-	w32(n, 0x56524148); w32(n + 4, 1);
-	w16(28, n); w16(30, sum(n, bytes)); w16(32, bytes);
-	n += bytes;
-	w16(10, n); w16(8, sum(10, n - 10));
+	n = add_empty_harvest(n);
 
 	assert(!rp_parse_discovery(bin, n, &result, error, sizeof(error)));
 	assert(rp_ucode_prefix(&result, 42, prefix, sizeof(prefix)));

@@ -66,6 +66,11 @@ for profile in apu dgpu; do
   done
 done
 "$out/chip/discovery" dgpu mes
+"$out/chip/discovery" sdma-order
+if [[ -n ${XTX_C8_DIR:-} ]]; then
+  echo "== linked SDMA 6 startup and copies (CPU model only)"
+  bash "$T/run_xtx_sdma_model.sh" "$out/chip/discovery" "$XTX_C8_DIR"
+fi
 
 # one run of the program: log name, then settings and arguments
 cez() {
