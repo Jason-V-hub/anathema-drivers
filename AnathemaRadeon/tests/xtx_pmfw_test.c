@@ -32,15 +32,131 @@ static struct {
 	u32 reply, previous;
 } pm;
 
+/* The driver buffer's MC address is a token in this CPU fixture. It must
+ * never be used as a pointer. Each half has a separate command and reply. */
+static const u64 table_token = 0x8123456000ULL;
+static struct {
+	bool active;
+	unsigned before[2], writes[2], after[2], diagnostics;
+	unsigned index;
+	u32 previous[2], reply[2];
+	u64 observed, accepted;
+} location;
+
+static u32 place_read(u32 reg)
+{
+	unsigned n = location.index;
+	if (reg == PM_RESP) {
+		if (n == 0 && location.after[0] == 2 && location.reply[0] == 1) {
+			n = ++location.index;
+		}
+		if (!location.writes[n] && ++location.before[n] <= 20)
+			return location.previous[n];
+		if (location.writes[n] == 3 && ++location.after[n] <= 20)
+			return location.after[n] == 1 ? 0 : location.reply[n];
+	} else if ((reg == PM_ARG || reg == PM_MSG) &&
+	           (location.before[n] == 20 || location.after[n] == 20)) {
+		unsigned bit = reg == PM_MSG ? 1 : 2;
+		if (location.diagnostics & bit) unexpected++;
+		location.diagnostics |= bit;
+		return reg == PM_MSG ? 0xe + n : (u32)(table_token >> (n ? 0 : 32));
+	}
+	unexpected++;
+	return 0;
+}
+
+static void place_write(u32 reg, u32 value)
+{
+	unsigned n = location.index, w = location.writes[n];
+	const unsigned shift = n ? 0 : 32;
+	const u32 ports[] = {PM_RESP, PM_ARG, PM_MSG};
+	const u32 values[] = {0, (u32)(table_token >> shift), 0xe + n};
+	if (location.before[n] != 1 || location.after[n] || w >= 3 ||
+	    reg != ports[w] || value != values[w]) {
+		unexpected++;
+		return;
+	}
+	if (w == 1) location.observed |= (u64)value << shift;
+	location.writes[n]++;
+}
+
+static bool pm_placed(void)
+{
+	return !location.active && location.accepted == table_token &&
+	    combo_smu.smu_table.driver_table.mc_address == location.accepted;
+}
+
+/* An empty address and suppressed access can both return zero with no
+ * traffic. Only a complete, successful high-then-low pair qualifies. */
+static int pm_place(u64 address, bool suppressed, unsigned fault, u32 prior, u32 status, int expected)
+{
+	struct smu_context *smu = &combo_smu;
+	struct smu_table_context *t = &smu->smu_table;
+	memset(&location, 0, sizeof(location));
+	for (unsigned n = 0; n < 2; ++n) {
+		location.previous[n] = n == fault ? prior : 1;
+		location.reply[n] = n == fault ? status : 1;
+	}
+	t->driver_table.mc_address = address;
+	pm.device.no_hw_access = suppressed;
+	location.active = true;
+	int rc = smu->ppt_funcs->set_driver_table_location(smu);
+	location.active = false;
+	pm.device.no_hw_access = false;
+	CHECK(rc == expected && !unexpected && t->driver_table.mc_address == address);
+	bool silent = suppressed || !address || smu->smc_fw_state == SMU_FW_HANG;
+	for (unsigned n = 0; n < 2; ++n) {
+		bool skip = silent || (n && expected && !fault);
+		bool busy = n == fault && !prior;
+		CHECK(location.before[n] == (skip ? 0 : busy ? 20 : 1));
+		CHECK(location.writes[n] == (skip || busy ? 0 : 3));
+		CHECK(location.after[n] == (skip || busy ? 0 : location.reply[n] ? 2 : 20));
+	}
+	CHECK(location.diagnostics == (!silent && (!prior || !status) ? 3u : 0u));
+	if (!rc && !silent && location.observed == address) location.accepted = address;
+	CHECK(pm_placed() == (!rc && !silent));
+	return 0;
+}
+
+static int pm_placement_tests(void)
+{
+	/* Start with a completed placement so the first refusal and a
+	 * later failure on the second half both have stale state to clear. */
+	CHECK(!pm_place(table_token, false, 2, 1, 1, 0));
+	combo_smu.smu_table.driver_table.mc_address ^= 1ULL << 32;
+	CHECK(!pm_placed());
+	combo_smu.smu_table.driver_table.mc_address = table_token;
+	CHECK(pm_placed());
+	CHECK(!pm_place(0, false, 2, 1, 1, 0));
+	CHECK(!pm_place(table_token, true, 2, 1, 1, 0));
+	for (unsigned n = 0; n < 2; ++n) {
+		CHECK(!pm_place(table_token, false, n, 0, 1, -ETIME));
+		CHECK(!pm_place(table_token, false, 2, 1, 1, 0));
+		CHECK(!pm_place(table_token, false, n, 1, 0, -ETIME));
+		CHECK(!pm_place(table_token, false, n, 1, 0xfc, -EBUSY));
+		CHECK(!pm_place(table_token, false, n, 1, 0xfd, -EINVAL));
+		CHECK(!pm_place(table_token, false, n, 1, 0xfe, -EOPNOTSUPP));
+	}
+	CHECK(!pm_place(table_token, false, 2, 1, 1, 0));
+	CHECK(location.accepted == table_token && !pm.writes && !pm.invalidations && !pm.fresh);
+	CHECK(!memcmp(&pm.combo, &pm.sentinels, sizeof(pm.combo)));
+	CHECK(!memcmp(&pm.driver, &pm.sentinels, sizeof(pm.driver)));
+	printf("CPU PMFW: driver table high/low acknowledged, 12 refused placements, no transfer yet\n");
+	return 0;
+}
+
 u32 __wrap_amdgpu_device_rreg(struct amdgpu_device *adev, u32 reg, u32 flags)
 {
 	if (adev != &pm.device || flags) goto bad;
+	if (location.active) return place_read(reg);
 	if (reg == PM_RESP) {
 		if (!pm.writes && ++pm.before <= 20) return pm.previous;
 		if (pm.writes == 3 && ++pm.after <= 20)
 			return pm.after == 1 ? 0 : pm.reply;
 	} else if ((reg == PM_MSG || reg == PM_ARG) && (pm.before == 20 || pm.after == 20)) {
-		pm.diagnostics++;
+		unsigned bit = reg == PM_MSG ? 1 : 2;
+		if (pm.diagnostics & bit) unexpected++;
+		pm.diagnostics |= bit;
 		return reg == PM_MSG ? 0x12 : 1;
 	}
 bad:
@@ -50,6 +166,11 @@ bad:
 
 void __wrap_amdgpu_device_wreg(struct amdgpu_device *adev, u32 reg, u32 value, u32 flags)
 {
+	if (location.active) {
+		if (adev != &pm.device || flags) unexpected++;
+		else place_write(reg, value);
+		return;
+	}
 	/* First acknowledge the old result. Table 1, zero argument, then
 	 * TransferTableSmu2Dram. Selector 3900 is not a mailbox argument. */
 	const u32 port[] = {PM_RESP, PM_ARG, PM_MSG}, data[] = {0, 1, 0x12};
@@ -63,7 +184,8 @@ void __wrap_amdgpu_device_wreg(struct amdgpu_device *adev, u32 reg, u32 value, u
 
 static void pm_invalidate(struct amdgpu_device *adev, struct amdgpu_ring *ring)
 {
-	if (adev != &pm.device || ring || pm.invalidations++ ||
+	if (!pm_placed() ||
+	    adev != &pm.device || ring || pm.invalidations++ ||
 	    memcmp(&pm.combo, &pm.sentinels, sizeof(pm.combo))) {
 		unexpected++;
 		return;
@@ -127,6 +249,7 @@ static int pm_transfer(u32 previous, u32 reply_code, int expected)
 	struct smu_context *smu = &combo_smu;
 	struct smu_table_context *t = &smu->smu_table;
 	pm.before = pm.after = pm.writes = pm.invalidations = pm.diagnostics = pm.fresh = 0;
+	CHECK(pm_placed());
 	pm.reply = reply_code;
 	pm.previous = previous;
 	pm.combo = pm.sentinels;
@@ -141,7 +264,7 @@ static int pm_transfer(u32 previous, u32 reply_code, int expected)
 	CHECK(pm_parsed(!expected));
 	CHECK(pm.before == (previous ? 1 : 20) && pm.writes == (previous ? 3 : 0));
 	CHECK(pm.after == (!previous ? 0 : reply_code ? 2 : 20));
-	CHECK(pm.diagnostics == ((!previous || !reply_code) ? 2 : 0));
+	CHECK(pm.diagnostics == ((!previous || !reply_code) ? 3u : 0u));
 	CHECK(pm.invalidations == !expected && pm.fresh == !expected);
 	CHECK(!memcmp(pm.driver.before, pm.sentinels.before, sizeof(pm.driver.before)));
 	CHECK(!memcmp(pm.driver.after, pm.sentinels.after, sizeof(pm.driver.after)));
@@ -172,7 +295,8 @@ int main(int argc, char **argv)
 	pm.device.usec_timeout = 1;
 	smu->adev = &pm.device;
 	smu_v13_0_0_set_ppt_funcs(smu);
-	CHECK(smu->ppt_funcs && smu->ppt_funcs->setup_pptable);
+	CHECK(smu->ppt_funcs && smu->ppt_funcs->setup_pptable &&
+	    smu->ppt_funcs->set_driver_table_location);
 	CHECK(smu->msg_reg == PM_MSG && smu->param_reg == PM_ARG && smu->resp_reg == PM_RESP);
 	CHECK(smu->ppt_funcs->init_smc_tables && smu->ppt_funcs->fini_smc_tables);
 	CHECK(!smu->ppt_funcs->init_smc_tables(smu));
@@ -189,7 +313,8 @@ int main(int argc, char **argv)
 	mutex_init(&smu->message_lock);
 	smu->smc_fw_state = SMU_FW_RUNTIME;
 	memset(&pm.sentinels, 0x69, sizeof(pm.sentinels));
-	pm.incoming = pm.driver = pm.sentinels;
+	pm.incoming = pm.driver = pm.combo = pm.sentinels;
+	CHECK(!pm_placement_tests());
 	memset(&reply.smc_pptable.SkuTable, 0x37, sizeof(reply.smc_pptable.SkuTable));
 	memset(&reply.smc_pptable.BoardTable, 0x51, sizeof(reply.smc_pptable.BoardTable));
 	memcpy(pm.incoming.data, &reply, sizeof(reply));
@@ -226,7 +351,12 @@ int main(int argc, char **argv)
 		CHECK(!t->power_play_table && !t->power_play_table_size && pm_parsed(false));
 		CHECK(!memcmp(&pm.combo, &pm.sentinels, sizeof(pm.combo)));
 	}
+	if (smu->smc_fw_state == SMU_FW_HANG) {
+		CHECK(!pm_place(table_token, false, 2, 1, 1, -EREMOTEIO));
+		CHECK(!location.accepted);
+	}
 	mutex_destroy(&smu->message_lock);
+	t->driver_table.mc_address = 0;
 	t->driver_table.cpu_addr = NULL;
 	t->power_play_table = NULL;
 	t->power_play_table_size = 0;
