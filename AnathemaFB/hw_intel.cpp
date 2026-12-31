@@ -63,6 +63,8 @@ struct Intel {
 	FBMode all[128];                       // listModes: everything the monitor says
 	IDEdidWork edidWork;
 	FBMode pref;                           // the timing the monitor likes best of those this output can make
+	uint32_t vain;                         // first output, for all: sockets asked at vainAt, for vainNS, and nobody answered
+	uint64_t vainAt, vainNS;
 	bool none;                             // no monitor yet: a screen in memory, the output off
 	bool asleep;                           // macOS has turned the output off
 	bool gone;                             // it was pulled, and macOS has been told. The output runs on
@@ -575,14 +577,36 @@ bool intelAttachHead(FBHW *h, FBHW *primary, uint32_t index)
 	return true;
 }
 
-// a monitor in a socket the first output has left
-static void firstLook(IDisp *d)
+static uint64_t nowNS() { uint64_t ns; absolutetime_to_nanoseconds(mach_absolute_time(), &ns); return ns; }
+
+// The sockets worth asking now, of those with something in them. Some boards report an empty socket as taken for ever, and asking
+// it takes seconds, under the framebuffer's lock. Once for each output at the start was so long that WindowServer was up before
+// the framebuffers were there: it then drew without the display pipes, and no mirrored or streamed screen moved. Once for each
+// output every two seconds kept WindowServer waiting for that lock for three minutes. So one output asks for all of them, and
+// then the socket rests four times as long as that took. One that says no at once is asked as often as before
+static uint32_t worthAsking(const Intel *lead, uint32_t there)
 {
-	IDisp *now = IONew(IDisp, 1);
+	return nowNS() - lead->vainAt < lead->vainNS * 4 ? there & ~lead->vain : there;
+}
+
+static bool findFor(Intel *lead, IDisp *now, uint32_t ask)
+{
+	const uint64_t t0 = nowNS();
+	if (idFindMonitor(now, ask)) return true;
+	lead->vain = ask;
+	lead->vainAt = nowNS();
+	lead->vainNS = lead->vainAt - t0;
+	return false;
+}
+
+// a monitor in a socket the first output has left
+static void firstLook(IDisp *d, Intel *lead)
+{
+	const uint32_t ask = worthAsking(lead, socketsFor(d));
+	IDisp *now = ask ? IONew(IDisp, 1) : nullptr;
 	if (!now) return;
 	*now = *d;
-	const uint32_t there = socketsFor(d);
-	if (there && idFindMonitor(now, there)) idTake(d, now);
+	if (findFor(lead, now, ask)) idTake(d, now);
 	IODelete(now, IDisp, 1);
 }
 
@@ -679,9 +703,14 @@ static bool startOutput(FBHW *h, bool taken)
 	Intel *in = I(h);
 	const bool beside = h->kind == kFBIntelHSW && in->lead == in && !in->d.cold && h->flags & kANFBModes && h->apertureLen >= 256ull << 20;
 	if (in->d.cold || taken) {
-		if (in->lead != in) firstLook(&in->d);
+		if (in->lead != in) firstLook(&in->d, in->lead);
 		else {
+			const uint64_t t0 = nowNS();
 			if (!idColdStart(&in->d)) { FB_LOG("intel: the output can't be started"); return false; }
+			in->vain = in->d.sink.edidLen ? 0 : idPlugged(&in->d);      // it has just asked all of them
+			in->vainAt = nowNS();
+			in->vainNS = in->vainAt - t0;
+			if (in->vain) FB_LOG("intel: sockets %x report something and don't answer (%llu ms): asked by one output for all", in->vain, in->vainNS / 1000000);
 			makeMore(h);
 		}
 		// no monitor: start all the same, or macOS has nothing it can open and stays black until a restart
@@ -794,7 +823,6 @@ static void planeSet(void *c, uint32_t a)
 	if (planeRuns(h)) iWr(h, PLANE_SURF + pipeOff(h->pipe), a);
 }
 static FlipPlane plane(FBHW *h) { return FlipPlane{h, planeLive, planeSet}; }
-static uint64_t nowNS() { uint64_t ns; absolutetime_to_nanoseconds(mach_absolute_time(), &ns); return ns; }
 
 struct Surface { IOMemoryDescriptor *md; uint64_t base; };
 static bool readSurface(void *c, uint64_t at, void *to, uint32_t n)     // by the kernel's own, cached view of the pages
@@ -1245,10 +1273,12 @@ int intelReplug(FBHW *h, bool probe)
 	in->live |= here;
 	if (here && !in->gone) in->awayAt = 0;
 	if (!plugged) { in->looks = 0; return pulled(h) ? 1 : 4; }
+	const uint32_t ask = here ? here : seen & plugged ? plugged : worthAsking(in->lead, plugged);      // an event: something new is there
+	if (!ask) { in->looks++; return pulled(h) ? 1 : 4; }
 	IDisp *now = IONew(IDisp, 1);                  // the output runs on while the sockets are asked
 	if (!now) return in->none || in->gone || !here ? 4 : 2;
 	*now = *d;
-	bool found = idFindMonitor(now, here ? here : plugged);
+	bool found = here ? idFindMonitor(now, here) : findFor(in->lead, now, ask);
 	idChip(d)->mute = idChip(now)->mute;           // the first output's copy is a chip of its own
 	// another output's monitor in another socket: macOS knows it there, with its place and its windows
 	for (uint32_t i = 0; found && !here && i < kIDOuts; i++) {

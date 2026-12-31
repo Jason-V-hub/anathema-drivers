@@ -221,10 +221,13 @@ uint32_t idTaken(const IDisp *d)
 }
 void idDrop(IDisp *d) { d->sink = IDSink{}; }
 const IDPlug *idPlug(const IDisp *) { static const IDPlug p = {}; return &p; }
+static int askedInVain;                          // sockets asked that didn't answer
+static uint64_t deafNS;                          // and how long that takes: seconds on a real board
 bool idFindMonitor(IDisp *d, uint32_t at)
 {
 	for (int p = 1; p <= 3; p++)
 		if (at & 1u << p && monitorIn[p]) { d->ddi = p; d->link = kIDDP; d->sink = IDSink{}; d->sink.edidLen = 128; d->sink.edid[0] = monitorIn[p]; return true; }
+		else if (at & 1u << p) { askedInVain++; clockNs += deafNS; }
 	return false;
 }
 void idTake(IDisp *d, const IDisp *f) { CHECK(!d->on); d->ddi = f->ddi; d->link = f->link; d->sink = f->sink; d->cold = true; }
@@ -433,6 +436,46 @@ static void testNoMonitor()
 	CHECK(h.modes[h.curMode].srcW == 2560);                 // its own size: nothing was on screen before
 	intelStop(&h);
 	intelFree(&h);
+}
+
+// a board that reports an empty socket as taken: one look for all outputs, or macOS is up before its screens are. A monitor there
+// that wakes up later is still found, by any output
+static void testDeafSocket(bool besideMonitor)
+{
+	FBHW h;
+	firmware(&h, 1024, 768, 4096);
+	pipeAtStart = false;
+	setsFail = 0;
+	joins = 2;
+	sockets(besideMonitor ? 10 : 8, besideMonitor ? 1 : 0, 0, 0);
+	offered[0] = mode(2560, 1440);
+	offered[1] = mode(1920, 1080);
+	offeredN = 2;
+	askedInVain = 0;
+	deafNS = 2000000000;
+	CHECK(intelProbe(&h) && intelStart(&h) && intelNoMonitor(&h) == !besideMonitor && intelHeads(&h) == 3);
+	FBHW more[2] = {};
+	for (uint32_t i = 0; i < 2; i++) CHECK(intelAttachHead(&more[i], &h, i + 1) && intelStart(&more[i]) && intelNoMonitor(&more[i]));
+	CHECK(askedInVain == 1);
+	// the looks that follow, each output every two seconds for a minute, under the lock macOS needs to open a screen
+	const uint64_t t0 = clockNs;
+	for (int s = 0; s < 30; s++) {
+		clockNs += 2000000000;
+		for (FBHW &m : more) if (intelSocketsChanged(&m)) CHECK(intelReplug(&m) == 4);
+	}
+	CHECK(askedInVain > 3 && askedInVain * deafNS < (clockNs - t0) / 4);
+	const int asked = askedInVain;
+	idChip(&I(&more[1])->d)->plugSeen = 1u << 3;               // an event there: asked at once
+	CHECK(intelReplug(&more[1]) == 4 && askedInVain == asked + 1);
+	clockNs += 9000000000;
+	monitorIn[3] = 7;
+	deafNS = 0;
+	CHECK(intelSocketsChanged(&more[1]) && intelReplug(&more[1]) == 3 && !intelNoMonitor(&more[1]) && more[1].ddi == 3);
+	for (FBHW &m : more) intelStop(&m);
+	intelStop(&h);
+	for (FBHW &m : more) intelFree(&m);
+	intelFree(&h);
+	joins = 1;
 }
 
 static void testSockets()
@@ -1856,7 +1899,7 @@ int main(int argc, char **argv)
 	if (!only || only == 1) testStop();
 	if (!only || only == 2) testBiggerMonitor();
 	if (!only || only == 3) testClockRace();
-	if (!only || only == 8) testNoMonitor();
+	if (!only || only == 8) { testNoMonitor(); testDeafSocket(false); testDeafSocket(true); }
 	if (!only || only == 9) testSockets();
 	if (!only || only == 9) testPulled();
 	if (!only || only == 10) testFirmwareAlone();
