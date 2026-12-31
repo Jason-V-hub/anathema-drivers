@@ -53,17 +53,23 @@ int main(int argc, char **argv)
 		q = [dev newCommandQueue];
 		id<MTLBuffer> out[3];
 		for (int i = 0; i < 3; i++) out[i] = [dev newBufferWithLength:WORDS * 4 options:MTLResourceStorageModeShared];
-		/* rounds that take about 50 ms */
+		/* rounds that take about 50 ms. The shortest of three counts: a job also waits for its program to be made ready and behind other programs' jobs, and
+		 * one such wait taken for work makes the long job so short that the driver has nothing to cut off (round j1, 12-31: 4 jobs, none cut) */
 		uint32_t rounds = 1u << 14;
 		double took = 0;
 		int jobs = 0, bad = 0;
 		while (took < 0.05 && rounds < 1u << 30) {
-			NSDate *t = [NSDate date];
 			rounds *= 2;
-			id<MTLCommandBuffer> cb = job(out[0], rounds, 1);
-			[cb waitUntilCompleted];
-			jobs++;
-			took = -t.timeIntervalSinceNow;
+			took = 1e9;
+			id<MTLCommandBuffer> cb = nil;
+			for (int i = 0; i < 3 && took >= 0.05; i++) {
+				NSDate *t = [NSDate date];
+				cb = job(out[0], rounds, 1);
+				[cb waitUntilCompleted];
+				jobs++;
+				took = MIN(took, -t.timeIntervalSinceNow);
+				if (cb.status != MTLCommandBufferStatusCompleted || cb.error || !whole(out[0])) break;
+			}
 			if (cb.status != MTLCommandBufferStatusCompleted || cb.error || !whole(out[0])) { bad++; printf("mtltold: job %d while measuring: state %ld, error %s  WRONG\n", jobs, (long)cb.status, cb.error.description.UTF8String); break; }
 		}
 		printf("mtltold: pid %d on %s, %u rounds take %.0f ms\n", getpid(), dev.name.UTF8String, rounds, took * 1000);
