@@ -320,8 +320,48 @@ static void remappedRows(const ProbeRecord &record)
     assert(std::equal(eight.begin()+compact.size(),eight.end(),out.begin()+compact.size()));
 }
 
+// A matching version on another die or instance must never stand in for a
+// missing primary. Marks or missing bases on unrelated rows must be ignored.
+static void emitInventory(const uint8_t *buf, const uint8_t *target, const uint8_t *other, const char *issue)
+{
+    const bool marked=!strcmp(issue,"marked"), missing=!strcmp(issue,"missing");
+    const bool duplicate=!strcmp(issue,"duplicate"), remote=!strcmp(issue,"other-die");
+    uint8_t sample[512]={};
+    uint8_t *t=sample+96, *die=t+80, *next=die+4;
+    memcpy(sample,buf,next-sample);
+    auto row=[&](const uint8_t *src, unsigned instance, bool base) {
+        memcpy(next,src,base ? 12 : 8);
+        next[2]=instance; next[3]=base;
+        if (instance && src==other) next[4]=99;
+        next+=base ? 12 : 8;
+    };
+    put(die+2,3+duplicate-remote);
+    row(other,1,false);
+    row(other,0,true);
+    if (!remote) row(target,!strcmp(issue,"secondary"),!missing);
+    if (duplicate) {
+        uint8_t *second=next;
+        row(target,0,true);
+        second[6]=9; // Preserve the first version in the report.
+    }
+    put(t+12,2); put(t+18,1); put(t+20,next-sample);
+    put(next,1); put(next+2,1); next+=4;
+    if (remote) row(target,0,true);
+    else row(other,0,false);
+    put(t+6,next-t); put(sample+16,next-t); put(sample+14,sum(t,next-t));
+    // Only instance 1 of the other block is harvest-marked.
+    put(next,0x4148); put(next+2,0x5652); put(next+4,1);
+    put(next+8,other[0]); next[10]=1;
+    if (marked) put(next+12,target[0]);
+    put(sample+28,next-sample); put(sample+32,136); put(sample+30,sum(next,136));
+    const size_t size=next-sample+136;
+    put(sample+10,size); put(sample+8,sum(sample+10,size-10));
+    const size_t written=fwrite(sample,1,size,stdout);
+    assert(written==size);
+}
+
 // Two synthetic P0 records followed through to the actual display frame ABI.
-static void run(bool discrete, bool emit=false)
+static void run(bool discrete, bool emit=false, const char *issue=nullptr, bool targetGC=false)
 {
     const uint16_t id=discrete ? 0x744c : 0x13c0;
     uint8_t buf[204]={};
@@ -336,6 +376,7 @@ static void run(bool discrete, bool emit=false)
     // The live 744c discovery table uses v3. Exercise both versions without
     // including firmware or hardware dumps in the test suite.
     if (emit) {
+        if (issue) return emitInventory(buf,targetGC ? gc : dma,targetGC ? dma : gc,issue);
         const size_t written=fwrite(buf,1,sizeof buf,stdout);
         assert(written==sizeof buf);
         return;
@@ -482,8 +523,16 @@ static void run(bool discrete, bool emit=false)
 }
 int main(int argc, char **argv)
 {
-    if (argc==2 && !strcmp(argv[1],"--emit-xtx")) {run(true,true); return 0;}
-    if (argc==2 && !strcmp(argv[1],"--emit-apu")) {run(false,true); return 0;}
+    if ((argc==2 || argc==4) && (!strcmp(argv[1],"--emit-xtx") || !strcmp(argv[1],"--emit-apu"))) {
+        const bool gc=argc==4 && !strcmp(argv[2],"GC");
+        if (argc==4 && !gc && strcmp(argv[2],"SDMA")) return 2;
+        if (argc==4 && strcmp(argv[3],"clean") && strcmp(argv[3],"marked") &&
+            strcmp(argv[3],"missing") && strcmp(argv[3],"duplicate") &&
+            strcmp(argv[3],"secondary") && strcmp(argv[3],"other-die")) return 2;
+        run(!strcmp(argv[1],"--emit-xtx"),true,argc==4 ? argv[3] : nullptr,gc);
+        return 0;
+    }
+    if (argc!=1) return 2;
     run(false); run(true);
     puts("P0 discovery to 4K mapped scanout passed for both desktop Radeon fixtures");
 }

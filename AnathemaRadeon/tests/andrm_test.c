@@ -11,6 +11,12 @@
 #include "andrm_backend.h"
 
 static int bad, opens, closes, calls, unmaps;
+static uint32_t last_closed;
+/* Two invented connections. The fake kernel chooses the card for each open. */
+static struct anradeon_info cards[] = {
+	{ .abi = ANRADEON_ABI, .vendor = 0x1002, .device = 0x13c0, .bus = 3, .slot = 1, .func = 0 },
+	{ .abi = ANRADEON_ABI, .vendor = 0x1002, .device = 0x744c, .bus = 7, .slot = 2, .func = 1 }
+};
 static int64_t unow = 1000000, know = 5000;
 static unsigned int busy;	/* how many more calls time out */
 static uint64_t fail_with;
@@ -20,14 +26,19 @@ static int shape;		/* how to say "timed out": as andrm.c's wait kinds */
 #define T(c) do { if (!(c)) { printf("FAILED %s:%d %s\n", __FILE__, __LINE__, #c); bad++; } } while (0)
 
 int andrm_be_open(uint32_t *conn) { *conn = ++opens; return 0; }
-void andrm_be_close(uint32_t conn) { (void)conn; closes++; }
+void andrm_be_close(uint32_t conn) { last_closed = conn; closes++; }
 int64_t andrm_be_user_now(void) { return unow; }
 int64_t andrm_be_kernel_now(void) { return know; }
 
 int
 andrm_be_call(uint32_t conn, uint32_t sel, const uint64_t *in, uint32_t nin, uint64_t *out, uint32_t nout, void *sout, size_t len)
 {
-	(void)conn; (void)nin; (void)nout; (void)sout; (void)len;
+	if (sel == ANRADEON_INFO) {
+		if (!conn || conn > 2 || nin || nout || !sout || len != sizeof(cards[0]))
+			return -1;
+		memcpy(sout, &cards[conn-1], len);
+		return 0;
+	}
 	if (sel == ANRADEON_MMAP) {
 		out[0] = 0;
 		out[1] = 0x7000000000ull;
@@ -77,6 +88,39 @@ waits(unsigned nr, int sh, size_t off, int64_t until, unsigned slices, uint64_t 
 	return andrm_ioctl(andrm_open(), CMD(nr, off == 16 ? 40u : 32u), a);
 }
 
+static void
+check_card(int fd, const struct anradeon_info *want)
+{
+	struct anradeon_info info = {0};
+	T(andrm_info(fd, &info) == 0);
+	T(info.abi == want->abi && info.vendor == want->vendor && info.device == want->device);
+	T(info.bus == want->bus && info.slot == want->slot && info.func == want->func);
+}
+
+static void
+two_connections(void)
+{
+	struct anradeon_info info;
+	opens = closes = 0;
+	int apu = andrm_open();
+	int xtx = andrm_open();
+	int a = andrm_dup(apu);
+	T(apu >= 0 && xtx >= 0 && a >= 0 && opens == 2);
+	T(apu != xtx && a != apu && a != xtx);
+	check_card(apu, &cards[0]);
+	check_card(xtx, &cards[1]);
+	T(andrm_close(apu) == 0 && !closes);
+	T(andrm_info(apu, &info) == -1 && errno == EBADF);
+	int x = andrm_dup(xtx);	/* may reuse the APU's old descriptor */
+	T(x >= 0 && opens == 2);
+	T(andrm_close(xtx) == 0 && !closes);
+	check_card(x, &cards[1]);
+	check_card(a, &cards[0]);
+	T(andrm_close(a) == 0 && closes == 1 && last_closed == 1);
+	check_card(x, &cards[1]);
+	T(andrm_close(x) == 0 && closes == 2 && last_closed == 2);
+}
+
 int
 main(void)
 {
@@ -84,6 +128,12 @@ main(void)
 	int64_t far = 1000000 + 100000000000ll;
 	int fd, fd2, r, i;
 	void *p;
+
+	two_connections();
+	cards[1].device = cards[0].device;     /* same model, different PCI locations */
+	two_connections();
+	cards[1] = cards[0];                  /* two opens on the same adapter */
+	two_connections();
 
 	/* a plain command: passed on once, errors translated */
 	fd = andrm_open();
@@ -115,8 +165,11 @@ main(void)
 		T(calls == 4);	/* 0, 250, 500, then a last poll past the deadline */
 		if (w[i].shape == 4)
 			T(r == -1 && errno == ETIME);
-		else
-			T(r == 0 && (w[i].shape == 3 ? *(uint32_t *)a == 0 : *(uint32_t *)a == 1));
+		else {
+			uint32_t status;
+			memcpy(&status, a, sizeof(status));
+			T(r == 0 && status == (w[i].shape == 3 ? 0u : 1u));
+		}
 		/* a poll */
 		r = waits(w[i].nr, w[i].shape, w[i].off, 0, 100, a);
 		T(calls == 1 && seen_deadline[0] == 0);
