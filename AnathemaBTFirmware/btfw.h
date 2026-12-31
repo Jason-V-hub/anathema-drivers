@@ -60,7 +60,6 @@ struct btfw {
 	uint32_t chip, sent;                    /* MediaTek; Qualcomm: the version of its ROM */
 	uint32_t build;                         /* Qualcomm: how new its ROM is */
 	bool stays;                             /* Qualcomm: runs on where it is once it has its files, needs no new start */
-	bool anew;                              /* Qualcomm WCN: between two readers its endpoints have to be made anew, see take() */
 	uint32_t patience;                      /* Qualcomm: ms it gets for an answer, more once it was late */
 	uint16_t release;                       /* Qualcomm: bcdDevice, to be filled in after btfw_init() */
 	/* the event being read */

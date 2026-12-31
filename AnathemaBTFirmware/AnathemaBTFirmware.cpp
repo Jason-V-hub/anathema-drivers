@@ -53,7 +53,7 @@ typedef uint32_t IOPMDriverAssertionLevel;
 enum { kBuf = 1024, kIo = 4096, kIn = 512, kVendorIntel = 0x8087, kVendorRealtek = 0x0bda, kVendorMediaTek = 0x0e8d };
 
 /* on the device object: it lives exactly as long as the chip keeps what we gave it */
-static const char kReady[] = "AnathemaBTReady", kAsked[] = "AnathemaBTAsked", kAnew[] = "AnathemaBTAnew";
+static const char kReady[] = "AnathemaBTReady", kAsked[] = "AnathemaBTAsked";
 /* on it too: the service will be told a board's name for it. The launcher of the service (r273/btstub) looks here */
 static const char kBoard[] = "AnathemaBTBoard";
 
@@ -1167,9 +1167,10 @@ bool AnathemaBTFirmware::take(IOUSBHostDevice *d, bool again)
 	/* without `matchInterfaces` no other driver sees the interfaces while they are ours */
 	/* Between two readers, in the very millisecond the last one closed it: the read that one had waiting is only just being ended,
 	 * and macOS takes ours without an error and never begins it, so the chip seems mute (seen in a USB trace, 2026-12-30, about
-	 * one first hand-over in three of a simulated WCN6855; never in 200 of the other simulated makers, so theirs stays as it was).
+	 * one first hand-over in three of a simulated WCN6855). It never gets as far as the chip, so it is any maker's: a simulated UB500
+	 * on a slow PC had it in 6 of about 45 first starts, and Bluetooth came on after 30 to 60 s (2026-12-31).
 	 * Setting the configuration it has already changes nothing. Without one first, the endpoints are made anew */
-	if (this == gSettling && d->getProperty(kAnew) && d->setConfiguration(0, false) != kIOReturnSuccess)
+	if (this == gSettling && d->setConfiguration(0, false) != kIOReturnSuccess)
 		goto no;
 	cd = d->getConfigurationDescriptor(0);
 	if (!cd || d->setConfiguration(cd->bConfigurationValue, false) != kIOReturnSuccess)
@@ -1644,8 +1645,6 @@ bool AnathemaBTFirmware::start(IOService *provider)
 			remember({ location, ids, 0, 0, 0 });
 			showAs();
 			nameAs(dev, btid_shown(ids) != ids && !anxOff("btid"));
-			if (core.anew)
-				dev->setProperty(kAnew, kOSBooleanTrue);
 			given(dev, true);
 		}
 		giveBack();
@@ -1800,8 +1799,6 @@ again:
 		dev->setProperty(kReady, kOSBooleanTrue);
 		showAs();
 		nameAs(dev, btid_shown(ids) != ids && !anxOff("btid"));
-		if (core.anew)
-			dev->setProperty(kAnew, kOSBooleanTrue);
 		given(dev, true);
 		giveBack();
 		if (!endLoad() && terminate(kIOServiceSynchronous))

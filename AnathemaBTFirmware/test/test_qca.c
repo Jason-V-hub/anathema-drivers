@@ -281,7 +281,7 @@ static void rome(void)
 {
 	start();
 	m.gone = 1 << 30;
-	CHECK(identify() == BTFW_NEEDS && b.stays && !b.anew && b.nfiles == 2 && !strcmp(b.files[0], file[0].name) && !strcmp(b.files[1], file[1].name));
+	CHECK(identify() == BTFW_NEEDS && b.stays && b.nfiles == 2 && !strcmp(b.files[0], file[0].name) && !strcmp(b.files[1], file[1].name));
 	unsigned asked = m.answers;
 	CHECK(asked == 4 && !m.traced);                 /* questions only */
 	CHECK(btfw_load(&b) == 0 && m.running && !m.away && !m.resets && !m.violation[0] && !m.nev);
@@ -309,7 +309,7 @@ static void rome(void)
 		start();
 		m.chip = odd[i];
 		CHECK(identify() == BTFW_REFUSED && !b.nfiles && !m.traced && !m.violation[0] && strstr(said, "no firmware"));
-		CHECK(b.stays == (odd[i] && odd[i] < 0x10000) && !b.anew);
+		CHECK(b.stays == (odd[i] && odd[i] < 0x10000));
 	}
 	for (int i = 0; i < 2; i++) {
 		start();
@@ -437,7 +437,7 @@ static void wcn(void)
 {
 	wstart();
 	m.gone = 1 << 30;
-	CHECK(identify() == BTFW_NEEDS && b.stays && b.anew && !m.traced && !strcmp(b.files[0], file[0].name));
+	CHECK(identify() == BTFW_NEEDS && b.stays && !m.traced && !strcmp(b.files[0], file[0].name));
 	CHECK(b.nfiles == (file[2].name[0] ? 3 : 2));
 	for (unsigned i = 1; i < b.nfiles; i++)
 		CHECK(!strcmp(b.files[i], file[1].name) || !strcmp(b.files[i], file[2].name));
@@ -518,7 +518,7 @@ static void wcn(void)
 	said[0] = 0;
 	CHECK(identify() == BTFW_REFUSED && strstr(said, "refuses commands"));
 	m.no_iface = false;
-	CHECK(identify() == BTFW_RUNNING && b.anew && ready());
+	CHECK(identify() == BTFW_RUNNING && b.stays && ready());
 	uint8_t rest[8];                                /* nothing of ours is left for the next reader */
 	CHECK(op_event(0, rest, sizeof rest, 100) < 0);
 
