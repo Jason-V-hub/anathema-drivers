@@ -102,8 +102,8 @@ static int call(int fd,unsigned long cmd,void *arg) {
         union drm_amdgpu_gem_mmap *m=arg;
         assert(test!=ALIAS || created<=alias_at);
         assert(created>0 && created<=NOBJ && m->in.handle==expected_handle(created-1));
+        m->out.addr_ptr=offsets[created-1]; /* Valid even on error, so only the ioctl result rejects it. */
         if (created==fail_object && cmd==fail_ioctl) return -1;
-        m->out.addr_ptr=offsets[created-1];
     } else if (cmd==DRM_IOCTL_AMDGPU_BO_LIST) {
         union drm_amdgpu_bo_list *l=arg;
         assert(!fail_object && created==NOBJ && mapped==NOBJ);
