@@ -76,4 +76,22 @@ static inline int rp_xtx_layout_read(enum rp_xtx_kind kind, const uint8_t *data,
 	*out = l;
 	return 0;
 }
+// Offline directory lookup only. A matching ID identifies a byte range.
+// It cannot establish board compatibility, table contents or upload safety.
+static inline int rp_xtx_smu_candidate(const uint8_t *data, size_t n,
+                                       uint32_t id, struct rp_xtx_part *out)
+{
+	struct rp_xtx_layout layout;
+	if (!out) return -1;
+	out->id = out->offset = out->length = 0;
+	// The layout parser rejects duplicate IDs and incomplete ranges.
+	if (!id || rp_xtx_layout_read(RP_XTX_SMU, data, n, &layout)) return -1;
+	for (uint32_t i = 0; i < layout.count; ++i) {
+		if (layout.part[i].id != id) continue;
+		*out = layout.part[i];
+		return 0;
+	}
+	return -1;
+}
+
 #endif

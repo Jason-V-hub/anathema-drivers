@@ -232,6 +232,37 @@ omit the subsystem IDs. Strict matching rejects such records. For diagnostic
 lookups without strict matching, compare the ROM subsystem IDs independently
 with the PCI device before attributing the result to a board.
 
+The offline ATOM decoder reports an external power-table ID only on
+FirmwareInfo 3.3 and 3.4. Zero means no external ID was established.
+The SMU directory helper requires a nonzero exact match and validates
+the complete directory first. It returns an offset and length only.
+A candidate range does not prove board compatibility, establish the
+contents of a power table or allow a hardware upload. In particular,
+do not infer an ID from the GPU family or the order of directory entries.
+
+One C8 host observation (1002:744c, ROM subsystem 1eae:7901) yielded
+FirmwareInfo 3.4 selector 3900. The VFCT record omitted subsystem IDs and
+reported revision 1. The PCI revision came from the host device separately.
+Neither local SMU 13.0.0 image (0x4e8500 or 0x4e8700) lists 3900. Both
+contain IDs 3664, 36641, 3683, 36831, 3715 and 37151. The offline result
+is unresolved. This does not determine which table the board uses at runtime.
+
+For the physical SMU 13.0.0 function, the AMD reference skips the generic
+external-ID lookup during PSP preparation. The ASIC-specific setup asks
+running power-management firmware (PMFW) for the combined table. Its
+16 KiB transfer region is separate from the SMU code payload. On a
+successful transfer the driver invalidates the host data path cache
+before reading the response. With secure power management disabled, the
+driver also takes board data from the VBIOS SMC DPM table. With it enabled,
+the PSP handles that step. A missing external ID therefore does not
+prevent planning the code load. It does not justify substituting a
+different table or claiming a successful PMFW transaction.
+
+Behavior references in the MIT-licensed AMD files at drm-kmod a6dd136b:
+[PSP preparation](https://github.com/freebsd/drm-kmod/blob/a6dd136bda189c218af82fb446a7f3f7b1ae32ab/drivers/gpu/drm/amd/pm/swsmu/smu13/smu_v13_0.c#L186-L215),
+[13.0.0 table setup](https://github.com/freebsd/drm-kmod/blob/a6dd136bda189c218af82fb446a7f3f7b1ae32ab/drivers/gpu/drm/amd/pm/swsmu/smu13/smu_v13_0_0_ppt.c#L410-L506)
+and [transfer and cache handling](https://github.com/freebsd/drm-kmod/blob/a6dd136bda189c218af82fb446a7f3f7b1ae32ab/drivers/gpu/drm/amd/pm/swsmu/smu_cmn.c#L959-L1053).
+
 The thermal tests model shutdown and fan failure limits in degrees Celsius
 against a hotspot limit in thousandths of a degree. They catch missing
 limits, thresholds below the hotspot limit and offsets that push the
