@@ -298,7 +298,7 @@ ships here. This read-only build needs memory decoding already enabled.
   6.0.0, four bases and harvest zero.
 * The boot-time check sometimes ran before the VGA device was published.
   A fixed six-second delay also saw an unknown console. Treat either as
-  inconclusive. On the final run both observations returned
+  inconclusive. On one run both observations returned
   `blank-status-only`. Separate host observations saw OTG control 0x300 on
   all pipes and HUBP controls 0xf000a, 0xf001a, 0xf002a, 0xf003a.
 * The local instrumentation sampled the two queue 0 ring and indirect
@@ -312,5 +312,12 @@ ships here. This read-only build needs memory decoding already enabled.
   returns a nonzero pair.
   The callback helper in xtx_sdma_status.h is exercised only in host tests
   in this tree. No new queue reads run in the public probe.
+
+* On a subsequent boot of the instrumented guest, two calls to
+  `rp_xtx_mp0` returned ready and boot words of 0x80000000 and a counter
+  of zero. Three later QEMU monitor samples over 2.4 seconds returned
+  the same words. Both paths read the same device. The ready bit alone
+  does not establish counter progress, SDMA firmware state or queue
+  readiness. The delayed display check still reported `blank-status-only`.
 
 No bus mastering, physical ring initialization or GPU copy was attempted.
