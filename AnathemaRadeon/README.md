@@ -185,6 +185,9 @@ The host test uses Clang, LLVM tools, `nm` and glibc.
     export DRMKMOD="$PWD/SRC/drm-kmod" FBSD_SYS="$PWD/SRC/freebsd-src/sys"
     python3 -I build.py --host-test HOST_OUT
 
+With the same sources, `python3 -IB tests/xtx/compare_sdma.py` compares linear-copy packets with
+the SDMA 5.2 and 6.0 writers in drm-kmod. It uses CPU memory only and submits no work to a GPU.
+
 To compile the kext from source headers, keep those variables and export `XNU` and `IOKIT_HEADERS`
 to the roots of Apple's [xnu](https://github.com/apple-oss-distributions/xnu/tree/xnu-12377.121.6)
 and [IOPCIFamily](https://github.com/apple-oss-distributions/IOPCIFamily/tree/IOPCIFamily-726.100.6)
