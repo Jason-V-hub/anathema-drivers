@@ -27,9 +27,20 @@ apply. Everything is written from the security clean room's specs and public xnu
   Chromium and Electron, Firefox's content processes, and their children. Not the system's programs (platform code, by the
   trust list; without the list nobody is held) and not apps with the app sandbox. `2` does the same for the system's programs
   that work on what strangers made (WebKit's page, network and graphics processes, `anx_hostile_input`). `4`: whatever is started through
-  sandbox-exec with a profile as text or file (`-p`, `-f`), its children too; a built-in by name (`-n`) is only recorded, NOT held. Only for the operations named above:
-  network, mach-lookup outside launchd's question, IOKit and sysctl stay unchecked;
+  sandbox-exec, its children too. `1` and `2` hold only the operations named above: network, mach-lookup outside launchd's question,
+  IOKit and sysctl stay unchecked there. `4` holds more (`given.h`), see the next point;
   `ansb_eval=0` switches the evaluator off (the kext then answers exactly as before it).
+- What `sandbox-exec` holds: also metadata (stat, readlink, attribute lists), access(2), mode, owner, flags, times, ACLs, extended
+  attributes, hard links, clones, copies, swaps, unix sockets by their path, fork, signals by target, sysctls by name, and the
+  network: bind, listen, connect, send and receive by address and port, and Network.framework's flows. An internet or unix socket may always be
+  made; `system-socket` is asked for the other domains, as Apple's own profiles use it. "localhost" is every address of this PC.
+  `-n no-network`, `no-internet`, `no-write` and `pure-computation` are our own profiles, written from sandbox_init(3); every other
+  name is refused and the program is not started, `no-write-except-temporary` too, since the kext doesn't know the user's temporary folder.
+  sandbox-exec from a program that already has a sandbox fails with EPERM, as on a Mac.
+- What `sandbox-exec` does NOT hold: operations without a hook here, as `file-ioctl`, `file-lock`, `file-mknod`, `file-mount*`,
+  `file-test-existence`, `fs-*`, `iokit-*`, `ipc-posix-*`, `ipc-sysv-*`, `mach-*` except `mach-lookup` and `mach-register` (launchd asks),
+  `necp-client-open`, `nvram-*`, `process-info-*`, `pseudo-tty`, `socket-option-*`, `syscall-*` and the other `system-*`. Whenever a profile limits one of
+  them, the kernel log says so as the program starts: `sandbox-exec: NOT HELD, the profile limits these and nothing here asks: ...`
 - **`ansb_off=1` is for a PC that does not start or runs badly, and it TURNS THE PROTECTION OFF**: only the sysctls and
   the Sandbox calls are registered, no hook at all. No profile is applied, checked or reported, children do not inherit
   containers, and siriactionsd exits and is started again every ten seconds. Take it out again once the PC starts.
