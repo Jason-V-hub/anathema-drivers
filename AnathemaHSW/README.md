@@ -71,6 +71,7 @@ program's dispatches are split in up to 64 for the next half minute, and there i
   thousands of small ones in a job; single tiny jobs one after another take some 5 % longer (0.17 ms each; not looked into).
 - Can't be cut: one huge draw, an indirect dispatch (its numbers aren't known when the batch is read), a group that runs long by itself.
 - The manual says that at a new row X begins at 0 and not at its starting number, and Y likewise. So Z is split first, Y only where there is one Z, and so on.
+- With nothing to do the engine may sleep and goes to its lowest clock step; the next job wakes it. `anhswpark=0` keeps it awake at its highest clock, as before 0.1.17. Root can read its state with `sysctl debug.anathema_gpu` and switch the rest with `sysctl -w debug.anathema_gpurest=0` or `1`. A wake that fails ends this until the driver starts anew.
 - `anhswcut=1` is for tests only: a job stops at every dispatch and draw, each dispatch is split in four, and at each cut the engine goes through a whole change of program with clearing. A state that doesn't survive that shows as a wrong result.
 
 ## Jobs that don't end
