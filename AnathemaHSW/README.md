@@ -35,7 +35,6 @@ Every client has its own page directory, scratch page and register image. One cl
 - A chip that is silent for a while (every register reads zeros or ones, what is written is lost) costs nobody anything: the time doesn't count for the job on the ring, what never arrived is sent once more, and so are
   lost entries of the address table. After 20 s it is given up. Not covered: a chip that has forgotten its state meanwhile; then the client that had the engine is stopped as before.
 - Once in 14 million changes of client the chip named the new directory with bit 0 set (2026-12-23, cause unknown). Nothing runs then: the engine is reset and the client tries once more.
-- The engine's clock stays at its fastest non-turbo step while the driver runs, also when idle.
 - Interrupts come only through AnathemaFB when it sets modes (`anfb=33`); else the worker looks every millisecond, and every 0.1 ms while jobs wait for the engine.
 - A running shader can't be interrupted: whoever waits, waits until the piece of the job that runs has ended ("Long jobs in parts") or until the limit (3 s).
 - Surface write fences are off (`AGPU_NO_SURFACE_FENCES`): nobody checks yet that a program has the surface it names. Before the display waits for them, that check is needed.
