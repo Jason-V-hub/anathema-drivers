@@ -30,6 +30,23 @@ struct XtxDbOwner {
 	}
 };
 
+// Lock the refusal to the exact DCN 3.2.0 segment-2 observation. These
+// read-only dword offsets describe this fixture, not a power-on sequence.
+enum { dbPipeDisable = 0xca, dbIpRequest = 0x95, dbDomainConfig = 0x80 };
+bool xtxDbPower(const xtx_guard_regs &io)
+{
+	UInt32 v;
+	if (!xtx_guard_read1(&io, xtxDcn, dbPipeDisable, &v) || v != 0x10000 ||
+	    !xtx_guard_read1(&io, xtxDcn, dbIpRequest, &v) || v != 1) return false;
+	for (unsigned n = 0; n < XTX_PIPES; ++n)
+		if (!xtx_guard_read1(&io, xtxDcn, dbDomainConfig + n*XTX_DOMAIN_STRIDE, &v) || v)
+			return false;
+	xtx_power_sample power{};
+	if (!xtx_power_observe(&io, &power)) return false;
+	for (auto raw : power.raw) if (raw != 0x10000000u) return false;
+	return true;
+}
+
 bool xtxDbCurrent(Regs &regs, const rp_result &res, const XtxRanges &ranges,
                   UInt32 command, const XtxDbOwner &owner)
 {
@@ -48,9 +65,7 @@ bool xtxDbCurrent(Regs &regs, const rp_result &res, const XtxRanges &ranges,
 	// Preserve the exact refusing WideLab state. Bit 28 is an observation,
 	// not evidence that a domain has its clocks or that a display is owned.
 	xtx_guard_regs io{xtxRegister, &regs, uint64_t(regs.dwords)*4, xtxDcn, xtxHub};
-	xtx_power_sample power{};
-	if (!xtx_power_observe(&io, &power)) return false;
-	for (auto raw : power.raw) if (raw != 0x10000000u) return false;
+	if (!xtxDbPower(io)) return false;
 	for (unsigned n = 0; n < XTX_PIPES; ++n) {
 		UInt32 hubp, otg;
 		if (!xtx_guard_read1(&io, xtxDcn, XTX_HUBP_CNTL+n*XTX_HUBP_STRIDE, &hubp) ||
@@ -58,8 +73,7 @@ bool xtxDbCurrent(Regs &regs, const rp_result &res, const XtxRanges &ranges,
 		    !xtx_guard_read1(&io, xtxDcn, XTX_OTG_CONTROL+n*XTX_OTG_STRIDE, &otg) ||
 		    otg != 0x300) return false;
 	}
-	if (!xtx_power_observe(&io, &power)) return false;
-	for (auto raw : power.raw) if (raw != 0x10000000u) return false;
+	if (!xtxDbPower(io)) return false;
 	return ranges.current() && pci->configRead32(4) == command;
 }
 
@@ -96,15 +110,13 @@ const char *xtxDbCapture(Regs &regs, const rp_result &res, const XtxRanges &rang
 }
 
 const char *xtxRuntime(Regs &regs, const rp_result &res, const XtxRanges &ranges,
-                       uint32_t mb, uint32_t msg, char (&text)[96])
+                       uint32_t mb, uint32_t msg, const XtxDbOwner &owner, char (&text)[96])
 {
 	auto pci = OSDynamicCast(IOPCIDevice, ranges.pci);
 	if (!pci || mb != 24560 || msg != 0x80000000u || !ranges.vga) return "runtime-profile";
 	const UInt32 command = pci->configRead32(4);
 	for (int i = 0; i < res.count; ++i)
 		if (res.block[i].hw_id == 255 && res.block[i].num_base != 5) return "runtime-profile";
-	XtxDbOwner owner{};
-	if (PE_current_console(&owner.initial)) return "console-unknown";
 	XtxDbFields a{}, b{};
 	if (auto issue = xtxDbCapture(regs, res, ranges, command, owner, a)) return issue;
 	if (auto issue = xtxDbCapture(regs, res, ranges, command, owner, b)) return issue;

@@ -18,7 +18,13 @@ static void PE_parse_boot_argn(const char *, char *out, size_t n) { snprintf(out
 static unsigned sleeps, allocs, frees, fail, mapped, released;
 struct PE_Video { uint64_t v_baseAddr, v_rowBytes, v_height, v_length, v_offset, v_width, v_depth; };
 static PE_Video console{0x90000001,7680,1080,0,0,1920,32};
-static int PE_current_console(PE_Video *v) { *v=console; return 0; }
+static bool moveAfterCapture, failCapture;
+static int PE_current_console(PE_Video *v) {
+    if (failCapture) { failCapture=false; return 1; }
+    *v=console;
+    if (moveAfterCapture) { moveAfterCapture=false; console.v_baseAddr+=4; }
+    return 0;
+}
 static uint32_t *flip;
 static bool changeRow;
 static void IOSleep(unsigned n) {
@@ -415,6 +421,9 @@ int main() {
         auto domain=[](unsigned n) -> uint32_t & {
             return regs[xtxDcn+XTX_DOMAIN_PG_STATUS+n*XTX_DOMAIN_STRIDE];
         };
+        auto &pipe=regs[xtxDcn+dbPipeDisable], &request=regs[xtxDcn+dbIpRequest];
+        auto oldPipe=pipe, oldRequest=request;
+        pipe=0x10000; request=1;
         uint32_t oldDomains[XTX_PIPES];
         for (unsigned n=0;n<XTX_PIPES;n++) {
             oldDomains[n]=domain(n); domain(n)=0x10000000;
@@ -441,6 +450,8 @@ int main() {
         // Even with the complete fixture, only the exact opt-in may map the DB.
         check(nullptr,"xtx-vga-db-x");
         check("profile-match-only"); dark("apu-absent"); vga("blank-status-only");
+        failCapture=true; db(0); assert(!failCapture);
+        moveAfterCapture=true; db(0); assert(!moveAfterCapture); console.v_baseAddr-=4;
         db(2,true);
         for (unsigned i=0;i<2;i++) {
             zero.dbMaps[i]=nullptr; db(i+1); zero.dbMaps[i]=&copies[i];
@@ -455,7 +466,8 @@ int main() {
             }
             // Change live state on release of either copy, including the last.
             for (auto word:{&pci.props[1].v,&pci.hi,&pci.bar5,&pci.command,&mb,&msg,&loader,&counter,
-                            &desktop.lo,&desktop.props[0].v,&domain(0),&domain(3),
+                            &desktop.lo,&desktop.props[0].v,&domain(0),&domain(3),&pipe,&request,
+                            &regs[xtxDcn+dbDomainConfig],&regs[xtxDcn+dbDomainConfig+3*XTX_DOMAIN_STRIDE],
                             &regs[xtxDcn+XTX_HUBP_CNTL],&regs[xtxDcn+XTX_OTG_CONTROL+3*XTX_OTG_STRIDE]}) {
                 auto old=*word;
                 copies[i].changeOnMap=word; db(i+1);
@@ -497,6 +509,7 @@ int main() {
 
         zero.dbMaps[0]=zero.dbMaps[1]=nullptr;
         for (unsigned n=0;n<XTX_PIPES;n++) domain(n)=oldDomains[n];
+        pipe=oldPipe; request=oldRequest;
         loader=oldLoader; counter=oldCounter;
         boardFixture(0,true);
     };

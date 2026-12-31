@@ -125,12 +125,15 @@ const char *xtxRead(IOService *service, Regs &regs, uint8_t *bytes, rp_result &r
 		return "profile-mismatch";
 	}
 	if (guardProvider) {
+		XtxDbOwner owner{};
+		bool captured = runtime && !PE_current_console(&owner.initial);
 		const char *guard = xtxDark(service, regs, res, mb, msg, *guardProvider);
 		service->setProperty("OffscreenGuard", guard);
 		if (runtime) {
 			char text[96]{};
-			const char *observation = !strcmp(guard, "blank-status-only") ?
-			    xtxRuntime(regs, res, *guardProvider, mb, msg, text) : "guard-not-matched";
+			const char *observation = !captured ? "console-unknown" :
+			    !strcmp(guard, "blank-status-only") ?
+			    xtxRuntime(regs, res, *guardProvider, mb, msg, owner, text) : "guard-not-matched";
 			service->setProperty("RuntimeDB", observation);
 		}
 		return !strcmp(guard, "idle-samples-only") ? "offscreen-observed-only" : "offscreen-refused";
