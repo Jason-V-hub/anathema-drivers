@@ -98,6 +98,8 @@ int model_off_waits;
 static volatile int offWaits;
 void model_call(void);
 int model_solid;        /* 1: jobs that can't be interrupted, buffers or not: one large draw */
+int model_lone_ms;      /* so long the one at work still reads as the next one, too, after others have come: the host leaves it only then. 0: never */
+int model_state_asks;   /* so often somebody asked whether a channel is on the card */
 int model_next_any;     /* 1: the next one on the card may be anybody's channel, the newest; 0: WindowServer's */
 int model_report_ms;    /* a job's completion comes so long after its end */
 int model_endless;      /* 1: the next work that starts is a draw that never ends, and nothing else runs until the time limit ends it */
@@ -720,6 +722,7 @@ int nvc_head_memory(int head, uint32_t *hClient, uint32_t *hMem, uint64_t *size)
 NvU32 NV_API_CALL nvc_rm_chan_state(NvHandle hClient, NvHandle hChannel, NvBool ramfc, nvc_chan_state *s)
 {
     struct chan *ch;
+    __atomic_add_fetch(&model_state_asks, 1, __ATOMIC_RELAXED);
     model_call();
     model_enter();
     __builtin_memset(s, 0, sizeof *s);
@@ -733,7 +736,14 @@ NvU32 NV_API_CALL nvc_rm_chan_state(NvHandle hClient, NvHandle hChannel, NvBool 
         int next = -1;
         if (stuckChan >= 0) for (int i = 0; i < NCHAN && (next < 0 || model_next_any); i++)
             if (chans[i].h && i != stuckChan && chans[i].sched && (chans[i].level == 2) == !model_next_any && wants(&chans[i])) next = i;
-        s->chram = ch - chans == stuckChan || (ch->busyUntil > modelMs() && ch->sched && stuckChan < 0) ? 0x98e : ch - chans == next ? 0xcce : work && ch->sched ? 0x10a : ch->sched ? 1u << 1 : 0;
+        /* alone with the card the one at work has the host too (3 for nvc_accel_chan_on_card): its next methods wait there. The host leaves it
+         * only when its time slice is over, so for some ms after another one has come it still reads like that */
+        static uint64_t othersAt;
+        int alone = ch - chans == stuckChan, others = 0;
+        for (int i = 0; i < NCHAN; i++) if (chans[i].h && i != stuckChan && chans[i].sched && wants(&chans[i])) others = 1;
+        if (stuckChan < 0 || !others) othersAt = 0; else if (!othersAt) othersAt = modelMs();
+        if (!model_lone_ms || (others && modelMs() >= othersAt + (uint64_t)model_lone_ms)) alone = 0;
+        s->chram = alone ? 0x9ce : ch - chans == stuckChan || (ch->busyUntil > modelMs() && ch->sched && stuckChan < 0) ? 0x98e : ch - chans == next ? 0xcce : work && ch->sched ? 0x10a : ch->sched ? 1u << 1 : 0;
     }
     if (ramfc && ch) { s->ramfc = 0x1000; s->fc[38] = ch->get; }
     model_leave();

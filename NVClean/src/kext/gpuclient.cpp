@@ -109,7 +109,7 @@ struct Chan {
     volatile bool gone;         // CHANNEL_FREE took its handle: the last EXEC that holds it frees it
     nvc_accel_chan *nv;
     GFenceCtx *fence;
-    uint64_t submitted;     // last completion value pushed
+    uint64_t submitted;     // last completion value pushed; written under lock (__atomic), others read it with pushed()
     IOLock *lock;           // pushes are in order per channel
     Chan *nextLive;         // the poller's list
     bool lost, dumped;      // dumped: nvc_accel_chan_dump ran, once a channel
@@ -155,6 +155,10 @@ struct Chan {
     bool apart;                 // and that wait was long and nobody could be told from it: one at a time until one of them is known, for ten seconds at most
     uint64_t heldAt, heldJob;   // when it last let others in after a while on the card, and how many jobs it had done then
 };
+
+// The poller and the other channels' threads look while an EXEC may be storing it. A value too old does no harm: pollKick comes after the store,
+// under pollLock, and wakes the poller
+static inline uint64_t pushed(const Chan *c) { return __atomic_load_n(&c->submitted, __ATOMIC_RELAXED); }
 
 static IOLock *pollLock;
 static Chan *liveChans;
@@ -298,7 +302,7 @@ static void shortLocked(uint64_t now)
     onTurn->turnAt = now;       // its time on the card begins here
     IOLockWakeup(pollLock, &pollEvent, false);
 }
-static bool workOut(const Chan *c) { return !c->lost && c->busyFrom && c->jobDone < c->submitted; }
+static bool workOut(const Chan *c) { return !c->lost && c->busyFrom && c->jobDone < pushed(c); }
 void nvc_card_busy(char *out, size_t n)
 {
     size_t at = 0;
@@ -470,7 +474,7 @@ static void chanTell(Chan *c, uint64_t done, const char *end)
 {
     const uint64_t now = mk_now_ns(), busy = c->busyNs + (c->busyFrom ? now - c->busyFrom : 0);
     mk_log("work: %s[%d] channel %u: the card finished %llu of %llu%s; %llu in %llu ms, busy %llu us, held %llu us",
-           c->name, c->pid, c->id, (unsigned long long)done, (unsigned long long)c->submitted, end,
+           c->name, c->pid, c->id, (unsigned long long)done, (unsigned long long)pushed(c), end,
            (unsigned long long)(done - c->told), (unsigned long long)(c->toldAt ? (now - c->toldAt) / 1000000 : 0),
            (unsigned long long)(busy / 1000), (unsigned long long)(c->heldNs / 1000));
     if (c->busyFrom) c->busyFrom = now;
@@ -513,19 +517,19 @@ static void pollThread(void *)
                 if (c->owes && !c->lost) { finishedLocked(c, c->owes); c->owes = 0; }
                 if (c->uid != kWindowServer) { ended = c; ends++; if (!holdFrom && (!c->blocks || c->suspect)) c->good = true; }
             }
-            if (c->uid == kWindowServer) { wsSubmitted += c->submitted; wsDone += done; }
+            if (c->uid == kWindowServer) { wsSubmitted += pushed(c); wsDone += done; }
             if (c->uid == kWindowServer && workOut(c)) {
                 const uint64_t since = c->jobSince > c->busyFrom ? c->jobSince : c->busyFrom;
                 if (!wsFrom || since < wsFrom) wsFrom = since;
                 wsBusyAt = now;
             }
-            if (!c->lost && done < c->submitted && c->busyFrom && !c->yielding && !c->sharing && !c->off && !c->leaving && now >= c->yieldNext) {
+            if (!c->lost && done < pushed(c) && c->busyFrom && !c->yielding && !c->sharing && !c->off && !c->leaving && now >= c->yieldNext) {
                 // out for long is not enough: with many programs every job is. The card must have finished nobody's meanwhile
                 uint64_t since = c->jobSince > c->busyFrom ? c->jobSince : c->busyFrom;
                 if (since < cardAt) since = cardAt;
                 if (now > since + NVC_LONG_JOB_MS * 1000000ull) keeps = c;
             }
-            if (!c->lost && done < c->submitted) busy = true;
+            if (!c->lost && done < pushed(c)) busy = true;
             else if (c->busyFrom) { c->busyNs += mk_now_ns() - c->busyFrom; c->busyFrom = 0; }
             if (done == c->told) continue;
             if (tell) { chanTell(c, done, ""); c->told = done; }
@@ -595,7 +599,7 @@ static void shareLook(void)
     const uint64_t hold = holdFrom;
     while (holdFrom == hold && !holdBlind) {
         Chan *c = liveChans;
-        while (c && (c->id >= below || !workOut(c))) c = c->nextLive;
+        while (c && (c->id >= below || !workOut(c) || !nvc_accel_chan_inside(c->nv))) c = c->nextLive;       // who waits at a gate isn't there
         if (!c) break;
         below = c->id;
         const bool ws = c->uid == kWindowServer;
@@ -631,6 +635,23 @@ static void shareLook(void)
     if (!holder || holderSeen < 3 || mk_now_ns() < holdFrom + NVC_SHARE_MS * kMsec) return;
     holdSure = true;
     if (!holder->yielding) blocksLocked(holder);        // off already now: its next job, queued behind this one, must not start
+}
+// Is another channel at work on the card? c is kept meanwhile. Nor is anybody asked here who waits at a gate: in a pause that may be all of them
+static bool othersAtWork(Chan *c)
+{
+    bool at = false;
+    uint32_t below = ~0u;               // as above: the list may change at each question
+    while (!at) {
+        Chan *x = liveChans;
+        while (x && (x->id >= below || x == c || x->cut || !workOut(x) || !nvc_accel_chan_inside(x->nv))) x = x->nextLive;
+        if (!x) break;
+        below = x->id;
+        c->sharing = true;
+        at = (shareAsk(x, -1) & 3) == 1;
+    }
+    c->sharing = false;
+    IOLockWakeup(pollLock, &c->sharing, false);
+    return at;
 }
 static void shareThread(void *)
 {
@@ -715,7 +736,9 @@ static void shareThread(void *)
             if (off && gates() && c != holder) {
                 const uint64_t job = c->jobDone;
                 const int on = shareAsk(c, -1);
-                atWork = on > 0 && (on & 3) == 1;
+                // The next one behind the one at work, or itself at work: the host stays with a job until its time slice is over, also when
+                // another one has just come. RM must not be asked then: it would answer when that job is over
+                atWork = on > 0 && ((on & 3) == 1 || ((on & 3) == 3 && !othersAtWork(c)));
                 if (c->yielding || c->lost || c->leaving || c->jobDone != job || !cut(c)) continue;        // it changed meanwhile
                 // Not known on this card: of those past their gates the one at work was first
                 bool first = on < 0 && holdFrom;
@@ -1282,7 +1305,7 @@ IOReturn NVCleanGPUClient::syncWait(const agpu_sync_wait *w, const agpu_sync_poi
     if (rc == kIOReturnTimeout && clientLog() && w->timeout_ns >= 1000000000ull) {
         IOLockLock(lock);       // keeps every channel in the table alive
         for (uint32_t i = 0; i < chans.cap; i++)    // CHANNEL_FREE takes one out of it first and frees it later
-            if (Chan *c = chans.get(i + 1); c && nvc_accel_chan_completed(c->nv) < c->submitted) dump(c, "a wait timed out");
+            if (Chan *c = chans.get(i + 1); c && nvc_accel_chan_completed(c->nv) < pushed(c)) dump(c, "a wait timed out");
         IOLockUnlock(lock);
     }
     return rc;
@@ -2074,7 +2097,7 @@ IOReturn NVCleanGPUClient::execOn(Chan *c, const agpu_exec *e)
         if (!rc) {
             int err = nvc_accel_chan_push(c->nv, push, e->push_count, &seq);
             if (err) rc = toIOReturn(err);
-            else c->submitted = seq;
+            else __atomic_store_n(&c->submitted, seq, __ATOMIC_RELAXED);
         }
         IOLockUnlock(c->lock);
     }
