@@ -134,6 +134,12 @@ static inline int anx_hostile_input(const char *id) {
     return anx_one_of(names, sizeof names / sizeof *names, id);
 }
 
+/* the identifier of the program whose whole purpose is to put the sandbox its caller wrote on another one: sandbox-exec */
+static inline int anx_gives_sandbox(const char *id) {
+    static const char *const names[] = { "com.apple.sandbox-exec" };
+    return anx_one_of(names, sizeof names / sizeof *names, id);
+}
+
 /* user-preference-read, managed-preference-read, user-preference-write: the answer is no refusal but says WHERE an app's
  * settings are. cfprefsd asks about the app, in the approval form of call 2, and where the profile says no it uses the plist
  * in the app's container instead of ~/Library/Preferences. A program with a container gets its profile's answer in

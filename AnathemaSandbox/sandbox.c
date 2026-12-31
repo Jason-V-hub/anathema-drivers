@@ -264,8 +264,10 @@ static int anx_enforce_self = 1; /* ansb_enforce_self=0: programs that test thei
 /* ansb_enforce_own, a sum: whose profile, put on by the program itself, is enforced and not only reported.
  * 1: programs that are not the system's (sandbox_init: the page, GPU and network helpers of Chromium and Electron, Firefox's
  *    content processes). They were written to live inside it and trust it to hold a taken-over page back.
- * 2: the system's own programs that take in what strangers made (anx_hostile_input in calls.h: WebKit's). */
-static int anx_enforce_own = 3; /* ansb_enforce_own=0 in the boot arguments: only reported, as in 0.1.2 */
+ * 2: the system's own programs that take in what strangers made (anx_hostile_input in calls.h: WebKit's).
+ * 4: what is started through sandbox-exec: the profile is the caller's, who asked for it to hold. Programs check that it does:
+ *    Homebrew tries to write from inside and installs nothing when that works. */
+static int anx_enforce_own = 7; /* ansb_enforce_own=0 in the boot arguments: only reported, as in 0.1.2 */
 static void anx_read_enforce_own(void) {
     PE_parse_boot_argn("ansb_enforce_own", &anx_enforce_own, sizeof anx_enforce_own);
     if (!anx_eval_on) anx_enforce_own = 0; /* a sum of bits, not a yes or no */
@@ -279,14 +281,15 @@ static int anx_own(struct proc *p) {
     return own;
 }
 /* Does the rule hold for p, which hands in a profile of its own now? Not for the system's programs: platform code, known by
- * its hash in the trust list, never by a name, except those of rule 2. Without that list nobody is platform code, launchd neither, and then the
+ * its hash in the trust list, never by a name, except those of rules 2 and 4. Without that list nobody is platform code, launchd neither, and then the
  * rule holds for nobody. Not for an app with the app sandbox: secinitd wrote that profile, and it brings a container. */
 static int anx_own_rule(struct proc *p, int container) {
     if (!anx_enforce_own) return 0;
     if (csproc_get_platform_binary(p)) {
         /* by the identifier its signature carries; the hash of that signature is in the trust list */
         const char *id = cs_identity_get(p);
-        return (anx_enforce_own & 2) && id && anx_hostile_input(id);
+        if ((anx_enforce_own & 4) && id && anx_gives_sandbox(id)) return ANX_OWN_GIVEN;
+        return (anx_enforce_own & 2) && id && anx_hostile_input(id) ? ANX_OWN_SELF : 0;
     }
     if (!(anx_enforce_own & 1) || container) return 0;
     struct proc *init = proc_find(1);
@@ -316,9 +319,9 @@ static void anx_own_log(struct proc *p, const char *who, int own, int container)
     while (who[n]) n++;
     while (id && id[m]) m++;
     uint64_t h = anx_prof_hash((const uint8_t *)who, n) * 31 + (m ? anx_prof_hash((const uint8_t *)id, m) : 0);
-    if (!anx_own_first((h << 1 | (uint64_t)own) ?: 1)) return;
+    if (!anx_own_first((h << 1 | (uint64_t)!!own) ?: 1)) return;
     printf("AnathemaSandbox: %s (%s) puts a sandbox on itself: %s\n", who, id ? id : "no identifier",
-           own ? "held to it" : csproc_get_platform_binary(p) ? "reported only, the system's" : container ? "reported only, app container" : "reported only");
+           own == ANX_OWN_GIVEN ? "held to it, and what it starts" : own ? "held to it" : csproc_get_platform_binary(p) ? "reported only, the system's" : container ? "reported only, app container" : "reported only");
 }
 static int anx_enforcing(struct proc *p, const char *who) {
     return anx_own(p) || (anx_enforce && (!anx_enforce_proc[0] || anx_in_names(anx_enforce_proc, who))) || (anx_enforce_self && anx_self_checker(who));
@@ -1100,7 +1103,7 @@ static int anx_set_profile(struct proc *p, const uint64_t *r) {
     } else if (evaluated) {
         anx_inc(applied);
     }
-    if (what == ANX_APPLY_NEW) anx_own_log(p, who, own && !e, r[2] && r[3]);
+    if (what == ANX_APPLY_NEW) anx_own_log(p, who, e ? 0 : own, r[2] && r[3]);
     if (e) return e;
     if ((e = anx_profile_container(p, r[2], r[3], what == ANX_APPLY_NEW))) return e;
     size_t at = anx_strlcpy(args, what == ANX_APPLY_NEW ? "applied" : "reinit", sizeof args);

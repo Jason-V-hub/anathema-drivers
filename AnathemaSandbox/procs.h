@@ -53,6 +53,8 @@ struct anx_ctr {
     char path[];
 };
 
+#define ANX_OWN_SELF 1
+#define ANX_OWN_GIVEN 2
 struct anx_proc {
     struct anx_proc *next;
     uint64_t uid; /* the kernel's unique id: never reused, an exec keeps it */
@@ -60,7 +62,8 @@ struct anx_proc {
     struct anx_ctr *ctr; /* NULL: no container */
     struct anx_prof *prof; /* the profile it runs (call 0), NULL: none evaluated */
     uint8_t sbx;           /* it has a sandbox: call 0 or 1, or a sandboxed parent */
-    uint8_t own;           /* its profile is one a program that is not the system's put on itself (or a parent did): enforced (sandbox.c, anx_own_rule) */
+    uint8_t own;           /* its profile is one a program that is not the system's put on itself (or a parent did): enforced (sandbox.c, anx_own_rule).
+                            * ANX_OWN_GIVEN: sandbox-exec put it on for its caller */
     struct anx_exts ext;   /* the extensions it consumed (spec/14 §3.3): shared after a fork until one changes, kept over exec */
     /* the exec's "Sandbox" attribute for an app-sandboxed process (spec/17 §1.3 c): the profile name and container id
      * secinitd reads with call 51. NULL: none. Not inherited by a fork child; the next exec with an attribute replaces it. */
@@ -303,7 +306,7 @@ static inline int anx_proc_apply(struct anx_procs *t, uint64_t uid, int pid, str
     if (e->sbx && (enforce || e->own)) return 1;
     e->sbx = 1;
     if (prof && !e->prof) {
-        e->own = own && *what == ANX_APPLY_NEW;
+        e->own = *what == ANX_APPLY_NEW ? (uint8_t)own : 0;
         e->prof = prof;
         prof->refs++;
         t->with_prof++;

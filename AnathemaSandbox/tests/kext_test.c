@@ -678,6 +678,34 @@ static void test_own(void) {
     exits(kid), exits(sys), exits(boxed), exits(ent), exits(late), exits(bad);
     init->pid = 9999;
 }
+/* rule 4: sandbox-exec, known by its signature, is held to the profile it was given, and so are what it execs and all children */
+static void test_given(void) {
+    struct vnode *f = mkfile("/own", VREG), *ok = mkfile("/other", VREG);
+    struct proc *sx = mkproc("sandbox-exec", 501), *kid = mkproc("touch", 501), *grand = mkproc("cat", 501), *fake = mkproc("sandbox-exec", 501),
+                *off = mkproc("sandbox-exec", 501), *sys = mkproc("sandbox-exec", 501);
+    sx->tc = off->tc = sys->tc = 1, sx->ident = off->ident = fake->ident = "com.apple.sandbox-exec", sys->ident = "com.apple.mdworker";
+    mkprof(1, ANX_F_PATH, "/other", 0, 5, 0);
+    anx_enforce_own = 3;
+    assert(!apply(off, 0) && opens(off, f));
+    anx_enforce_own = 4;
+    assert(opens(off, f)); /* what already ran stays as it was */
+    assert(!apply(sx, 0) && !opens(sx, f) && opens(sx, ok));
+    assert(strstr(out_, "sandbox-exec (com.apple.sandbox-exec) puts a sandbox on itself: held to it, and what it starts"));
+    strcpy(sx->name, "sh"), sx->ident = "com.apple.sh"; /* it execs the program: the same process */
+    assert(!opens(sx, f));
+    assert(!forks(sx, kid) && !opens(kid, f) && !forks(kid, grand));
+    exits(sx), exits(kid);
+    assert(!opens(grand, f) && opens(grand, ok));
+    /* a second sandbox from inside doesn't get it out */
+    grand->tc = 1, grand->ident = "com.apple.sandbox-exec";
+    mkprof(1, ANX_F_PATH, "/own", 0, 5, 0);
+    assert(apply(grand, 0) == EPERM && !opens(grand, f));
+    /* not by the name, nor by the identifier alone */
+    mkprof(1, ANX_F_PATH, "/other", 0, 5, 0);
+    assert(!apply(sys, 0) && opens(sys, f) && !apply(fake, 0) && opens(fake, f));
+    anx_enforce_own = 0;
+    exits(grand), exits(fake), exits(off), exits(sys);
+}
 /* launchd as platform code: the trust list is there, so ansb_enforce_own holds somebody */
 static void trusted_launchd(int on) { struct proc *i = proc_find(1); if (!i) i = mkproc("launchd", 0), i->pid = 1, i->refs++; i->tc = on; proc_rele(i); }
 /* a library may be mapped as code only from where the profile says so; as data, or when nothing is held, from anywhere */
@@ -808,13 +836,13 @@ int main(void) {
     bootargs = "ansb_enforce=1 ansb_enforce_proc=Enforced,com.apple.WebKit.WebContent.x";
     anx_off = 0, anx_eval_on = anx_enforce_self = 1, anx_conf.ops = anx_ops, anx_L = (struct anx_log){ 0 };
     /* the sum arrives as it was given: 2 is not 1 */
-    static const char *const sums[] = { "ansb_enforce_own=0", "ansb_enforce_own=1", "ansb_enforce_own=2", "ansb_enforce_own=3", "ansb_enforce_own=2" /* with ansb_eval=0 */ };
-    static const int want[] = { 0, 1, 2, 3, 0 };
+    static const char *const sums[] = { "ansb_enforce_own=0", "ansb_enforce_own=1", "ansb_enforce_own=2", "ansb_enforce_own=3", "ansb_enforce_own=2" /* with ansb_eval=0 */, "ansb_enforce_own=7" };
+    static const int want[] = { 0, 1, 2, 3, 0, 7 };
     const char *real = bootargs;
     bootargs = "keepsyms=1", anx_enforce_own = own_default;
     anx_read_enforce_own();
-    assert(anx_enforce_own == 3); /* a PC as the installer sets it up: on */
-    for (int i = 0; i < 5; i++) {
+    assert(anx_enforce_own == 7); /* a PC as the installer sets it up: on */
+    for (int i = 0; i < 6; i++) {
         bootargs = sums[i], anx_enforce_own = 0, anx_eval_on = i != 4;
         anx_read_enforce_own();
         assert(anx_enforce_own == want[i]);
@@ -834,6 +862,7 @@ int main(void) {
     test_budget();
     test_bulk();
     test_own();
+    test_given();
     test_map();
     test_sysctls();
     test_long_container();
