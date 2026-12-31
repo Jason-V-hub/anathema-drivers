@@ -284,7 +284,10 @@ AnathemaRadeon::offerDesk()
 	pci->registerService();		// AnathemaAccel's Radeon personalities want the key
 	for (int ms = 0; pci->getProperty("AnathemaMetal") == NULL && ms < 15000; ms += 50)
 		IOSleep(50);
-	IOLog("AnathemaRadeon: desk: accelerator %s\n", pci->getProperty("AnathemaMetal") == kOSBooleanTrue ? "there" : "NOT there");
+	// AnathemaGA sets this property before IOGraphicsAccelerator2::start. It reports the Metal decision only.
+	const OSObject *metal = pci->getProperty("AnathemaMetal");
+	IOLog("AnathemaRadeon: desk: AnathemaMetal %s\n", !metal ? "not reported" :
+	    metal == kOSBooleanTrue ? "true" : metal == kOSBooleanFalse ? "false" : "unexpected value");
 }
 
 int

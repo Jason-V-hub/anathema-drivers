@@ -369,7 +369,7 @@ static bool intelWithOurScreen(IOService *pci, uint32_t waitMs)
 		}
 		ours = ours && !starting;
 		if (ours || other || t >= waitMs) {
-			if (!ours) IOLog("anathema-ga: GPU with a screen, but its picture is not AnathemaFB's: no accelerator from us\n");
+			if (!ours) IOLog("anathema-ga: %s on %s\n", anaScreenWaitEnded(other, starting), pci->getName());
 			return ours;
 		}
 		IOSleep(50);
@@ -411,7 +411,10 @@ static uintptr_t startOn(void *self, uintptr_t provider)
 	const bool hasMetal = PE_parse_boot_argn("anametal", &anametal, sizeof anametal);
 	const bool intelXe = xeOn(pciID & 0xffff, pciID >> 16, hasMetal ? anametal : 0);
 	const bool intel = (pciID & 0xffff) == 0x8086 && !intelXe;
-	if (intel && !(pci->getProperty(kAnaIntelKey) && intelWithOurScreen(pci, 10000))) return false;
+	if (intel && !(pci->getProperty(kAnaIntelKey) && intelWithOurScreen(pci, 10000))) {
+		IOLog("anathema-ga: no Intel accelerator for PCI %08x\n", pciID);
+		return false;
+	}
 	// a Radeon whose programs may use it (radeonapps=1): on a chip whose panel AnathemaFB can show only with that picture, on any other without pipes
 	const bool radeonPanel = radeonPanelChip(pciID & 0xffff, pciID >> 16);
 	const bool radeon = (pciID & 0xffff) == 0x1002 && pci->getProperty(kRadeonGPUKey) && (!radeonPanel || intelWithOurScreen(pci, 10000));
@@ -431,7 +434,7 @@ static uintptr_t startOn(void *self, uintptr_t provider)
 	const AnaMetalWay way = anaMetalWay(hasMetal, anametal, has3D, path);
 	const bool metal = anaMetalOn(way);
 	IOLog("anathema-ga: Metal %s (PCI %08x%s, 3D side %s, anametal %s%u)\n", anaMetalWhy(way), pciID,
-	      nouveau ? ", AnathemaNouveau" : "", has3D ? "yes" : "no", hasMetal ? "" : "unset ", anametal);
+	      nouveau ? ", AnathemaNouveau" : "", way == kAnaMetalOff ? "not checked" : has3D ? "yes" : "no", hasMetal ? "" : "unset ", anametal);
 	if (way == kAnaMetalNoAccel || ((render || intel || radeon || vmware) && !metal)) return false;     // nothing to accelerate but Metal's work
 	// AnathemaFB takes WindowServer's accelerated state by this mark (metalOn)
 	if (pci) pci->setProperty("AnathemaMetal", metal);
