@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 SDK=$(xcrun --sdk macosx --show-sdk-path); H=$SDK/System/Library/Frameworks/Kernel.framework/Headers
 MARK=$(bash ../../metal/mark.sh)
 F="-arch x86_64 -mkernel -fno-builtin -nostdinc -I$H -DKERNEL -DKERNEL_PRIVATE -DAPPLE -DNeXT -mmacosx-version-min=12.0 -O2 -Wall"
-clang++ $F -fapple-kext -std=gnu++17 -fno-rtti -fno-exceptions -c AnathemaAccel.cpp -o a.o
+clang++ $F -fapple-kext -std=gnu++17 -fno-rtti -fno-exceptions -DANA_METAL_MARK="\"$MARK\"" -c AnathemaAccel.cpp -o a.o
 clang++ $F -fapple-kext -std=gnu++17 -fno-rtti -fno-exceptions -Wno-unused-parameter -DANA_METAL_MARK="\"$MARK\"" -c AnathemaGA.cpp -o g.o
 clang++ $F -fapple-kext -std=gnu++17 -fno-rtti -fno-exceptions -DANA_METAL_MARK="\"$MARK\"" -c MetalApps.cpp -o m.o
 clang $F -c info.c -o i.o

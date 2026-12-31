@@ -17,6 +17,9 @@ apply. Everything is written from the security clean room's specs and public xnu
   `AnathemaSandbox: would deny(errno) proc(pid) operation path | node N of own flags ... unsure ...`, rate-limited;
   all of them, with counts, are in `sudo sysctl security.mac.sandbox.denies` (root only, like
   `unimpl`); counters in `sysctl security.mac.sandbox.eval`.
+- Calls without a real answer yet (`unimplemented ...`) are printed for the first three programs that make them, then for the 10th, 100th, 1000th
+  with that number; all are in `sudo sysctl security.mac.sandbox.unimpl`. `anx_sbx_serial=2` prints every program's first one, which fills
+  the kernel log within minutes. The line for an exec with a spawn attribute goes by the same count for each program, unless the exec is killed.
 - Boot args: `ansb_enforce=1` returns the denials (`ansb_enforce_proc=NAME[,NAME...]` limits that to processes of these names);
   siriactionsd, which exits unless its own sandbox denies its profile cache, is enforced anyway (`ansb_enforce_self=0`
   leaves it in report mode);

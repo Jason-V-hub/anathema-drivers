@@ -2,14 +2,21 @@
 /* The body of xkpi_regs_dcn*.c: R(name) is the offset header's name for a register (reg... or mm...). */
 #define PIPE(n) { R(HUBP##n##_DCHUBP_CNTL), R(HUBP##n##_DCSURF_SURFACE_CONFIG), R(HUBP##n##_DCSURF_PRI_VIEWPORT_DIMENSION), \
 	R(HUBPREQ##n##_DCSURF_SURFACE_PITCH), R(HUBPREQ##n##_DCSURF_PRIMARY_SURFACE_ADDRESS), \
-	R(HUBPREQ##n##_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH), R(OTG##n##_OTG_CONTROL) }
+	R(HUBPREQ##n##_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH), R(OTG##n##_OTG_CONTROL), \
+	R(HUBP##n##_DCSURF_PRI_VIEWPORT_START) }
 
 /* all of them in segment 2 */
 #define SEG2(n) (R(HUBP##n##_DCHUBP_CNTL_BASE_IDX) == 2 && R(HUBP##n##_DCSURF_SURFACE_CONFIG_BASE_IDX) == 2 && \
 	R(HUBP##n##_DCSURF_PRI_VIEWPORT_DIMENSION_BASE_IDX) == 2 && R(HUBPREQ##n##_DCSURF_SURFACE_PITCH_BASE_IDX) == 2 && \
 	R(HUBPREQ##n##_DCSURF_PRIMARY_SURFACE_ADDRESS_BASE_IDX) == 2 && \
-	R(HUBPREQ##n##_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH_BASE_IDX) == 2 && R(OTG##n##_OTG_CONTROL_BASE_IDX) == 2)
+	R(HUBPREQ##n##_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH_BASE_IDX) == 2 && R(OTG##n##_OTG_CONTROL_BASE_IDX) == 2 && \
+	R(HUBP##n##_DCSURF_PRI_VIEWPORT_START_BASE_IDX) == 2)
 _Static_assert(SEG2(0) && SEG2(1) && SEG2(2) && SEG2(3), "register segments");
+
+/* read_pipes requires a zero primary viewport origin on each active pipe. */
+#define START_MASKS(n) (HUBP##n##_DCSURF_PRI_VIEWPORT_START__PRI_VIEWPORT_X_START_MASK == 0x3fff && \
+	HUBP##n##_DCSURF_PRI_VIEWPORT_START__PRI_VIEWPORT_Y_START_MASK == 0x3fff0000)
+_Static_assert(START_MASKS(0) && START_MASKS(1) && START_MASKS(2) && START_MASKS(3), "viewport start masks");
 
 /* xkpi_fbguard_decode (lkpi/fbguard.c, plain C) uses these masks without the header */
 _Static_assert(OTG0_OTG_CONTROL__OTG_MASTER_EN_MASK == 0x1 && HUBP0_DCHUBP_CNTL__HUBP_BLANK_EN_MASK == 0x1 &&

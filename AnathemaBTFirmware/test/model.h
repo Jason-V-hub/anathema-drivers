@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
 /* A Bluetooth controller waiting for its firmware, as strict as we can make it: what a real one would not take, or what makes
  * no sense, is a "violation". Written from what FreeBSD's iwmbtfw, rtlbtfw and ath3kfw send and accept (oracle/ runs them, unchanged,
- * against it). No operating system, no clock of its own: used by the host test, the oracle and the QEMU device. */
+ * against it), Rome from what Fuchsia's bt-hci-atheros sends. No operating system, no clock of its own: used by the host test, the oracle and the QEMU device. */
 #ifndef BTFW_MODEL_H
 #define BTFW_MODEL_H
 #include <stdbool.h>
@@ -22,6 +22,7 @@ struct model {
 	uint8_t sbe, cce;
 	uint16_t lmp, hci_rev;
 	uint8_t hci_ver, rom, key;
+	uint16_t company;               /* Realtek, kind "rtl", as long as nothing else is set */
 	const uint8_t *fw;              /* Intel: the file it must get. Without: takes anything */
 	size_t fw_len;
 	const uint8_t *fw2;             /* Qualcomm: the settings, after the patch in fw */
@@ -35,6 +36,16 @@ struct model {
 	bool stubborn;                  /* takes the firmware, and is the same as before afterwards */
 	int lose, bad, junk, gone;      /* the n-th answer: missing, with an error, with bytes too many; the n-th transfer: unplugged */
 	uint32_t chip, revision, flavor;        /* MediaTek: the three registers */
+	bool rome;                      /* Qualcomm: QCA6174 and alike, kind "rome" */
+	bool wcn;                       /* Qualcomm: WCN6855 and WCN785x, kind "wcn", from a description of what goes over the wire */
+	uint16_t board;                 /* its board, 0: none told */
+	bool unsure;                    /* numbers of a board, without the mark that they are valid */
+	bool coy;                       /* takes its files, and its state never says so */
+	uint32_t turns;                 /* the chip it says it is once the patch is in, 0: the same as before */
+	uint32_t memory;                /* what it says of its memory with the patch in; flavor: before */
+	unsigned restart;               /* ms it is mute once it has the settings */
+	bool mute;                      /* says nothing of its state from the first piece of a file on, until the next reset */
+	unsigned boast;                 /* 1: says that it has all, and has nothing; the truth only after a command */
 	bool forget;                    /* Qualcomm: a USB reset costs it the patch it has already */
 	bool eager;                     /* Qualcomm: leaves the bus at "normal mode", before it is told to */
 	int busy;                       /* so many times "being loaded" before it says "not there" */
@@ -45,6 +56,7 @@ struct model {
 	uint8_t state;                  /* Qualcomm: what it answers when asked */
 	bool down, away, hole;          /* Qualcomm: in the middle of a file; off the bus, to come back as another device; half a piece of the file got lost */
 	size_t want;
+	uint64_t switched, started;     /* when its bulk pipe takes the file; when it runs */
 	uint32_t reg_rst;
 	uint8_t reply[64];
 	unsigned reply_len;

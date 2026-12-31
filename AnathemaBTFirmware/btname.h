@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
-/* TEST MACHINES ONLY (AnathemaBTFirmware.cpp asks for a hypervisor): Apple's Bluetooth service (26C62) uses a USB adapter only
- * once two values of its own are in NVRAM, and it writes them when it meets an adapter with the name below. Machines that
- * keep no NVRAM never have them after a start. So the node carries that name until the values are there. A service that has
+/* Apple's Bluetooth service (26C62) uses a USB adapter only once two values of its own are in NVRAM, and it writes them when
+ * it meets an adapter with the name below. macOS's NVRAM isn't kept over a restart on Anathema, on a PC as little as in a VM,
+ * so they are missing after every start. So the node carries that name until the values are there. A service that has
  * run for BTNAME_MS without writing them won't: then the own name comes back. Time without the service doesn't count: it may
  * start long after the adapter came (switched off, or a slow start). The values are the service's own, we only read whether they exist. */
 #pragma once
@@ -17,7 +17,7 @@ static const char *const btname_values[2] = { "bluetoothExternalDongleFailed", "
 enum btname_next { BTNAME_WAIT, BTNAME_BACK_WRITTEN, BTNAME_BACK_LATE, BTNAME_LEFT };
 
 /* is the name needed at all? */
-static inline bool btname_wanted(bool virtual_machine, bool off, bool first, bool second) { return virtual_machine && !off && !(first && second); }
+static inline bool btname_wanted(bool off, bool first, bool second) { return !off && !(first && second); }
 
 /* the creator macOS notes at a client of IOBluetoothHCIController ("pid 462, bluetoothd"): the service's pid, 0 for anybody else */
 static inline int btname_service(const char *creator)
@@ -36,3 +36,8 @@ static inline enum btname_next btname_next(bool gone, bool first, bool second, u
 {
 	return gone ? BTNAME_LEFT : first && second ? BTNAME_BACK_WRITTEN : ms >= BTNAME_MS ? BTNAME_BACK_LATE : BTNAME_WAIT;
 }
+
+/* Many adapters have no name of their own (Intel's: iProduct 0): `own` = there was one, `kept` = and it was put aside. */
+enum btname_undo { BTNAME_KEEP, BTNAME_RESTORE, BTNAME_REMOVE };
+static inline bool btname_put(bool own, bool kept) { return !own || kept; }
+static inline enum btname_undo btname_undo(bool own, bool ours) { return !ours ? BTNAME_KEEP : own ? BTNAME_RESTORE : BTNAME_REMOVE; }

@@ -226,7 +226,7 @@ read_pipe_reg(uint32_t offset, uint32_t *value)
 static int
 read_pipes(struct xkpi_pipe *p)
 {
-	uint32_t cntl, cfg, vp, pitch, lo, hi, otg;
+	uint32_t cntl, cfg, vp, pitch, lo, hi, otg, start;
 	int i;
 
 	memset(p, 0, sizeof(*p) * XKPI_FBGUARD_PIPES);
@@ -237,6 +237,11 @@ read_pipes(struct xkpi_pipe *p)
 		    !read_pipe_reg(gr->pipe[i].otg, &otg) || !xkpi_guard_pipe_controls(cntl, otg))
 			return (0);
 		p[i] = xkpi_fbguard_decode(cntl, cfg, vp, pitch, lo, hi, otg);
+		/* The reservation and the spare screens start at the surface address. An offset
+		 * can put the last row past that reservation or the first pixel elsewhere. */
+		if (p[i].otg_enabled && !p[i].hubp_blank &&
+		    (!read_pipe_reg(gr->pipe[i].start, &start) || (start & 0x3fff3fff)))
+			return (0);
 	}
 	return (1);
 }
@@ -303,7 +308,7 @@ xkpi_guard_setup(struct amdgpu_device *adev, struct pci_dev *pdev)
 	}
 	printf("AnathemaRadeon: guard: %s\n", gr->name);
 	if (mmio == NULL || !read_pipes(before)) {
-		printf("AnathemaRadeon: guard: DCN registers not readable (base %#x, BAR5 %#llx bytes), refusing\n",
+		printf("AnathemaRadeon: guard: DCN unreadable or nonzero viewport origin (base %#x, BAR5 %#llx bytes), refusing\n",
 		    dcn_base, (unsigned long long)mmio_len);
 		return (0);
 	}
@@ -434,7 +439,7 @@ xkpi_guard_check(const char *when)
 	if (!ready)
 		return (1);
 	if (!read_pipes(now)) {
-		printf("AnathemaRadeon: guard %s: DCN registers not readable\n", when);
+		printf("AnathemaRadeon: guard %s: DCN unreadable or nonzero viewport origin\n", when);
 		return (0);
 	}
 	same = same_or_ours(now);

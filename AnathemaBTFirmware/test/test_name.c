@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* btname.h: when a test machine's adapter carries the other name, and when it gets its own back */
+/* btname.h: when an adapter carries the other name, and when it gets its own back */
 #include <stdio.h>
 #include "../btname.h"
 
@@ -7,8 +7,8 @@ int main(void)
 {
 	unsigned bad = 0, n = 0;
 #define IS(what, want) do { n++; if ((what) != (want)) bad++, printf("BAD line %d: " #what "\n", __LINE__); } while (0)
-	for (int i = 0; i < 16; i++)            /* only in a VM, not switched off, one value or both missing */
-		IS(btname_wanted(i & 1, i & 2, i & 4, i & 8), i == 1 || i == 5 || i == 9);
+	for (int i = 0; i < 8; i++)             /* on every machine: not switched off, one value or both missing */
+		IS(btname_wanted(i & 1, i & 2, i & 4), i == 0 || i == 2 || i == 4);
 	IS(btname_next(false, false, false, 0), BTNAME_WAIT);
 	IS(btname_next(false, true, false, 1000), BTNAME_WAIT);
 	IS(btname_next(false, false, true, BTNAME_MS - 1), BTNAME_WAIT);
@@ -35,6 +35,13 @@ int main(void)
 	for (; btname_next(false, false, false, ran) == BTNAME_WAIT && looks < 1000; looks++)
 		ran = btname_ran(ran, true, 500);
 	IS(looks, 238);
+	IS(btname_put(false, false), true);     /* an adapter without a name, as Intel's: named all the same */
+	IS(btname_put(true, true), true);
+	IS(btname_put(true, false), false);
+	IS(btname_undo(false, true), BTNAME_REMOVE);
+	IS(btname_undo(true, true), BTNAME_RESTORE);
+	IS(btname_undo(false, false), BTNAME_KEEP);
+	IS(btname_undo(true, false), BTNAME_KEEP);
 	printf("name: %u checks, %u failed\n", n, bad);
 	return bad != 0;
 }

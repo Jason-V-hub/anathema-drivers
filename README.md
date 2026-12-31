@@ -37,7 +37,7 @@ that has been seen, on at least one machine or card, not on every card named. An
 | [AnathemaGbE](AnathemaGbE) | Intel gigabit Ethernet, the older driver | emulated device only | only if the bundle has it | AnathemaEM drives the same cards |
 | [AnathemaWiFi](AnathemaWiFi/README.md) | Wi-Fi as an Ethernet interface: Intel, MediaTek, Qualcomm, Atheros AR9380 and its relatives, Realtek RTL8852AE, 8852CE, 8821CE, 8822BE, 8822CE, 8723DE | emulated device only | only if the bundle has it | for trying a card; AnxWiFi80211 is the one with Wi-Fi in System Settings, and both match the same cards |
 | [AnxWiFi80211](AnxWiFi80211/README.md) | Wi-Fi: Intel, MediaTek, Qualcomm, Atheros AR9380 and its relatives, Realtek RTL8852AE, 8852CE, 8821CE, 8822BE, 8822CE, 8723DE; the firmware comes on the installer's drive | real card in a virtual machine | yes | no real PC has run it yet |
-| [AnathemaBTFirmware](AnathemaBTFirmware) | gives Intel's, Realtek's, MediaTek's and Qualcomm Atheros's (AR3012) USB Bluetooth controllers their firmware, which comes on the installer's drive | emulated device only | only if the bundle has it | no real PC has run it yet; no real controller has had its firmware from it yet |
+| [AnathemaBTFirmware](AnathemaBTFirmware) | gives Intel's, Realtek's, MediaTek's and Qualcomm Atheros's (AR3012) USB Bluetooth controllers their firmware, which comes on the installer's drive, and gets USB Bluetooth adapters taken by Apple's Bluetooth service | real card in a virtual machine | only if the bundle has it | no real PC has run it yet; two real adapters so far, both in a virtual machine: a TP-Link UB500 is on, an Intel AX201 gets its firmware but stays off |
 | [NVClean](NVClean/README.md) | NVIDIA graphics: RTX 30 (GA104, GA107) and RTX 50; the firmware comes on the installer's drive | real card in a virtual machine | yes |  |
 | [AnathemaMetalNub](AnathemaMetalNub/README.md) | test route from programs to an NVIDIA card | somebody's PC | no | NVClean needs no second route in an installation |
 | [AnathemaRadeon](AnathemaRadeon/README.md) | graphics and laptop panel of AMD's Ryzen 5000 processors (Cezanne, 1002:1638) | real card in a virtual machine | yes | no real PC has run it yet |
@@ -151,6 +151,14 @@ Bluetooth USB class. It is no Bluetooth driver.
   with the real files too, `test/oracle` runs FreeBSD's own programs on the same model, `test/mutate.py` breaks the code in
   100 places and wants every one found, `test/qemu/dev-btfw.c` is the model as a USB device of QEMU.
 - `ids.py` writes the USB ids into Info.plist, one entry a vendor and maker: Realtek's and MediaTek's own by class, all others by id.
+- Qualcomm's WCN6855 and WCN785x (tried on a model only) have a patch and settings for each board; `btfw_links.h` says which board has another's.
+  A board linux-firmware has no file for is left alone, with the file's name in the log. The three files of its `qca/QCA2066` are named `qca2066-...` here.
+- Apple's service uses a USB adapter only once two values of its own are in NVRAM, and writes them when it meets an adapter named "Bluetooth USB Host Controller".
+  Our NVRAM is empty after every start, so the adapter's node carries that name until the values are there, then its own again (`btname.h`; `anx_off=btname`).
+- `anx_btmore=1` (boot argument) takes adapters nobody has tried: Qualcomm's QCA6174, QCA9377, WCN6855 and WCN785x and the ids beside them in `ids.py`, and any
+  controller of the Bluetooth USB class. That one is asked what it is by commands of the Bluetooth standard: Realtek's and (by the name in the
+  device) MediaTek's get their firmware, all others run from their ROM and are only shown under a number Apple's service takes. Without the
+  argument they are left alone. Not for controllers with a vendor's own USB class (ff), as many of Broadcom's have: not tried, the service wants a Bluetooth class.
 - Unloaded by hand in the middle of a load it finishes the load first; `kmutil unload` is refused for these seconds.
 - Refused with a line in the log: Realtek files with a security key, Intel controllers that want an `-iml` file first.
 - `ioreg -rc AnathemaBTFirmware` shows `AnathemaBTState`; boot argument `anx_off=btfirmware` leaves it out.

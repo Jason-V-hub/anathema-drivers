@@ -21,6 +21,8 @@ PIPES = [
     dict(cntl=0x07ab, config=0x079d, viewport=0x07a2, pitch=0x07bf, addr=0x07c2, addr_hi=0x07c3, otg=0x1c43),
     dict(cntl=0x0887, config=0x0879, viewport=0x087e, pitch=0x089b, addr=0x089e, addr_hi=0x089f, otg=0x1cc3),
 ]
+# DCSURF_PRI_VIEWPORT_START. Only read for an enabled, unblanked pipe.
+START = [0x05e9, 0x06c5, 0x07a1, 0x087d]
 MMHUB = [('FB_LOCATION_BASE', 0x09ec), ('FB_LOCATION_TOP', 0x09ed), ('FB_OFFSET', 0x09d7), ('AGP_BASE', 0x09f0),
          ('AGP_BOT', 0x09ef), ('AGP_TOP', 0x09ee), ('SYSTEM_APERTURE_LOW', 0x09f1), ('SYSTEM_APERTURE_HIGH', 0x09f2)]
 
@@ -74,6 +76,18 @@ def decode(raw):
                 addr=(raw['addr_hi'] & 0xffff) << 32 | raw['addr'])
 
 
+def read_pipe(rd, dcn, i):
+    raw = {k: rd(dcn + v) for k, v in PIPES[i].items()}
+    d = decode(raw)
+    if d['otg_enabled'] and not d['hubp_blank'] and raw['otg'] != 0xffffffff:
+        start = rd(dcn + START[i])
+        if start == 0xffffffff:
+            d['origin'] = 'unreadable'
+        else:
+            d.update(x=start & 0x3fff, y=(start >> 16) & 0x3fff)
+    return d
+
+
 def learn():
     dev = device()
     if not bound(dev):
@@ -97,9 +111,8 @@ def read(tag):
     dcn, mm = bases['dcn'][2], bases['mmhub'][1]
     r = Reader(dev)
     print(f'tag={tag} via={r.how} amdgpu_bound={int(bound(dev))}')
-    for i, p in enumerate(PIPES):
-        raw = {k: r.rd(dcn + v) for k, v in p.items()}
-        d = decode(raw)
+    for i in range(len(PIPES)):
+        d = read_pipe(r.rd, dcn, i)
         print(f'pipe{i} ' + ' '.join(f'{k}={v:#x}' if k == 'addr' else f'{k}={v}' for k, v in d.items()))
     for name, off in MMHUB:
         print(f'mmhub {name}={r.rd(mm + off):#x}')
@@ -120,6 +133,21 @@ def selftest():
     d = decode(raw)
     assert d == dict(otg_enabled=1, hubp_blank=0, format=8, width=2880, height=1800, pitch=2880, addr=0x8000000000), d
     assert decode(dict(raw, cntl=1, otg=0))['hubp_blank'] == 1
+    for i, p in enumerate(PIPES):
+        base = 0x10000
+        words = {base + v: raw[k] for k, v in p.items()}
+        at = base + 0x05e9 + i*0xdc
+        for bit in range(32):
+            words[at] = 1 << bit
+            x = 1 << bit if bit < 14 else 0
+            y = 1 << (bit - 16) if 16 <= bit < 30 else 0
+            assert read_pipe(words.__getitem__, base, i) == dict(d, x=x, y=y)
+        words[at] = 0xffffffff
+        assert read_pipe(words.__getitem__, base, i) == dict(d, origin='unreadable')
+        del words[at]
+        for otg, cntl in [(1, 1), (0, 0), (0, 1), (0xffffffff, 0), (1, 0xffffffff)]:
+            words[base + p['otg']], words[base + p['cntl']] = otg, cntl
+            assert read_pipe(words.__getitem__, base, i) == dict(d, otg_enabled=otg & 1, hubp_blank=cntl & 1)
     print('scanout.py selftest ok')
 
 

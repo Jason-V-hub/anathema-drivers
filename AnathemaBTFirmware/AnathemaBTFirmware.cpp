@@ -53,7 +53,7 @@ typedef uint32_t IOPMDriverAssertionLevel;
 enum { kBuf = 1024, kIo = 4096, kIn = 512, kVendorIntel = 0x8087, kVendorRealtek = 0x0bda, kVendorMediaTek = 0x0e8d };
 
 /* on the device object: it lives exactly as long as the chip keeps what we gave it */
-static const char kReady[] = "AnathemaBTReady";
+static const char kReady[] = "AnathemaBTReady", kAsked[] = "AnathemaBTAsked";
 /* on it too: the service will be told a board's name for it. The launcher of the service (r273/btstub) looks here */
 static const char kBoard[] = "AnathemaBTBoard";
 
@@ -639,6 +639,7 @@ static bool lives(int pid)
 }
 
 static enum btagain_end settleNow(IOUSBHostDevice *d);
+static void configured(IOUSBHostDevice *d);
 enum { kTakes = 10 };                   /* 5 ms apart */
 
 static void numberOf(IOUSBHostDevice *d, uint32_t to)
@@ -667,6 +668,7 @@ static void show(IOUSBHostDevice *d)
 		return;
 	numberOf(d, gShown);
 	gShown = 0;
+	configured(d);
 	if (!d->isInactive())
 		d->registerService();   /* probe() declines, but whoever waits for an adapter looks again */
 }
@@ -909,9 +911,8 @@ private:
 	bool endLoad();
 	void giveBack();
 	void showAs();
-	void nameAs();
+	static void nameAs(IOUSBHostDevice *d);
 	void quiet();
-	bool haveFiles();
 	void work();
 	bool hold(IOUSBHostDevice *d);
 	void number(uint32_t to);
@@ -1087,6 +1088,19 @@ static bool bluetoothFirst(IOUSBHostDevice *d)
 	return false;
 }
 
+static bool saysMediaTek(IOUSBHostDevice *d)
+{
+	bool is = false;
+	static const char *const keys[2] = { "USB Vendor Name", "kUSBVendorString" };
+	for (unsigned i = 0; i < 2; i++) {
+		OSObject *o = d->copyProperty(keys[i]);
+		OSString *s = OSDynamicCast(OSString, o);
+		is = is || (s && btid_mediatek(s->getCStringNoCopy()));
+		OSSafeReleaseNULL(o);
+	}
+	return is;
+}
+
 IOService *AnathemaBTFirmware::probe(IOService *provider, SInt32 *score)
 {
 	auto *d = OSDynamicCast(IOUSBHostDevice, provider);
@@ -1100,15 +1114,28 @@ IOService *AnathemaBTFirmware::probe(IOService *provider, SInt32 *score)
 		if (given)
 			return nullptr; /* offered again after settleNow() */
 	}
+	int more = 0;
+	if (getProperty("AnathemaUntested") && !(PE_parse_boot_argn("anx_btmore", &more, sizeof more) && more == 1)) {
+		if (!getProperty("AnathemaAsk"))        /* that one is asked about every Bluetooth adapter, also those of the other rows */
+			LOG("%04x:%04x: untested, left alone without anx_btmore=1", OSSwapLittleToHostInt16(dd->idVendor), OSSwapLittleToHostInt16(dd->idProduct));
+		return nullptr;
+	}
 	/* the personalities for a class are there for Realtek's and MediaTek's own ids, the others have one each */
 	uint16_t vendor = OSSwapLittleToHostInt16(dd->idVendor);
 	if (getProperty("AnathemaOwnIdsOnly") && vendor != kVendorRealtek && vendor != kVendorMediaTek) {
-		if (btid_untouched(vendor) && !d->getProperty(kReady) && !anxOff("btfirmware"))
+		if (btid_untouched(vendor) && !d->getProperty(kReady) && !anxOff("btfirmware")) {
+			nameAs(d);
 			given(d, false);
+		}
 		return nullptr;
 	}
-	if (getProperty("AnathemaLookInside") && vendor != kVendorMediaTek)
-		return nullptr;         /* this personality is offered every device with several functions, webcams too */
+	uint32_t both = (uint32_t)vendor << 16 | OSSwapLittleToHostInt16(dd->idProduct);
+	if (getProperty("AnathemaAsk") && !btid_ask(both))
+		return nullptr;
+	/* this personality is offered every device with several functions, webcams too */
+	if (getProperty("AnathemaLookInside") && vendor != kVendorMediaTek &&
+	    !(PE_parse_boot_argn("anx_btmore", &more, sizeof more) && more == 1 && btid_ask(both) && saysMediaTek(d)))
+		return nullptr;
 	if (getProperty("AnathemaLookInside") && !bluetoothFirst(d)) {
 		LOG("%04x:%04x is not a Bluetooth controller first of all, left alone", vendor, OSSwapLittleToHostInt16(dd->idProduct));
 		return nullptr;
@@ -1274,6 +1301,33 @@ static enum btagain_end settleNow(IOUSBHostDevice *d)
 	return how;
 }
 
+/* settleNow() leaves the adapter without a configuration. The service sets one itself on an adapter that is Bluetooth as a whole.
+ * Where only the interfaces say so (MediaTek's), the system's composite driver has done it, once, and is still there: it doesn't
+ * do it again, and with no interface nothing starts the service (26C62: gone for good after its first restart).
+ * After numberOf(): the interfaces are offered at once */
+static void configured(IOUSBHostDevice *d)
+{
+	const StandardUSB::DeviceDescriptor *dd = d->getDeviceDescriptor();
+	if (!dd || dd->bDeviceClass == 0xe0 || d->isInactive() || d->getConfigurationDescriptor())
+		return;
+	auto *me = new AnathemaBTFirmware;      /* only a name to open it with, as in settleNow() */
+	if (me && me->init(nullptr)) {
+		closing(true);
+		if (d->open(me)) {
+			const StandardUSB::ConfigurationDescriptor *cd = d->getConfigurationDescriptor(0);
+			IOReturn r = cd ? d->setConfiguration(cd->bConfigurationValue, true) : kIOReturnNoDevice;
+			if (r != kIOReturnSuccess && !d->isInactive()) {
+				IOReturn a = d->reset();
+				LOG("its interfaces don't come back (%x), the adapter is enumerated anew: %x", r, a);
+			} else if (r == kIOReturnSuccess)
+				LOG("its interfaces are offered again");
+			d->close(me);
+		}
+		closing(false);
+	}
+	OSSafeReleaseNULL(me);
+}
+
 /* before giveBack(): from then on Apple's service may look. It reads the node's properties, not the descriptor; we, and
  * the pipes, go by the descriptor. The properties end with the node, so every plugging in and every reset comes through
  * here again */
@@ -1298,17 +1352,10 @@ void AnathemaBTFirmware::showAs()
 	LOG("%04x:%04x is shown to macOS as %04x:%04x", ids >> 16, ids & 0xffff, to >> 16, to & 0xffff);
 }
 
-/* ---- the name, on test machines (btname.h) ---- */
+/* ---- the name (btname.h) ---- */
 
 static const char *const kNames[2] = { "USB Product Name", "kUSBProductString" }, *const kOwn[2] = { "AnathemaBTOwnName", "AnathemaBTOwnName2" };
 static IOUSBHostDevice *gNamed;         /* under gPastLock: one adapter at a time, the service takes one */
-
-static bool inVM()
-{
-	uint32_t a = 1, b, c = 0, d;
-	__asm__ volatile("cpuid" : "+a"(a), "=b"(b), "+c"(c), "=d"(d));
-	return c >> 31;                 /* no real processor sets it */
-}
 
 static bool stored(unsigned i)          /* only whether it is there; nothing here writes one */
 {
@@ -1320,23 +1367,29 @@ static bool stored(unsigned i)          /* only whether it is there; nothing her
 	return is;
 }
 
+static void nameBack(IORegistryEntry *n, unsigned i, OSObject *own)
+{
+	OSObject *is = n->copyProperty(kNames[i]);
+	OSString *t = OSDynamicCast(OSString, is);
+	enum btname_undo u = btname_undo(own != nullptr, t && t->isEqualTo(BTNAME_SHOWN));
+	OSSafeReleaseNULL(is);
+	if (u == BTNAME_RESTORE)
+		n->setProperty(kNames[i], own);
+	else if (u == BTNAME_REMOVE)
+		n->removeProperty(kNames[i]);
+}
+
 static void namesBack(IOUSBHostDevice *d)
 {
 	OSObject *own[2] = { d->copyProperty(kOwn[0]), d->copyProperty(kOwn[1]) };      /* they stay readable there */
 	for (unsigned i = 0; i < 2; i++)
-		if (own[i])
-			d->setProperty(kNames[i], own[i]);
+		nameBack(d, i, own[i]);
 	OSIterator *it = d->getChildIterator(gIOServicePlane);
 	/* interfaces made meanwhile took the name over from the device. After the device: one made just now has the right one */
 	while (OSObject *o = it ? it->getNextObject() : nullptr) {
 		auto *n = OSDynamicCast(IOUSBHostInterface, o);
-		for (unsigned i = 0; n && i < 2; i++) {
-			OSObject *is = n->copyProperty(kNames[i]);
-			OSString *t = OSDynamicCast(OSString, is);
-			if (own[i] && t && t->isEqualTo(BTNAME_SHOWN))
-				n->setProperty(kNames[i], own[i]);
-			OSSafeReleaseNULL(is);
-		}
+		for (unsigned i = 0; n && i < 2; i++)
+			nameBack(n, i, own[i]);
 	}
 	OSSafeReleaseNULL(it);
 	OSSafeReleaseNULL(own[0]);
@@ -1369,20 +1422,20 @@ static void nameWatch(void *p, wait_result_t)
 	addWorker(-1);                  /* btfwStop() waits for this one too */
 }
 
-/* beside showAs(), before the service may look */
-void AnathemaBTFirmware::nameAs()
+/* before the service may look; also for the adapters whose number we leave alone (probe()) */
+void AnathemaBTFirmware::nameAs(IOUSBHostDevice *d)
 {
-	if (!btname_wanted(inVM(), anxOff("btname"), stored(0), stored(1)))
+	if (!btname_wanted(anxOff("btname"), stored(0), stored(1)))
 		return;
 	IOLockLock(gPastLock);
 	bool mine = !gNamed || gNamed->isInactive();
 	if (mine)
-		gNamed = dev;
+		gNamed = d;
 	IOLockUnlock(gPastLock);
 	if (!mine)
 		return;
 	addWorker(1);
-	AnathemaBTKeeper *k = AnathemaBTKeeper::make(dev);      /* until the names are back */
+	AnathemaBTKeeper *k = AnathemaBTKeeper::make(d);      /* until the names are back */
 	if (!k) {
 		IOLockLock(gPastLock);
 		gNamed = nullptr;
@@ -1390,24 +1443,25 @@ void AnathemaBTFirmware::nameAs()
 		addWorker(-1);
 		return;
 	}
-	dev->retain();
-	for (unsigned i = 0; i < 2; i++)
-		if (OSObject *own = dev->copyProperty(kNames[i])) {
-			if (dev->setProperty(kOwn[i], own))             /* else it could not be put back */
-				dev->setProperty(kNames[i], BTNAME_SHOWN);
-			own->release();
-		}
-	LOG("test machine without the service's stored values: named \"%s\" until it has written them", BTNAME_SHOWN);
+	d->retain();
+	unsigned named = 0;
+	for (unsigned i = 0; i < 2; i++) {
+		OSObject *own = d->copyProperty(kNames[i]);
+		if (btname_put(own != nullptr, own && d->setProperty(kOwn[i], own)))  /* else it could not be put back */
+			named += d->setProperty(kNames[i], BTNAME_SHOWN);
+		OSSafeReleaseNULL(own);
+	}
+	LOG("the service's stored values are missing: %s \"%s\" until it has written them", named == 2 ? "named" : "could not be named", BTNAME_SHOWN);
 	thread_t t;
 	if (kernel_thread_start(nameWatch, k, &t) == KERN_SUCCESS) {
 		thread_deallocate(t);
 		return;
 	}
-	namesBack(dev);
+	namesBack(d);
 	IOLockLock(gPastLock);
 	gNamed = nullptr;
 	IOLockUnlock(gPastLock);
-	dev->release();
+	d->release();
 	k->done();
 	addWorker(-1);
 }
@@ -1427,16 +1481,6 @@ void AnathemaBTFirmware::quiet()
 	}
 	arrived = false;
 	IOLockUnlock(lock);
-}
-
-bool AnathemaBTFirmware::haveFiles()
-{
-	const uint8_t *d;
-	size_t l;
-	for (unsigned i = 0; i < core.nfiles; i++)
-		if (!anx_fw_get(core.files[i], &d, &l))
-			return false;
-	return true;
 }
 
 /* what the node says; the descriptor keeps the truth */
@@ -1503,7 +1547,8 @@ bool AnathemaBTFirmware::start(IOService *provider)
 {
 	auto *d = OSDynamicCast(IOUSBHostDevice, provider);
 	const StandardUSB::DeviceDescriptor *dd = d ? d->getDeviceDescriptor() : nullptr;
-	if (!dd || !super::start(provider))
+	/* a personality that gives the adapter back is followed by the next one, which was asked before: "any" is not for what a row has seen */
+	if (!dd || (getProperty("AnathemaAsk") && (d->getProperty(kReady) || d->getProperty(kAsked))) || !super::start(provider))
 		return false;
 	uint16_t vendor = OSSwapLittleToHostInt16(dd->idVendor), product = OSSwapLittleToHostInt16(dd->idProduct);
 	ids = (uint32_t)vendor << 16 | product;
@@ -1514,7 +1559,8 @@ bool AnathemaBTFirmware::start(IOService *provider)
 	enum btfw_state st = BTFW_FAILED;
 	if (take(d)) {
 		btfw_init(&core, &ops, this, vendor == kVendorIntel ? BTFW_INTEL : getProperty("AnathemaQualcomm") ? BTFW_QUALCOMM :
-		    getProperty("AnathemaMediaTek") || vendor == kVendorMediaTek ? BTFW_MEDIATEK : BTFW_REALTEK, product);
+		    getProperty("AnathemaMediaTek") || getProperty("AnathemaLookInside") || vendor == kVendorMediaTek ? BTFW_MEDIATEK :
+		    !getProperty("AnathemaAsk") ? BTFW_REALTEK : saysMediaTek(d) ? BTFW_MEDIATEK : BTFW_ANY, product);
 		core.release = OSSwapLittleToHostInt16(dd->bcdDevice);
 		st = btfw_identify(&core);
 		if (st == BTFW_RUNNING && !anxOff("btsettle") && btfw_settle(&core))
@@ -1529,7 +1575,11 @@ bool AnathemaBTFirmware::start(IOService *provider)
 		why = p.loads ? "runs with its new firmware" : "needs nothing from us";
 		break;
 	case BTFW_FAILED:
-		why = "does not answer";
+		/* an AR3012 that lost its power for a moment may need some seconds (2026-12-29), and is nothing without us */
+		if (bootloader && devOpen && p.loads + p.failures < kTries)
+			st = BTFW_NEEDS;
+		else
+			why = "does not answer";
 		break;
 	case BTFW_REFUSED:
 		setProperty("AnathemaBTState", "no firmware for it");
@@ -1549,10 +1599,12 @@ bool AnathemaBTFirmware::start(IOService *provider)
 	}
 	if (why) {
 		LOG("%04x:%04x %s", vendor, product, why);
+		if (!getProperty("AnathemaAsk"))
+			dev->setProperty(kAsked, kOSBooleanTrue);
 		if (st != BTFW_FAILED) {
 			remember({ location, ids, 0, 0, 0 });
 			showAs();
-			nameAs();
+			nameAs(dev);
 			given(dev, true);
 		}
 		giveBack();
@@ -1563,10 +1615,14 @@ bool AnathemaBTFirmware::start(IOService *provider)
 		return true;
 	setProperty("AnathemaBTState", "waiting for its firmware");
 	setProperty("AnathemaBTFirmware", core.files[0]);
-	LOG("%04x:%04x wants %s%s%s", vendor, product, core.files[0], core.nfiles > 1 ? " and " : "", core.nfiles > 1 ? core.files[1] : "");
-	char files[2][sizeof core.files[0]];                    /* the thread asks the chip again and writes core's */
+	if (core.nfiles)
+		LOG("%04x:%04x wants %s%s%s%s%s", vendor, product, core.files[0], core.nfiles > 1 ? " and " : "", core.nfiles > 1 ? core.files[1] : "",
+		    core.nfiles > 2 ? " or " : "", core.nfiles > 2 ? core.files[2] : "");
+	else
+		LOG("%04x:%04x does not answer yet", vendor, product);
+	char files[BTFW_FILES_MAX][sizeof core.files[0]];                    /* the thread asks the chip again and writes core's */
 	memcpy(files, core.files, sizeof files);
-	const char *names[2] = { files[0], files[1] };
+	const char *names[BTFW_FILES_MAX] = { files[0], files[1], files[2] };
 	unsigned count = core.nfiles;
 	retain();                       /* the thread's; the object keeps the kext loaded */
 	addWorker(1);
@@ -1581,7 +1637,7 @@ bool AnathemaBTFirmware::start(IOService *provider)
 	}
 	thread_deallocate(t);
 	/* last: the thread that waits for the files holds this object until stop(), which a start() that failed doesn't get */
-	if (anx_fw_need(names, count) || anxFwAwait(this, "AnathemaBTFirmware"))
+	if (!count || anx_fw_need(names, count) || anxFwAwait(this, "AnathemaBTFirmware"))
 		return true;
 	/* no memory for that thread: nobody would ever bring the files. Unless they have just come for another adapter */
 	IOLockLock(lock);
@@ -1662,8 +1718,9 @@ bool AnathemaBTFirmware::finalize(IOOptionBits options)
 
 void AnathemaBTFirmware::work()
 {
+again:
 	IOLockLock(lock);
-	while (!gone && !haveFiles()) {
+	while (!gone && !btfw_files_there(&core)) {
 		uint64_t end;
 		clock_interval_to_deadline(500, kMillisecondScale, &end);
 		IOLockSleepDeadline(lock, &arrived, end, THREAD_UNINT);
@@ -1680,17 +1737,28 @@ void AnathemaBTFirmware::work()
 	enum btfw_state st = btfw_identify(&core);
 	int r = st == BTFW_NEEDS ? btfw_load(&core) : -1;
 	quiet();
-	bool leaves = !r && core.maker == BTFW_QUALCOMM;        /* the bus by itself, now or in a moment */
+	if (r == BTFW_WAIT) {
+		/* half loaded, and content with it. As before the load: it may be unloaded by hand, unplugged, put to sleep */
+		const char *name = core.files[0];
+		setProperty("AnathemaBTState", "waiting for its firmware");
+		setProperty("AnathemaBTFirmware", name);
+		if (!anx_fw_need(&name, 1))     /* usually waited for already, since start(); not if the chip was mute then */
+			anxFwAwait(this, "AnathemaBTFirmware");
+		if (endLoad())
+			return;
+		goto again;
+	}
+	bool leaves = !r && core.maker == BTFW_QUALCOMM && !core.stays;        /* the bus by itself, now or in a moment */
 	if (gone && !leaves)
 		return;                 /* unplugged, or asleep: whoever comes next starts from the beginning */
-	if (r == BTFW_NOT_NEEDED || (!r && core.maker == BTFW_MEDIATEK)) {
-		/* MediaTek: a reset might switch it off again, and its own driver elsewhere sends none: hand it over as it is */
+	if (r == BTFW_NOT_NEEDED || (!r && (core.maker == BTFW_MEDIATEK || core.stays))) {
+		/* MediaTek, and Qualcomm's that stays: a reset might switch it off again, and its own driver elsewhere sends none: hand it over as it is */
 		if (!r)
 			LOG("%s loaded in %llu ms", core.files[0], nowMs() - t);
 		remember({ location, ids, 0, 0, 0 });
 		dev->setProperty(kReady, kOSBooleanTrue);
 		showAs();
-		nameAs();
+		nameAs(dev);
 		given(dev, true);
 		giveBack();
 		if (!endLoad() && terminate(kIOServiceSynchronous))
@@ -1702,7 +1770,7 @@ void AnathemaBTFirmware::work()
 		LOG("%s loaded in %llu ms, the device starts anew", core.files[0], nowMs() - t);
 	} else if (st != BTFW_RUNNING) {
 		p.failures++;
-		LOG("%s could not be loaded (try %u), the device starts anew", core.files[0], p.failures);
+		LOG("%s could not be loaded (try %u), the device starts anew", core.files[0][0] ? core.files[0] : "its firmware", p.failures);
 	}
 	p.at = nowMs();
 	remember(p);
