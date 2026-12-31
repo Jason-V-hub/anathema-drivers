@@ -5,7 +5,8 @@
 // device description, rpl_p (src/intel/dev/intel_device_info.c, intel_device_info_rpl_p), so the same workarounds; what is fused off is read from
 // the chip. They are not the same variant: a7a8 is a Raptor Lake-P, a7ad a Raptor Lake-U, so nothing is concluded about the display engine.
 //   a7ad  Core 3 100U: compute, desktop and page flips ran on it
-//   a7a8  Core i5-13420H (3 dual subslices, 48 EUs, 1400 MHz): the start tests of AnathemaXe passed; the display part never ran on it
+//   a7a8  Core i5-13420H (3 dual subslices, 48 EUs, 1400 MHz): the start tests of AnathemaXe passed. The desktop was reported
+//         from an earlier state with another variant of AnathemaFB; this display part never ran on it, so it still asks for anxefb=1
 #pragma once
 #include <stdint.h>
 
