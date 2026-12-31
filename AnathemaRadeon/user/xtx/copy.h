@@ -123,6 +123,10 @@ static const char *run_copy_with_report(struct transport *t,int submit,uint32_t 
     union drm_amdgpu_cs cs={0};
     cs.in.ctx_id=ctx; cs.in.bo_list_handle=list.out.list_handle;
     cs.in.num_chunks=1; cs.in.chunks=(uintptr_t)&addr;
+    // Buffer setup can span a reset. Check again before submitting.
+    // This observation cannot replace kernel-side reset synchronization.
+    error="context check failed before submission";
+    if (!ctx_ok(t,ctx)) goto done;
     error="submission failed or missing fence";
     if (REQUEST(CS,cs) || !cs.out.handle || cs.out.handle==UINT64_MAX) goto done;
     union drm_amdgpu_wait_cs w={0};
