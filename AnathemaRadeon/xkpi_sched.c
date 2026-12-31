@@ -529,11 +529,12 @@ has_job(struct amdgpu_ring *ring, u32 pasid)
  * Meanwhile no ring gets a new job: it would be hit without a note, and once the fence is there the number may be another program's. */
 static struct rw_semaphore killing;
 
-static void
+static int
 note_cut(struct amdgpu_ring *ring, unsigned int vmid)
 {
 	struct drm_sched_job *j;
 	unsigned long f;
+	int n = 0;
 
 	amdgpu_fence_process(ring);	/* what is through already did its work */
 	spin_lock(&ring->sched.job_list_lock);
@@ -544,31 +545,46 @@ note_cut(struct amdgpu_ring *ring, unsigned int vmid)
 			continue;
 		spin_lock_irqsave(hw->lock, f);
 		if (!dma_fence_is_signaled_locked(hw) && hw->error == 0)
-			dma_fence_set_error(hw, -ENODATA);
+			dma_fence_set_error(hw, -ENODATA), n++;
 		spin_unlock_irqrestore(hw->lock, f);
 	}
 	spin_unlock(&ring->sched.job_list_lock);
+	return (n);
 }
 
-/* amdgpu_job.c, for amdgpu_ring_soft_recovery */
+/* amdgpu_job.c, for amdgpu_ring_soft_recovery (amdgpu_ring.c), whose loop this is, up to 10 ms */
 bool xkpi_soft_recovery(struct amdgpu_ring *ring, unsigned int vmid, struct dma_fence *fence);
 bool
 xkpi_soft_recovery(struct amdgpu_ring *ring, unsigned int vmid, struct dma_fence *fence)
 {
 	struct amdgpu_device *adev = ring->adev;
+	int i, told = 0, kills = 0;
+	unsigned long f;
+	uint64_t t0;
 	bool r;
-	int i;
 
-	if (fence == NULL || ring->funcs->soft_recovery == NULL)
-		return (amdgpu_ring_soft_recovery(ring, vmid, fence));
+	if (fence == NULL || ring->funcs->soft_recovery == NULL || adev->debug_disable_soft_recovery || amdgpu_sriov_vf(adev))
+		return (false);
 	down_write(&killing);
 	amdgpu_fence_process(ring);
-	if (!dma_fence_is_signaled(fence) && vmid != 0)
+	spin_lock_irqsave(fence->lock, f);
+	if (!(r = dma_fence_is_signaled_locked(fence)))
+		dma_fence_set_error(fence, -ENODATA);	/* the scheduler has taken its job off the list */
+	spin_unlock_irqrestore(fence->lock, f);
+	if (!r)
 		for (i = 0; i < adev->num_rings; i++)
 			if (xkpi_shares_units(adev->rings[i]) && adev->rings[i]->sched.ready)
-				note_cut(adev->rings[i], vmid);
-	r = amdgpu_ring_soft_recovery(ring, vmid, fence);
+				told += note_cut(adev->rings[i], vmid);
+	atomic_inc(&adev->gpu_reset_counter);
+	t0 = xb_uptime_ns();
+	while (!(r = dma_fence_is_signaled(fence)) && xb_uptime_ns() - t0 < 10000000) {
+		ring->funcs->soft_recovery(ring, vmid);
+		kills++;
+	}
+	t0 = xb_uptime_ns() - t0;
 	up_write(&killing);
+	printf("AnathemaRadeon: %s: VMID %u: %d kills in %llu us, the job %s; %d other jobs of that program told as cut off\n", ring->name, vmid, kills,
+	    (unsigned long long)t0 / 1000, r ? "is over" : "still stands", told);
 	return (r);
 }
 
@@ -576,8 +592,14 @@ static struct dma_fence *
 run_job(struct drm_sched_job *s_job)
 {
 	struct dma_fence *f;
+	uint64_t t0;
 
-	down_read(&killing);
+	if (!down_read_trylock(&killing)) {
+		t0 = xb_uptime_ns();
+		down_read(&killing);
+		t0 = xb_uptime_ns() - t0;
+		printf("AnathemaRadeon: %s: a job waited %llu us for the end of a kill\n", to_amdgpu_ring(s_job->sched)->name, (unsigned long long)t0 / 1000);
+	}
 	f = xkpi_wipe_run(s_job);
 	up_read(&killing);
 	return (f);

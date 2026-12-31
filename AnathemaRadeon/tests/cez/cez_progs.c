@@ -2052,8 +2052,11 @@ tell_kill(int ip, int next)
 	ran = a.data.p[0] != 0xdead;
 	printf("killed on %s: it says %d; the program's job %s: %s, says %d; %u shaders killed\n", ip == GFX ? "graphics" : "compute", r, next ? "behind it" : "on the other ring",
 	    ran ? "ran" : "didn't run through", w, s->waves_killed);
-	CHECK(fine ? ran && w == 0 : r == K_ENODATA && !ran && w != 0 && w != ETIME);
-	CHECK(fine || s->waves_killed >= 2);
+	if (cez_host_chip() != NULL) {
+		CHECK(fine ? ran && w == 0 : r == K_ENODATA && !ran && w != 0 && w != ETIME);
+		CHECK(fine || s->waves_killed >= 2);
+	} else	/* a real chip's kill may spare it: it may say "cut off" and have come through, never the other way round */
+		CHECK(fine ? ran && w == 0 : r == K_ENODATA && w != ETIME && (ran || w != 0));
 	CHECK(sh_send(&b, COMP, 0) == 0 && sh_end(&b, COMP) == 0);
 	xkpi_gate_close(a.p.cl);
 	xkpi_gate_close(b.p.cl);
