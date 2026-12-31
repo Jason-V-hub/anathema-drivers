@@ -17,5 +17,5 @@ grep -q 'XTX P0 requires the aperture-only build' "$tmp/err"
 
 extra=()
 if [[ -n ${ASIC_REG:-} ]]; then extra=(-DCHECK_GC -I"$ASIC_REG"); fi
-"${CXX:-c++}" -std=gnu++17 "${flags[@]}" "${extra[@]}" host-tests/xtx_sdma_status.cpp -o "$tmp/status"
+"${CXX:-c++}" -std=gnu++17 "${flags[@]}" "${extra[@]}" host-tests/xtx_sdma_status.cpp "$tmp/probe.o" -o "$tmp/status"
 "$tmp/status"
