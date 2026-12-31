@@ -50,9 +50,10 @@ enum : uint32_t {                       // our GGTT range, in pages above the bo
 
 // A register of an engine that sleeps or is being reset must not be touched: at best it reads as 0, at worst the read never
 // ends and takes the PC along. GDRST and FORCEWAKE_MT, which lead out of that state, go around this check.
+bool unpark(Hgt *h);
 bool asleep(Hgt *h, uint32_t r)
 {
-	if (r >= GT_DOMAIN_END || h->awake) return false;
+	if (r >= GT_DOMAIN_END || h->awake || (h->parked && unpark(h))) return false;
 	if (!h->st.asleep++) LOG(h, "register %x left alone: the engine sleeps", r);
 	return true;
 }
@@ -101,14 +102,31 @@ void bind(Hgt *h, uint32_t page, const HgtMem *m) { for (uint32_t i = 0; i < m->
 
 bool forcewake(Hgt *h, bool on)
 {
-	h->awake = false;
+	const bool settle = !h->up || h->parked;                // the answer still there may be the one to the request before
+	h->awake = h->parked = false;
 	if (!on) { h->ops.wr(h->ops.ctx, FORCEWAKE_MT, mDis(1)); return true; }
 	if (rd(h, FORCEWAKE_ACK) == ~0u) return false;          // nobody there (power state D3, memory decoding off)
-	if (!h->up && !until(h, FORCEWAKE_ACK, 1, 0, 50000)) LOG(h, "forcewake: ack stuck on");
+	if (settle && !until(h, FORCEWAKE_ACK, 1, 0, 50000)) LOG(h, "forcewake: ack stuck on");
 	h->ops.wr(h->ops.ctx, FORCEWAKE_MT, mEn(1));
-	h->awake = until(h, FORCEWAKE_ACK, 1, 1, 50000) && until(h, THREAD_STATUS, 7, 0, 5000);
+	h->awake = until(h, FORCEWAKE_ACK, 1, 1, h->deafNs ? 1000 : 50000) &&       // asked again: the request has stood all the time, this only looks
+	            until(h, THREAD_STATUS, 7, 0, 5000);
 	return h->awake;
 }
+
+// The engine may sleep whenever it has nothing to do, as under every other driver: held awake it keeps its voltage and its clock, and with it the whole processor out of its
+// sleep states (MacBook Air 2017: 21 W at rest, no package sleep at all, 2026-12-31). Registers and the loaded client survive it, the chip keeps them in memory of the firmware's.
+// A failure here ends the parking for this start; hgtPump then asks for the engine until it answers
+bool unpark(Hgt *h)
+{
+	const uint64_t t = h->ops.now(h->ops.ctx);
+	const bool ok = forcewake(h, true);
+	const uint64_t took = h->ops.now(h->ops.ctx) - t;
+	h->st.unparkNs += took;
+	if (took > h->st.unparkNsMax) h->st.unparkNsMax = took;
+	if (!ok) { h->st.unparkFails++; h->noPark = true; LOG(h, "the engine doesn't wake (ack %x threads %x): it isn't let sleep any more", rd(h, FORCEWAKE_ACK), rd(h, THREAD_STATUS)); }
+	return ok;
+}
+bool canWake(Hgt *h) { return h->awake || (h->parked && unpark(h)); }
 
 // A reset still runs, or nobody answers: only GDRST may be asked until it is over
 bool resetting(Hgt *h) { return (h->ops.rd(h->ops.ctx, GDRST) | h->ops.rd(h->ops.ctx, GDRST)) & GRDOM_RENDER; }
@@ -116,7 +134,7 @@ bool resetting(Hgt *h) { return (h->ops.rd(h->ops.ctx, GDRST) | h->ops.rd(h->ops
 // Resets the render engine. Until forcewake is acknowledged again only GDRST is read. False: it doesn't answer
 bool resetEngine(Hgt *h)
 {
-	bool ok = h->awake;
+	bool ok = canWake(h);
 #if HGT_GEN == 8                                            // it has to say that it may be reset: without that the reset can take the PC down (i915, gen8_reset_engines)
 	if (ok) {
 		wr(h, RESET_CTL, mEn(RESET_REQUEST));
@@ -207,6 +225,39 @@ void clock(Hgt *h, uint32_t step)
 	wr(h, RP_CONTROL, RP_CONTROL_ON);
 	wr(h, RPNSWREQ, step << 24);
 	wr(h, RP_INTERRUPT_LIMITS, step << 24);
+}
+
+// The engine's own sleep. A firmware that has set it up knows its chip: left as it is. Otherwise as i915 does it (gen8_rc6_enable, gen6_rc6_enable), without the deeper states Haswell lacks
+void sleepStates(Hgt *h)
+{
+	const uint32_t is = steady(h, RC_CONTROL);
+	if (is & RC_HW_ENABLE && is & RC6_ENABLE) return;
+	if (!h->rcSet) h->rcWas = is;
+	h->rcSet = true;
+	wr(h, RC_CONTROL, 0);
+	wr(h, RC_STATE, 0);
+#if HGT_GEN == 8
+	wr(h, RC6_WAKE_RATE, 40 << 16);
+#else
+	wr(h, RC1_WAKE_RATE, 1000 << 16);
+	wr(h, RC6_WAKE_RATE, 40 << 16 | 30);
+	wr(h, RC6PP_WAKE_RATE, 30);
+#endif
+	wr(h, RC_INTERVAL, 125000);
+	wr(h, RC_IDLE_HYSTERESIS, 25);
+	wr(h, RING_MAX_IDLE, 10);
+	wr(h, RC_SLEEP, 0);
+#if HGT_GEN == 8
+	wr(h, RC6_THRESHOLD, 625);
+	wr(h, RC_CONTROL, RC_HW_ENABLE | RC_TO_MODE | RC6_ENABLE);
+#else
+	wr(h, RC1E_THRESHOLD, 1000);
+	wr(h, RC6_THRESHOLD, 50000);
+	wr(h, RC6P_THRESHOLD, 150000);
+	wr(h, RC6PP_THRESHOLD, 64000);
+	wr(h, RC_CONTROL, RC_HW_ENABLE | RC_EI_MODE | RC6_ENABLE);
+#endif
+	LOG(h, "the engine's sleep was off (%x): on (%x)", is, rd(h, RC_CONTROL));
 }
 
 bool stopEngine(Hgt *h)
@@ -408,7 +459,7 @@ bool bringUp(Hgt *h)
 bool lose(Hgt *h, bool down = false)                    // down: it has been reset and not started since
 {
 	h->lost = true;
-	if (h->awake) { stopEngine(h); down = resetEngine(h); }
+	if (canWake(h)) { stopEngine(h); down = resetEngine(h); }
 	if (!down) h->stuck = true;                             // it may still run: it keeps its memory and its addresses, see hgtStop
 	h->cur = nullptr;
 	return false;
@@ -1136,6 +1187,8 @@ void off(Hgt *h)
 	wr(h, RENDER_HWS_PGA, 0);
 	if (uint32_t c = steady(h, RP_STATE_CAP) >> 16 & 0xff) wr(h, RPNSWREQ, c << 24);
 	wr(h, RP_CONTROL, 0);
+	if (h->rcSet) wr(h, RC_CONTROL, h->rcWas);
+	h->rcSet = h->rcKnown = h->slow = false; h->deafNs = 0;
 }
 
 int newSpace(Hgt *h, uint32_t i)
@@ -1314,7 +1367,8 @@ int hgtStart(Hgt *h, const HgtOps *ops, uint64_t aperture)
 #if HGT_GEN == 8
 	h->noClock = !go(h, 6, "the fastest clock step");
 #endif
-	if (cap & 0xff && !h->noClock) clock(h, cap & 0xff);                   // the fastest non-turbo step, as long as the driver runs
+	h->top = cap & 0xff;
+	if (h->top && !h->noClock) clock(h, h->top);            // the fastest non-turbo step while there is work
 	h->st = HgtStats{};
 	h->ops.delay(h->ops.ctx, 1000);
 	h->power = false;
@@ -1326,7 +1380,7 @@ void hgtStop(Hgt *h)
 {
 	if (h->up) {
 		if (h->stuck && !resetting(h) && forcewake(h, true)) h->stuck = false;   // given up without an answer, it may still run: asked once more, off() says what came of it
-		if (h->awake) off(h);
+		if (canWake(h)) off(h);
 		if (h->stuck) LOG(h, "the engine doesn't answer: its memory stays taken");
 		if (h->swizzled) rmw(h, TILECTL, 0, TILECTL_SWZCTL);
 		h->swizzled = false;
@@ -1364,7 +1418,7 @@ void hgtSleep(Hgt *h)
 		while (!h->lost && h->issued != h->done) { retire(h); h->ops.delay(h->ops.ctx, 5); }
 	}
 	if (!h->lost && h->cur) { h->partAt = h->ops.now(h->ops.ctx); leave(h); h->cur = nullptr; }
-	if (h->awake) off(h);
+	if (canWake(h)) off(h);
 	forcewake(h, false);
 	h->awake = h->toSleep = false;
 	h->slept = true;
@@ -1413,6 +1467,7 @@ static void learn(HgtSpace *s, uint32_t n, uint64_t t, uint64_t took)
 uint32_t hgtNextLook(const Hgt *h, uint64_t now, bool irqs)
 {
 	if (hgtIdle(h)) return 100000;
+	if (h->deafNs) return 20000;                            // each question holds the lock for 1 ms: others get their turn in between
 	if (irqs) return 4000;
 	return h->issued != h->put || now - h->issueNs < 1000000 ? 100 : 1000;
 }
@@ -1491,11 +1546,63 @@ static void retire(Hgt *h)
 	} else h->waitNs = 0;
 }
 
+static void park(Hgt *h);
+bool hgtLook(Hgt *h, HgtLook *l)
+{
+	*l = HgtLook{};
+	if (!h->up || h->slept || h->lost || h->stuck) return false;
+	l->rc6 = h->ops.rd(h->ops.ctx, RC6_TIME);
+	l->slept = h->parked;
+	if (!canWake(h)) return false;
+	l->mode = rd(h, RING_MI_MODE); l->instdone = rd(h, RING_INSTDONE); l->acthd = rd(h, RING_ACTHD); l->head = rd(h, RING_HEAD); l->tail = rd(h, RING_TAIL); l->ipehr = rd(h, RING_IPEHR);
+	l->rpstat = rd(h, RPSTAT1); l->asked = rd(h, RPNSWREQ); l->rc = rd(h, RC_CONTROL);
+	h->ops.delay(h->ops.ctx, 50);
+	l->acthd2 = rd(h, RING_ACTHD);
+	park(h);
+	return true;
+}
+
+void hgtRest(Hgt *h, bool may)
+{
+	h->noPark = !may;
+	if (!h->up || h->slept || h->lost || h->stuck) return;
+	if (may) { park(h); return; }
+	if (canWake(h) && h->slow) { h->slow = false; wr(h, RPNSWREQ, h->top << 24); }
+}
+
 void hgtLose(Hgt *h) { if (h->up && !h->lost) { LOG(h, "TEST: the engine is given up"); lose(h); } }
+
+// Nothing to do: it may sleep. Asked for again at each access (asleep), so that costs a few register reads per burst of jobs and no timer
+static void park(Hgt *h)
+{
+	if (h->noPark || h->noClock || h->power || h->lost || h->stuck || h->unbound || h->silentNs || !hgtIdle(h) || onRing(h)) return;
+	if (!h->rcKnown && !h->awake) return;
+	if (!h->rcKnown) { sleepStates(h); h->rcKnown = true; }
+	const bool slow = !h->slow && h->top && h->ops.now(h->ops.ctx) - h->startNs > HGT_SLOW_NS;
+	if (slow) if (const uint32_t low = h->ops.rd(h->ops.ctx, RP_STATE_CAP) >> 16 & 0xff; low && low < h->top) wr(h, RPNSWREQ, low << 24);
+	h->slow |= slow;
+	if (!h->awake) return;
+	forcewake(h, false);
+	h->parked = true;
+	h->st.parks++;
+}
+
+// It didn't wake when it was needed. What it holds may still be there: asked at each look, as long as after a reset, before anybody loses anything. The jobs wait meanwhile, and the
+// lock isn't kept: a chip silent for a second must not stop who only wants to hand in work
+static bool wakeUp(Hgt *h)
+{
+	if (!h->deafNs) h->deafNs = h->ops.now(h->ops.ctx);
+	if (!forcewake(h, true)) { tooLong(h, h->deafNs); return h->lost; }
+	LOG(h, "the engine is awake after %llu ms", (unsigned long long)((h->ops.now(h->ops.ctx) - h->deafNs) / 1000000));
+	h->deafNs = 0;
+	return true;
+}
 
 void hgtPump(Hgt *h)
 {
 	if (!h->up || h->slept) return;
+	if (!h->lost && !h->awake && !h->parked && !wakeUp(h)) return;
+	if (!h->lost && h->put != h->issued && !canWake(h)) return;       // before anything of a job is touched
 	retire(h);
 	bool deaf = false;
 	if (h->unbound && h->put != h->issued) {
@@ -1506,6 +1613,7 @@ void hgtPump(Hgt *h)
 		HgtJob *next = choose(h);
 		if (!next) break;
 		HgtJob &j = *next;
+		if (h->slow) { h->slow = false; wr(h, RPNSWREQ, h->top << 24); }
 		const bool busy = onRing(h), more = next == begun(h);
 		if (j.s->dead) {                                    // its client hung: nothing of it runs any more
 			if (busy) break;                                // keeps the order simple
@@ -1536,6 +1644,7 @@ void hgtPump(Hgt *h)
 		h->issued = h->done;
 		h->partDone = h->partPut;
 	}
+	park(h);
 }
 
 static HgtUser *userOf(Hgt *h, const HgtOwner &o)          // nobody's programs (pid 0) are each a user of their own

@@ -7,6 +7,23 @@ plants = [
  ("stage 2 resets", "\th->up = false;\n\thgtStop(h);\n\treturn HGT_ESTAGE;", "\thgtStop(h);\n\treturn HGT_ESTAGE;"),
  ("clock kept out, back after sleep", "if (!h->noClock) clock(h, cap);", "clock(h, cap);"),
  ("stage 1 wakes", 'if (h->ops.step) look(h);', 'if (h->ops.step) { look(h); forcewake(h, true); }'),
+ ("park: work on the ring", "|| !hgtIdle(h) || onRing(h)) return;", "|| h->put != h->issued) return;"),
+ ("park: the old answer is taken for the new one", "const bool settle = !h->up || h->parked;", "const bool settle = !h->up;"),
+ ("park: never", "\tpark(h);\n}", "}"),
+ ("park: clock stays high", "h->ops.now(h->ops.ctx) - h->startNs > HGT_SLOW_NS;", "false;"),
+ ("park: clock stays low", "if (h->slow) { h->slow = false; wr(h, RPNSWREQ, h->top << 24); }", ""),
+ ("park: low clock asked for again and again", "\th->slow |= slow;\n", ""),
+ ("park: tries again after it didn't wake", "h->st.unparkFails++; h->noPark = true;", "h->st.unparkFails++;"),
+ ("park: not asked again after it didn't wake", "!h->parked && !wakeUp(h)) return;", "!h->parked) return;"),
+ ("park: gives up at once", "if (!forcewake(h, true)) { tooLong(h, h->deafNs); return h->lost; }", "if (!forcewake(h, true)) { h->lost = h->stuck = true; return true; }"),
+ ("park: a job begins with a sleeping engine", "\tif (!h->lost && h->put != h->issued && !canWake(h)) return;", "\t"),
+ ("park: the sleep isn't set up", "if (!h->rcKnown) { sleepStates(h); h->rcKnown = true; }", ""),
+ ("park: the firmware's setting isn't given back", "\tif (h->rcSet) wr(h, RC_CONTROL, h->rcWas);\n", ""),
+ ("park: not set up after the PC's sleep", "h->rcSet = h->rcKnown = h->slow = false;", "h->rcSet = h->slow = false;"),
+ ("park: stopped without waking it", "if (canWake(h)) off(h);\n\t\tif (h->stuck)", "if (h->awake) off(h);\n\t\tif (h->stuck)"),
+ ("park: a look leaves it awake", "\tl->acthd2 = rd(h, RING_ACTHD);\n\tpark(h);", "\tl->acthd2 = rd(h, RING_ACTHD);"),
+ ("park: switched off, the clock stays low", "if (canWake(h) && h->slow) {", "if (canWake(h) && false) {"),
+ ("park: the switch does nothing", "if (h->noPark || h->noClock ||", "if (h->noClock ||"),
  ("copy writable", "on ? pteRO(", "on ? pteOf("),
  ("copy stays mapped", "\tshow(h, j.s, j.copyPage, j.shown, false);\n", ""),
  ("ring's part shown", "j.shown = c->pages ? c->progAt / 1024 - c->at : 0;", "j.shown = c->pages ? c->progAt / 1024 - c->at + 1 : 0;"),
@@ -90,7 +107,7 @@ def run(i):
 	open(tree + "/" + file, "w").write(text)
 	c = subprocess.run(["nice", "-n", "39", "c++", "-std=gnu++17", "-g", "-O1", "-w", "-DHGT_GEN=8", "-DHGT_CLEAR_PROVEN=%d" % (not one and not marks), *(["-DREAL_CHECKER", "-DHGT_MARKS_TEST_NEVER_SHIP", "-DHGT_MARKS_UNTIL=0", tree + "/hgt_parse.cpp"] if marks else []), "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", tree + "/tests/bdw_test.cpp", tree + "/hgt.cpp", tree + "/hgt_eu.cpp", "-o", exe], capture_output=True, text=True)
 	if c.returncode: return name, "NOT BUILT " + c.stderr[:300]
-	try: r = subprocess.run([exe], capture_output=True, text=True, timeout=1800, env=dict(os.environ, FIRST="1", ASAN_OPTIONS="quarantine_size_mb=8"))
+	try: r = subprocess.run([exe] + (["parking"] if name.startswith("park:") else []), capture_output=True, text=True, timeout=1800, env=dict(os.environ, FIRST="1", ASAN_OPTIONS="quarantine_size_mb=8"))
 	except subprocess.TimeoutExpired: return name, "NOT CAUGHT: never ends, no check said so"
 	line = next((l for l in (r.stdout + r.stderr).splitlines() if "FAILED" in l or "ERROR" in l or "runtime error" in l), "")
 	return name, "caught: " + line[:110] if r.returncode else "MISSED"

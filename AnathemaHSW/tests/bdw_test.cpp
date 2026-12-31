@@ -450,6 +450,69 @@ static uint32_t stageMax, stageNow; static std::map<uint32_t, uint32_t> stageWro
 	OK(!r.h.st.hangs && !r.s.violations && r.h.st.clears >= 78);
 	r.stop();
 }
+// Nothing to do: the engine may sleep, and whoever touches a register wakes it first
+static void rested(Rig &r, uint32_t ms = 200) { for (const uint64_t end = r.s.t + ms * 1000000ull; r.s.t < end;) { r.s.t += hgtNextLook(&r.h, r.s.t, r.h.irq) * 1000ull; hgtPump(&r.h); } }
+[[maybe_unused]] static void parking()
+{
+	const uint32_t low = 6u << 24, top = 0x14u << 24;
+	part = "at rest";
+	{
+		Rig r; OK(!r.e && r.open(0) && r.open(1)); if (r.e) return;
+		OK(!r.send(0, store(0x40000000, 1))); OK(r.settle());
+		OK(r.h.parked && !r.s.up && r.s.naps && r.s.reg[RPNSWREQ] == top);       // at once; the clock only later
+		rested(r); OK(r.h.parked && !r.s.up && r.s.reg[RPNSWREQ] == low);
+		const uint64_t parks = r.h.st.parks; rested(r, 5000); OK(r.h.st.parks == parks);     // and nothing wakes it
+		for (int i = 0; i < 40; i++) { OK(!r.send(i & 1, store(0x40000000 + 4 * i, 100 + i))); OK(r.s.reg[RPNSWREQ] == top || i); OK(r.settle()); OK(*r.word(i & 1, i) == 100u + i); if (i % 7 == 0) rested(r); }
+		OK(!r.send(0, {MI(OP_WORK, 0), 300000})); hgtPump(&r.h); OK(r.s.up && !r.h.parked);       // awake as long as it works
+		OK(r.settle(3000)); OK(!r.s.up);
+		OK(r.s.reg[RC_CONTROL] == 0x90040000 && !r.h.rcSet);
+		uint64_t bus = r.data[0].bus[0]; OK(!hgtMap(&r.h, r.c[0], 0x50000000, &bus, 1)); OK(hgtQuiesce(&r.h, r.c[0])); OK(!hgtUnmap(&r.h, r.c[0], 0x50000000, 1)); hgtPump(&r.h); OK(r.h.parked);
+		hgtIrq(&r.h, false); hgtIrq(&r.h, true); hgtPump(&r.h); OK(r.h.parked && !(r.s.reg[RING_IMR] & GT_RENDER_USER));
+		hgtSleep(&r.h); OK(!r.s.up && !r.h.parked); r.s.reg[RC_CONTROL] = 0; OK(hgtWake(&r.h) == HGT_OK); rested(r); OK(r.h.parked && r.s.reg[RC_CONTROL] == 0x90040000);
+		after(r, true, r.s.t); OK(!r.h.st.asleep && !r.h.st.hangs && !r.h.st.unparkFails);
+		OK(r.s.reg[RC_CONTROL] == 0 && !r.s.up);        // as found after that sleep
+	}
+	part = "sleep off in the firmware";
+	{ Rig r([](Sim &s) { s.reg[RC_CONTROL] = 0; }); OK(r.open(0) && r.open(1)); rested(r); OK(r.h.parked && r.h.rcSet && r.s.reg[RC_CONTROL] == 0x90040000 && r.s.reg[RC6_THRESHOLD] == 625); after(r, true, r.s.t); OK(!r.s.reg[RC_CONTROL]); }
+	part = "looked at and switched by hand";
+	{
+		Rig r; HgtLook l; OK(r.open(0) && r.open(1)); rested(r);
+		OK(hgtLook(&r.h, &l) && l.slept && l.head == l.tail && l.asked == low && l.rc == 0x90040000); OK(r.h.parked && !r.s.up);
+		hgtRest(&r.h, false); OK(r.s.up && r.s.reg[RPNSWREQ] == top); const uint32_t naps = r.s.naps; rested(r); OK(r.s.up && r.s.naps == naps && r.s.reg[RPNSWREQ] == top);
+		OK(hgtLook(&r.h, &l) && !l.slept && r.s.up);
+		hgtRest(&r.h, true); OK(!r.s.up); rested(r); OK(r.s.reg[RPNSWREQ] == low);
+		OK(!r.send(0, {MI(OP_WORK, 0), 300000})); hgtPump(&r.h); OK(hgtLook(&r.h, &l) && !l.slept && r.s.up); hgtRest(&r.h, false); hgtRest(&r.h, true); OK(r.s.up); OK(r.settle(3000));
+		hgtSleep(&r.h); OK(!hgtLook(&r.h, &l)); hgtRest(&r.h, false); OK(!r.s.up); OK(hgtWake(&r.h) == HGT_OK); rested(r); OK(r.s.up); hgtRest(&r.h, true);
+		r.s.wakeNever = true; OK(!hgtLook(&r.h, &l)); r.s.wakeNever = false; after(r, true, r.s.t);
+	}
+	part = "kept awake";
+	{ Rig r; r.h.noPark = true; const uint32_t naps = r.s.naps; OK(r.open(0) && r.open(1)); OK(!r.send(0, store(0x40000000, 1))); OK(r.settle()); rested(r); OK(r.s.up && r.s.naps == naps && r.s.reg[RPNSWREQ] == top); after(r, true, r.s.t); }
+	struct Case { const char *name; void (*go)(Rig &); bool lives, fails; } cases[] = {
+		{"wakes after 30 ms", [](Rig &r) { r.s.wakeUs = 30000; }, true, false},
+		{"wakes after 200 ms", [](Rig &r) { r.s.wakeUs = 200000; }, true, true},
+		{"never wakes", [](Rig &r) { r.s.wakeNever = true; }, false, true},
+		{"the old answer stays for 1 ms", [](Rig &r) { r.s.clearUs = 1000; }, true, false},
+		{"sleep loses the ring", [](Rig &r) { r.s.forgets = true; }, true, false},
+	};
+	for (const Case &c : cases) for (int how = 0; how < 4; how++) {
+		part = c.name;
+		Rig r; OK(!r.e && r.open(0) && r.open(1)); if (r.e) return;
+		OK(!r.send(1, store(0x40000000, 1))); OK(r.settle()); c.go(r); hgtPump(&r.h);
+		OK(!r.send(0, store(0x40000000, 1))); for (int k = 0; k < 60 && !hgtIdle(&r.h); k++) rested(r, 500);
+		OK(hgtIdle(&r.h));
+		if (r.s.wakeUs == 200000) r.s.t += 1000000;
+		OK((r.h.st.unparkFails != 0) == c.fails); OK(r.h.st.unparkFails <= 1);
+		if (c.fails && c.lives) { const uint32_t naps = r.s.naps; OK(!r.send(0, store(0x40000000, 2))); rested(r, 500); OK(hgtIdle(&r.h) && r.s.up && r.s.naps == naps); }      // once is enough
+		const uint64_t from = r.s.t;
+		if (how == 1) { hgtSleep(&r.h); OK((hgtWake(&r.h) == HGT_OK) == (c.lives && r.s.wakeUs < 50000)); }
+		if (how == 2) hgtClose(&r.h, r.c[0]);
+		if (how == 3) { r.stop(); OK(!r.s.violations); continue; }
+		if (how == 1 && r.h.lost) { r.stop(); OK(!r.s.violations); continue; }
+		after(r, c.lives, from);
+	}
+	part = "silent while it sleeps";
+	{ Rig r; OK(r.open(0) && r.open(1)); rested(r); r.s.ones = true; OK(!r.send(0, store(0x40000000, 7))); for (int i = 0; i < 400; i++) { r.s.t += 5000000; hgtPump(&r.h); } r.s.ones = false; after(r, true, r.s.t); }
+}
 // The stages of a first start: each writes only what it is there for, and a start that ends early leaves an engine nobody touched (1 to 3) or one that is off (4)
 [[maybe_unused]] static void stages()
 {
@@ -487,8 +550,9 @@ int main(int argc, char **argv)
 #else
 	places(); readOnly();
 	if (argc > 1 && !strcmp(argv[1], "readonly")) { printf("bdw: %d checks, %d failed\n", checks, failed); return failed != 0; }
+	if (argc > 1 && !strcmp(argv[1], "parking")) { parking(); printf("bdw: %d checks, %d failed\n", checks, failed); return failed != 0; }
 	for (int i = 0; i < 2; i++) { Sim::thin = !i; works(); pieces(); secrets(); clearing(); }      // first with a reset that clears no more than it must: it comes before every other client and would hide what the switch itself forgets
-	faults(); stages();
+	parking(); faults(); stages();
 #endif
 	printf("bdw: %d checks, %d failed\n", checks, failed);
 	return failed != 0;

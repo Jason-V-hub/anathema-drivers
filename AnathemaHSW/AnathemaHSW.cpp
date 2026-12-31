@@ -23,6 +23,7 @@
 #include <sys/uio.h>
 #include <sys/random.h>
 #include <sys/signal.h>
+#include <sys/sysctl.h>
 #include "hgt.h"
 #include "hgt_regs.h"
 #include "names.h"
@@ -271,6 +272,49 @@ IOService *AnathemaHSW::probe(IOService *provider, SInt32 *score)
 	return this;
 }
 
+// For measurements by hand, root only: what the engine does at rest, and whether it may sleep then. Both only while a driver runs
+//   sysctl debug.anathema_gpu        sysctl -w debug.anathema_gpurest=0 (stays awake at its top clock) or 1
+static Hgt *gLook;                                      // under gLock
+static int lookSysctl SYSCTL_HANDLER_ARGS
+{
+	if (int e = proc_suser(current_proc())) return e;
+	HgtLook l; char t[320]; uint32_t rests = 0; uint64_t jobs = 0, parks = 0, fails = 0;
+	IOLockLock(gLock);
+	const bool ok = gLook && !gSlept && hgtLook(gLook, &l);
+	if (ok) rests = !gLook->noPark, jobs = gLook->st.jobs, parks = gLook->st.parks, fails = gLook->st.unparkFails;
+	IOLockUnlock(gLock);
+	if (!ok) return EBUSY;
+	snprintf(t, sizeof t, "ns=%llu slept=%d mode=%x instdone=%x acthd=%x,%x head=%x tail=%x ipehr=%x rpstat=%x asked=%x rc=%x rc6=%u may=%u jobs=%llu parks=%llu fails=%llu", nowNs(nullptr), (int)l.slept, l.mode, l.instdone,
+	         l.acthd, l.acthd2, l.head, l.tail, l.ipehr, l.rpstat, l.asked, l.rc, l.rc6, rests, jobs, parks, fails);
+	return SYSCTL_OUT(req, t, strlen(t) + 1);
+}
+static int restSysctl SYSCTL_HANDLER_ARGS
+{
+	if (int e = proc_suser(current_proc())) return e;
+	int may = 0;
+	IOLockLock(gLock);
+	const bool there = gLook != nullptr;
+	if (there) may = !gLook->noPark;
+	IOLockUnlock(gLock);
+	if (!there) return EBUSY;
+	int e = sysctl_handle_int(oidp, &may, 0, req);
+	if (e || !req->newptr) return e;
+	if (may != 0 && may != 1) return EINVAL;
+	IOLockLock(gLock);
+	if (!gLook || gSlept) e = EBUSY; else { hgtRest(gLook, may); HLOG("by hand: the engine %s", may ? "may sleep" : "stays awake"); IOLockWakeup(gLock, gWake, false); }
+	IOLockUnlock(gLock);
+	return e;
+}
+SYSCTL_PROC(_debug, OID_AUTO, anathema_gpu, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, lookSysctl, "A", "the 3D engine right now");
+SYSCTL_PROC(_debug, OID_AUTO, anathema_gpurest, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, restSysctl, "I", "the 3D engine may sleep");
+static void byHand(Hgt *h)                              // null: off. Never with the lock held: unregistering waits for a running call
+{
+	if (h) { IOLockLock(gLock); gLook = h; IOLockUnlock(gLock); sysctl_register_oid(&sysctl__debug_anathema_gpu); sysctl_register_oid(&sysctl__debug_anathema_gpurest); return; }
+	if (!gLook) return;
+	sysctl_unregister_oid(&sysctl__debug_anathema_gpurest); sysctl_unregister_oid(&sysctl__debug_anathema_gpu);
+	IOLockLock(gLock); gLook = nullptr; IOLockUnlock(gLock);
+}
+
 bool AnathemaHSW::start(IOService *provider)
 {
 	if (startOn(provider)) return true;
@@ -309,6 +353,7 @@ bool AnathemaHSW::startOn(IOService *provider)
 	registerPowerDriver(this, states, 2);
 	managed = true;
 	makeUsable();
+	byHand(h);
 	return true;
 }
 
@@ -379,6 +424,7 @@ void AnathemaHSW::hook(bool on)
 // Engine stopped and reset, our GGTT entries empty, forcewake released. Bus mastering stays: the display part needs it
 void AnathemaHSW::halt()
 {
+	byHand(nullptr);
 	if (gpu) { hswGpuGone(gpu); gpu = nullptr; }
 	if (lock) {
 		IOLockLock(lock);
@@ -432,6 +478,8 @@ bool AnathemaHSW::startEngine()
 	if (!ending) {
 		e = hgtStart(h, &o, aperture->getLength());
 		if (!e && PE_parse_boot_argn(HSW_ARG "cut", &cut, sizeof cut) && cut) { h->everyCut = true; HLOG("TEST: jobs stop at every dispatch and draw, with a whole change of program there"); }
+		uint32_t may = 1;                       // 0: the engine is kept awake and at its highest clock, as before 2026-12-31
+		if (!e && PE_parse_boot_argn(HSW_ARG "park", &may, sizeof may) && !may) { h->noPark = true; HLOG("the engine stays awake (" HSW_ARG "park=0)"); }
 		if (!e) hswAccelUse(h, pci->configRead16(kIOPCIConfigDeviceID));
 	}
 	IOLockUnlock(lock);
@@ -462,7 +510,8 @@ void AnathemaHSW::worker(void *arg, wait_result_t)
 	else if (me->desktop) hswDeskOffered();
 	bool toldLost = false;
 	IOLockLock(me->lock);
-	uint64_t said = 0, asked = 0;
+	uint64_t said = 0, asked = 0, rested = 0, restFrom = 0, sleptFor = 0;
+	uint32_t restWas = 0;
 	uint32_t before = 0, tries = 0;
 	bool told = false;
 	const bool held = hswClientLevel() >= HSW_CLIENT_DESKTOP && !hswDesktopWanted();
@@ -511,6 +560,18 @@ void AnathemaHSW::worker(void *arg, wait_result_t)
 			me->display->callPlatformFunction("AnathemaIntelGTInterrupt", false, (void *)&onInterrupt, me, nullptr, nullptr);
 			IOLockLock(me->lock);
 			if (me->ending) break;
+		}
+		// how much the engine sleeps, for anybody to read: a PC that gets hot at rest shows it here
+		if (nowNs(nullptr) - rested > 10000000000ull) {
+			rested = nowNs(nullptr);
+			const uint32_t is = *(volatile uint32_t *)(me->mmio + RC6_TIME);       // beside the sleeping part: wakes nothing
+			if (restFrom) sleptFor += (uint32_t)(is - restWas); else restFrom = rested;
+			restWas = is;
+			char t[200];
+			const HgtStats &s = me->h->st;
+			snprintf(t, sizeof t, "asleep %llu ms of %llu, parked %llu times, waking %llu us in all, %llu at most, failed %llu, %s clock, allowed %d", sleptFor * 128 / 100000, (rested - restFrom) / 1000000,
+			         s.parks, s.unparkNs / 1000, s.unparkNsMax / 1000, s.unparkFails, me->h->slow ? "lowest" : "highest", (int)!me->h->noPark);
+			me->setProperty("AnathemaGPURest", t);
 		}
 		if (gSlept) continue;
 		uint32_t clients = 0;

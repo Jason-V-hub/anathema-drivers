@@ -39,6 +39,8 @@ struct Sim {
 	uint64_t asked = 0;                                      // whose shader has asked for a thread that hasn't started: every client's does, always. Only a reset forgets it
 	bool hung = false, verbose = false, irq = false;
 	// planted
+	bool up = false; uint64_t upAt = 0, clearAt = 0;         // really awake; when the chip says so; when it has taken note of the release
+	uint32_t wakeUs = 20, clearUs = 1; bool wakeNever = false, forgets = false; uint32_t naps = 0;      // forgets: its sleep loses the ring's registers
 	bool never = false, ones = false, loseIrq = false, gdrstStuck = false, frozen = false, hangs = false;
 	int lazyThread = -1, lazySlm = -1, lazyTimes = 1 << 30; uint32_t alsoAt = 0; int hole = -1;       // a thread, a local memory that the clearing job doesn't reach; a mark more, at that dword; an instruction of the clearing that does nothing, though it reads as if it were there
 	std::vector<uint32_t> places; uint32_t asks = 0;       // the clearing job's next page tables, instead of any: it asks once for the place and once for the mark
@@ -356,10 +358,12 @@ struct Sim {
 	void reset() { const uint32_t keep = reg[RESET_CTL]; for (uint32_t r : {RING_CTL, RING_HEAD, RING_TAIL, RING_START, GFX_MODE, RENDER_HWS_PGA}) found(r); for (uint32_t i = 0; i < 8; i++) reg[0x2270 + i * 4] = 0;
 		if (!thin) for (uint32_t r : {CACHE_MODE_0, CACHE_MODE_1, L3CNTLREG, HDC_CHICKEN0, ROW_CHICKEN, GT_MODE}) found(r);       // the units keep what they hold: nobody promises that a reset clears it
 		reg[RESET_CTL] = keep & ~3u; asked = 0; if (!thin) tlb.clear(); gpr = rnd(); ctx = 0; hung = false; busyUntil = 0; resets++; }
-	bool awake(uint32_t r) { return r >= GT_DOMAIN_END || r == GDRST || r == FORCEWAKE_MT || reg[FORCEWAKE_ACK] & 1; }
+	bool awake(uint32_t r) { return r >= GT_DOMAIN_END || r == GDRST || r == FORCEWAKE_MT || up; }
+	void wakes() { if (upAt && t >= upAt) { upAt = 0; up = true; reg[FORCEWAKE_ACK] = 1; } if (clearAt && t >= clearAt) { clearAt = 0; if (!up) reg[FORCEWAKE_ACK] = 0; } }
 	uint32_t rd(uint32_t r)
 	{
 		t += 50;
+		wakes();
 		if (ones) { acted++; return ~0u; }
 		if (!awake(r)) bad("register of a sleeping engine", r);
 		run();
@@ -373,11 +377,18 @@ struct Sim {
 	void wr(uint32_t r, uint32_t v)
 	{
 		t += 50;
+		wakes();
 		if (ones) return;
 		if (!awake(r)) bad("register of a sleeping engine", r);
 		if (r >= GSM) return pte(r, v);
 		switch (r) {
-		case FORCEWAKE_MT: masked(r, v); reg[FORCEWAKE_ACK] = reg[r] & 1; return;
+		case FORCEWAKE_MT: 
+			masked(r, v);
+			if (reg[r] & 1) { if (!up && !upAt) { if (wakeNever) acted++; else upAt = t + wakeUs * 1000ull; } return; }
+			if (reg[RING_CTL] & 1 && (reg[RING_HEAD] & HEAD_ADDR) != reg[RING_TAIL]) bad("let sleep with work on the ring");
+			if (up && reg[0xa090] & RC6_ENABLE && reg[0xa090] & RC_HW_ENABLE) { naps++; if (forgets) for (uint32_t x : {RING_CTL, RING_HEAD, RING_TAIL, RING_START}) reg[x] = 0; }
+			up = false; upAt = 0; clearAt = t + clearUs * 1000ull;
+			return;
 		case RESET_CTL: masked(r, v & ~(RESET_READY << 16)); if (v == mEn(RESET_REQUEST)) { if (never) acted++; else reg[r] |= RESET_READY; } if (v == mDis(RESET_REQUEST)) reg[r] &= ~RESET_READY; return;
 		case GDRST: if (!(v & GRDOM_RENDER)) return; if (!(reg[RESET_CTL] & RESET_READY)) bad("reset of an engine that isn't ready"); if (gdrstStuck) { reg[r] = v; return; } reset(); return;
 		case RING_MI_MODE: case GFX_MODE: case RING_INSTPM: case CACHE_MODE_0: case CACHE_MODE_1: case GT_MODE: case HDC_CHICKEN0: case ROW_CHICKEN: case ROW_CHICKEN2: case HALF_SLICE_CHICKEN3: masked(r, v); break;

@@ -238,7 +238,7 @@ int main(int argc, char **)
 			r.h->awake = false; r.s.reg[FORCEWAKE_ACK] = 0;
 			CHECK(!c.go(&q)); r.run();
 			if (v || r.h->lost) printf("  put to sleep by somebody else: lost %d, resets %llu, dead %d, says %u\n", r.h->lost, (unsigned long long)r.h->st.resets, a->dead, c.p()[512]);
-			CHECK(!r.h->lost && !a->dead && c.p()[512] == 9 && r.h->st.asleep && !r.s.violations);
+			CHECK(!r.h->lost && !a->dead && c.p()[512] == 9 && !r.s.violations);
 		}
 		hgtStop(r.h.get());
 	}

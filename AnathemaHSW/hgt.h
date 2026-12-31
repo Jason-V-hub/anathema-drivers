@@ -124,6 +124,7 @@ struct HgtSpace {
 // How long a job may take while others wait: HGT_JOB_MS. But each user has an account of the time that others lost to its programs' jobs that were stopped, or that
 // nobody could expect: longer than twice what the program's long jobs have taken lately, or than HGT_USUAL_NS if it had none. A second of it wears off in HGT_LOST_WEARS. With more than HGT_LOST_FREE
 // on it, the user's jobs are stopped when they take longer than that. Nobody is refused, and WindowServer has no such account
+static const uint64_t HGT_SLOW_NS = 50000000;                 // idle for so long: the lowest clock step
 static const uint64_t HGT_ASK_NS = 100000000;                 // nothing comes of what is on the ring for so long: does the chip answer at all?
 static const uint64_t HGT_USUAL_NS = 100000000, HGT_LOST_FREE = 6ull * 1000000000, HGT_LOST_MOST = 9ull * 1000000000;       // two jobs stopped at the limit; it never grows over the second
 enum { HGT_LOST_WEARS = 30, HGT_JOB_MS = 3000, HGT_JOB_ALONE_MS = 10000, HGT_LEAVE_MS = 3000, HGT_RING_JOBS = 4,
@@ -167,7 +168,7 @@ struct HgtPart {                        // of a job, on the ring
 
 // parts of a change of client: old one off the ring; engine stopped; started for the clearing; clearing; stopped; started; new one's registers
 enum { HGT_PARTS = 7 };
-struct HgtStats { uint64_t desk[6], between, jobs, switches, switchNs, switchNsMax, resets, hangs, badDir, asleep, clears, clearNs, reclears, partNs[HGT_PARTS], reined, wrongRuns, oddDir, parts, cuts, spawns, spawnWaits, kept, refused, copied, parseNs; };     // between: resets of Gen8 before another client comes in, none of them a fault. desk: WindowServer's jobs by the time from the end of its last one, below 0.1, 0.3, 1, 4 ms, more; and those sent while it had others; parts: of jobs; cuts: jobs that others came in between of, or a sleep; reined: jobs stopped sooner because of their user's account; wrongRuns: jobs that ran, or may have, with a wrong directory; oddDir: only its lowest bits read differently; spawns: changes of client at which a thread was still to start, and the engine was reset; spawnWaits: at which that had to be asked more than once; asleep: refused register accesses; reclears: clears that had missed a thread or a half slice; kept: jobs taken before older ones of others
+struct HgtStats { uint64_t desk[6], between, jobs, switches, switchNs, switchNsMax, resets, hangs, badDir, asleep, clears, clearNs, reclears, partNs[HGT_PARTS], reined, wrongRuns, oddDir, parts, cuts, spawns, spawnWaits, kept, refused, copied, parseNs, parks, unparkNs, unparkNsMax, unparkFails; };     // between: resets of Gen8 before another client comes in, none of them a fault. desk: WindowServer's jobs by the time from the end of its last one, below 0.1, 0.3, 1, 4 ms, more; and those sent while it had others; parts: of jobs; cuts: jobs that others came in between of, or a sleep; reined: jobs stopped sooner because of their user's account; wrongRuns: jobs that ran, or may have, with a wrong directory; oddDir: only its lowest bits read differently; spawns: changes of client at which a thread was still to start, and the engine was reset; spawnWaits: at which that had to be asked more than once; asleep: refused register accesses; reclears: clears that had missed a thread or a half slice; kept: jobs taken before older ones of others
 
 // A job's batches being copied and checked, which needs no lock: the parser reads only the client's pages, which stay while its space is `checking`
 struct HgtCheck {
@@ -194,6 +195,12 @@ struct Hgt {
 	uint64_t keepFrom, keepBusy, keepShort;     // the last long job's end; what the engine has worked since, and of that for programs with short jobs
 	bool up, lost;                      // lost: the engine no longer works; nothing runs until the next hgtStart
 	bool awake;                         // the chip has acknowledged forcewake: only then registers below 0x40000 are touched
+	bool parked;                        // nothing to do: forcewake is released and the engine may sleep. The next register access takes it again, see asleep()
+	bool noPark;                        // boot argument, or it didn't answer once after being parked: stays awake as long as the driver runs
+	bool slow;                          // the lowest clock step is asked for
+	bool rcSet;                         // the firmware had left the engine's sleep off: RC_CONTROL is ours, rcWas goes back
+	bool rcKnown;                       // looked at since the start or the last wake of the PC
+	uint32_t rcWas, top;                // top: the clock step while there is work
 	bool swizzled;                      // TILECTL's swizzle bit was on when we came: put back when we go
 	bool noClock;                       // HgtOps::step kept the clock step out
 	bool power;                         // from the start of the engine, or the way into sleep, until it is in use (again)
@@ -232,6 +239,7 @@ struct Hgt {
 	uint64_t startNs, issueNs, waitNs;  // of the oldest part on the ring; when something last went there; since when somebody else waits (0: nobody)
 	uint64_t usedFloor;                 // HgtUser.used of whoever had the engine last: nobody saves up time while idle
 	uint64_t silentNs;                  // the chip hasn't answered since then, with something on the ring
+	uint64_t deafNs;                    // it doesn't wake from its rest, since then
 	uint32_t silences, again;           // how often it was silent or a write to it was lost; how often it was told of what is on the ring once more
 	bool unbound;                       // entries of the chip's address table were written and didn't get there
 	HgtSpace *twice;                    // its directory wasn't loaded right: it gets one more try
@@ -256,6 +264,10 @@ void hgtStop(Hgt *h);                                   // engine stopped, our G
 void hgtSleep(Hgt *h);
 int hgtWake(Hgt *h);
 void hgtPump(Hgt *h);                                   // retires, detects hangs, feeds the ring
+// What the engine does right now, for one measurement by hand. It wakes a sleeping engine for some microseconds (slept says so); false: nobody may ask it now
+struct HgtLook { uint32_t mode, instdone, acthd, acthd2, head, tail, ipehr, rpstat, asked, rc, rc6; bool slept; };
+bool hgtLook(Hgt *h, HgtLook *l);
+void hgtRest(Hgt *h, bool may);         // it may sleep and clock down with nothing to do, or stays awake at the top clock as before 2026-12-31
 void hgtLose(Hgt *h);                   // a test's: the engine is given up as after a reset that didn't help
 void hgtIrq(Hgt *h, bool on);                           // GTIMR, GTIER, GTIIR and the master bit are the caller's: whoever owns the device's interrupt
 bool hgtIdle(const Hgt *h);
