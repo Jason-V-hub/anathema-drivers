@@ -107,6 +107,7 @@ static int IOSimpleLockLockDisableInterrupt(IOSimpleLock *l) { CHECK(!l->held); 
 static void IOSimpleLockUnlockEnableInterrupt(IOSimpleLock *l, int) { l->held = false; if (otherCPU) otherCPU(); }
 
 #include "../shared/pci_back.h"
+#include "../shared/intel_desk.h"
 #include "hw_intel.cpp"
 namespace vga {                      // its register names are Intel's too
 static void cardWrite(FBHW *h, uint32_t off, uint16_t v);

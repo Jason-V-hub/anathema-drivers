@@ -145,16 +145,16 @@ try idisp_panel.cpp '	idChip(d)->fence = f;
 try idisp_panel.cpp ' || !(now.planeCtl & TILED) != !idChip(d)->fence.used' ''
 try idisp_panel.cpp 'else if (fenceOver(d->io,' 'else if (false && fenceOver(d->io,'
 # the table's entries, in the test of the whole hardware side
-mkdir -p "$T/kit" "$T/top/fb"; ln -s "$(cd ../shared && pwd)" "$T/top/shared"; cp ./*.cpp ./*.h "$T/top/fb/"
+mkdir -p "$T/kit" "$T/top/fb"; cp -r ../shared "$T/top/shared"; cp ./*.cpp ./*.h "$T/top/fb/"
 for f in $(sed -n 's/^for f in \(.*\); do.*/\1/p' test.sh); do mkdir -p "$T/kit/${f%/*}"; : > "$T/kit/$f"; done
 hwBuild() { ${CXX:-c++} -std=gnu++17 -O1 -Wno-multichar -mno-red-zone "$T/top/fb/hw_test.cpp" -I"$T/kit" -o "$T/t"; }
 hwBuild; "$T/t" 30
-table() {      # OLD NEW
-	cp hw_intel.cpp "$T/top/fb/"
+table() {      # OLD NEW [the header in shared/ that has it, not hw_intel.cpp]
+	cp hw_intel.cpp "$T/top/fb/"; cp ../shared/*.h "$T/top/shared/"
 	python3 -c 'import sys
 p,a,b=sys.argv[1:]; s=open(p).read()
 if s.count(a)<1: sys.exit("text not found: "+a)
-open(p,"w").write(s.replace(a,b,1))' "$T/top/fb/hw_intel.cpp" "$1" "$2"
+open(p,"w").write(s.replace(a,b,1))' "$T/top/${3:+shared/}${3:-fb/hw_intel.cpp}" "$1" "$2"
 	mine || return 0
 	n=$((n + 1))
 	hwBuild
@@ -165,7 +165,7 @@ table 'h->bdw ? pa | 1 : ' ''
 table 'h->bdw ? pa | 1' 'h->bdw ? pa'
 table 'page * 8 + 4, (uint32_t)(pte >> 32)' 'page * 8 + 4, 0'
 table 'if (in && intelPanel(h)) panelPages(h);' ''
-table 'return did == 0x1626;' 'return did == 0x1626 || did == 0x0412;'
+table 'return device == 0x1626;' 'return device == 0x1626 || device == 0x0412;' intel_desk.h
 table '(tiled && !h->bdw)' 'tiled'
 table '(tiled && !h->bdw)' 'false'
 table '(tiled ? 0 : iRd(h, PLANE_LINOFF + po))' 'iRd(h, PLANE_LINOFF + po)'
