@@ -56,6 +56,13 @@ static inline bool anaPipesOn(bool metalOn, bool pipeDevice, bool hasArg, uint32
 	return metalOn && pipeDevice && !(hasArg && value == 0);
 }
 
+// Why the wait ended without a ready set of outputs. The 3D service can still be there on a Radeon.
+static inline const char *anaScreenWaitEnded(bool other, bool starting)
+{
+	if (other) return starting ? "another framebuffer is present and AnathemaFB is not ready" : "another framebuffer is present";
+	return starting ? "timed out waiting for all AnathemaFB outputs" : "timed out waiting for AnathemaFB";
+}
+
 // Who names the layer for programs where no card has Metal (MetalApps.cpp): the display's own accelerator, because programs ask for the
 // device of the display they are on (Maps drew nothing without), else a small one of ours on the display's PCI device (the
 // firmware's picture: AnathemaGA only knows virtio-gpu, std VGA and cards with Metal), else a service without a display. Never beside a card
@@ -104,8 +111,8 @@ static inline const char *anaMetalWhy(AnaMetalWay w)
 	case kAnaMetalDefault: return "on by default: the device has a 3D side (anametal=0 turns it off)";
 	case kAnaMetalArg: return "on by boot-arg anametal";
 	case kAnaMetalOff: return "off by anametal=0";
-	case kAnaMetalApps: return "off for the desktop: the device has no 3D side";
-	case kAnaMetalNoAccel: return "anametal given, but the device is neither virtio-gpu nor has a 3D side: no accelerator";
+	case kAnaMetalApps: return "off for the desktop, no 3D support reported";
+	case kAnaMetalNoAccel: return "requested by anametal, no 3D support reported, no accelerator";
 	}
 	return "?";
 }
