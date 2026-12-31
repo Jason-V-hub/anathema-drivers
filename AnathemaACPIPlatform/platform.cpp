@@ -347,11 +347,14 @@ static void nameGraphics(IOPCIDevice *device) {
     kprintf("AnathemaACPI: %s is %s\n", device->getName(), name);
 }
 
+static void followPCIPower(IOPCIDevice *device);
+
 // the kernel asks for every service just before it looks for a driver
 bool AnathemaPlatform::platformAdjustService(IOService *service) {
     IOPCIDevice *device = OSDynamicCast(IOPCIDevice, service);
     if (device) markBuiltinNetwork(device);
     if (device) nameGraphics(device);
+    if (device) followPCIPower(device);
     if (device && device->configRead32(kIOPCIConfigRevisionID) >> 8 == 0x010802 && isStartDrive(device)) {
         uint8_t one = 1;
         if (OSData *d = OSData::withBytes(&one, 1)) { device->setProperty("built-in", d); d->release(); }
@@ -589,16 +592,9 @@ IOReturn AnathemaPlatform::routePCIInterrupt(void *bus, UInt32 device, UInt32 pi
     return result;
 }
 
-// The namespace node of a PCI device: the child with its _ADR, below the node of the bridge above it, or of the root.
-// Without memory to look (*shortOf) nobody knows whether it has one.
-static ACPI_HANDLE pciNode(IOService *service, bool *shortOf) {
-    IOPCIDevice *pci = OSDynamicCast(IOPCIDevice, service);
-    if (!pci) {
-        IOACPIPlatformDevice *root = OSDynamicCast(IOACPIPlatformDevice, service);
-        return root ? (ACPI_HANDLE)root->getDeviceHandle() : NULL;
-    }
-    ACPI_HANDLE parent = pciNode(pci->getProvider() ? pci->getProvider()->getProvider() : NULL, shortOf), child = NULL;
-    UInt64 address = (UInt64)pci->getDeviceNumber() << 16 | pci->getFunctionNumber();
+// The next node with this _ADR below `parent`, after `child` (NULL: the first). Without memory to look (*shortOf)
+// nobody knows whether there is one.
+static ACPI_HANDLE nextAt(ACPI_HANDLE parent, UInt64 address, ACPI_HANDLE child, bool *shortOf) {
     while (parent && ACPI_SUCCESS(AcpiGetNextObject(ACPI_TYPE_DEVICE, parent, child, &child))) {
         ACPI_DEVICE_INFO *info;
         ACPI_STATUS got = AcpiGetObjectInfo(child, &info);
@@ -609,6 +605,17 @@ static ACPI_HANDLE pciNode(IOService *service, bool *shortOf) {
         if (found) return child;
     }
     return NULL;
+}
+static UInt64 pciAddress(IOPCIDevice *pci) { return (UInt64)pci->getDeviceNumber() << 16 | pci->getFunctionNumber(); }
+
+// The namespace node of a PCI device: the child with its _ADR, below the node of the bridge above it, or of the root.
+static ACPI_HANDLE pciNode(IOService *service, bool *shortOf) {
+    IOPCIDevice *pci = OSDynamicCast(IOPCIDevice, service);
+    if (!pci) {
+        IOACPIPlatformDevice *root = OSDynamicCast(IOACPIPlatformDevice, service);
+        return root ? (ACPI_HANDLE)root->getDeviceHandle() : NULL;
+    }
+    return nextAt(pciNode(pci->getProvider() ? pci->getProvider()->getProvider() : NULL, shortOf), pciAddress(pci), NULL, shortOf);
 }
 
 // The bridge's own _PRT comes first, as the PCI Firmware Specification says and AMD's firmware needs: there the pins of
@@ -838,10 +845,64 @@ void AnathemaPlatform::PMRegisterDevice(IOService *nub, IOService *device) {
     super::PMRegisterDevice(nub, device);
 }
 
+// ---- power of PCI devices (device_power.h says when) ----
+
+OSDefineMetaClassAndStructors(AnathemaPCIPower, IOService);
+
+static void pciPowerData(ACPI_HANDLE, void *) {}        // only the key AcpiAttachData files it under
+
+static bool hasMethod(ACPI_HANDLE node, const char *name) {
+    ACPI_HANDLE found;
+    return ACPI_SUCCESS(AcpiGetHandle(node, (char *)name, &found));
+}
+
+IOReturn AnathemaPCIPower::run(bool before, unsigned long state, IOService *device) {
+    const int number = pciPowerMethod(before, state, off);
+    if (number < 0) return kIOPMAckImplied;
+    off = number == 3;
+    const char *method = number ? "_PS3" : "_PS0";
+    if (hasMethod(node, method)) {
+        ACPI_STATUS status = AcpiEvaluateObject(node, (char *)method, NULL, NULL);
+        if (ACPI_FAILURE(status)) IOLog("AnathemaACPI: %s of %s failed: %s\n", method, device->getName(), AcpiFormatException(status));
+    }
+    return kIOPMAckImplied;
+}
+IOReturn AnathemaPCIPower::powerStateWillChangeTo(IOPMPowerFlags, unsigned long state, IOService *device) { return run(true, state, device); }
+IOReturn AnathemaPCIPower::powerStateDidChangeTo(IOPMPowerFlags, unsigned long state, IOService *device) { return run(false, state, device); }
+
+// Some firmware names a device twice, and the methods are not always in the first node (seen in laptops' tables): each
+// node that has them gets its watcher. Without memory the methods stay with the node's own request, as before.
+static void followPCIPower(IOPCIDevice *device) {
+    if (device->getProperty("AnathemaPowerMethods")) return;         // asked before each search for a driver
+    bool shortOf = false;
+    ACPI_HANDLE bus = pciNode(device->getProvider() ? device->getProvider()->getProvider() : NULL, &shortOf), node = NULL;
+    while ((node = nextAt(bus, pciAddress(device), node, &shortOf))) {
+        if (!hasMethod(node, "_PS3") && !hasMethod(node, "_PS0")) continue;
+        void *known;        // a device plugged in again finds the one of its node
+        if (ACPI_FAILURE(AcpiGetData(node, pciPowerData, &known))) {
+            AnathemaPCIPower *power = new AnathemaPCIPower;
+            if (power && !power->init()) OSSafeReleaseNULL(power);
+            if (power) power->node = node;
+            if (!power || ACPI_FAILURE(AcpiAttachData(node, pciPowerData, power))) {
+                OSSafeReleaseNULL(power);
+                shortOf = true;
+                continue;
+            }
+            known = power;
+        }
+        device->registerInterestedDriver((AnathemaPCIPower *)known);
+        device->setProperty("AnathemaPowerMethods", true);
+        kprintf("AnathemaACPI: %s: _PS0 and _PS3 run in step with its driver\n", device->getName());
+    }
+    if (shortOf) noMemory("the power methods of ", device->getName());
+}
+
 IOReturn AnathemaPlatform::setDevicePowerState(IOACPIPlatformDevice *device, UInt32 state) {
     static const char *method[] = { "_PS0", "_PS1", "_PS2", "_PS3" };
     ACPI_HANDLE handle = (ACPI_HANDLE)device->getDeviceHandle(), found;
     ACPI_STATUS status = AE_OK;
+    void *power;
+    if (ACPI_SUCCESS(AcpiGetData(handle, pciPowerData, &power))) return kIOReturnSuccess;   // runs with its PCI device
     // looked up first: a method that uses a name nobody has fails with AE_NOT_FOUND too
     switch (devicePower(state, [&](unsigned s) { return ACPI_SUCCESS(AcpiGetHandle(handle, (char *)method[s], &found)); },
                         [&](unsigned s) { status = AcpiEvaluateObject(handle, (char *)method[s], NULL, NULL); return ACPI_SUCCESS(status); })) {

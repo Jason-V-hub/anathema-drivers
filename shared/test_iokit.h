@@ -136,6 +136,8 @@ struct IOService : IORegistryEntry {
     virtual void stop(IOService *) {}
     virtual bool willTerminate(IOService *, IOOptionBits) { return true; }
     virtual IOReturn setPowerState(unsigned long, IOService *) { return 0; }
+    virtual IOReturn powerStateWillChangeTo(unsigned long, unsigned long, IOService *) { return 0; }
+    virtual IOReturn powerStateDidChangeTo(unsigned long, unsigned long, IOService *) { return 0; }
 #ifndef TEST_NOMEM
     void registerService() {}
 #endif
