@@ -76,12 +76,14 @@ int main()
 	assert(fbFlagsOf(kFBWayArg, 0x8086, 0x0412, 1) == 1 && fbFlagsOf(kFBWayArg, 0x8086, 0x0412, 49) == 49);
 	assert(fbFlagsOf(kFBWayArg, 0x8086, 0x3e92, 5) == 5 && fbFlagsOf(kFBWayArg, 0x8086, 0x0416, 5) == 5);
 	assert(fbFlagsOf(kFBWayDefault, 0x1af4, 0x1050, 0) == 1 && fbFlagsOf(kFBWayArg, 0x1af4, 0x1050, 5) == 5);
-	// AnathemaXe's chip: only with anametal, and a7a8 only with anxefb=1 as well, and never another chip; an installation's anfb=5 is not asking
+	// AnathemaXe's chips: only with anametal, all but a7ad only with anxefb=1 as well, and never another chip; an installation's anfb=5 is not asking
 	assert(fbIsGen12(0x8086, 0xa7ad, 1, 0));
 	assert(!fbIsGen12(0x8086, 0xa7ad, 0, 1));
-	assert(!fbIsGen12(0x8086, 0xa7a8, 1, 0) && !fbIsGen12(0x8086, 0xa7a8, 0, 1) && !fbIsGen12(0x8086, 0xa7a8, 1, 2) && fbIsGen12(0x8086, 0xa7a8, 1, 1));
+	const uint16_t asked[] = {0xa7a8, 0xa720, 0xa721, 0xa7a0, 0xa7a1, 0xa7a9, 0xa7aa, 0xa7ab, 0xa7ac};
+	for (uint16_t d : asked) assert(!fbIsGen12(0x8086, d, 1, 0) && !fbIsGen12(0x8086, d, 0, 1) && !fbIsGen12(0x8086, d, 1, 2) && fbIsGen12(0x8086, d, 1, 1));
 	for (uint32_t d = 0; d < 0x10000; d++) {
-		if (d != 0xa7ad && d != 0xa7a8) assert(!fbIsGen12(0x8086, (uint16_t)d, 1, 1));
+		bool ours = d == 0xa7ad; for (uint16_t a : asked) ours |= d == a;
+		if (!ours) assert(!fbIsGen12(0x8086, (uint16_t)d, 1, 1));
 		assert(!fbIsGen12(0x10de, (uint16_t)d, 1, 1));
 	}
 	puts("probe policy: ok");

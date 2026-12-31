@@ -163,7 +163,7 @@ static void IOLockSleepDeadline(IOLock *l, void *, uint64_t until, int) {
 // ---- IOKit's other classes
 struct Map : IOMemoryMap { size_t getLength() override { return 0x1000000; } };
 struct Pci : IOPCIDevice {
-    Map *mapDeviceMemoryWithRegister(int, int = 0) override { return refused() ? nullptr : new Map; }
+    int maps = 0; Map *mapDeviceMemoryWithRegister(int, int = 0) override { maps++; return refused() ? nullptr : new Map; }
     uint16_t device = 0xa7ad; uint16_t configRead16(int o) override { return o ? device : 0x8086; } uint8_t configRead8(int) { return 4; }
     bool master = true; void setBusMasterEnable(bool on) { master = on; }
 };
@@ -246,6 +246,8 @@ static AnathemaXe *load() {
     return d;
 }
 static void unload(AnathemaXe *d) { d->stop(slot); d->under = nullptr; d->release(); }
+static const uint16_t kAllChips[] = {0xa7ad, 0xa7a8, 0xa720, 0xa721, 0xa7a0, 0xa7a1, 0xa7a9, 0xa7aa, 0xa7ab, 0xa7ac};
+static bool inList(unsigned id) { for (uint16_t c : kAllChips) if (c == id) return true; return false; }
 struct Fresh { Chip c = {}; Fresh() { chip = &c; c.took = 300000; onSleep = nullptr; naps = 0; clockNs += 10000000000ull; args = {{"anametal", 1}}; program.clear(); } ~Fresh() { for (auto &p : slot->properties) p.second->release(); slot->properties.clear(); } };
 #define SECTION(name) printf("%s\n", name); fflush(stdout)
 
@@ -268,6 +270,11 @@ int main(int argc, char **argv) {
 
     SECTION("nothing without the switch");
     { Fresh f; args.clear(); CHECK(!load() && !f.c.writes, "without anametal"); args = {{"anametal", 0}}; CHECK(!load() && !f.c.writes, "anametal=0"); }
+    for (uint16_t id : kAllChips) for (int arg = -1; arg < 1; arg++) {      // each chip of the list, with every other argument on
+        Fresh f; slot->device = id; slot->maps = 0; args = {{"anxefb", 1}, {"anxetwin", 1}, {"anxeself", 7}, {"anaiop", 1}, {"anfb", 7}}; if (!arg) args["anametal"] = 0;
+        auto *d = load(); CHECK(!d && !f.c.writes && !slot->maps && !slot->getProperty("anathema-xe-driver"), "%04x is touched %s", id, arg ? "without anametal" : "with anametal=0"); if (d) unload(d);
+    }
+    slot->device = 0xa7ad;
 
     SECTION("jobs on both engines, memory refused in turn, loaded and unloaded each time");
     everyPlace("draw", [&](bool) { Fresh f; auto *d = load(); if (!d) return; draw(d); unload(d); CHECK(!oids, "%d sysctls left", oids); if (!place) CHECK(f.c.jobs == 6, "%u of 6 jobs", f.c.jobs); });
@@ -377,8 +384,12 @@ int main(int argc, char **argv) {
     }
     SECTION("the chips of the list start and tell a program what is fused; any other one is left alone");
     {   // a7a8 as reported from an i5-13420H: 3 dual subslices, 48 EUs (0x9134: a set bit is a pair of EUs that is off), 1400 MHz.
-        // Which three of the subslices is not known, nor are a7ad's values: those are made up
-        const struct { uint16_t device; uint32_t dss, euOff, cap; unsigned eus, mhz; } cs[] = {{0xa7ad, 0x0f, 0, 0x00060d1a, 64, 1300}, {0xa7a8, 0x07, 0, 0x00060d1c, 48, 1400}};
+        // Which three of the subslices is not known, nor are the values of the others: those are made up, different ones, to show that nothing
+        // is taken from the id
+        const struct { uint16_t device; uint32_t dss, euOff, cap; unsigned eus, mhz; } cs[] = {{0xa7ad, 0x0f, 0, 0x00060d1a, 64, 1300}, {0xa7a8, 0x07, 0, 0x00060d1c, 48, 1400},
+            {0xa720, 0x0f, 0, 0x00060d1b, 64, 1350}, {0xa721, 0x15, 0, 0x00060d19, 48, 1250}, {0xa7a0, 0x3f, 0, 0x00060d1e, 96, 1500}, {0xa7a1, 0x2f, 0, 0x00060d1a, 80, 1300},
+            {0xa7a9, 0x33, 0x80, 0x00060d18, 56, 1200}, {0xa7aa, 0x07, 0xc0, 0x00060d1d, 36, 1450}, {0xa7ab, 0x01, 0, 0x00060d10, 16, 800}, {0xa7ac, 0x1f, 0, 0x00060d19, 80, 1250}};
+        CHECK(sizeof cs / sizeof *cs == sizeof kXeChips / sizeof *kXeChips, "a chip of the list is not in this test");
         for (auto &c : cs) {
             Fresh f; slot->device = c.device; f.c.r[0x913c] = c.dss; f.c.r[0x9134] = c.euOff; f.c.r[0x145998] = c.cap; auto *d = load();
             CHECK(d, "%04x does not start", c.device); if (!d) continue;
@@ -387,14 +398,17 @@ int main(int argc, char **argv) {
               CHECK(get(AGPU_PARAM_PCI_DEVICE) == c.device && eus == c.eus, "%04x: device %llx, %u EUs", c.device, (unsigned long long)get(AGPU_PARAM_PCI_DEVICE), eus); }
             CHECK((f.c.r[0xa008] >> 23) * 50 / 3 == c.mhz, "%04x: asks for %u MHz", c.device, (f.c.r[0xa008] >> 23) * 50 / 3); draw(d); unload(d);
         }
-        for (unsigned id = 0; id < 0x10000; id += id >= 0xa700 && id < 0xa7ff ? 1 : 0xff) if (id != 0xa7ad && id != 0xa7a8) {
+        for (unsigned id = 0; id < 0x10000; id += id >= 0xa700 && id < 0xa7ff ? 1 : 0xff) if (!inList(id)) {
             Fresh f; slot->device = id; auto *d = load(); CHECK(!d && !f.c.writes, "%04x is taken", id); if (d) unload(d); }
         slot->device = 0xa7ad;
     }
     SECTION("the display server's twins are on by themselves only on the chip they were measured on; anxetwin and the sysctl decide elsewhere");
     {
         const struct { uint16_t device; int arg; bool on; const char *what; } cs[] = {{0xa7a8, -1, true, "a7a8 as it is"}, {0xa7ad, -1, false, "a7ad as it is"},
-            {0xa7ad, 1, true, "a7ad with anxetwin=1"}, {0xa7a8, 0, false, "a7a8 with anxetwin=0"}};
+            {0xa7ad, 1, true, "a7ad with anxetwin=1"}, {0xa7a8, 0, false, "a7a8 with anxetwin=0"},
+            {0xa720, -1, false, "a720 as it is"}, {0xa721, -1, false, "a721 as it is"}, {0xa7a0, -1, false, "a7a0 as it is"}, {0xa7a1, -1, false, "a7a1 as it is"},
+            {0xa7a9, -1, false, "a7a9 as it is"}, {0xa7aa, -1, false, "a7aa as it is"}, {0xa7ab, -1, false, "a7ab as it is"}, {0xa7ac, -1, false, "a7ac as it is"},
+            {0xa7a1, 1, true, "a7a1 with anxetwin=1"}};
         for (auto &c : cs) {
             Fresh f; slot->device = c.device; gXeTwin = 1 /* as in a kext just loaded */; if (c.arg >= 0) args["anxetwin"] = c.arg; auto *d = load(); CHECK(d, "%s: does not start", c.what); if (!d) continue;
             IOService::screens = {fb}; uid = 88;

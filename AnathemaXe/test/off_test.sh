@@ -33,7 +33,7 @@ def offered(cls, dev, marked):
         assert set(e) <= known, set(e) - known
         return True
     return False
-for dev in (0xa7ad, 0xa7a8, 0x0412, 0x3e92):
+for dev in (0xa7ad, 0xa7a8, 0xa720, 0xa721, 0xa7a0, 0xa7a1, 0xa7a9, 0xa7aa, 0xa7ab, 0xa7ac, 0x0412, 0x3e92):
     for m in (0, 1): print("{0x%04x, %d, %d, %d}," % (dev, m, offered("AnathemaAGDC", dev, m), offered("AnathemaGA", dev, m)))
 P
 id=$(python3 -I -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1], "rb"))["CFBundleIdentifier"])' ../Info.plist)

@@ -121,10 +121,10 @@ int main(int argc, char **)
 		driverThere = there;
 		const Chip &c = chips[n]; std::string a[3]; answers(c, a);
 		if (sizeof before / sizeof *before <= n || before[n].device != c.device || before[n].marked != c.marked) { printf("no old answers for %04x\n", c.device); return 1; }
-		const bool xe = c.device == 0xa7ad || c.device == 0xa7a8;
+		const bool xe = c.device != 0x0412 && c.device != 0x3e92;
 		for (int k = 0; k < 3; k++) {
 			std::string want = before[n].a[k];
-			// switched on: anametal=1 and 2, the last 32. The screen of a7a8 also wants anxefb=1, and so does the service for it; the pipes anaiop=1
+			// switched on: anametal=1 and 2, the last 32. The screen of all but a7ad also wants anxefb=1, and so does the service for it; the pipes anaiop=1
 			if (xe && there) for (int i = 32; i < 64; i++) {
 				const bool screen = c.device == 0xa7ad || (i & 2);
 				const int anfb = i / 4 % 4;
