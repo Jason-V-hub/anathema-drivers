@@ -240,7 +240,7 @@ def xml_ents(keys):
 
 def superblob(chain, signer, skey, team=TEAM, ents=(), two_cds=False, use_alt=False, v1=True, v2=True, tamper_cd=False,
               tamper_sig=False, digest="sha256", empty_cms=False, ident="net.summyt.anathema.devidtest", xml_extra=(),
-              xml_raw=None, der_raw=None, extra_slots=(), cd_flags=0x10000, platform=0, cms_of=None, swap_ents=None, hashed=(), drop=()):
+              xml_raw=None, der_raw=None, extra_slots=(), cd_flags=0x10000, platform=0, cms_of=None, swap_ents=None, hashed=(), drop=(), after=()):
     slots = []
     special = {}
     if ents:
@@ -268,7 +268,7 @@ def superblob(chain, signer, skey, team=TEAM, ents=(), two_cds=False, use_alt=Fa
     if tamper_cd:
         cd0 = cd0[:-1] + bytes([cd0[-1] ^ 1])
     slots = [x for x in slots if x[0] not in drop]
-    entries = [(0, cd0)] + slots + ([(0x1000, alt)] if alt else []) + [(0x10000, blob(0xFADE0B01, c))]
+    entries = [(0, cd0)] + slots + ([(0x1000, alt)] if alt else []) + [(0x10000, blob(0xFADE0B01, c))] + list(after)
     hdr = 12 + 8 * len(entries)
     out, index, off = b"", b"", hdr
     cd_at = None
@@ -705,6 +705,9 @@ def main():
         ("apple_unknown_slot", ap(extra_slots=[(0x2005, blob(0xFADE7171, b"x"))]), "APPLE_FORM", 0, 0, ""),
         ("apple_ents_taken_out", ap(drop=[5, 7]), "APPLE_FORM", 0, 0, ""),
         ("apple_xml_ents_taken_out", ap(drop=[5]), "APPLE_FORM", 0, 0, ""),
+        # the CMS has no hash in the CodeDirectory: only "no slot twice" keeps a second one out
+        ("apple_cd_twice", ap(extra_slots=[(0, codedirectory("other.program", None, 2, {}, 0, 0))]), "AGILITY", 0, 0, ""),
+        ("apple_cms_twice", ap(after=[(0x10000, blob(0xFADE0B01, b""))]), "APPLE_FORM", 0, 0, ""),
         ("apple_ents_twice", ap(extra_slots=[(5, blob(0xFADE7171, xml_ents(unres)))]), "APPLE_FORM", 0, 0, ""),
         ("apple_bad_der", ap(der_raw=b"\x70\x05\x02\x01\x01\xb0"), "ENT_FORMAT", 0, 0, ""),
     ]
