@@ -10,6 +10,8 @@
 //   the card stopped answering under the desktop (cardlost.h): the PC is
 //   started again by the driver, however long it had run                -> the next one is plain and says why, the one after tries once more
 //   the same before the first picture, or twice within a day            -> off, until the user turns it on again
+//   asked for by hand (nvc_accel=1): tried every time and nothing counted, but
+//   the start after a lost card is plain here as well                   -> the PC never restarts again and again by itself
 //   the second bad one in a row                                         -> off, until the driver is another build, the card another one or the
 //                                                                          file is deleted (the companion app's "Try again")
 //   the card itself did not finish starting, twice in a row             -> it is not even started any more: nobody waits at every start
@@ -42,6 +44,14 @@ static inline AccelState accelStateOf(const char *name)
     return kAccelNew;
 }
 
+// Asked for by hand: all is forgotten, but that the last start lost the card. The driver restarted the PC then, and would do it for ever.
+static inline void accelByHand(AccelRecord &r)
+{
+    const bool lost = r.state == kAccelLost;
+    r = {};
+    if (lost) r.state = kAccelLost;
+}
+
 // The card's own start, whoever draws the desktop. Before accelAtStart. died: the machine stopped while the card was being started.
 // kCardShort: the last one ran into the time limit, which gives the slowest machine many times what it needs; this one gets less.
 enum AccelCard { kCardStart, kCardShort, kCardLeave };
@@ -49,7 +59,8 @@ static const uint32_t kAccelHungMax = 2;
 static const uint32_t kAccelShortS = 40;        // the slowest start of 64 on real cards took 13 s
 static inline AccelCard accelCardAtStart(AccelRecord &r, bool same, bool force, bool died)
 {
-    if (!same || force) r = {};
+    if (!same) r = {};
+    else if (force) accelByHand(r);
     const bool late = r.late;
     r.late = false;
     if (died && !late && r.hung < kAccelHungMax) r.hung++;      // a late start that was then reset is one, not two
@@ -68,7 +79,8 @@ static inline bool accelCardOver(AccelRecord &r, bool late)
 // At a start, with the record the last one left: true when acceleration may be tried. r is what to write before it is.
 static inline bool accelAtStart(AccelRecord &r, bool same, bool force)
 {
-    if (!same || force) r = {};
+    if (!same) r = {};
+    else if (force) accelByHand(r);
     if (r.state == kAccelTrying) {                      // it never got to a working desktop, nor to switching itself off
         r.bad++;
         r.state = r.bad >= kAccelBadMax ? kAccelOff : kAccelRest;

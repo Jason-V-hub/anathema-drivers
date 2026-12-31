@@ -7,13 +7,14 @@
 #include "accelstate.h"
 // The desktop on the card, from start to start (accelstate.h). why: the reason the record has, or gets.
 enum { kAccelUse, kAccelRests, kAccelStaysOff, kAccelNoRecord, kAccelNotWanted };
+// force: asked for by hand. kAccelNotWanted then, or kAccelRests in the one start after a lost card.
 // want: the desktop is to be drawn on the card. *card: what to do with the card itself (AccelCard).
 int persist_accel_start(bool want, bool force, const char *cardId, int *card, char *why, size_t size);
 void persist_accel_card(bool late, bool write);     // the card's start is over, or ran into the time limit
 void persist_accel_result(bool good, const char *why);
 void accel_no_picture_log(AccelWait verdict, uint64_t waited, uint64_t limit, uint64_t firstOpen, const AccelJobs &jobs);
 void persist_accel_slow(const char *why);           // no picture in time, and nothing against the card (accelSlow)
-void persist_accel_lost(const char *why, bool shown);       // the card stopped answering under the desktop; shown: after its first picture
+bool persist_accel_lost(const char *why, bool shown);       // the card stopped answering under the desktop; shown: after its first picture, or asked for by hand. true: written
 void persist_accel_server(bool there, bool some);      // WindowServer draws on the card, or is gone (accelServerThere)
 struct vfs_context;
 struct vfs_context *persist_context(void);                // the driver's: a context once the Data volume can be written, or null

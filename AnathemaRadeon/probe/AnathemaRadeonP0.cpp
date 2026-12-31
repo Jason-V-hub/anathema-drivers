@@ -225,6 +225,8 @@ bool AnathemaRadeonP0::start(IOService *provider)
 		setProperty("Versions", s);
 		if (rp_format_ip_summary(res, s, sizeof(s), snprintf))
 			setProperty("IPSummary", s);
+		if (rp_format_display_bases(res, s, sizeof(s), snprintf))
+			setProperty("DisplayBases", s);
 		FwCtx f = { OSArray::withCapacity(16), "", 0 };
 		int n = rp_firmware(res, fwOne, &f);
 		if (f.at) LOG("  fw%s", f.line);
