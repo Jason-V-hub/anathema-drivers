@@ -416,7 +416,7 @@ xb_firmware(const char *name, const void **data, size_t *size)
 }
 
 void xb_firmware_release(const char *name, const void *data, size_t size) { free((void *)data); }
-int xb_firmware_count(void) { return getenv("XB_FIRMWARE_DIR") != NULL ? 1 : 0; }
+int xb_firmware_count(void) { return getenv("XB_FIRMWARE_DIR") != NULL ? -1 : 0; }
 
 /* the fake PCI function: 4 KiB of config space, BAR0 = 1 MiB of RAM */
 struct fake_pci { uint8_t cfg[4096]; void *bar0; };

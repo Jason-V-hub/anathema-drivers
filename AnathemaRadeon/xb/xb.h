@@ -106,7 +106,7 @@ int xb_acpi_table(const char *sig, uint32_t instance, const void **table, uint32
 /* firmware: the bytes of amdgpu/<name>, from the source the kext was given; 0 on success */
 int xb_firmware(const char *name, const void **data, size_t *size);
 void xb_firmware_release(const char *name, const void *data, size_t size);
-int xb_firmware_count(void);	/* files the source has (embedded in the kext: build.py FIRMWARE=) */
+int xb_firmware_count(void);	/* files embedded in the kext, or -1 for a host directory of unknown contents */
 
 /* the PCI function the kext attached to (one per kext instance; dev is xb's handle for it) */
 struct xb_pci_info {

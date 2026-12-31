@@ -263,8 +263,11 @@ xkpi_main(void *dev, const char *mode)
 	xkpi_xb = dev;
 	xkpi_init(0);
 	k = xb_firmware_count();
-	printf("AnathemaRadeon: firmware: %d files embedded%s\n", k,
-	    k == 0 ? " - NONE: every stage stops at the first request_firmware (PSP early_init)" : "");
+	if (k < 0)
+		printf("AnathemaRadeon: firmware: host directory configured, files checked on request\n");
+	else
+		printf("AnathemaRadeon: firmware: %d file%s embedded%s\n", k, k == 1 ? "" : "s",
+		    k == 0 ? " - stages that require firmware cannot complete" : "");
 	if (strcmp(mode, "selftest") == 0) {
 		r = xkpi_selftest_bsd();
 		r += xkpi_selftest_linux();

@@ -221,8 +221,13 @@ Use the default fetch to add it to the same source directory.
 ## Firmware
 
 No AMD firmware is in the repo. `build.sh`, which makes the kext installers carry, embeds the files for the chips in `Info.plist` (Cezanne
-8, the 860M 12; the 860M's add 2.3 MB) and puts AMD's `LICENSE.amdgpu` into the kext; `build.py` embeds none unless asked. Without firmware every amdgpu stage on the
-hardware stops at PSP's first `request_firmware`; QEMU needs none. For the hardware:
+8, the 860M 12; the 860M's add 2.3 MB) and puts AMD's `LICENSE.amdgpu` into the kext; `build.py` embeds none unless asked. The log counts embedded files.
+The Linux simulator reads a directory instead and reports whether one is configured.
+The QEMU self-test can run without embedded firmware.
+
+With no firmware, the simulated Cezanne can finish `gmc`. In `discovery` it can report missing images for
+several blocks before the probe fails. A positive file count does not establish that the right files
+for the selected chip are present. For the hardware:
 
     python3 -I fetch_firmware.py FW [krackan,strix]   # 12 files per chip from linux-firmware 20261019, SHA-256 pinned
     FIRMWARE=FW RADEON_CHIPS=krackan,strix REQUIRE_FIRMWARE=1 ... python3 -I build.py OUT
