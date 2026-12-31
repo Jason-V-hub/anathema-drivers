@@ -1,6 +1,6 @@
 /* AnathemaBGE: Anathema's driver for Broadcom's BCM57765 family of gigabit Ethernet controllers (BCM57761, 57762,
- * 57765, 57766, 57781, 57782, 57785, 57786; the BCM57762 is the chip in Thunderbolt Ethernet adapters), as an
- * IOEthernetController. This file is the IOKit side, written for Anathema after AnathemaRE; the chip is handled by
+ * 57765, 57766, 57781, 57782, 57785, 57786, and the 10/100 parts 57791 and 57795; the BCM57762 is the chip in
+ * Thunderbolt Ethernet adapters), as an IOEthernetController. This file is the IOKit side, written for Anathema after AnathemaRE; the chip is handled by
  * the port of OpenBSD's bge(4) and brgphy(4) in bge.cpp and brgphy.cpp (BSD licences, see their headers).
  *
  * Why not Apple's own AppleBCM5701Ethernet, which 27.3 ships and which matches these chips: it attaches, but its
@@ -133,7 +133,7 @@ private:
 OSDefineMetaClassAndStructors(AnathemaBGE, IOEthernetController)
 
 /* the BCM57765-family PCI IDs bge(4) attaches to (OpenBSD if_bge.c bge_devices) */
-static const uint16_t kDevices[] = { 0x16b0, 0x1682, 0x16b4, 0x1686, 0x16b1, 0x16b7, 0x16b5, 0x16b3 };
+static const uint16_t kDevices[] = { 0x16b0, 0x1682, 0x16b4, 0x1686, 0x16b1, 0x16b7, 0x16b5, 0x16b3, 0x16b2, 0x16b6 };
 
 /* ---- callbacks from the port */
 
@@ -402,6 +402,7 @@ bool AnathemaBGE::start(IOService *provider) {
             {&medium1000, kIOMediumEthernet1000BaseT | kIOMediumOptionFullDuplex, 1000000000},
         };
         for (auto &e : list) {
+            if (e.speed > 100000000 && (sc.bge_phy_flags & BGE_PHY_10_100_ONLY)) continue;
             IONetworkMedium *m = IONetworkMedium::medium(e.type, e.speed);
             if (!m) goto fail;
             IONetworkMedium::addMedium(media, m);

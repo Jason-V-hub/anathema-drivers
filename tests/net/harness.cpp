@@ -99,7 +99,7 @@ static void rule(const char *when, bool noneIsFine = false) {   // the one rule:
 }
 static std::map<uint32_t, unsigned> told;         // writes per register of the first window
 static std::function<void()> atBell;   // a look at the ring before the chip gets it
-static unsigned touched, regHits;
+static unsigned touched, regHits, cfgWrites;
 // faults (faults.h): what the card answers instead of the truth, and what our driver spends on it
 enum Fault { kFine, kOnes, kFrozen, kStale, kRandom, kSome };   // frozen takes no writes either, stale does; some: one read in 50 is nonsense
 static Fault fault; static unsigned faultAt; static void faultNow();
@@ -229,8 +229,12 @@ void IOBufferMemoryDescriptor::free() {
 	check(!master() || left.count(pa), "memory at %#llx given back while the chip may still transfer", (unsigned long long)pa);
 	live.erase(pa); left.erase(pa); memset(va, POISON, len); if (guards) mprotect(va, (len + 4095) & ~4095ull, PROT_NONE); delete this;
 }
-uint32_t IOPCIDevice::cfg(unsigned o, int s) { access(); if (mute) return ~0u; uint32_t v = ccfg(o, s); return fault == kOnes || fault == kRandom ? mangle(0xff000000u | o, v, s) : v; }
-void IOPCIDevice::cfgw(unsigned o, uint32_t v, int s) { access(); if (mute || fault == kOnes || fault == kRandom) return; noteCfg(o, v, s); ccfgw(o, v, s); }
+// FAKE_CFG="offset=value ...": 16-bit words of the configuration space the driver finds changed, for ids and chip numbers no model can show
+static uint32_t pretend(unsigned o, uint32_t v, int s) { const char *e = getenv("FAKE_CFG");
+	for (unsigned a, w, n; e && sscanf(e, " %x=%x%n", &a, &w, &n) == 2; e += n) for (int i = 0; i < 2; i++) if (a + i >= o && a + i < o + s) { int b = 8 * (a + i - o); v = (v & ~(0xffu << b)) | (w >> 8 * i & 0xff) << b; }
+	return v; }
+uint32_t IOPCIDevice::cfg(unsigned o, int s) { access(); if (mute) return ~0u; uint32_t v = pretend(o, ccfg(o, s), s); return fault == kOnes || fault == kRandom ? mangle(0xff000000u | o, v, s) : v; }
+void IOPCIDevice::cfgw(unsigned o, uint32_t v, int s) { access(); cfgWrites++; if (mute || fault == kOnes || fault == kRandom) return; noteCfg(o, v, s); ccfgw(o, v, s); }
 bool IOPCIDevice::setBusMasterEnable(bool on) { if (inactive) return false; uint32_t c = ccfg(4, 2); cfgw(4, on ? c | 4 : c & ~4u, 2); return c & 4; }
 bool IOPCIDevice::setMemoryEnable(bool on) { if (inactive) return false; uint32_t c = ccfg(4, 2); if (((c >> 1) & 1) != on) cfgw(4, on ? c | 2 : c & ~2u, 2); return c & 2; }
 UInt32 IOPCIDevice::findPCICapability(UInt8 id, UInt8 *off) { if (inactive) return 0; for (uint8_t p = ccfg(0x34, 1); p; p = ccfg(p + 1, 1)) if (ccfg(p, 1) == id) { if (off) *off = p; return ccfg(p, 4); } if (off) *off = 0; return 0; }
@@ -411,7 +415,12 @@ int main(int argc, char **argv) {
 		check(logged - lines == 1, "anx_off=%s: one line in the log (%u)", bootArg, unsigned(logged - lines)); bootArg = "x" DRIVER "," DRIVER "x";   // the start below must not mind these
 		check(drv->probe(nub, &s), "anx_off=%s: another driver's name", bootArg);
 		drv->release(); drv = NULL; bootArg = NULL; }
+	if (getenv("REFUSE")) {   // an id this driver must leave alone although it matches
+		regHits = cfgWrites = 0; drv = fakeDriver(); drv->init(); SInt32 s = 0; check(!(drv->probe(nub, &s) && drv->start(nub)), "start() refuses this card"); check(!regHits && !cfgWrites && !nub->isopen, "the card is left alone, only its configuration read (%u register accesses, %u configuration writes)", regHits, cfgWrites);
+		printf("%s: %d checks, %d failed\n", bad ? "FAILED" : "passed", checks, bad); return bad ? 1 : 0; }
 	phase = "start"; T("start"); if (!up1()) return 1;
+	if (const char *m = getenv("FASTEST")) { uint64_t top = 0; for (unsigned i = 0; i < IONetworkMedium::offers; i++) top = std::max(top, IONetworkMedium::offered[i]->speed);
+		check(top == strtoull(m, NULL, 0) * 1000000, "the fastest speed offered is %s Mbit/s (%llu)", m, (unsigned long long)top / 1000000); }
 	T("enable"); enable(); T("run"); traffic("first traffic");
 	if (trace && want.empty()) { T("disable"); drv->disable(nif); T("stop"); drv->stop(nub); fclose(trace); trace = NULL; printf("trace done, %d failed\n", bad); return 0; }
 	if (on("short")) {   // ARP and TCP ACKs are shorter than Ethernet's 60 bytes: what fills them up must be zeroes, not the frame that lay in the buffer before

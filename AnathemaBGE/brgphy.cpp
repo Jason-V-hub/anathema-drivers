@@ -82,6 +82,7 @@
 #define PHY_READ(sc, reg)	bge_miibus_readreg((sc), (sc)->bge_phy_addr, (reg))
 #define PHY_WRITE(sc, reg, val)	bge_miibus_writereg((sc), (sc)->bge_phy_addr, (reg), (val))
 
+#define MII_ANEGTICKS	5
 #define MII_ANEGTICKS_GIGE	10
 #define BMSR_100T4		0x8000
 #define BMSR_MEDIAMASK		(BMSR_100T4|BMSR_100TXFDX|BMSR_100TXHDX| \
@@ -294,7 +295,10 @@ brgphy_reset(struct bge_softc *sc)
 void
 brgphy_attach(struct bge_softc *sc)
 {
-	sc->mii_anegticks = MII_ANEGTICKS_GIGE;
+	if (sc->bge_phy_flags & BGE_PHY_10_100_ONLY)
+		sc->mii_anegticks = MII_ANEGTICKS;
+	else
+		sc->mii_anegticks = MII_ANEGTICKS_GIGE;
 
 	brgphy_reset(sc);
 

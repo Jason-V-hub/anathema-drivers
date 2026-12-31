@@ -17,6 +17,10 @@ MODELS = {
     "bcm57766": ("BGE", "", "bge"), "yukon": ("MSK", "", "msk"),
     "rtl8168": ("RE", "", "re"), "rtl8125": ("RGE", "", "rge"), "rtl8126": ("RGE", "", "rge"), "ar8171": ("ALC", "", "alc"),
     "vmxnet3": ("VMX", "", "vmx"), "vmxnet3-tap": ("VMX", "", "vmx"),   # -tap: on a tap device in a network namespace of our own, so that QEMU offers large receive and checked sums
+    # ids no model shows by itself; FAKE_CFG changes what the driver reads from the configuration space, FASTEST and REFUSE are what must come of it
+    "bcm57766-57791": ("BGE", "device-id=0x16b4", "bge", {"FAKE_CFG": "2=0x16b2", "FASTEST": "100"}), "bcm57766-57795": ("BGE", "device-id=0x16b4", "bge", {"FAKE_CFG": "2=0x16b6", "FASTEST": "100"}), "bcm57766-57765": ("BGE", "device-id=0x16b4", "bge", {"FASTEST": "1000"}),
+    "rtl8168-tg3468": ("RE", "", "re", {"FAKE_CFG": "0=0x10ff"}), "rtl8168-eg1032": ("RE", "", "re", {"FAKE_CFG": "0=0x1737 2=0x1032 0x2e=0x24"}),
+    "rtl8168-eg1032r2": ("RE", "", "re", {"FAKE_CFG": "0=0x1737 2=0x1032 0x2e=0x15", "REFUSE": "1"}), "yukon-dge560sx": ("MSK", "", "msk", {"FAKE_CFG": "0=0x1186 2=0x4002"}),
 }
 FORWARD = """IOKit/IOLib.h IOKit/IOWorkLoop.h IOKit/IOTimerEventSource.h IOKit/IOFilterInterruptEventSource.h IOKit/IOInterruptEventSource.h
 IOKit/IOBufferMemoryDescriptor.h IOKit/IODMACommand.h IOKit/IOMessage.h IOKit/IOMapper.h IOKit/IODeviceMemory.h IOKit/IOService.h IOKit/IOPlatformExpert.h IOKit/IOTypes.h IOKit/pci/IOPCIDevice.h IOKit/network/IOEthernetController.h
@@ -52,7 +56,7 @@ os.environ.setdefault("ASAN_OPTIONS", "detect_leaks=0")   # the fake media dicti
 
 
 def run(exe, qemu, model, tmp, args=(), limit=int(os.getenv("LIMIT", "600"))):
-    drv, props, row = MODELS[model]; n = tmp / "n"; n.mkdir(exist_ok=True); ram = n / "ram"
+    drv, props, row, *env = MODELS[model]; n = tmp / "n"; n.mkdir(exist_ok=True); ram = n / "ram"
     with open(ram, "wb") as f: f.truncate(256 << 20)
     dev = f"{model.split('-')[0]},netdev=n0,addr=04.0,id=dut,mac=52:54:00:12:34:56,romfile=" + ("," + props if props else "")
     tap = model.endswith("-tap");
@@ -65,7 +69,7 @@ def run(exe, qemu, model, tmp, args=(), limit=int(os.getenv("LIMIT", "600"))):
             for _ in range(100):
                 if (n / "qt").exists(): break
                 time.sleep(0.1)
-        r = subprocess.run((["nsenter", "-t", str(q.pid), "-U", "-n", "--preserve-credentials", "env", "TAP=1"] if tap else []) + [exe, row, n / "qt", n / "qmp", n, ram, *args], stdout=subprocess.PIPE, text=True, errors="replace", timeout=limit)
+        r = subprocess.run((["nsenter", "-t", str(q.pid), "-U", "-n", "--preserve-credentials", "env", "TAP=1"] if tap else []) + [exe, row, n / "qt", n / "qmp", n, ram, *args], stdout=subprocess.PIPE, text=True, errors="replace", timeout=limit, env={**os.environ, **(env[0] if env else {})})
         if r.returncode < 0: r.stdout += f"FAIL  ended by signal {-r.returncode}\n"
         return r.returncode, r.stdout + ("" if r.stdout and "QEMU went away" not in r.stdout else (n / "err").read_text()[-400:])
     except subprocess.TimeoutExpired as e: return 99, (e.stdout or b"").decode(errors="replace") + "FAIL  no end\n"

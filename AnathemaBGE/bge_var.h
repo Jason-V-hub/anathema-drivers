@@ -65,6 +65,10 @@ enum bge_media { BGE_MEDIA_NONE = 0, BGE_MEDIA_10, BGE_MEDIA_100, BGE_MEDIA_1000
 #define BGE_JUMBO_STD           0x02000000
 #define BGE_JUMBO_FRAME         0x04000000
 
+/* the product ids the port asks for by name (OpenBSD pcidevs) */
+#define PCI_PRODUCT_BROADCOM_BCM57791   0x16b2
+#define PCI_PRODUCT_BROADCOM_BCM57795   0x16b6
+
 #define BGE_PHY_NO_3LED         0x00000001
 #define BGE_PHY_10_100_ONLY     0x00000002
 #define BGE_PHY_CRC_BUG         0x00000004

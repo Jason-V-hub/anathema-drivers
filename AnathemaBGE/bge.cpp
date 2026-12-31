@@ -1177,6 +1177,10 @@ bge_attach_chip(struct bge_softc *sc)
 
 	sc->bge_rx_std_len = BGE_BUF_SIZE;
 
+	if (sc->sc_product == PCI_PRODUCT_BROADCOM_BCM57791 ||
+	    sc->sc_product == PCI_PRODUCT_BROADCOM_BCM57795)
+		sc->bge_phy_flags |= BGE_PHY_10_100_ONLY;
+
 	/* Identify the chips that use an CPMU. */
 	sc->bge_flags |= BGE_CPMU_PRESENT;
 
