@@ -182,7 +182,9 @@ struct IOTimerEventSource : OSObject {
 struct IOWorkLoop : OSObject {
 	typedef IOReturn (*Act)(OSObject *, void *, void *, void *, void *);
 	static IOWorkLoop *workLoop() { return kit::may() ? new IOWorkLoop : nullptr; }
-	IOReturn addEventSource(IOTimerEventSource *) { return kit::may() ? 0 : kIOReturnNoMemory; } void removeEventSource(IOTimerEventSource *) {}
+	inline static IOTimerEventSource *attached = nullptr;
+	IOReturn addEventSource(IOTimerEventSource *t) { if (!kit::may()) return kIOReturnNoMemory; attached = t; return 0; }
+	void removeEventSource(IOTimerEventSource *t) { if (attached == t) attached = nullptr; }
 	IOReturn runAction(Act f, OSObject *o, void *a = nullptr, void *b = nullptr, void *c = nullptr, void *d = nullptr) { return f(o, a, b, c, d); }
 };
 #define OSSynchronizeIO() (kit::sync ? kit::sync() : __sync_synchronize())
