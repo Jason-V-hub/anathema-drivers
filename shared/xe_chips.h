@@ -7,13 +7,15 @@
 //   a7ad  Core 3 100U: compute, desktop and page flips ran on it
 //   a7a8  Core i5-13420H (3 dual subslices, 48 EUs, 1400 MHz): the start tests of AnathemaXe passed. The desktop was reported
 //         from an earlier state with another variant of AnathemaFB; this display part never ran on it, so it still asks for anxefb=1
+//   the others (a720 a721 a7a0 a7a1 a7a9 a7aa a7ab a7ac): NOT TRIED WITH THIS CODE YET. Start with anxeself=7 (AnathemaXe/README.md)
 #pragma once
 #include <stdint.h>
 
 // display: hw_gen12.cpp has run on it. twins: surface twins (xe_twin.h) were measured on it (anathema-drivers#109), so they are on by themselves;
 // on the others only with boot-arg anxetwin=1
 struct XeChip { uint16_t device; bool display, twins; };
-static const XeChip kXeChips[] = {{0xa7ad, true, false}, {0xa7a8, false, true}};
+static const XeChip kXeChips[] = {{0xa7ad, true, false}, {0xa7a8, false, true}, {0xa720, false, false}, {0xa721, false, false}, {0xa7a0, false, false},
+	{0xa7a1, false, false}, {0xa7a9, false, false}, {0xa7aa, false, false}, {0xa7ab, false, false}, {0xa7ac, false, false}};
 
 static inline const XeChip *xeChip(uint16_t vendor, uint16_t device)
 {

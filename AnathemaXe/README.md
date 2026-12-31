@@ -1,8 +1,7 @@
 # AnathemaXe: Intel Xe-LP graphics (experimental)
 
-**Experimental.** Nothing happens without the boot argument `anametal`, and it matches two chips only: `8086:a7ad`
-(Raptor Lake, Intel Core 3 100U) and `8086:a7a8` (Core i5-13420H, see "Known limits"). The rest of this
-paragraph is about a7ad. An earlier version of this code ran on one laptop with that chip, an HP 14 inch: the
+**Experimental.** Nothing happens without the boot argument `anametal`, and it matches the ten Raptor Lake laptop
+chips in the table below. An earlier version of this code ran on one laptop with `8086:a7ad` (Intel Core 3 100U), an HP 14 inch: the
 macOS 27.3 desktop drawn by the GPU, through AnathemaMetal and Mesa's ANV. The version here is that code moved to the
 current AnathemaAccel and AnathemaFB, with stricter checks in the user client. A first state of this version ran there too (December 28,
 2026, a few minutes): the desktop and Discord on the GPU at the same time, no hang. **Since it was merged into the 0.2.0 branch
@@ -20,6 +19,17 @@ AnathemaGPU interface (`NVClean/src/uapi/AnathemaGPU.h`). The other parts:
 - `AnathemaAccel`: the accelerator and display pipes for this chip
 - Vulkan: Mesa's ANV with a backend for this driver, `tools/m27/virtio3d/mesa/anv` in the main repository
 - Metal: AnathemaMetal on that Vulkan driver
+
+## Chips
+
+| `8086:` | |
+|---|---|
+| `a7ad` | Core 3 100U: see above |
+| `a7a8` | Core i5-13420H: see "Known limits" |
+| `a720` `a721` `a7a0` `a7a1` `a7a9` `a7aa` `a7ab` `a7ac` | **not tried with this code yet**. They are listed because Mesa treats them as the same GPU |
+
+On a chip that nobody has tried: have a backup and another way to start the computer, and run only the start tests first:
+AnathemaXe.kext alone, without AnathemaAccel, with `anametal=1 anxeself=7`.
 
 ## Building it into a system
 
