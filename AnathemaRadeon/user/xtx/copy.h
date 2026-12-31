@@ -59,7 +59,8 @@ static uint64_t ticks(void) {
     return (uint64_t)ts.tv_sec*1000000000ULL+ts.tv_nsec;
 }
 // NULL means all requested checks passed. A probe never allocates or submits.
-static const char *run_copy(struct transport *t,int submit,uint32_t seed) {
+static const char *run_copy_with_report(struct transport *t,int submit,uint32_t seed,
+    void (*report)(const struct drm_amdgpu_info_hw_ip *,const struct drm_amdgpu_info_hw_ip *)) {
     struct drm_amdgpu_info_device dev={0};
     struct drm_amdgpu_info_hw_ip dma={0},gfx={0};
     if (query(t,AMDGPU_INFO_DEV_INFO,0,&dev,sizeof dev)) return "device query failed";
@@ -68,6 +69,7 @@ static const char *run_copy(struct transport *t,int submit,uint32_t seed) {
     if (query(t,AMDGPU_INFO_HW_IP_INFO,AMDGPU_HW_IP_GFX,&gfx,sizeof gfx) ||
         query(t,AMDGPU_INFO_HW_IP_INFO,AMDGPU_HW_IP_DMA,&dma,sizeof dma))
         return "IP query failed";
+    if (report) report(&gfx,&dma);
     if (gfx.hw_ip_version_major!=11 || gfx.hw_ip_version_minor ||
         dma.hw_ip_version_major!=6 || dma.hw_ip_version_minor ||
         !(dma.available_rings&1)) return "GC 11.0 and SDMA 6.0 ring 0 required";
@@ -141,6 +143,9 @@ done:
         if (o[i].cpu && t->unmap(o[i].cpu) && !error) error="CPU mapping release failed";
     }
     return error;
+}
+static inline const char *run_copy(struct transport *t,int submit,uint32_t seed) {
+    return run_copy_with_report(t,submit,seed,NULL);
 }
 #undef REQUEST
 #endif

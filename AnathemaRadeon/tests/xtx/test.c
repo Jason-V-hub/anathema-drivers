@@ -4,8 +4,8 @@
 #include <assert.h>
 #include <stdio.h>
 #include "copy.h"
-enum scenario { OK,PROBE,IGPU,NO_RING,WRONG_ENGINE,MISSING_IP,MIXED_IP,WRONG_BOARD,SHORT_VM,
-    BAD_ALIGN,ALIAS,CPU_ALIAS,MAP_NULL,NO_LIST,NO_FENCE,MAX_FENCE,TIMEOUT,RESET,NO_OP,SHORT_COPY,
+enum scenario { OK,PROBE,IGPU,NO_RING,NO_BLOCKS,FAIL_DEVICE,FAIL_GFX,FAIL_DMA,
+    WRONG_ENGINE,MISSING_IP,MIXED_IP,WRONG_BOARD,SHORT_VM,BAD_ALIGN,ALIAS,CPU_ALIAS,MAP_NULL,NO_LIST,NO_FENCE,MAX_FENCE,TIMEOUT,RESET,NO_OP,SHORT_COPY,
     SOURCE_HIT,GUARD_HIT,COMMAND_HIT,UNMAP_FAIL,COUNT };
 static enum scenario test;
 static unsigned created,mapped,released,submitted,waited;
@@ -29,6 +29,7 @@ static int call(int fd,unsigned long cmd,void *arg) {
         if (q->query==AMDGPU_INFO_DEV_INFO) {
             struct drm_amdgpu_info_device *d=(void*)(uintptr_t)q->return_pointer;
             assert(q->return_size==sizeof *d);
+            if (test==FAIL_DEVICE) return -1;
             d->device_id=test==IGPU ? 0x13c0 : 0x744c;
             d->pci_rev=test==WRONG_BOARD ? 0 : 0xc8;
             d->family=AMDGPU_FAMILY_GC_11_0_0;
@@ -39,13 +40,18 @@ static int call(int fd,unsigned long cmd,void *arg) {
             struct drm_amdgpu_info_hw_ip *i=(void*)(uintptr_t)q->return_pointer;
             int gfx=q->query_hw_ip.type==AMDGPU_HW_IP_GFX;
             assert(gfx || q->query_hw_ip.type==AMDGPU_HW_IP_DMA);
+            assert(q->return_size==sizeof *i && !q->query_hw_ip.ip_instance);
+            if (test==(gfx ? FAIL_GFX : FAIL_DMA)) return -1;
+            if (test==NO_BLOCKS) return 0;
             i->hw_ip_version_major=gfx ? 11 : (test==WRONG_ENGINE ? 5 : 6);
             i->ip_discovery_version=gfx ? 0x0b0000 : 0x060000;
             if(test==MISSING_IP) i->ip_discovery_version=0;
             if(test==MIXED_IP && gfx) i->ip_discovery_version=0x0a0300;
-            i->available_rings=test==NO_RING ? 0 : 1;
-            i->ib_start_alignment=256;
-            i->ib_size_alignment=test==BAD_ALIGN ? 64 : 32;
+            i->available_rings=(!gfx && test==NO_RING) ? 0 : 1;
+            i->ib_start_alignment=gfx ? 32 : 256;
+            // The SDMA reply in the pinned driver uses 4. Keep an accepted 32-byte case too.
+            i->ib_size_alignment=(gfx || test==PROBE) ? 32 : 4;
+            if (!gfx && test==BAD_ALIGN) i->ib_size_alignment=64;
         }
     } else if (cmd==DRM_IOCTL_AMDGPU_CTX) {
         union drm_amdgpu_ctx *q=arg;
