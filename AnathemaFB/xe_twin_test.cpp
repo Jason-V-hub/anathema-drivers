@@ -20,11 +20,11 @@ static void absolutetime_to_nanoseconds(uint64_t t, uint64_t *ns) { *ns = t; }
 enum { kIOReturnBadArgument = 100, kIOReturnNotReady };
 struct OSSymbol { std::string s; bool isEqualTo(const char *o) const { return s == o; } };
 struct AnaScanoutFrame { uint32_t sid, w, h, stride; OSObject *surface; IOMemoryDescriptor *md; uint64_t mdOffset, seq; uint32_t addressFormat, compression; };
-struct IOService {};
+class IOService {};
 #if __has_include("../shared/xe_twin.h")
 #include "../shared/xe_twin.h"
 #endif
-static bool gMarksAsked;
+[[maybe_unused]] static bool gMarksAsked;
 #include "xe_table.inc"
 
 struct AnathemaFB : IOService {
