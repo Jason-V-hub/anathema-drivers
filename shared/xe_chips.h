@@ -10,8 +10,10 @@
 #pragma once
 #include <stdint.h>
 
-struct XeChip { uint16_t device; bool display; };       // display: hw_gen12.cpp has run on it
-static const XeChip kXeChips[] = {{0xa7ad, true}, {0xa7a8, false}};
+// display: hw_gen12.cpp has run on it. twins: surface twins (xe_twin.h) were measured on it (anathema-drivers#109), so they are on by themselves;
+// on the others only with boot-arg anxetwin=1
+struct XeChip { uint16_t device; bool display, twins; };
+static const XeChip kXeChips[] = {{0xa7ad, true, false}, {0xa7a8, false, true}};
 
 static inline const XeChip *xeChip(uint16_t vendor, uint16_t device)
 {

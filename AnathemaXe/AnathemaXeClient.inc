@@ -17,13 +17,37 @@
 #endif
 static const uint32_t kXeAbi = (1u << 16) | 4;
 
+IOService *AnathemaXe::findFB() {
+    static IOService *volatile gFB;                 // the framebuffer stays for good
+    IOService *fb = gFB;
+    if (!fb) {
+        OSDictionary *m = IOService::serviceMatching("AnathemaFB");
+        fb = m ? IOService::copyMatchingService(m) : nullptr;
+        if (m) m->release();
+        if (!fb) return nullptr;
+        if (!OSCompareAndSwapPtr(nullptr, fb, (void *volatile *)&gFB)) { fb->release(); fb = gFB; }
+    }
+    return fb;
+}
+
+// md null: the client that set the twins is gone
+void AnathemaXe::twinDrop(IOMemoryDescriptor *md) {
+    IOService *fb = findFB();
+    const OSSymbol *name = fb ? OSSymbol::withCStringNoCopy("AnathemaFBSurfaceTwinDrop") : nullptr;
+    if (!name) return;
+    fb->callPlatformFunction(name, false, md, nullptr, nullptr, nullptr);
+    name->release();
+}
+
 class AnathemaXeUserClient : public IOUserClient {
     OSDeclareDefaultStructors(AnathemaXeUserClient)
 public:
     AnathemaXe *dev;
+    AnathemaXeUserClient *nextClient;
     task_t task;
     bool torn;
     XeVM *vm;
+    bool twins;                                     // it set display twins: they go with it
     // after: what each channel must have finished before a closed buffer goes (set once its last mapping is gone: waiting)
     struct Bo { XeMem *mem; bool open, wc, cached, waiting; uint32_t after[xe::kMaxChan]; } *bos;   // kMaxBo entries, allocated apart
     XeChan *chans[xe::kMaxChan];
@@ -114,6 +138,10 @@ bool AnathemaXeUserClient::start(IOService *provider) {
     if (!d || !IOUserClient::start(provider)) return false;
     d->retain();                                    // this object can outlive the driver's stop()
     dev = d;
+    IOLockLock(dev->lock);
+    nextClient = (AnathemaXeUserClient *)dev->clients;
+    dev->clients = this;
+    IOLockUnlock(dev->lock);
     return true;
 }
 
@@ -140,6 +168,12 @@ void AnathemaXeUserClient::teardown() {
     IOLockLock(dev->lock);
     if (torn) { IOLockUnlock(dev->lock); return; }
     torn = true;                                    // calls that are waiting without the lock see it when they have it again
+    AnathemaXeUserClient **pp = (AnathemaXeUserClient **)&dev->clients;
+    while (*pp && *pp != this) pp = &(*pp)->nextClient;
+    if (*pp == this) { *pp = nextClient; nextClient = nullptr; }
+    for (uint32_t i = 0; i < xe::kMaxBo; i++)
+        if (bos[i].mem && bos[i].mem->twinRef) { dev->twinDrop(bos[i].mem->md); bos[i].mem->twinRef = false; }
+    if (twins) { dev->twinDrop(nullptr); twins = false; }
     for (uint32_t i = 0; i < xe::kMaxChan; i++) {
         if (!chans[i]) continue;
         for (int us = 0; !dev->chanIdle(chans[i]); us += 100) {
@@ -181,6 +215,7 @@ void AnathemaXeUserClient::sweep() {
             if (chans[i]) over = (int32_t)(*(volatile uint32_t *)(chans[i]->mem->va + 0x1000) - b.after[i]) >= 0;
         if (!over) continue;
         pagesUsed -= b.mem->pages;
+        if (b.mem->twinRef) { dev->twinDrop(b.mem->md); b.mem->twinRef = false; }
         dev->boFree(b.mem);
         b.mem = nullptr; b.waiting = false;
         nClosing--;
@@ -210,7 +245,7 @@ IOReturn AnathemaXeUserClient::externalMethod(uint32_t selector, IOExternalMetho
     return call(selector, a);
 }
 
-// Only the display server (_windowserver, or root), only BUSY / IDLE. A twin is never offered: 0 for every other op.
+// Only the display server (_windowserver, or root): BUSY / IDLE and (where gXeTwin is on) display surface twins.
 IOReturn AnathemaXeUserClient::surfaceTwin(IOExternalMethodArguments *a) {
     const struct agpu_surface_twin *t = (const struct agpu_surface_twin *)a->structureInput;
     if (!t || a->structureInputSize != sizeof *t || !a->scalarOutput || a->scalarOutputCount < 1) return kIOReturnBadArgument;
@@ -218,25 +253,61 @@ IOReturn AnathemaXeUserClient::surfaceTwin(IOExternalMethodArguments *a) {
     const uid_t uid = kauth_cred_getuid(kauth_cred_get());
     if (uid != 0 && uid != 88) return kIOReturnNotPrivileged;
     a->scalarOutput[0] = 0;
-    if (t->op != AGPU_TWIN_BUSY && t->op != AGPU_TWIN_IDLE) return kIOReturnSuccess;
-    if (!t->va) return kIOReturnBadArgument;
-    if (t->op == AGPU_TWIN_BUSY && !gXeBusy) return kIOReturnNoResources;         // the layer waits for its GPU instead
-    static IOService *volatile gFB;                                               // the framebuffer stays for good
-    IOService *fb = gFB;
-    if (!fb) {
-        OSDictionary *m = IOService::serviceMatching("AnathemaFB");
-        fb = m ? IOService::copyMatchingService(m) : nullptr;
-        if (m) m->release();
-        if (!fb) return kIOReturnNoResources;
-        if (!OSCompareAndSwapPtr(nullptr, fb, (void *volatile *)&gFB)) { fb->release(); fb = gFB; }
+    IOService *fb = AnathemaXe::findFB();
+    if (!fb) return kIOReturnNoResources;
+    if (t->op == AGPU_TWIN_BUSY || t->op == AGPU_TWIN_IDLE) {
+        if (!t->va) return kIOReturnBadArgument;
+        if (t->op == AGPU_TWIN_BUSY && !gXeBusy) return kIOReturnNoResources;     // the layer waits for its GPU instead
+        const OSSymbol *name = OSSymbol::withCStringNoCopy("AnathemaFBSurfaceMark");
+        if (!name) return kIOReturnNoResources;
+        uint64_t seq = t->va;
+        const IOReturn r = fb->callPlatformFunction(name, false, (void *)(uintptr_t)t->surface_id, &seq,
+                                                    (void *)(uintptr_t)(t->op == AGPU_TWIN_BUSY), nullptr);
+        name->release();
+        return r == kIOReturnSuccess ? r : kIOReturnNoResources;
     }
-    const OSSymbol *name = OSSymbol::withCStringNoCopy("AnathemaFBSurfaceMark");
+    // switched off while twins are set: the layer hears "none", writes the pages again and clears its twin, and that has to arrive
+    if (!gXeTwin && t->op != AGPU_TWIN_CLEAR) return kIOReturnSuccess;
+    const OSSymbol *name = OSSymbol::withCStringNoCopy("AnathemaFBSurfaceTwin");
     if (!name) return kIOReturnNoResources;
-    uint64_t seq = t->va;
-    const IOReturn r = fb->callPlatformFunction(name, false, (void *)(uintptr_t)t->surface_id, &seq,
-                                                (void *)(uintptr_t)(t->op == AGPU_TWIN_BUSY), nullptr);
+    AnaIntelTwinReq req = {};
+    req.sid = t->surface_id;
+    IOReturn r = kIOReturnSuccess;
+    if (t->op == AGPU_TWIN_SET) {
+        // vkGetBufferDeviceAddress returns canonical 48-bit addresses (sign-extended from bit 47, e.g. ANV's high heap at
+        // 0x0000efff... becomes 0xffffefff...), while xe_vm_bind_op masks to 48 bits before calling AGPU_VM_BIND.
+        const uint64_t top = t->va >> 47;
+        const uint64_t va48 = t->va & 0xffffffffffffull;
+        if ((top > 1 && top != 0x1ffff) || !t->size || t->size > (64ull << 20) || va48 + t->size < va48 ||
+            va48 + t->size > (1ull << 48) || (va48 & 4095) || !t->pitch || (t->pitch & 63) || t->pitch > t->size) {
+            name->release();
+            return kIOReturnBadArgument;
+        }
+        IOLockLock(dev->lock);
+        XeMem *mem = nullptr;
+        uint64_t off = 0;
+        // the twin is a buffer of the same program, but of the connection that draws
+        for (AnathemaXeUserClient *c = torn ? nullptr : (AnathemaXeUserClient *)dev->clients; c && !mem; c = c->nextClient)
+            if (c->task == task && !c->torn) mem = vmFind(c->vm, va48, t->size, &off);
+        if (!mem) {
+            if (!torn) dev->refuse("twin", (uint32_t)(va48 >> 32), (uint32_t)va48);
+            IOLockUnlock(dev->lock);
+            name->release();
+            return kIOReturnNotFound;
+        }
+        req.md = mem->md;
+        req.off = off;
+        req.size = t->size;
+        req.stride = t->pitch;
+        r = fb->callPlatformFunction(name, false, (void *)(uintptr_t)t->op, &req, nullptr, nullptr);
+        if (r == kIOReturnSuccess && (req.state & AGPU_TWIN_IS_SET)) mem->twinRef = twins = true;
+        IOLockUnlock(dev->lock);
+    } else {
+        r = fb->callPlatformFunction(name, false, (void *)(uintptr_t)t->op, &req, nullptr, nullptr);
+    }
     name->release();
-    return r == kIOReturnSuccess ? r : kIOReturnNoResources;
+    if (r == kIOReturnSuccess) a->scalarOutput[0] = req.state;
+    return r;
 }
 
 IOReturn AnathemaXeUserClient::getParam(uint64_t p, uint64_t *out) {

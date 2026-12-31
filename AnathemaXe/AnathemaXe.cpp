@@ -26,6 +26,7 @@
 #include "../NVClean/src/uapi/AnathemaGPU.h"     // MIT
 #include "../shared/user_memory.h"
 #include "../shared/xe_chips.h"
+#include "../shared/xe_twin.h"
 #include "../AnathemaFB/guest_account.h"            // runsOverlap, GUEST_IMPORTS
 
 // ---- registers and constants ---------------------------------------------------------------------------------------------
@@ -64,6 +65,7 @@ struct XeMem {
     uint32_t pages;
     uint64_t *phys;                                 // physical address of each 4 KiB page
     uint32_t mapped;                                // page table entries that point at it: it may not be freed before they are gone
+    bool twinRef;                                   // handed to AnathemaFB as a display twin: drop before freeing/unmapping
 };
 
 static uint32_t gWhy;                               // why the last memAlloc failed (published by the self-test)
@@ -231,6 +233,37 @@ static bool vmMap(XeVM *vm, uint64_t va, XeMem *bo, uint32_t boPage) {
     return true;
 }
 
+// The buffer of ours that is mapped, in one piece and in order, at a 48-bit address. Null: another one's in between, a hole, a program's own memory
+static XeMem *vmFind(XeVM *vm, uint64_t va, uint64_t bytes, uint64_t *off) {
+    if (!vm || !bytes || (va & 0xfff)) return nullptr;
+    XeMem *m = nullptr;
+    XeMem **own = nullptr;
+    uint64_t *l0 = nullptr;
+    uint32_t first = 0;
+    const uint64_t n = (bytes + 4095) >> 12;
+    for (uint64_t i = 0; i < n; i++, va += 4096) {
+        const uint32_t e = (va >> 12) & 511;
+        if (!i || !e) {
+            uint32_t t = 0;
+            uint64_t *l2 = vmTable(vm, vm->root, (va >> 39) & 511, 2, false, &t);
+            uint64_t *l1 = l2 ? vmTable(vm, l2, (va >> 30) & 511, 1, false, &t) : nullptr;
+            l0 = l1 ? vmTable(vm, l1, (va >> 21) & 511, 0, false, &t) : nullptr;
+            if (!l0) return nullptr;
+            own = vm->owners[t];
+        }
+        if (!own || !own[e] || (m && own[e] != m)) return nullptr;
+        const uint64_t phys = l0[e] & 0x7ffffff000ull;
+        if (!m) {
+            m = own[e];
+            if (m->user) return nullptr;
+            while (first < m->pages && m->phys[first] != phys) first++;
+        }
+        if (first + i >= m->pages || m->phys[first + i] != phys) return nullptr;
+    }
+    *off = (uint64_t)first * 4096;
+    return m;
+}
+
 // ---- engines and hardware contexts ("channels") ------------------------------------------------------------------------------
 // The compact tables below say which engine registers a context image restores, in order (data from the Linux xe driver, MIT).
 typedef uint8_t u8;
@@ -242,25 +275,31 @@ typedef uint8_t u8;
 #define REG16(x) (((x) >> 9) | BIT(7)), (((x) >> 2) & 0x7f)
 #include "xe_lrc_tables.inc"
 
-// Two switches, both on after a start (sysctl, root; boot-args anxebusy=0 and anxenap=1000: as before):
+// Two switches, both on after a start, and the twins' (sysctl, root; boot-args anxebusy=0 and anxenap=1000: as before):
 // debug.anathema_xebusy: WindowServer's Metal may report "scheduled" at submission; the display driver holds the frame until
 //   the GPU is through with it (AnathemaFB, "AnathemaFBSurfaceMark").
 // debug.anathema_xenap: how long a waiting caller sleeps between two looks at the GPU, in us (1000: IOSleep(1), as before).
-static int gXeBusy = 1, gXeNap = 200;
+// debug.anathema_xetwin (boot-arg anxetwin=0 or 1): display surface twins; without the boot-arg xe_chips.h says whether the chip has them on.
+static int gXeBusy = 1, gXeNap = 200, gXeTwin = 0;
 SYSCTL_INT(_debug, OID_AUTO, anathema_xebusy, CTLFLAG_RW | CTLFLAG_LOCKED, &gXeBusy, 0, "scheduled at submission");
 SYSCTL_INT(_debug, OID_AUTO, anathema_xenap, CTLFLAG_RW | CTLFLAG_LOCKED, &gXeNap, 0, "us between looks at the gpu");
-static void xeSysctls(bool on) {
+SYSCTL_INT(_debug, OID_AUTO, anathema_xetwin, CTLFLAG_RW | CTLFLAG_LOCKED, &gXeTwin, 0, "display surface twins");
+static void xeSysctls(bool on, bool twins = false) {
     static volatile UInt32 there;
     if (!OSCompareAndSwap(!on, on, &there)) return;
     if (!on) {                                      // their memory goes with the kext
         sysctl_unregister_oid(&sysctl__debug_anathema_xebusy);
         sysctl_unregister_oid(&sysctl__debug_anathema_xenap);
+        sysctl_unregister_oid(&sysctl__debug_anathema_xetwin);
         return;
     }
     PE_parse_boot_argn("anxebusy", &gXeBusy, sizeof gXeBusy);
     PE_parse_boot_argn("anxenap", &gXeNap, sizeof gXeNap);
+    gXeTwin = twins;
+    PE_parse_boot_argn("anxetwin", &gXeTwin, sizeof gXeTwin);
     sysctl_register_oid(&sysctl__debug_anathema_xebusy);
     sysctl_register_oid(&sysctl__debug_anathema_xenap);
+    sysctl_register_oid(&sysctl__debug_anathema_xetwin);
 }
 // called and returns with the lock held; gives it up meanwhile. Returns the us it asked for.
 static uint32_t xeNap(IOLock *lock) {
@@ -425,6 +464,9 @@ public:
     uint64_t endNs[2] = {};                         // when the last job of each engine was seen to be over; 0: not yet
     uint64_t svSeen = 0, svNot = 0, svNs = 0, svMax = 0;       // saves the chip reported, ones it did not, end to saved: sum and longest
     void waitSaved(uint32_t e);
+    void *clients;                                  // linked list of active AnathemaXeUserClient* (under lock)
+    static IOService *findFB();
+    void twinDrop(IOMemoryDescriptor *md);
 };
 
 OSDefineMetaClassAndStructors(AnathemaXe, IOService)
@@ -1093,7 +1135,7 @@ bool AnathemaXe::start(IOService *provider) {
         PE_parse_boot_argn("anxefreq", &fr, sizeof fr);
         if (fr) freqBoost();
     }
-    xeSysctls(true);
+    xeSysctls(true, xeChip(pci->configRead16(kIOPCIConfigVendorID), pci->configRead16(kIOPCIConfigDeviceID))->twins);
     registerService();
     return true;
 }
