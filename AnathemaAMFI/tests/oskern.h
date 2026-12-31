@@ -34,6 +34,11 @@ struct OSString : OSObject {
     explicit OSString(const char *v) : s(v) {}
     static OSString *withCString(const char *v) { return noMemory == 3 ? nullptr : new OSString(v); }
 };
+struct OSBoolean : OSObject {
+    OSBoolean() { live--; } // the kernel's own, never freed
+};
+inline OSBoolean trueObject;
+#define kOSBooleanTrue (&trueObject)
 struct OSArray : OSCollection {
     std::vector<OSObject *> v;
     ~OSArray() override { for (auto *o : v) o->release(); }

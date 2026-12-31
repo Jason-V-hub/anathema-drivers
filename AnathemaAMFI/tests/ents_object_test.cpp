@@ -19,6 +19,10 @@ int main() {
     CHECK(!anx_right_add(l, longest.c_str(), longest.size()) && ((OSString *)list->v[2])->s == longest, "the longest");
     list->removeObject(2);
 
+    CHECK(!anx_right_true(d, "flag") && d->getObject("flag") == kOSBooleanTrue && kOSBooleanTrue->refs == 2, "a true");
+    noMemory = 5;
+    CHECK(anx_right_true(d, "flag2") && !d->getObject("flag2"), "no memory for a true");
+
     const long live = OSObject::live;
     noMemory = 1;
     CHECK(!anx_rights_new(), "no memory for the dictionary");
@@ -47,7 +51,7 @@ int main() {
     CHECK(!anx_ents_asdict(s) && !anx_ents_asdict(nullptr) && s->refs == 1, "no dictionary");
     s->release();
     anx_object_release(d);
-    CHECK(OSObject::live == 0, "everything released");
+    CHECK(OSObject::live == 0 && kOSBooleanTrue->refs == 1, "everything released");
     printf("ents_object_test: %d failures\n", fails);
     return fails != 0;
 }

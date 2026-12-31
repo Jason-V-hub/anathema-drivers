@@ -282,14 +282,15 @@ int anx_drop_unbacked_team_id(const u8 *sb, u64 n, u8 *cd)
 }
 
 /*
- * RELAXES A SECURITY CHECK (owner's decision, 2026-12-30: this narrow form only). On a Mac AMFI puts a program's
- * entitlements on its cs_blob as an object. Here the field stayed empty, so Quarantine, which copies it at exec for its
- * record of who is responsible for whom, told tccd (call 182) that no responsible program holds anything, and macOS
- * refused its own screenshot tool: screencapture may record the screen when the program responsible for it holds
+ * RELAXES A SECURITY CHECK (owner's decision, 2026-12-30: this narrow form with these two keys only). On a Mac AMFI puts
+ * a program's entitlements on its cs_blob as an object. Here the field stayed empty, so Quarantine, which copies it at
+ * exec for its record of who is responsible for whom, told tccd (call 182) that no responsible program holds anything,
+ * and macOS refused its own screenshot tool: screencapture may record the screen when the program responsible for it holds
  * com.apple.private.tcc.allow for that.
  *
  * Now the field holds the keys listed here and nothing else. What that opens: an Apple program that asks tccd on behalf
- * of its responsible program gets what that program's own signature allows. Every other reader of the field (exec's
+ * of its responsible program gets what that program's own signature allows, and replayd leaves out its question about the
+ * window picker for a responsible program whose signature says so. Every other reader of the field (exec's
  * IOVnodeHasEntitlement, DriverKit, any kext's copyClientEntitlements) finds none of its own keys in it, as before.
  * Who gets it:
  *  - only platform code: its cdhash is in our build's trust cache list and the mark is on. Never ad-hoc, linker-signed,
@@ -297,13 +298,19 @@ int anx_drop_unbacked_team_id(const u8 *sb, u64 n, u8 *cd)
  *  - only what its own signature declares, and only when the whole dictionary reads strictly (tcc_rights);
  *  - no DriverKit driver: xnu's IOUserServer refuses one without any object earlier than one whose object lacks a key, and
  *    those stay refused exactly where they are today.
- * A key comes onto this list only when tccd is seen asking for it about a responsible program, with the reason beside it.
+ * A key comes onto this list only when tccd or replayd is seen asking for it about a responsible program, with the
+ * reason beside it.
  */
 static const char *const passed[] = {
 	/* tccd: "accessing process has the check-allow-on-responsible-process entitlement and responsible process ... has the
 	 * com.apple.private.tcc.allow entitlement for service kTCCServiceScreenCapture": SystemUIServer for screencapture
 	 * (Shift-Command-3, -4, -5) */
 	"com.apple.private.tcc.allow",
+#define FLAGS 1 /* from here on: keys whose value is a boolean */
+	/* replayd, about the program responsible for a capture tccd has already allowed: "client has responsibility entitlement
+	 * set to 0". Without it every user is asked whether "SystemUIServer" may "bypass the system private window picker" at the
+	 * first screenshot and again every 30 days */
+	"com.apple.private.screencapturekit.noprompt",
 };
 #define PASSED (sizeof passed / sizeof *passed)
 #define DRIVERKIT_DRIVER "com.apple.developer.driverkit"
@@ -343,9 +350,21 @@ static int right_strings(struct xp *x, void *list)
 	}
 }
 
+/* The boolean whose tag comes next: 1 for <true/>, 0 for <false/> (the program holds nothing, nothing is passed on),
+ * -1 for anything else, a <true> that is not closed in itself included. */
+static int right_flag(struct xp *x)
+{
+	const u8 *name;
+	size_t nl;
+	int kind;
+	if (xtag(x, &name, &nl, &kind) || kind != 2)
+		return -1;
+	return xis(name, nl, "true") ? 1 : xis(name, nl, "false") ? 0 : -1;
+}
+
 /* Where the value of each passed key starts (p = 0: not declared), from one walk over the whole dictionary. 0, or -1 and
- * the program gets nothing: the text is not one complete dictionary, a passed key is there twice or is not an array of
- * plain strings, a key is spelled with an entity (two readers could take it for different keys), or it is a driver. */
+ * the program gets nothing: the text is not one complete dictionary, a passed key is there twice or has another type
+ * than it should, a key is spelled with an entity (two readers could take it for different keys), or it is a driver. */
 static int tcc_rights(const u8 *p, u64 n, struct xp *at)
 {
 	struct xp x = {p, p + n, 0, 0, 0};
@@ -384,7 +403,7 @@ static int tcc_rights(const u8 *p, u64 n, struct xp *at)
 		if (at[i].p)
 			return -1;
 		at[i] = x;
-		if (right_strings(&x, 0) < 0)
+		if ((i < FLAGS ? right_strings(&x, 0) : right_flag(&x)) < 0)
 			return -1;
 	}
 	if (plist && (xtag(&x, &name, &nl, &kind) || kind != 1 || !xis(name, nl, "plist")))
@@ -411,6 +430,15 @@ static void pass_rights(struct cs_blob *blob)
 	for (size_t i = 0; i < PASSED; i++) {
 		if (!at[i].p)
 			continue;
+		if (i >= FLAGS) {
+			struct xp v = at[i];
+			if (right_flag(&v) == 1 && ((!dict && !(dict = anx_rights_new())) || anx_right_true(dict, passed[i]))) {
+				if (dict)
+					anx_object_release(dict);
+				return;
+			}
+			continue;
+		}
 		if ((!dict && !(dict = anx_rights_new())) || !(list = anx_rights_list(dict, passed[i])) || right_strings(&at[i], list) < 0) {
 			if (dict)
 				anx_object_release(dict);

@@ -73,6 +73,16 @@ int anx_right_add(void *l, const char *s, size_t n)
 	strncat(rights, s, n);
 	return 0;
 }
+int anx_right_true(void *d, const char *key)
+{
+	CHECK(d == &refs, "the dictionary");
+	if (no_memory == 4)
+		return -1;
+	if (rights[0])
+		strcat(rights, ";");
+	strcat(strcat(rights, key), "=true");
+	return 0;
+}
 void anx_object_release(void *o) { CHECK(o == &refs && refs > 0, "release"); refs--; }
 void *csblob_os_entitlements_get(struct cs_blob *b) { (void)b; return held; }
 void csblob_os_entitlements_set(struct cs_blob *b, void *o)
@@ -375,6 +385,8 @@ static const char *passed_on(const char *xml, size_t n, int platform)
 #define PEND "</dict></plist>"
 #define ALLOW "<key>com.apple.private.tcc.allow</key>"
 #define SCREEN ALLOW "<array><string>kTCCServiceScreenCapture</string></array>"
+#define QUIET "<key>com.apple.private.screencapturekit.noprompt</key>"
+#define GOTQ "com.apple.private.screencapturekit.noprompt=true"
 #define GOT "com.apple.private.tcc.allow:kTCCServiceScreenCapture"
 
 static void rights_for_tccd(void)
@@ -390,6 +402,23 @@ static void rights_for_tccd(void)
 		 "<key>com.apple.private.tcc.allo</key><true/><key>com.apple.developer.endpoint-security.client</key><true/>" SCREEN
 		 "<key>com.apple.private.tcc.allow-prompting</key><array><string>kTCCServiceAll</string></array>" PEND, GOT},
 		{"without the right: no object", PLIST "<key>com.apple.private.tcc.manager</key><true/>" PEND, ""},
+		{"both", PLIST QUIET "<true/>" SCREEN PEND, GOT ";" GOTQ},
+		{"only the flag", PLIST QUIET "<true/>" PEND, GOTQ},
+		{"the flag is false", PLIST QUIET "<false/>" SCREEN PEND, GOT},
+		{"only the flag, false: no object", PLIST QUIET "<false/>" PEND, ""},
+		{"its neighbours don't come along", PLIST "<key>com.apple.private.screencapturekit.systemRecording</key><true/>"
+		 "<key>com.apple.private.screencapturekit</key><true/><key>com.apple.private.screencapturekit.nopromp</key><true/>" SCREEN PEND, GOT},
+		{"the flag twice", PLIST QUIET "<true/>" QUIET "<true/>" SCREEN PEND, ""},
+		{"the flag twice, false and true", PLIST QUIET "<false/>" SCREEN QUIET "<true/>" PEND, ""},
+		{"the flag as a number", PLIST QUIET "<integer>1</integer>" SCREEN PEND, ""},
+		{"the flag as a string", PLIST QUIET "<string>true</string>" SCREEN PEND, ""},
+		{"the flag as a list", PLIST QUIET "<array><string>x</string></array>" SCREEN PEND, ""},
+		{"an opened true", PLIST QUIET "<true></true>" SCREEN PEND, ""},
+		{"a true with an attribute", PLIST QUIET "<true a=\"1\"/>" SCREEN PEND, ""},
+		{"another word", PLIST QUIET "<truex/>" SCREEN PEND, ""},
+		{"the flag without a value", PLIST SCREEN QUIET PEND, ""},
+		{"the flag in a nested dictionary", PLIST "<key>x</key><dict>" QUIET "<true/></dict>" SCREEN PEND, GOT},
+		{"the flag of a driver", PLIST "<key>com.apple.developer.driverkit</key><true/>" QUIET "<true/>" PEND, ""},
 		{"an empty dictionary", PLIST PEND, ""},
 		{"only in a nested dictionary", PLIST "<key>x</key><dict>" SCREEN "</dict>" PEND, ""},
 		{"only in a comment", PLIST "<!--" SCREEN "-->" PEND, ""},
@@ -420,7 +449,7 @@ static void rights_for_tccd(void)
 		got = passed_on(c[i].xml, strlen(c[i].xml), 0);
 		CHECK(!held && !objects, "%s: a program outside the trust cache got \"%s\"", c[i].what, got);
 	}
-	CHECK(anx_ents_filled == f0 + 4 && anx_ents_malformed > m0, "counted");
+	CHECK(anx_ents_filled == f0 + 9 && anx_ents_malformed > m0, "counted");
 
 	/* lengths: 64 characters and 128 strings pass, one more of either gives the program nothing */
 	static char x[1 << 21];
@@ -454,6 +483,8 @@ static void rights_for_tccd(void)
 	const char *ok = PLIST SCREEN PEND;
 	for (no_memory = 1; no_memory <= 3; no_memory++)
 		CHECK(!*passed_on(ok, strlen(ok), 1), "no memory at step %d", no_memory);
+	no_memory = 4;
+	CHECK(!*passed_on(PLIST SCREEN QUIET "<true/>" PEND, strlen(PLIST SCREEN QUIET "<true/>" PEND), 1), "no memory for the flag: nothing half done");
 	no_memory = 0;
 	anx_rules_ents_object = 0;
 	CHECK(!*passed_on(ok, strlen(ok), 1), "anx_ents=0");

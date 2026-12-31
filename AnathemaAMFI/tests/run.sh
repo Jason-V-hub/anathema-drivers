@@ -44,6 +44,6 @@ build "$T/lw" "$H/launchd_wait_test.c"
 "$T/lw"
 # ents_object.cpp (the object that carries a program's rights to tccd, and its copies) on a small libkern of our own
 mkdir -p "$T/k/IOKit" "$T/k/libkern/c++"
-for h in IOKit/IOLib.h libkern/c++/OSArray.h libkern/c++/OSDictionary.h libkern/c++/OSString.h; do echo '#include "oskern.h"' >"$T/k/$h"; done
+for h in IOKit/IOLib.h libkern/c++/OSArray.h libkern/c++/OSBoolean.h libkern/c++/OSDictionary.h libkern/c++/OSString.h; do echo '#include "oskern.h"' >"$T/k/$h"; done
 ${CXX:-c++} -std=c++17 -O1 -g -Wall -Wextra -Werror $san -I"$T/k" -I"$H" -o "$T/eo" "$H/ents_object_test.cpp" "$H/../ents_object.cpp"
 "$T/eo"

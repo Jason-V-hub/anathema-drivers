@@ -16,6 +16,7 @@ void *csblob_os_entitlements_get(struct cs_blob *b) { (void)b; return 0; }
 void csblob_os_entitlements_set(struct cs_blob *b, void *o) { (void)b; (void)o; }
 void *anx_rights_new(void) { return 0; }
 void *anx_rights_list(void *d, const char *k) { (void)d; (void)k; return 0; }
+int anx_right_true(void *d, const char *k) { (void)d; (void)k; return -1; }
 int anx_right_add(void *l, const char *s, size_t n) { (void)l; (void)s; (void)n; return -1; }
 void anx_object_release(void *o) { (void)o; }
 void *anx_xml_copy_value(const char *xml, size_t n, const char *key) { (void)xml; (void)n; return (void *)(uintptr_t)key; }

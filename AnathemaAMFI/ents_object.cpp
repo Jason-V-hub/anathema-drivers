@@ -3,6 +3,7 @@
 #include "amfi_rules.h"
 #include <IOKit/IOLib.h>
 #include <libkern/c++/OSArray.h>
+#include <libkern/c++/OSBoolean.h>
 #include <libkern/c++/OSDictionary.h>
 #include <libkern/c++/OSString.h>
 
@@ -18,6 +19,10 @@ extern "C" void *anx_rights_list(void *dict, const char *key) {
     const bool in = ((OSDictionary *)dict)->setObject(key, list);
     list->release(); // the dictionary's now, or gone
     return in ? list : nullptr;
+}
+
+extern "C" int anx_right_true(void *dict, const char *key) {
+    return ((OSDictionary *)dict)->setObject(key, kOSBooleanTrue) ? 0 : -1;
 }
 
 extern "C" int anx_right_add(void *list, const char *s, size_t len) {

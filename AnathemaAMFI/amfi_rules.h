@@ -27,6 +27,7 @@ extern void csblob_os_entitlements_set(struct cs_blob *blob, void *entitlements)
 #define ANX_RIGHT_MAX 64
 extern void *anx_rights_new(void);
 extern void *anx_rights_list(void *dict, const char *key);
+extern int anx_right_true(void *dict, const char *key);
 extern int anx_right_add(void *list, const char *s, size_t len);
 extern void anx_object_release(void *object);
 /* slot 0x8 (OSEntitlements_asdict): a deep copy of a blob's entitlement object, retained, or 0 */
