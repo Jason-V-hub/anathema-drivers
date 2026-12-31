@@ -275,15 +275,16 @@ typedef uint8_t u8;
 #define REG16(x) (((x) >> 9) | BIT(7)), (((x) >> 2) & 0x7f)
 #include "xe_lrc_tables.inc"
 
-// Two switches, both on after a start (sysctl, root; boot-args anxebusy=0 and anxenap=1000: as before):
+// Two switches, both on after a start, and the twins' (sysctl, root; boot-args anxebusy=0 and anxenap=1000: as before):
 // debug.anathema_xebusy: WindowServer's Metal may report "scheduled" at submission; the display driver holds the frame until
 //   the GPU is through with it (AnathemaFB, "AnathemaFBSurfaceMark").
 // debug.anathema_xenap: how long a waiting caller sleeps between two looks at the GPU, in us (1000: IOSleep(1), as before).
-static int gXeBusy = 1, gXeNap = 200, gXeTwin = 1;
+// debug.anathema_xetwin (boot-arg anxetwin=0 or 1): display surface twins; without the boot-arg xe_chips.h says whether the chip has them on.
+static int gXeBusy = 1, gXeNap = 200, gXeTwin = 0;
 SYSCTL_INT(_debug, OID_AUTO, anathema_xebusy, CTLFLAG_RW | CTLFLAG_LOCKED, &gXeBusy, 0, "scheduled at submission");
 SYSCTL_INT(_debug, OID_AUTO, anathema_xenap, CTLFLAG_RW | CTLFLAG_LOCKED, &gXeNap, 0, "us between looks at the gpu");
 SYSCTL_INT(_debug, OID_AUTO, anathema_xetwin, CTLFLAG_RW | CTLFLAG_LOCKED, &gXeTwin, 0, "display surface twins");
-static void xeSysctls(bool on) {
+static void xeSysctls(bool on, bool twins = false) {
     static volatile UInt32 there;
     if (!OSCompareAndSwap(!on, on, &there)) return;
     if (!on) {                                      // their memory goes with the kext
@@ -294,6 +295,7 @@ static void xeSysctls(bool on) {
     }
     PE_parse_boot_argn("anxebusy", &gXeBusy, sizeof gXeBusy);
     PE_parse_boot_argn("anxenap", &gXeNap, sizeof gXeNap);
+    gXeTwin = twins;
     PE_parse_boot_argn("anxetwin", &gXeTwin, sizeof gXeTwin);
     sysctl_register_oid(&sysctl__debug_anathema_xebusy);
     sysctl_register_oid(&sysctl__debug_anathema_xenap);
@@ -1133,7 +1135,7 @@ bool AnathemaXe::start(IOService *provider) {
         PE_parse_boot_argn("anxefreq", &fr, sizeof fr);
         if (fr) freqBoost();
     }
-    xeSysctls(true);
+    xeSysctls(true, xeChip(pci->configRead16(kIOPCIConfigVendorID), pci->configRead16(kIOPCIConfigDeviceID))->twins);
     registerService();
     return true;
 }

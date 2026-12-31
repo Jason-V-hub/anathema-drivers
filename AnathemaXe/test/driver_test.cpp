@@ -235,6 +235,7 @@ struct Screen : IOService {
     }
     unsigned drops(void *md) { unsigned n = 0; for (auto &c : calls) n += c.what == "AnathemaFBSurfaceTwinDrop" && c.md == md; return n; }
 };
+static Screen *fb = new Screen;      // the driver keeps the first one it finds
 static Pci *slot;
 static AnathemaXe *load() {
 
@@ -390,9 +391,27 @@ int main(int argc, char **argv) {
             Fresh f; slot->device = id; auto *d = load(); CHECK(!d && !f.c.writes, "%04x is taken", id); if (d) unload(d); }
         slot->device = 0xa7ad;
     }
+    SECTION("the display server's twins are on by themselves only on the chip they were measured on; anxetwin and the sysctl decide elsewhere");
+    {
+        const struct { uint16_t device; int arg; bool on; const char *what; } cs[] = {{0xa7a8, -1, true, "a7a8 as it is"}, {0xa7ad, -1, false, "a7ad as it is"},
+            {0xa7ad, 1, true, "a7ad with anxetwin=1"}, {0xa7a8, 0, false, "a7a8 with anxetwin=0"}};
+        for (auto &c : cs) {
+            Fresh f; slot->device = c.device; gXeTwin = 1 /* as in a kext just loaded */; if (c.arg >= 0) args["anxetwin"] = c.arg; auto *d = load(); CHECK(d, "%s: does not start", c.what); if (!d) continue;
+            IOService::screens = {fb}; uid = 88;
+            {
+                Program p(d); p.vm(); p.bind(p.bo(1 << 20), 0x10000000, 1 << 20);
+                auto set = [&] { agpu_surface_twin t = {5, 1, 0x10000000, 1 << 20, 4096, 0}; uint64_t out = 0; fb->calls.clear(); CHECK(!p.call(AGPU_SURFACE_TWIN, &t, sizeof t, nullptr, 0, nullptr, 0, &out, 1), "%s: refused", c.what);
+                    CHECK((out != 0) == !fb->calls.empty(), "%s: the driver says %llu, the display heard %zu calls", c.what, (unsigned long long)out, fb->calls.size()); return out != 0; };
+                CHECK(set() == c.on, "%s: twins are %s", c.what, c.on ? "off" : "on"); CHECK(gXeTwin == c.on, "%s: the sysctl says %d", c.what, gXeTwin);
+                gXeTwin = !c.on; CHECK(set() == !c.on, "%s: the sysctl does not turn them %s", c.what, c.on ? "off" : "on");
+            }
+            uid = 0; unload(d); IOService::screens.clear();
+        }
+        slot->device = 0xa7ad;
+    }
     SECTION("the display server's twins: whose memory, which part of it, and when it is taken back");
     {
-        Fresh f; auto *d = load(); auto *fb = new Screen; IOService::screens = {fb}; const uint64_t A = 0x10000000, M = 1 << 20;
+        Fresh f; args["anxetwin"] = 1; auto *d = load(); fb->calls.clear(); IOService::screens = {fb}; const uint64_t A = 0x10000000, M = 1 << 20;
         auto twin = [&](Program &p, uint32_t op, uint64_t va, uint64_t size = M, uint32_t pitch = 4096, uint32_t *state = nullptr) {
             agpu_surface_twin t = {5, op, va, size, pitch, 0}; uint64_t out = 99; const IOReturn r = p.call(AGPU_SURFACE_TWIN, &t, sizeof t, nullptr, 0, nullptr, 0, &out, 1); if (state) *state = out; return r; };
         {

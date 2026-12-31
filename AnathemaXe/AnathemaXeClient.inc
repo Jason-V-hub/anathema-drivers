@@ -245,7 +245,7 @@ IOReturn AnathemaXeUserClient::externalMethod(uint32_t selector, IOExternalMetho
     return call(selector, a);
 }
 
-// Only the display server (_windowserver, or root): BUSY / IDLE and (unless anxetwin=0) display surface twins.
+// Only the display server (_windowserver, or root): BUSY / IDLE and (where gXeTwin is on) display surface twins.
 IOReturn AnathemaXeUserClient::surfaceTwin(IOExternalMethodArguments *a) {
     const struct agpu_surface_twin *t = (const struct agpu_surface_twin *)a->structureInput;
     if (!t || a->structureInputSize != sizeof *t || !a->scalarOutput || a->scalarOutputCount < 1) return kIOReturnBadArgument;
