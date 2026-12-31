@@ -40,6 +40,50 @@ void *anx_xml_copy_value(const char *xml, size_t n, const char *key)
 	return &value;
 }
 
+/* The object: its content as text ("key:a,b;"), its reference count, and the call that fails for want of memory
+ * (1 the dictionary, 2 an array, 3 a string). The blob's field csb_entitlements is `held`. */
+static int no_memory, refs, objects;
+static void *held;
+static char rights[16384];
+void *anx_rights_new(void)
+{
+	if (no_memory == 1)
+		return 0;
+	CHECK(refs == 0, "one dictionary per program");
+	rights[0] = 0, refs = 1, objects++;
+	return &refs;
+}
+void *anx_rights_list(void *d, const char *key)
+{
+	CHECK(d == &refs, "the dictionary");
+	if (no_memory == 2)
+		return 0;
+	if (rights[0])
+		strcat(rights, ";");
+	strcat(strcat(rights, key), ":");
+	return rights;
+}
+int anx_right_add(void *l, const char *s, size_t n)
+{
+	CHECK(l == rights && n && n <= ANX_RIGHT_MAX, "a string of %zu", n);
+	if (no_memory == 3)
+		return -1;
+	if (rights[strlen(rights) - 1] != ':')
+		strcat(rights, ",");
+	strncat(rights, s, n);
+	return 0;
+}
+void anx_object_release(void *o) { CHECK(o == &refs && refs > 0, "release"); refs--; }
+void *csblob_os_entitlements_get(struct cs_blob *b) { (void)b; return held; }
+void csblob_os_entitlements_set(struct cs_blob *b, void *o)
+{
+	(void)b;
+	CHECK(!held, "the kernel asserts that the field is empty");
+	CHECK(o == &refs, "object set");
+	refs++;
+	held = o;
+}
+
 static const char XML[] =
 	"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
 	"<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
@@ -316,10 +360,157 @@ static void signatures(void)
 	CHECK(anx_adjust_context(0, 0) == 0, "no blob");
 }
 
-int main(void)
+/* slot 0x1a8 on a program with these entitlements: what tccd will find on it, "" for nothing at all */
+static const char *passed_on(const char *xml, size_t n, int platform)
 {
+	struct prog *g = process(xml, n, 0);
+	g->csb[0x20] = (uint8_t)platform;
+	held = 0, refs = 0, objects = 0, rights[0] = 0;
+	CHECK(anx_adjust_context(0, (struct cs_blob *)g->csb) == 0, "slot 0x1a8 never refuses");
+	CHECK(refs == (held ? 1 : 0), "%d references, the blob's alone is right", refs);
+	done(g);
+	return held ? rights : "";
+}
+#define PLIST "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>"
+#define PEND "</dict></plist>"
+#define ALLOW "<key>com.apple.private.tcc.allow</key>"
+#define SCREEN ALLOW "<array><string>kTCCServiceScreenCapture</string></array>"
+#define GOT "com.apple.private.tcc.allow:kTCCServiceScreenCapture"
+
+static void rights_for_tccd(void)
+{
+	static const struct { const char *what, *xml, *want; } c[] = {
+		{"the right", PLIST SCREEN PEND "\n", GOT},
+		{"several services, as written", PLIST ALLOW "<array><string>kTCCServiceCamera</string><string>kTCCServiceScreenCapture</string></array>" PEND,
+		 "com.apple.private.tcc.allow:kTCCServiceCamera,kTCCServiceScreenCapture"},
+		{"a blank stays part of the name", PLIST ALLOW "<array><string>kTCCServicePhotosAdd </string></array>" PEND,
+		 "com.apple.private.tcc.allow:kTCCServicePhotosAdd "},
+		{"no other key comes along", PLIST "<key>com.apple.security.cs.disable-library-validation</key><true/>"
+		 "<key>com.apple.private.tcc.manager</key><true/><key>com.apple.private.tcc.allow.overridable</key><array><string>x</string></array>"
+		 "<key>com.apple.private.tcc.allo</key><true/><key>com.apple.developer.endpoint-security.client</key><true/>" SCREEN
+		 "<key>com.apple.private.tcc.allow-prompting</key><array><string>kTCCServiceAll</string></array>" PEND, GOT},
+		{"without the right: no object", PLIST "<key>com.apple.private.tcc.manager</key><true/>" PEND, ""},
+		{"an empty dictionary", PLIST PEND, ""},
+		{"only in a nested dictionary", PLIST "<key>x</key><dict>" SCREEN "</dict>" PEND, ""},
+		{"only in a comment", PLIST "<!--" SCREEN "-->" PEND, ""},
+		{"twice, the same", PLIST SCREEN SCREEN PEND, ""},
+		{"twice, the first empty", PLIST ALLOW "<array></array>" SCREEN PEND, ""},
+		{"twice, the second behind other keys", PLIST SCREEN "<key>a</key><true/>" ALLOW "<true/>" PEND, ""},
+		{"a key with an entity", PLIST "<key>com.apple.private.tcc&#46;allow</key><array><string>kTCCServiceAll</string></array>" SCREEN PEND, ""},
+		{"true, not an array", PLIST ALLOW "<true/>" PEND, ""},
+		{"a string", PLIST ALLOW "<string>kTCCServiceScreenCapture</string>" PEND, ""},
+		{"an array of something else", PLIST ALLOW "<array><true/></array>" PEND, ""},
+		{"an array in the array", PLIST ALLOW "<array><array><string>kTCCServiceCamera</string></array></array>" PEND, ""},
+		{"an empty string", PLIST ALLOW "<array><string></string></array>" PEND, ""},
+		{"a string with an entity", PLIST ALLOW "<array><string>kTCCService&#65;ll</string></array>" PEND, ""},
+		{"a comment inside a string", PLIST ALLOW "<array><string>kTCC<!-- -->All</string></array>" PEND, ""},
+		{"a driver", PLIST "<key>com.apple.developer.driverkit</key><true/>" SCREEN PEND, ""},
+		{"a driver, named last", PLIST SCREEN "<key>com.apple.developer.driverkit</key><true/>" PEND, ""},
+		{"cut off after the right", PLIST SCREEN, ""},
+		{"no </plist>", PLIST SCREEN "</dict>", ""},
+		{"something behind the end", PLIST SCREEN PEND "<dict/>", ""},
+		{"an attribute", PLIST ALLOW "<array ID=\"1\"><string>kTCCServiceScreenCapture</string></array>" PEND, ""},
+		{"no dictionary", "<plist version=\"1.0\"><array/></plist>", ""},
+	};
+	uint64_t f0 = anx_ents_filled, m0 = anx_ents_malformed;
+	anx_rules_platform_mark = 1;
+	for (size_t i = 0; i < sizeof c / sizeof *c; i++) {
+		const char *got = passed_on(c[i].xml, strlen(c[i].xml), 1);
+		CHECK(!strcmp(got, c[i].want), "%s: \"%s\"", c[i].what, got);
+		got = passed_on(c[i].xml, strlen(c[i].xml), 0);
+		CHECK(!held && !objects, "%s: a program outside the trust cache got \"%s\"", c[i].what, got);
+	}
+	CHECK(anx_ents_filled == f0 + 4 && anx_ents_malformed > m0, "counted");
+
+	/* lengths: 64 characters and 128 strings pass, one more of either gives the program nothing */
+	static char x[1 << 21];
+	for (int len = 64; len <= 65; len++) {
+		sprintf(x, PLIST ALLOW "<array><string>%0*d</string></array>" PEND, len, 7);
+		CHECK(!!*passed_on(x, strlen(x), 1) == (len == 64), "a string of %d", len);
+	}
+	for (int items = 128; items <= 129; items++) {
+		strcpy(x, PLIST ALLOW "<array>");
+		for (int i = 0; i < items; i++)
+			strcat(x, "<string>kTCCServiceCamera</string>");
+		strcat(x, "</array>" PEND);
+		CHECK(!!*passed_on(x, strlen(x), 1) == (items == 128), "%d strings", items);
+	}
+	/* every cut of a good one: no read past the end (the sanitizer looks), nothing passed on */
+	const char *good = PLIST SCREEN PEND;
+	for (size_t n = 1; n < strlen(good); n++)
+		CHECK(!*passed_on(good, n, 1), "cut to %zu", n);
+	/* the largest signature the kernel hands over, full of keys and of nesting: one walk, done at once */
+	strcpy(x, PLIST);
+	char *e = x + strlen(x);
+	while (e - x < 0x100000 - 200)
+		e += sprintf(e, "<key>k</key><true/>");
+	e += sprintf(e, SCREEN PEND);
+	CHECK(!strcmp(passed_on(x, (size_t)(e - x), 1), GOT), "a megabyte of keys");
+	e = x + sprintf(x, PLIST "<key>k</key>");
+	while (e - x < 0x100000 - 200)
+		e += sprintf(e, "<array>");
+	CHECK(!*passed_on(x, (size_t)(e - x), 1), "a megabyte of nesting");
+
+	const char *ok = PLIST SCREEN PEND;
+	for (no_memory = 1; no_memory <= 3; no_memory++)
+		CHECK(!*passed_on(ok, strlen(ok), 1), "no memory at step %d", no_memory);
+	no_memory = 0;
+	anx_rules_ents_object = 0;
+	CHECK(!*passed_on(ok, strlen(ok), 1), "anx_ents=0");
+	anx_rules_ents_object = 1;
+	anx_rules_platform_mark = 0;
+	CHECK(!*passed_on(ok, strlen(ok), 1) && !*passed_on(ok, strlen(ok), 0), "without the mark nothing says whose code it is");
+	anx_rules_platform_mark = 1;
+	CHECK(!*passed_on(0, 0, 1), "a signature without entitlements");
+
+	struct prog *g = process(ok, strlen(ok), 0);
+	g->csb[0x20] = 1;
+	held = &value, objects = 0;
+	anx_adjust_context(0, (struct cs_blob *)g->csb);
+	CHECK(held == &value && !objects, "an object already there stays");
+	held = 0;
+	uint32_t bad[] = { 0x7171defb, 0, 8, 0x100001 }; /* the magic, then lengths */
+	for (int i = 0; i < 4; i++) {
+		uint8_t keep[8];
+		uint32_t v = i ? __builtin_bswap32(bad[i]) : bad[i];
+		memcpy(keep, g->ents, 8);
+		memcpy(g->ents + (i ? 4 : 0), &v, 4);
+		anx_adjust_context(0, (struct cs_blob *)g->csb);
+		CHECK(!held && !objects, "damaged entitlements blob %d", i);
+		memcpy(g->ents, keep, 8);
+	}
+	done(g);
+}
+
+/* amfi_rules_test FILE: programs' entitlements from an installed system, "path<tab>xml" per line; prints what each passes on */
+static int survey(const char *file)
+{
+	static char line[1 << 21];
+	FILE *f = fopen(file, "r");
+	if (!f)
+		return 2;
+	anx_rules_platform_mark = 1;
+	while (fgets(line, sizeof line, f)) {
+		char *t = strchr(line, '\t');
+		if (!t)
+			continue;
+		*t++ = 0;
+		t[strcspn(t, "\n")] = 0;
+		uint64_t m = anx_ents_malformed;
+		const char *r = *t ? passed_on(t, strlen(t), 1) : "";
+		printf("%s\t%s\n", line, anx_ents_malformed != m ? "NOT READ" : r);
+	}
+	fclose(f);
+	return 0;
+}
+
+int main(int argc, char **argv)
+{
+	if (argc > 1)
+		return survey(argv[1]);
 	entitlements();
 	signatures();
+	rights_for_tccd();
 	printf("amfi_rules_test: %d failures\n", fails);
 	return fails != 0;
 }

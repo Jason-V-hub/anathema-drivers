@@ -5,6 +5,7 @@ cd "$(dirname "$0")"
 SDK=$(xcrun --sdk macosx --show-sdk-path); H=$SDK/System/Library/Frameworks/Kernel.framework/Headers
 F="-arch x86_64 -mkernel -fno-builtin -nostdinc -I$H -DKERNEL -DKERNEL_PRIVATE -DAPPLE -DNeXT -mmacosx-version-min=12.0 -O2 -Wall -Wno-deprecated-declarations"
 clang++ $F -fapple-kext -std=gnu++17 -fno-rtti -fno-exceptions -c AnathemaAMFI.cpp -o m.o
+clang++ $F -fapple-kext -std=gnu++17 -fno-rtti -fno-exceptions -c ents_object.cpp -o o.o
 # the build-time trust cache as const data in the kext: 16 bytes mark, room u32, length u32, the list. ANX_TRUST_CACHE
 # (r273 step 70) names the file step 81 wrote. Without one there is room for a list and none in it (call 0x5f answers 0
 # for every cdhash, nothing is marked): installs that have no compiler (anathema-core, the graphical installer) and the
@@ -54,6 +55,6 @@ clang $F -c info.c -o i.o
 clang $F -c kmod_glue.c -o k.o
 clang $F -c amfi_iface.c -o a.o
 clang $F -c amfi_rules.c -o e.o
-clang++ -arch x86_64 -mmacosx-version-min=12.0 -nostdlib -Xlinker -kext -Xlinker -export_dynamic m.o p.o q.o t.o d.o i.o k.o v.o r.o a.o e.o sc.o -o AnathemaAMFI
+clang++ -arch x86_64 -mmacosx-version-min=12.0 -nostdlib -Xlinker -kext -Xlinker -export_dynamic m.o p.o q.o t.o d.o i.o k.o v.o r.o a.o e.o sc.o o.o -o AnathemaAMFI
 rm -rf AnathemaAMFI.kext && mkdir -p AnathemaAMFI.kext/Contents/MacOS
 cp Info.plist AnathemaAMFI.kext/Contents/ && cp AnathemaAMFI AnathemaAMFI.kext/Contents/MacOS/
