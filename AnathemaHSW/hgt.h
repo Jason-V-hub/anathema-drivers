@@ -196,6 +196,7 @@ struct Hgt {
 	bool up, lost;                      // lost: the engine no longer works; nothing runs until the next hgtStart
 	bool awake;                         // the chip has acknowledged forcewake: only then registers below 0x40000 are touched
 	bool parked;                        // nothing to do: forcewake is released and the engine may sleep. The next register access takes it again, see asleep()
+	bool forgot;                        // its ring was off after a sleep: a reset is due before the next job
 	bool noPark;                        // boot argument, or it didn't answer once after being parked: stays awake as long as the driver runs
 	bool slow;                          // the lowest clock step is asked for
 	bool rcSet;                         // the firmware had left the engine's sleep off: RC_CONTROL is ours, rcWas goes back

@@ -493,7 +493,7 @@ static void rested(Rig &r, uint32_t ms = 200) { for (const uint64_t end = r.s.t 
 		{"wakes after 200 ms", [](Rig &r) { r.s.wakeUs = 200000; }, true, true},
 		{"never wakes", [](Rig &r) { r.s.wakeNever = true; }, false, true},
 		{"the old answer stays for 1 ms", [](Rig &r) { r.s.clearUs = 1000; }, true, false},
-		{"sleep loses the ring", [](Rig &r) { r.s.forgets = true; }, true, false},
+		{"sleep loses the ring", [](Rig &r) { r.s.forgets = true; }, true, true},
 	};
 	for (const Case &c : cases) for (int how = 0; how < 4; how++) {
 		part = c.name;
@@ -504,6 +504,7 @@ static void rested(Rig &r, uint32_t ms = 200) { for (const uint64_t end = r.s.t 
 		if (r.s.wakeUs == 200000) r.s.t += 1000000;
 		OK((r.h.st.unparkFails != 0) == c.fails); OK(r.h.st.unparkFails <= 1);
 		if (c.fails && c.lives) { const uint32_t naps = r.s.naps; OK(!r.send(0, store(0x40000000, 2))); rested(r, 500); OK(hgtIdle(&r.h) && r.s.up && r.s.naps == naps); }      // once is enough
+		if (r.s.forgets) OK(r.h.st.resets == 1 && !r.h.st.hangs);      // started anew at once, nobody blamed
 		const uint64_t from = r.s.t;
 		if (how == 1) { hgtSleep(&r.h); OK((hgtWake(&r.h) == HGT_OK) == (c.lives && r.s.wakeUs < 50000)); }
 		if (how == 2) hgtClose(&r.h, r.c[0]);

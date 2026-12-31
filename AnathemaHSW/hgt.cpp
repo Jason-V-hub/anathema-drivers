@@ -124,6 +124,8 @@ bool unpark(Hgt *h)
 	h->st.unparkNs += took;
 	if (took > h->st.unparkNsMax) h->st.unparkNsMax = took;
 	if (!ok) { h->st.unparkFails++; h->noPark = true; LOG(h, "the engine doesn't wake (ack %x threads %x): it isn't let sleep any more", rd(h, FORCEWAKE_ACK), rd(h, THREAD_STATUS)); }
+	// Its ring is off: the firmware keeps no memory for the engine's registers. A job put there now would never run, and its program would be stopped for it after 10 s: hgtPump starts the engine anew
+	else if (!(rd(h, RING_CTL) & RING_VALID) && !(rd(h, RING_CTL) & RING_VALID)) { h->st.unparkFails++; h->noPark = h->forgot = true; LOG(h, "the engine forgot its ring while it slept: it is started anew and isn't let sleep any more"); }
 	return ok;
 }
 bool canWake(Hgt *h) { return h->awake || (h->parked && unpark(h)); }
@@ -1603,6 +1605,7 @@ void hgtPump(Hgt *h)
 	if (!h->up || h->slept) return;
 	if (!h->lost && !h->awake && !h->parked && !wakeUp(h)) return;
 	if (!h->lost && h->put != h->issued && !canWake(h)) return;       // before anything of a job is touched
+	if (h->forgot && !h->lost && h->awake) { h->forgot = false; reset(h); }      // it had nothing to do when it went to sleep. Who had it goes on with its registers as last saved
 	retire(h);
 	bool deaf = false;
 	if (h->unbound && h->put != h->issued) {
