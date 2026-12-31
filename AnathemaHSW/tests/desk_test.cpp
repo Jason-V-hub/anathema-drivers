@@ -3,8 +3,9 @@
 #include <stdio.h>
 #include "../desk_watch.h"
 static const uint64_t S = 1000000000ull;
+static const bool g8 = HGT_GEN == 8;             // the two rules only Broadwell has (desk_watch.h); run.sh builds this test for both
 struct Start {
-	AccelRecord &r; HswDesk d = {}; uint64_t t = 20 * S; IntelDesk now = {}; uint64_t handed = 0; bool use, off = false; AccelJobs jobs = accelJobsUnpack(accelJobsPack(false, 0, 1, 1));
+	AccelRecord &r; HswDesk d = {}; uint64_t t = 20 * S; IntelDesk now = {}; uint64_t handed = 0; bool use, off = false; AccelJobs jobs = accelJobsUnpack(accelJobsPack(false, 0, g8, g8));
 	Start(AccelRecord &rec) : r(rec) { use = accelAtStart(r, true, false); }
 	HswDeskSays look()
 	{
@@ -132,8 +133,8 @@ static void screens()
 }
 int main()
 {
-	loops();
-	black();
+	if (g8) { loops(); black(); }
+	else { AccelRecord a; Start s(a); for (int pid = 1; pid < 6; pid++) { assert(s.other(pid) == kDeskThere); s.run(5, true); s.close(); s.run(1, false); } assert(!s.off); }
 	screens();
 	AccelRecord r;
 	{ Start s(r); assert(s.use); s.open(true); s.run(60, true); }                                                   // power cut a minute after the first picture
@@ -147,15 +148,16 @@ int main()
 	r = {};
 	for (int i = 0; i < 2; i++) {                                                                                   // a job of WindowServer's stands still: counted, off at the second
 		Start s(r); assert(s.use); s.jobs = accelJobsUnpack(accelJobsPack(true, 11 * S, 9, 8));
-		s.open(true); s.run(1, false); assert(s.off && r.bad == (uint32_t)i + 1 && r.state == (i ? kAccelOff : kAccelFailed));
+		s.open(true); if (!g8) { s.run(170, false); assert(!s.off); s.run(15, false); } else s.run(1, false);
+		assert(s.off && r.bad == (uint32_t)i + 1 && r.state == (i ? kAccelOff : kAccelFailed));
 	}
 	r = {};
 	for (int i = 0; i < 5; i++) {                                                                                   // no picture in time without one, or before the poller looked: never counted
-		Start s(r); assert(s.use); s.jobs = i & 1 ? accelJobsUnpack(0) : accelJobsUnpack(accelJobsPack(false, 0, 1, 1));
+		Start s(r); assert(s.use); s.jobs = i & 1 ? accelJobsUnpack(0) : accelJobsUnpack(accelJobsPack(false, 0, g8, g8));
 		s.open(true); s.run(170, false); assert(!s.off); s.run(15, false); assert(s.off && !r.bad && r.state == kAccelEnded);
 	}
 	{ Start s(r); s.t = 140 * S; s.open(true); s.run(270, false); assert(!s.off); s.run(20, false); assert(s.off && !r.bad); }          // a slow PC: twice the time to the first open
-	{ Start s(r); s.jobs = accelJobsUnpack(accelJobsPack(true, 9 * S, 2, 1)); s.open(true); s.run(179, false); assert(!s.off); s.run(5, true); assert(!s.off); }        // a long job that may take so long
+	{ Start s(r); s.jobs = accelJobsUnpack(accelJobsPack(true, 9 * S, g8 ? 2 : 9, g8 ? 1 : 8)); s.open(true); s.run(179, false); assert(!s.off); s.run(5, true); assert(!s.off); }        // a long job that may take so long
 	r = {};
 	r = {};
 	{ Start s(r); s.open(true); s.run(100, false); s.run(1810, true); assert(!s.off && r.state == kAccelGood); s.close(); s.t += S; s.open(true); s.run(300, false); assert(!s.off && r.state == kAccelGood); }

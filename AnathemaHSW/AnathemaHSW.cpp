@@ -327,7 +327,7 @@ bool AnathemaHSW::startOn(IOService *provider)
 	if (!IOService::start(provider)) return false;
 	pci = OSDynamicCast(IOPCIDevice, provider);
 	IODeviceMemory *aperture = pci->getDeviceMemoryWithRegister(kIOPCIConfigBaseAddress2);
-	if (!(pci->configRead16(kIOPCIConfigCommand) & kIOPCICommandMemorySpace)) pci->setMemoryEnable(true);     // AnathemaFB has it on
+	if (HGT_GEN != 8 || !(pci->configRead16(kIOPCIConfigCommand) & kIOPCICommandMemorySpace)) pci->setMemoryEnable(true);     // AnathemaFB has it on
 	bar = pci->mapDeviceMemoryWithRegister(kIOPCIConfigBaseAddress0, kIOMapInhibitCache);
 	lock = gLock ? gLock : IOLockAlloc();             // never freed: a program may still hold a connection
 	gLock = lock;

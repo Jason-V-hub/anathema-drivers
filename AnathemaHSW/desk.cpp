@@ -190,7 +190,7 @@ static void watch(void *)
 		const uint64_t t = mk_now_ns(), first = d.first;
 		const AccelJobs jobs = accelJobsUnpack(nvc_server_jobs());
 		const HswDeskSays s = hswDeskLook(&d, now, t, jobs, handed, HGT_JOB_ALONE_MS);     // no job may take longer, not even one that nobody waits for
-		tellSteps(d, now, t, jobs);
+		if (HGT_GEN == 8) tellSteps(d, now, t, jobs);
 		if (!first && d.first) mk_log("desktop: first picture %llu ms after WindowServer's open", (d.first - d.seen) / 1000000);
 		if (s == kDeskPlain) mk_log("desktop: WindowServer draws in software (the shared cache or com.apple.CoreDisplay.plist)");
 		if (s == kDeskGood) mk_log("desktop: good");

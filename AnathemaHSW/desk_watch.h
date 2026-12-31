@@ -2,6 +2,7 @@
 // through the display pipe or not. The verdicts go into the record (NVClean/src/kext/accelstate.h, whose times these are).
 // Header-only, for tests/desk_test.cpp. SPDX-License-Identifier: MIT
 #pragma once
+#include "hgt.h"                        // HGT_GEN
 #include "../shared/intel_desk.h"
 #include "../NVClean/src/kext/accelstate.h"
 
@@ -92,11 +93,13 @@ static inline bool hswDeskAgain(HswDesk *d, const IntelDesk &now, uint64_t t)
 	return loops;
 }
 
+// Broadwell has two rules more: a WindowServer that ends again and again, and a black screen that lasts no longer than the chip has a reason for.
+// Haswell keeps the times its desktop was tested with
 static inline HswDeskSays hswDeskLook(HswDesk *d, const IntelDesk &now, uint64_t t, const AccelJobs &jobs, uint64_t handed, uint32_t jobLimitMs)
 {
 	// Without a monitor WindowServer draws nothing: as good as not there. Else a PC whose monitor is switched on after some minutes, or
 	// that is switched off at its button because the screen is black, would lose the chip for that
-	if (hswDeskAgain(d, now, t)) return kDeskLoops;
+	if (HGT_GEN == 8 && hswDeskAgain(d, now, t)) return kDeskLoops;
 	const bool dark = now.serverAt && now.dark;
 	if (!now.serverAt || dark) {
 		const bool was = (d->here || (dark && !d->dark)) && !d->good && !d->plain;
@@ -118,7 +121,11 @@ static inline HswDeskSays hswDeskLook(HswDesk *d, const IntelDesk &now, uint64_t
 		return kDeskGood;
 	}
 	if (d->good || d->plain) return kDeskNothing;
-	if (now.pipe) return hswDeskNoPicture(d, t, jobs, handed, jobLimitMs);
+	if (now.pipe && HGT_GEN == 8) return hswDeskNoPicture(d, t, jobs, handed, jobLimitMs);
+	if (now.pipe) {
+		const AccelWait w = accelNoPicture(t - d->from, kDeskFirstPictureNs, accelPictureLimitNs(d->firstOpen, kDeskFirstPictureNs), jobs, jobLimitMs);
+		return w == kAccelStuck ? kDeskStuck : w == kAccelTooSlow ? kDeskTooSlow : kDeskNothing;
+	}
 	if (t - d->from < kAccelNoPipeNs) return kDeskNothing;
 	d->plain = true;                                // the shared cache or com.apple.CoreDisplay.plist make it draw in software: nothing against the chip
 	return kDeskPlain;
