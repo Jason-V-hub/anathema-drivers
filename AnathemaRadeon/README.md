@@ -181,18 +181,19 @@ For just the layer self-tests on x86-64 Linux, get the same drm-kmod and sparse 
 as CI, without fetching or checking AMD firmware. Use a fresh output directory for each build.
 The host test uses Clang, LLVM tools, `nm` and glibc.
 
-For a CPU frame copy test, set the two source paths below and run
-`python3 -I build.py --present-test FRAME_OUT`. This exercises the driver's presentation path
-with the SDMA 5.2 and 6.0 copy writers.
-It checks a 4 MiB frame and a padded 1920×1080 frame, filling all three hidden screens twice
+    tests/fetch_sources.sh --sources-only SRC
+    export DRMKMOD="$PWD/SRC/drm-kmod" FBSD_SYS="$PWD/SRC/freebsd-src/sys"
+    python3 -I build.py --host-test HOST_OUT
+
+With the same sources, exercise the driver's presentation path with the SDMA 5.2 and 6.0 copy writers.
+
+    python3 -I build.py --present-test FRAME_OUT
+
+The test checks a 4 MiB frame and a padded 1920×1080 frame, filling all three hidden screens twice
 and comparing every byte after each copy. The CPU replays the commands using a page table
 in RAM. The fixture supplies the screen and queue state. It models translation cache
 invalidation, low-level unbinding, job allocation, submission and completion.
 It does not select, initialize or run a GPU.
-
-    tests/fetch_sources.sh --sources-only SRC
-    export DRMKMOD="$PWD/SRC/drm-kmod" FBSD_SYS="$PWD/SRC/freebsd-src/sys"
-    python3 -I build.py --host-test HOST_OUT
 
 With the same sources, `python3 -IB tests/xtx/compare_sdma.py` compares linear-copy packets with
 the SDMA 5.2 and 6.0 writers in drm-kmod. It uses CPU memory only and submits no work to a GPU.
@@ -222,9 +223,15 @@ to the selected framebuffer callbacks. The integrated fixture gets the framebuff
 offset from GFXHUB 2.1. Its MMHUB 2.3 has no framebuffer location callback. The discrete fixture
 gets the location from MMHUB 3.0. This does not determine the size or address of its PCI aperture.
 
-The host then calls SDMA `early_init`, checks the requested filename against P0's prediction and
-deliberately returns no file. The missing-image message is expected. Neither fixture tests PCI
-matching or hardware initialization.
+The default firmware trial calls SDMA `early_init`. Add `psp`, `smu` or `gfx` after the profile
+to try that block instead. The discrete profile also accepts `mes`. Run one block per process.
+For example, `CHIP_OUT/discovery dgpu mes` checks that the scheduler tries a second filename
+when the first is missing. The two names are alternatives.
+
+The host compares the requested names with the candidates P0 lists for that block and returns
+no file. Missing-image messages are expected. The integrated SMU requests nothing here.
+The list of candidates does not give the request order. These trials do not identify every
+file a full startup needs, test PCI matching or initialize hardware.
 
 The [full CI suite](../.github/workflows/radeon.yml) also needs firmware for the simulated Cezanne.
 Use the default fetch to add it to the same source directory.

@@ -61,7 +61,11 @@ bash "$T/cez/run_nochip.sh" "$DRMKMOD" "$out/nochip"
 echo "== P0 and amdgpu on the same discovery records"
 for profile in apu dgpu; do
   "$out/chip/discovery" "$profile"
+  for block in psp smu gfx; do
+    "$out/chip/discovery" "$profile" "$block"
+  done
 done
+"$out/chip/discovery" dgpu mes
 
 # one run of the program: log name, then settings and arguments
 cez() {

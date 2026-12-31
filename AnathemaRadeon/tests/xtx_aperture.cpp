@@ -22,17 +22,18 @@ struct Memory {
     UInt32 tag=0x10;
     UInt32 getTag() { return tag; }
     uint64_t size=256ULL<<20;
+    uint64_t expectedOffset=table;
     unsigned maps=0;
     IOMemoryMap map{};
     uint64_t getLength() { return size; }
     IOMemoryMap *createMappingInTask(int task,int addr,int flags,uint64_t off,size_t len) {
         assert(task==kernel_task && !addr && flags==14);
-        assert(off==table && len==sizeof(map.data));
+        assert(off==expectedOffset && len==sizeof(map.data));
         ++maps;
         return &map;
     }
 };
-struct Regs { Memory *bar0mem; };
+struct Regs { Memory *bar0mem; uint32_t vramMiB=24576; };
 using IODeviceMemory = Memory;
 struct IOService {
     Memory *items[4];
@@ -74,10 +75,10 @@ static void descriptors() {
     check({{&zero,&two,&two}},0x18,0x18,nullptr,nullptr);
     assert(!zero.maps && !five.maps && !two.maps && !other.maps);
 }
-static uint32_t readMock(void *,uint32_t reg) {
+static uint32_t readMock(void *ctx,uint32_t reg) {
     if (reg==RP_mmMP0_SMN_C2PMSG_33) return 0x80000000u;
     assert(reg==RP_mmRCC_CONFIG_MEMSIZE);
-    return 24*1024;
+    return static_cast<Regs *>(ctx)->vramMiB;
 }
 static void noWrite(void *,uint32_t,uint32_t) { assert(false); }
 static void noSleep(void *,unsigned) { assert(false); }
@@ -108,7 +109,7 @@ int main() {
         assert(service.haveSize && service.size==mem.size);
         assert(reported && service.source && !strcmp(reported,service.source));
         assert(!strcmp(reported,want==RP_SRC_APERTURE?"BAR0":"none"));
-        assert(mb==24576 && msg==0x80000000u);
+        assert(mb==regs.vramMiB && msg==0x80000000u);
         assert(mem.maps==maps && mem.map.released==maps);
         if (want<0) { for (auto b:buf) assert(b==0xa5); }
         else assert(!memcmp(buf,mem.map.data,sizeof buf));
@@ -125,5 +126,14 @@ int main() {
     run(RP_SRC_APERTURE,2);
     mem.size=32ULL<<30;
     run(RP_SRC_APERTURE,3);
-    puts("P0 BAR selection and five XTX aperture cases passed");
+    // Same wide BAR, but the size register now reports 16 MiB less.
+    // Expect the table at the smaller offset even though both would fit.
+    regs.vramMiB=24560;
+    mem.expectedOffset=0x5feff0000ULL;
+    run(RP_SRC_APERTURE,4);
+    mem.size=mem.expectedOffset+sizeof buf;
+    run(RP_SRC_APERTURE,5);
+    --mem.size;
+    run(-1,5);
+    puts("P0 BAR selection and XTX aperture cases passed at 24576 and 24560 MiB");
 }
