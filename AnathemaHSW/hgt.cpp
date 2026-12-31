@@ -102,11 +102,11 @@ void bind(Hgt *h, uint32_t page, const HgtMem *m) { for (uint32_t i = 0; i < m->
 
 bool forcewake(Hgt *h, bool on)
 {
-	const bool settle = !h->up || h->parked;                // the answer still there may be the one to the request before
 	h->awake = h->parked = false;
-	if (!on) { h->ops.wr(h->ops.ctx, FORCEWAKE_MT, mDis(1)); return true; }
+	if (!on) { h->released = true; h->ops.wr(h->ops.ctx, FORCEWAKE_MT, mDis(1)); return true; }
 	if (rd(h, FORCEWAKE_ACK) == ~0u) return false;          // nobody there (power state D3, memory decoding off)
-	if (settle && !until(h, FORCEWAKE_ACK, 1, 0, 50000)) LOG(h, "forcewake: ack stuck on");
+	if ((!h->up || h->released) && !until(h, FORCEWAKE_ACK, 1, 0, 50000)) LOG(h, "forcewake: ack stuck on");      // the answer still there may be the one to the request before
+	h->released = false;                                    // not sooner: a try that ended above has not waited for it
 	h->ops.wr(h->ops.ctx, FORCEWAKE_MT, mEn(1));
 	h->awake = until(h, FORCEWAKE_ACK, 1, 1, h->deafNs ? 1000 : 50000) &&       // asked again: the request has stood all the time, this only looks
 	            until(h, THREAD_STATUS, 7, 0, 5000);
