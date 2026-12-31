@@ -469,7 +469,8 @@ bool gsync_bind(GSync *s, uint64_t point, GFenceCtx *c, uint64_t seq)
 void gsync_signal_job(GSync *s, uint64_t point, GFenceCtx *c, uint64_t seq)
 {
     IOLockLock(gs);
-    signalLocked(s, point, jobEnded(c, seq));
+    // Not due yet: its caller gives up, and nobody will ever signal it. Not "ended", then
+    signalLocked(s, point, !c->lost && seq > c->completed ? GSYNC_CUT_OFF : jobEnded(c, seq));
     finish();
 }
 

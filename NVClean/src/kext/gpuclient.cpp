@@ -478,6 +478,13 @@ static void chanTell(Chan *c, uint64_t done, const char *end)
     c->toldAt = now;
 }
 
+// c's channel is lost. How far it came is read now: jobs may have ended since the poller's last look, and those did end
+static bool loseLocked(Chan *c)
+{
+    c->lost = true;
+    return gsync_fence_lost(c->fence, nvc_accel_chan_completed(c->nv));
+}
+
 static void pollThread(void *)
 {
     uint64_t nextTell = 0;
@@ -494,9 +501,8 @@ static void pollThread(void *)
             uint64_t done = nvc_accel_chan_completed(c->nv);
             if (gsync_fence_complete(c->fence, done)) more = true;
             if (!c->lost && nvc_accel_chan_error(c->nv)) {
-                c->lost = true;
                 if (c->uid == kWindowServer) serverLostPid = c->pid;
-                if (gsync_fence_lost(c->fence, nvc_accel_chan_completed(c->nv))) more = true;       // read again: jobs ended since the look above
+                if (loseLocked(c)) more = true;
                 if (nvc_accel_chan_timed_out(c->nv)) chargeEndedLocked(c, done);     // once, not again when it ends (pollRemove)
                 cardAt = killedAt = now;
                 if (c->uid != kWindowServer) ends++;        // so that one whose job came to its end just after isn't taken for it
@@ -682,7 +688,7 @@ static void shareThread(void *)
         if (c) {                    // nothing of its starts any more. Its job may still be on the card: then that one ends as any other
             const int r = gates() && !nvc_accel_chan_inside(c->nv) ? 0 : shareAsk(c, -1);
             if (r) c->runAt = mk_now_ns() + 5 * kMsec;
-            else if (!c->lost) { c->lost = true; gsync_fence_lost(c->fence, nvc_accel_chan_completed(c->nv)); IOLockWakeup(pollLock, &pollEvent, false); }
+            else if (!c->lost) { loseLocked(c); IOLockWakeup(pollLock, &pollEvent, false); }
             continue;
         }
         bool some = false, wait = false;
@@ -2074,7 +2080,9 @@ IOReturn NVCleanGPUClient::execOn(Chan *c, const agpu_exec *e)
     }
     if (!rc) {
         for (uint32_t i = 0; i < sig.n; i++) if (!gsync_bind(sig.s[i], sig.p[i].value, c->fence, seq)) {     // no memory: then this call waits for the work
-            gsync_fence_wait(c->fence, seq, UINT64_MAX);
+            pollKick(c, t1, 0);         // it may be asleep, and what this waits for only the poller tells
+            // a signal ends the wait, not the job: as in the ring's, two seconds more
+            while (gsync_fence_wait(c->fence, seq, UINT64_MAX) == kIOReturnAborted && !gsync_fence_is_lost(c->fence) && !closing && !c->gone && mk_now_ns() - t1 < 2000000000ull) IOSleep(1);
             gsync_signal_job(sig.s[i], sig.p[i].value, c->fence, seq);
         }
         pollKick(c, t1, t1 - t0);

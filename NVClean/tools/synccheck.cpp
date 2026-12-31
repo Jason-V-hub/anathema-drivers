@@ -60,7 +60,7 @@ static void wakes(void)
     CHECK(woken(0, 6, [] { gsync_bind(wa, 6, wf, 1); }, kIOReturnSuccess));             /* to a job that is done */
     CHECK(wokenFence(2, [] { gsync_fence_complete(wf, 2); }, kIOReturnSuccess));
     CHECK(gsync_bind(wa, 7, wf, 3));
-    CHECK(wokenFence(9, [] { gsync_fence_lost(wf); }, kIOReturnAborted));
+    CHECK(wokenFence(9, [] { gsync_fence_lost(wf, 0); }, kIOReturnAborted));
     CHECK(gsync_value(wa) == 7);
     CHECK(woken(0, 99, [] { wClosing = true; gsync_kick(&wClosing); }, kIOReturnNotAttached));   /* the connection closes */
     wClosing = false;
@@ -82,6 +82,10 @@ static void ends()
     CHECK(gsync_bind(s, 10, c, 1) && gsync_bind(s, 20, c, 2) && gsync_bind(s, 30, c, 4) && gsync_bind(t, 1, c, 4) && gsync_bind(s, 40, c, 5));
     CHECK(!gsync_transfer(b, 1, s, 40) && how(b, 1) == out);
     CHECK(how(s, 10) == out && how(s, 41) == unknown);
+    GSync *g = gsync_create(0);
+    gsync_signal_job(g, 1, c, 1);       /* its caller gave up before the job was due: not "ended" */
+    CHECK(how(g, 1) == cut);
+    gsync_unref(g);
     gsync_fence_complete(c, 1);
     CHECK(how(s, 10) == good && how(s, 20) == out);
     gsync_fence_lost(c, 2);
@@ -103,7 +107,7 @@ static void ends()
     CHECK(gsync_bind(s, 70, e, 1));
     gsync_signal(s, 80);
     CHECK(how(s, 70) == good);
-    gsync_fence_lost(e);
+    gsync_fence_lost(e, 0);
     CHECK(how(s, 70) == cut && how(s, 69) == good && how(s, 80) == good);
     gsync_fence_ctx_destroy(e);
     /* a channel freed with work out: never signalled, and that is told, without a wait */
@@ -116,7 +120,7 @@ static void ends()
     for (uint64_t i = 1; i <= 40; i++) {
         e = gsync_fence_ctx_create();
         CHECK(gsync_bind(t, 3 * i - 1, e, 1));
-        gsync_fence_lost(e);
+        gsync_fence_lost(e, 0);
         gsync_fence_ctx_destroy(e);
         gsync_signal(t, 3 * i);
     }
@@ -195,7 +199,7 @@ int main()
 
     /* a lost channel signals what was bound to it, and later binds at once */
     CHECK(gsync_bind(t, 6, c, 20));
-    CHECK(during(t, 6, 0, [&] { gsync_fence_lost(c); }) == 2 && !rc);       /* and those in gsync_fence_wait */
+    CHECK(during(t, 6, 0, [&] { gsync_fence_lost(c, 0); }) == 2 && !rc);       /* and those in gsync_fence_wait */
     CHECK(gsync_value(t) == 6 && gsync_fence_is_lost(c));
     CHECK(during(t, 9, 0, [&] { CHECK(gsync_bind(t, 9, c, 30)); }) == 1 && !rc && gsync_value(t) == 9);
 
@@ -303,7 +307,7 @@ int main()
         for (int lost = 0; lost < 2; lost++) {
             GSync *a = gsync_create(0); GFenceCtx *f = gsync_fence_ctx_create();
             for (uint64_t k = 1; k <= 1000000; k++) CHECK(gsync_bind(a, k, f, 1 + k / 1000));
-            CHECK(lost ? gsync_fence_lost(f) : gsync_fence_complete(f, 501));
+            CHECK(lost ? gsync_fence_lost(f, 0) : gsync_fence_complete(f, 501));
             CHECK(gsync_value(a) == 64);
             int n = 1; while (gsync_fence_complete(f, 501)) n++;
             CHECK(lost ? n > 15000 && gsync_value(a) == 1000000 : n > 7000 && gsync_value(a) == 500999);
