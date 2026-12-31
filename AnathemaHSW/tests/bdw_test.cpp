@@ -185,15 +185,16 @@ static void faults()
 		if (r.c[1] && !hgtMap(&r.h, r.c[1], 0x40000000, d.bus, 8)) { const int e = r.send(1, store(0x40000000, 1)); OK(!e || e == HGT_ENOMEM); OK(r.settle()); }
 		if (r.c[1]) OK(hgtClose(&r.h, r.c[1]));
 		OK(!hgtLeftovers(&r.h)); clean(r); r.stop(); OK(!r.s.live); }
-	part = "odd values, now and then";
+	part = "odd values, now and then"; int lost = 0;
 	for (uint64_t seed = 1; seed <= 60; seed++) {
 		Rig r; r.s.seed = seed; if (!r.open(0) || !r.open(1)) { OK(false); continue; }
 		r.s.oddIn = 5 + seed * 7;
 		const uint64_t from = r.s.t;
 		for (int n = 0; n < 40; n++) { (void)r.send(n & 1, store(0x40000000 + n * 4, n + 1)); if (n % 5 == 0) OK(r.settle(60000)); }
 		OK(r.settle(60000)); OK(r.s.t - from < 300ull * 1000000000);
-		clean(r); r.stop();
+		clean(r); lost += r.s.lost; r.stop();
 	}
+	OK(lost > 0);                                              // it did happen that the driver was told "awake" too early
 }
 // Nothing of a client is left in the units, in local memory or in the modes it may set when the next one runs: the simulator says so at each batch. Here: the job runs, all of it is checked, and
 // whatever isn't reached keeps the next client out

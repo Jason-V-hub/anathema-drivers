@@ -40,7 +40,7 @@ struct Sim {
 	bool hung = false, verbose = false, irq = false;
 	// planted
 	bool up = false; uint64_t upAt = 0, clearAt = 0;         // really awake; when the chip says so; when it has taken note of the release
-	uint32_t wakeUs = 20, clearUs = 1; bool wakeNever = false, forgets = false; uint32_t naps = 0;      // forgets: its sleep loses the ring's registers
+	uint32_t wakeUs = 20, clearUs = 1; bool wakeNever = false, forgets = false; uint32_t naps = 0; bool lied = false; int lost = 0;      // lied: an odd answer said "awake" before it was: what the driver does until it is gets lost, as on a chip, and is no mistake of its own. forgets: its sleep loses the ring's registers
 	bool never = false, ones = false, loseIrq = false, gdrstStuck = false, frozen = false, hangs = false;
 	int lazyThread = -1, lazySlm = -1, lazyTimes = 1 << 30; uint32_t alsoAt = 0; int hole = -1;       // a thread, a local memory that the clearing job doesn't reach; a mark more, at that dword; an instruction of the clearing that does nothing, though it reads as if it were there
 	std::vector<uint32_t> places; uint32_t asks = 0;       // the clearing job's next page tables, instead of any: it asks once for the place and once for the mark
@@ -359,16 +359,16 @@ struct Sim {
 		if (!thin) for (uint32_t r : {CACHE_MODE_0, CACHE_MODE_1, L3CNTLREG, HDC_CHICKEN0, ROW_CHICKEN, GT_MODE}) found(r);       // the units keep what they hold: nobody promises that a reset clears it
 		reg[RESET_CTL] = keep & ~3u; asked = 0; if (!thin) tlb.clear(); gpr = rnd(); ctx = 0; hung = false; busyUntil = 0; resets++; }
 	bool awake(uint32_t r) { return r >= GT_DOMAIN_END || r == GDRST || r == FORCEWAKE_MT || up; }
-	void wakes() { if (upAt && t >= upAt) { upAt = 0; up = true; reg[FORCEWAKE_ACK] = 1; } if (clearAt && t >= clearAt) { clearAt = 0; if (!up) reg[FORCEWAKE_ACK] = 0; } }
+	void wakes() { if (upAt && t >= upAt) { upAt = 0; up = true; lied = false; reg[FORCEWAKE_ACK] = 1; } if (clearAt && t >= clearAt) { clearAt = 0; if (!up) reg[FORCEWAKE_ACK] = 0; } }
 	uint32_t rd(uint32_t r)
 	{
 		t += 50;
 		wakes();
 		if (ones) { acted++; return ~0u; }
-		if (!awake(r)) bad("register of a sleeping engine", r);
+		if (!awake(r)) { if (lied) { lost++; return 0; } bad("register of a sleeping engine", r); }
 		run();
 		if (oddTimes && (!oddReg || oddReg == r)) { oddTimes--; return oddReg ? oddValue : rnd(); }
-		if (oddIn && !(rnd() % oddIn)) return rnd() & 1 ? rnd() : rnd() & 1 ? 0 : ~0u;
+		if (oddIn && !(rnd() % oddIn)) { const uint32_t v = rnd() & 1 ? rnd() : rnd() & 1 ? 0 : ~0u; lied |= r == FORCEWAKE_ACK && v & 1 && !up && upAt; return v; }
 		if (r >= GSM) { const uint64_t e = gtt[(r - GSM) / 8]; return r & 4 ? e >> 32 : (uint32_t)e; }
 		if (r == RING_MI_MODE && (hung || frozen)) acted++;
 		if (r == RING_MI_MODE) return (reg[r] & ~MODE_IDLE) | (!hung && !frozen && t >= busyUntil && ((reg[r] & STOP_RING) || !(reg[RING_CTL] & 1) || reg[RING_HEAD] == reg[RING_TAIL]) ? MODE_IDLE : 0);
@@ -379,7 +379,7 @@ struct Sim {
 		t += 50;
 		wakes();
 		if (ones) return;
-		if (!awake(r)) bad("register of a sleeping engine", r);
+		if (!awake(r)) { if (lied) { lost++; return; } bad("register of a sleeping engine", r); }
 		if (r >= GSM) return pte(r, v);
 		switch (r) {
 		case FORCEWAKE_MT: 
