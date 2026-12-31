@@ -176,8 +176,12 @@ void IOLockFree(IOLock *l) { CHECK(!pthread_mutex_destroy(&l->m)); free(l); }
 void IOLockLock(IOLock *l) { if (pthread_mutex_lock(&l->m)) { fail("a lock taken twice", __LINE__); _exit(3); } held++; taken(l); }
 void IOLockUnlock(IOLock *l) { leaving(l); CHECK(!pthread_mutex_unlock(&l->m)); held--; }
 void IOLockWakeup(IOLock *l, void *, bool) { pthread_cond_broadcast(&l->c); }
-int IOLockSleep(IOLock *l, void *, int) { CHECK(held == 1); leaving(l); pthread_cond_wait(&l->c, &l->m); taken(l); return THREAD_AWAKENED; }
 static std::atomic<pthread_t> signalled{};       // this thread has a signal: a sleep that can be interrupted ends at once
+int IOLockSleep(IOLock *l, void *, int how)
+{
+    if (how == THREAD_ABORTSAFE && signalled.load() == pthread_self()) return THREAD_INTERRUPTED;
+    CHECK(held == 1); leaving(l); pthread_cond_wait(&l->c, &l->m); taken(l); return THREAD_AWAKENED;
+}
 int IOLockSleepDeadline(IOLock *l, void *, uint64_t d, int how)
 {
     if (how == THREAD_ABORTSAFE && signalled.load() == pthread_self()) return THREAD_INTERRUPTED;
@@ -1513,6 +1517,7 @@ static void toldOdd(int)
     pthread_t w;
     CHECK(!pthread_create(&w, nullptr, [](void *) -> void * { signalled = pthread_self(); CHECK(!execN(lastCh, nullptr, 0, nullptr, 0, &last, 1)); return nullptr; }, nullptr));
     onCard();
+    usleep(100000);             // time enough to give up, for one that would
     const int during = told(h, 4);
     noBind = false;
     for (int i = 0; i < 40; i++) CHECK(turn(ws, 6000) != ~0ull);
