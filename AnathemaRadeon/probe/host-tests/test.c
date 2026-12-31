@@ -226,11 +226,17 @@ static void test_mp0(void)
 	assert(rp_xtx_mp0(&io, size, 0x1002, 0x13c0, &r, &sample) < 0);
 	assert(!sample.boot && !sample.counter);
 	assert(rp_xtx_mp0(&io, size, 0x8086, 0x744c, &r, &sample) < 0);
-	assert(rp_xtx_mp0(&io, size - 1, 0x1002, 0x744c, &r, &sample) < 0);
+	const unsigned short_maps[] = { 0, 0x16062, size - 1 };
+	for (unsigned i = 0; i < sizeof(short_maps)/sizeof(short_maps[0]); ++i) {
+		sample = (struct rp_mp0){ 8, 9 };
+		assert(rp_xtx_mp0(&io, short_maps[i], 0x1002, 0x744c, &r, &sample) == -22);
+		assert(!f.reads && !sample.boot && !sample.counter);
+	}
 #define SAMPLE() rp_xtx_mp0(&io, size, 0x1002, 0x744c, &r, &sample)
 	r.block[1] = *b;
 	r.count = 2;
 	assert(SAMPLE() < 0);
+	r.block[1] = (struct rp_block){0};
 	r.count = RP_MAX_BLOCKS;
 	assert(SAMPLE() < 0);
 	r.count = 1;
@@ -271,9 +277,22 @@ static void test_mp0(void)
 	f.values[3]--;
 	f.values[2] = 0;
 	assert(!SAMPLE() && !sample.counter);
+	// A ready mailbox can return two zero data words. Losing ready on
+	// the final read invalidates even a nonzero boot word and counter.
 	f.reads = 0;
-	f.values[0] = 0;
-	assert(SAMPLE() == -5 && f.reads == 1);
+	f.values[1] = 0;
+	f.values[0] = f.values[3] = 0x80000001;
+	sample = (struct rp_mp0){ 8, 9 };
+	assert(!SAMPLE() && f.reads == 4 && !sample.boot && !sample.counter);
+	f = (struct mp_fixture){ 0, { 0x80000000, 1, 17, 0 } };
+	sample = (struct rp_mp0){ 8, 9 };
+	assert(SAMPLE() == -5 && f.reads == 4 && !sample.boot && !sample.counter);
+	for (unsigned i = 0; i < 2; ++i) {
+		f.reads = 0;
+		f.values[0] = i ? 0x7fffffff : 0;
+		sample = (struct rp_mp0){ 8, 9 };
+		assert(SAMPLE() == -5 && f.reads == 1 && !sample.boot && !sample.counter);
+	}
 #undef SAMPLE
 }
 

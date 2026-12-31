@@ -122,6 +122,9 @@ int rp_parse_discovery(const uint8_t *bin, size_t len, struct rp_result *out, ch
 	// from the separately checksummed table without dropping the IP version.
 	// No die is encoded here, so conservatively flag every matching pair.
 	const uint16_t hoff = bh->table_list[HARVEST_INFO].offset;
+#ifdef RADEON_P0_XTX_ONLY
+	out->has_harvest_table = hoff && ih->version >= 3;
+#endif
 	if (hoff && ih->version >= 3) {
 		const struct harvest_table *ht = (const struct harvest_table *)(bin + hoff);
 		for (size_t j = 0; j < sizeof(ht->list) / sizeof(ht->list[0]); ++j) {
