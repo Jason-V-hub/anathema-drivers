@@ -25,7 +25,7 @@ apply. Everything is written from the security clean room's specs and public xnu
   leaves it in report mode);
   `ansb_enforce_own` (a sum, 7 by default, 0: only reported) enforces the profiles programs put on themselves. `1`: the page, GPU and network helpers of
   Chromium and Electron, Firefox's content processes, and their children. Not the system's programs (platform code, by the
-  trust list; without the list nobody is held) and not apps with the app sandbox. `2` does the same for the system's programs
+  trust list; without the list nobody is held; Apple's programs outside the list, known by their certificate, are held) and not apps with the app sandbox. `2` does the same for the system's programs
   that work on what strangers made (WebKit's page, network and graphics processes, `anx_hostile_input`). `4`: whatever is started through
   sandbox-exec, its children too. `1` and `2` hold only the operations named above: network, mach-lookup outside launchd's question,
   IOKit and sysctl stay unchecked there. `4` holds more (`given.h`), see the next point;

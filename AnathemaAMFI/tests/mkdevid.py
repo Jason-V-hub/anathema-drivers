@@ -659,6 +659,9 @@ def main():
         ("apple_plain", ap(ents=unpriv, cd_flags=0), "OK", 1, A, ""),
         ("apple_plain_lv", ap(ents=unpriv, cd_flags=0x2000), "OK", 1, A | LV, ""),
         ("apple_plain_private", ap(cd_flags=0), "OK", 1, A | LV, ""),
+        # each of the two rights amfi_rules.c passes on (`passed`) brings library validation by itself
+        ("apple_plain_tcc", ap(ents=[("com.apple.private.tcc.allow", ["kTCCServiceScreenCapture"])], cd_flags=0), "OK", 1, A | LV, ""),
+        ("apple_plain_noprompt", ap(ents=[("com.apple.private.screencapturekit.noprompt", True)], cd_flags=0), "OK", 1, A | LV, ""),
         ("apple_sha1_cd_alt_sha256", ap(two_cds=True, use_alt=True), "OK", 1, A | LV, ""),
         ("apple_sha1_cd", ap(two_cds=True), "APPLE_FORM", 0, 0, ""),
         ("apple_sha1_cms", ap(digest="sha1"), "APPLE_FORM", 0, 0, ""),
