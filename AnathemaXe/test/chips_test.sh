@@ -2,7 +2,7 @@
 # chips_test.sh: the chips in the kexts' Info.plist are the ones of shared/xe_chips.h, and no driver file has an id of its own.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-want=$(sed -n '/kXeChips\[\]/p' shared/xe_chips.h | grep -oE '0x[0-9a-f]{4}' | sed 's/$/8086/' | sort | tr '\n' ' ')
+want=$(sed -n '/kXeChips\[\]/,/};/p' shared/xe_chips.h | grep -oE '0x[0-9a-f]{4}' | sed 's/$/8086/' | sort | tr '\n' ' ')
 [ -n "$want" ] || { echo "no list"; exit 1; }
 python3 -I - "$want" <<'P'
 import plistlib, sys
@@ -19,5 +19,5 @@ def look(kext, names):
 look("AnathemaXe", ["AnathemaXe"]); look("AnathemaAccel", ["AnathemaAGDCIntelXe", "AnathemaAccelIntelXe"])
 sys.exit(bad)
 P
-if grep -nE '0xa7a[8d]' AnathemaXe/*.cpp AnathemaXe/*.inc AnathemaAccel/*.cpp AnathemaAccel/*.h AnathemaFB/AnathemaFB.cpp AnathemaFB/hw_*.cpp AnathemaFB/probe_policy.h; then echo "an id outside shared/xe_chips.h"; exit 1; fi
+if grep -niE '0xa7(2[01]|a[0-9a-d])' AnathemaXe/*.cpp AnathemaXe/*.inc AnathemaAccel/*.cpp AnathemaAccel/*.h AnathemaFB/AnathemaFB.cpp AnathemaFB/hw_*.cpp AnathemaFB/probe_policy.h; then echo "an id outside shared/xe_chips.h"; exit 1; fi
 echo "xe chips: ok"
