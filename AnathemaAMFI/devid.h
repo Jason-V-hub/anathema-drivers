@@ -49,7 +49,8 @@ struct anx_roots {
  * trusted for being in a CMS). Returns the number parsed, or -1 if any of them does not parse (then r->count is 0). */
 int anx_roots_load(struct anx_roots *r, const uint8_t *der, size_t len);
 
-enum anx_devid_kind { ANX_DEVID_NONE = 0, ANX_DEVID_DEVELOPER_ID, ANX_DEVID_APP_STORE };
+/* ANX_DEVID_APPLE: Apple's own code, signed by Apple's software signing certificate (spec 13, 1.1: chain flag 0x100000) */
+enum anx_devid_kind { ANX_DEVID_NONE = 0, ANX_DEVID_DEVELOPER_ID, ANX_DEVID_APP_STORE, ANX_DEVID_APPLE };
 
 enum anx_devid_status {
     ANX_DV_OK = 0,
@@ -66,11 +67,12 @@ enum anx_devid_status {
     ANX_DV_CA,              /* an issuing certificate is no CA, may not sign certificates, or its path length is short */
     ANX_DV_EXTENSION,       /* unknown critical extension, or an Apple extension twice */
     ANX_DV_POLICY,          /* the chain's flags miss the code signing policy mask */
-    ANX_DV_KIND,            /* a valid Apple chain, but neither Developer ID nor Mac App Store (left as before) */
+    ANX_DV_KIND,            /* a valid Apple chain, but none of the kinds above (left as before) */
     ANX_DV_TEAM,            /* the CodeDirectory's team id is not the leaf's OU */
     ANX_DV_ENT_FORMAT,      /* the entitlements do not parse */
     ANX_DV_ENT_PLATFORM,    /* an entitlement only platform code may hold */
     ANX_DV_ENT_PROFILE,     /* a restricted entitlement that no provisioning profile allows */
+    ANX_DV_APPLE_FORM,      /* Apple's own chain on a signature of a form Apple's own programs do not have */
 };
 
 /* What became of the provisioning profile (spec 15), in anx_devid_result.profile. Below ANX_PF_LEAF the profile itself
@@ -99,7 +101,11 @@ const char *anx_devid_reason(int status);
 #define ANX_DV_CS_KILL 0x00000200u
 #define ANX_DV_CS_ENTITLEMENTS_VALIDATED 0x00004000u
 #define ANX_DV_CS_RESTRICT 0x00000800u
+#define ANX_DV_CS_HARD 0x00000100u
+#define ANX_DV_CS_REQUIRE_LV 0x00002000u
+#define ANX_DV_CS_PLATFORM_BINARY 0x04000000u
 #define ANX_DV_CS_SIGNED 0x20000000u
+#define ANX_DV_CATEGORY_PLATFORM 1u
 #define ANX_DV_CATEGORY_APP_STORE 4u
 #define ANX_DV_CATEGORY_DEVELOPER_ID 6u
 #define ANX_DV_SIGNER_TYPE_MAC_APP_STORE 6u
@@ -137,6 +143,9 @@ int anx_devid_has_cms(const uint8_t *sb, size_t len);
 /* 1 if the signature's CMS names an Apple certificate extension (OID 1.2.840.113635.100.*): what could be Developer ID
  * or App Store code. Needs no memory, for deciding what to do when the full check cannot run. */
 int anx_devid_cms_names_apple(const uint8_t *sb, size_t len);
+/* 1 if the CMS holds the marker of Apple's software signing certificate (1.2.840.113635.100.6.22) anywhere. Proves
+ * nothing; it spares every other program the second check. */
+int anx_devid_cms_marks_apple(const uint8_t *sb, size_t len);
 
 /* What the exec hook (policy.c, vnode_check_signature) answers, decided here so the host tests see it. A refusal is an
  * errno AND a fatal description: with the errno alone xnu runs the program on as unsigned code, because it ignores a

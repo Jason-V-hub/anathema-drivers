@@ -752,6 +752,16 @@ int anx_devid_cms_names_apple(const u8 *sb, size_t len) {
     return 0;
 }
 
+int anx_devid_cms_marks_apple(const u8 *sb, size_t len) {
+    static const u8 MARK[] = {0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x63, 0x64, 0x06, 0x16};
+    size_t n;
+    const u8 *c = sb ? sb_slot(sb, len, CSSLOT_SIGNATURESLOT, CSMAGIC_BLOBWRAPPER, &n) : 0;
+    if (!c || n < 8 + sizeof MARK) return 0;
+    for (size_t i = 8; i <= n - sizeof MARK; i++)
+        if (c[i] == MARK[0] && eq(c + i, sizeof MARK, MARK, sizeof MARK)) return 1;
+    return 0;
+}
+
 /* hash type of a CodeDirectory (cs_blobs.h CS_HASHTYPE_*) -> ANX_H_* and the digest length it keeps */
 static int cd_hash(const u8 *cd, size_t *keep) {
     switch (cd[37]) {
@@ -1515,7 +1525,8 @@ const char *anx_devid_reason(int s) {
     case ANX_DV_CA: return "issuer is not a CA for certificates";
     case ANX_DV_EXTENSION: return "unknown critical or repeated Apple extension";
     case ANX_DV_POLICY: return "chain flags outside the code signing policy";
-    case ANX_DV_KIND: return "Apple chain but neither Developer ID nor Mac App Store";
+    case ANX_DV_KIND: return "Apple chain but neither Developer ID nor Mac App Store nor one known to be Apple's own";
+    case ANX_DV_APPLE_FORM: return "Apple's own chain on a signature of the wrong form";
     case ANX_DV_TEAM: return "team id differs from the certificate's";
     case ANX_DV_ENT_FORMAT: return "entitlements do not parse";
     case ANX_DV_ENT_PLATFORM: return "entitlement for platform code only";
@@ -1556,6 +1567,30 @@ static int fin(struct anx_devid_result *o, int s) {
     o->status = s;
     if (s != ANX_DV_OK) o->kind = ANX_DEVID_NONE, o->cs_add = 0, o->category = 0, o->signer_type = 0;
     return s;
+}
+
+/* What Apple's own mark asks of the signature beyond the chain. It makes platform code, so each of these is refused
+ * where Developer ID code may pass: SHA-1 anywhere, an ad-hoc or linker-signed flag, a platform identifier (on a Mac
+ * such code must be in a trust cache, spec 04), a slot twice in the superblob (which is itself not signed), and an
+ * entitlements blob whose hash is not the one in the CodeDirectory (the kernel checks that too). */
+static int apple_form(const u8 *sb, size_t len, const u8 *cd, size_t cd_n, int cdh, size_t keep) {
+    static const u32 once[] = {CSSLOT_CODEDIRECTORY, CSSLOT_ENTITLEMENTS, CSSLOT_DER_ENTITLEMENTS, CSSLOT_SIGNATURESLOT};
+    u32 count = be32(sb + 8), at = be32(cd + 16), special = be32(cd + 24), i;
+    size_t k, n;
+    if (cdh < ANX_H_SHA256 || cd[36] != keep || (be32(cd + 12) & (0x2u | 0x20000u)) || cd[38]) return 0;
+    for (k = 0; k < sizeof once / sizeof once[0]; k++) {
+        u32 seen = 0, magic = once[k] == CSSLOT_ENTITLEMENTS ? CSMAGIC_EMBEDDED_ENTITLEMENTS : CSMAGIC_EMBEDDED_DER_ENTITLEMENTS;
+        const u8 *b;
+        u8 h[64];
+        for (i = 0; i < count; i++) seen += be32(sb + 12 + (size_t)i * 8) == once[k];
+        if (seen > 1) return 0;
+        if (!seen || (once[k] != CSSLOT_ENTITLEMENTS && once[k] != CSSLOT_DER_ENTITLEMENTS)) continue;
+        if (!(b = sb_slot(sb, len, once[k], magic, &n))) return 0;
+        if (special < once[k] || at > cd_n || at < once[k] * keep) return 0;
+        hash(cdh, b, n, h);
+        if (!eq(cd + at - once[k] * keep, keep, h, keep)) return 0;
+    }
+    return 1;
 }
 
 int anx_devid_check(const u8 *sb, size_t len, const u8 *cd, const struct anx_roots *roots, void *work,
@@ -1713,17 +1748,22 @@ int anx_devid_check_profile(const u8 *sb, size_t len, const u8 *cd, const struct
     flags = cert_flags(&w->certs[leaf], 0) & cert_flags(&w->certs[inter], 1) & APPLE_ROOT_FLAGS;
     out->chain_flags = flags;
     if (!(flags & POLICY_MASK) || (flags & ~cert_flags(&w->certs[leaf], 0))) return fin(out, ANX_DV_POLICY);
-    if (flags & FLAG_MAC_PLATFORM) return fin(out, ANX_DV_KIND); /* Apple's own: the trust cache's business here */
-    if (flags & FLAG_MAC_APP_STORE) out->kind = ANX_DEVID_APP_STORE;
+    if (flags & FLAG_MAC_PLATFORM) {
+        if (dh < ANX_H_SHA256 || sh < ANX_H_SHA256 || w->certs[leaf].sig_hash < ANX_H_SHA256 ||
+            w->certs[inter].sig_hash < ANX_H_SHA256 || !apple_form(sb, len, cd, cd_n, cdh, keep))
+            return fin(out, ANX_DV_APPLE_FORM);
+        out->kind = ANX_DEVID_APPLE;
+    } else if (flags & FLAG_MAC_APP_STORE) out->kind = ANX_DEVID_APP_STORE;
     else if (flags & FLAG_DEVELOPER_ID) out->kind = ANX_DEVID_DEVELOPER_ID;
     else return fin(out, ANX_DV_KIND);
 
-    /* the leaf's OU is the team; a CodeDirectory that names one must name that one */
-    if (w->certs[leaf].ou && w->certs[leaf].ou_len < sizeof out->team) {
+    /* the leaf's OU is the team; a CodeDirectory that names one must name that one. Not for Apple's own: their leaf's OU
+     * is no team id, and the kernel drops the team id of platform code */
+    if (out->kind != ANX_DEVID_APPLE && w->certs[leaf].ou && w->certs[leaf].ou_len < sizeof out->team) {
         cpy((u8 *)out->team, w->certs[leaf].ou, w->certs[leaf].ou_len);
         out->team[w->certs[leaf].ou_len] = 0;
     }
-    if (be32(cd + 8) >= 0x20200 && cd_n >= 0x34 && be32(cd + 0x30)) {
+    if (out->kind != ANX_DEVID_APPLE && be32(cd + 8) >= 0x20200 && cd_n >= 0x34 && be32(cd + 0x30)) {
         size_t at = be32(cd + 0x30), e = at;
         if (at >= cd_n) return fin(out, ANX_DV_SUPERBLOB);
         while (e < cd_n && cd[e]) e++;
@@ -1739,6 +1779,18 @@ int anx_devid_check_profile(const u8 *sb, size_t len, const u8 *cd, const struct
         if (x && ents_der(&ents, x + 8, n - 8)) return fin(out, ANX_DV_ENT_FORMAT);
         x = sb_slot(sb, len, CSSLOT_ENTITLEMENTS, CSMAGIC_EMBEDDED_ENTITLEMENTS, &n);
         if (x && ents_xml(&ents, &w->cxml, x + 8, n - 8)) return fin(out, ANX_DV_ENT_FORMAT);
+    }
+    /* Apple's own: any entitlement, as programs of the trust cache. HARD and KILL for the same reason as there
+     * (trustcache.c): the verdict is about the CodeDirectory, a changed page must end the process. REQUIRE_LV (only
+     * platform code may be mapped, policy.c) where the program asks for it, by the flag or the hardened runtime, as on a
+     * Mac (spec 27, 5); and, stricter than a Mac, where it holds platform-only entitlements: such a program lies
+     * outside the sealed system, and a library planted beside a copy of it would hold them too. */
+    if (out->kind == ANX_DEVID_APPLE) {
+        out->cs_add = ANX_DV_CS_PLATFORM_BINARY | ANX_DV_CS_SIGNED | ANX_DV_CS_ENTITLEMENTS_VALIDATED | ANX_DV_CS_HARD |
+                      ANX_DV_CS_KILL | (ents.cs_mas & ANX_DV_CS_GET_TASK_ALLOW) |
+                      ((be32(cd + 12) & (0x2000u | 0x10000u)) || ents.worst_dev == ANX_DV_ENT_PLATFORM ? ANX_DV_CS_REQUIRE_LV : 0);
+        out->category = ANX_DV_CATEGORY_PLATFORM;
+        return fin(out, ANX_DV_OK);
     }
     s = out->kind == ANX_DEVID_APP_STORE ? ents.worst_mas : ents.worst_dev;
     /* Developer ID: platform-only keys no profile allows, so a Mac refuses the exec (spec 15, 2 and 3) */
