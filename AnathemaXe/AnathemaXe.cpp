@@ -64,6 +64,7 @@ struct XeMem {
     uint32_t pages;
     uint64_t *phys;                                 // physical address of each 4 KiB page
     uint32_t mapped;                                // page table entries that point at it: it may not be freed before they are gone
+    bool twinRef;                                   // handed to AnathemaFB as a display twin: drop before freeing/unmapping
 };
 
 static uint32_t gWhy;                               // why the last memAlloc failed (published by the self-test)
@@ -246,21 +247,25 @@ typedef uint8_t u8;
 // debug.anathema_xebusy: WindowServer's Metal may report "scheduled" at submission; the display driver holds the frame until
 //   the GPU is through with it (AnathemaFB, "AnathemaFBSurfaceMark").
 // debug.anathema_xenap: how long a waiting caller sleeps between two looks at the GPU, in us (1000: IOSleep(1), as before).
-static int gXeBusy = 1, gXeNap = 200;
+static int gXeBusy = 1, gXeNap = 200, gXeTwin = 1;
 SYSCTL_INT(_debug, OID_AUTO, anathema_xebusy, CTLFLAG_RW | CTLFLAG_LOCKED, &gXeBusy, 0, "scheduled at submission");
 SYSCTL_INT(_debug, OID_AUTO, anathema_xenap, CTLFLAG_RW | CTLFLAG_LOCKED, &gXeNap, 0, "us between looks at the gpu");
+SYSCTL_INT(_debug, OID_AUTO, anathema_xetwin, CTLFLAG_RW | CTLFLAG_LOCKED, &gXeTwin, 0, "display surface twins");
 static void xeSysctls(bool on) {
     static volatile UInt32 there;
     if (!OSCompareAndSwap(!on, on, &there)) return;
     if (!on) {                                      // their memory goes with the kext
         sysctl_unregister_oid(&sysctl__debug_anathema_xebusy);
         sysctl_unregister_oid(&sysctl__debug_anathema_xenap);
+        sysctl_unregister_oid(&sysctl__debug_anathema_xetwin);
         return;
     }
     PE_parse_boot_argn("anxebusy", &gXeBusy, sizeof gXeBusy);
     PE_parse_boot_argn("anxenap", &gXeNap, sizeof gXeNap);
+    PE_parse_boot_argn("anxetwin", &gXeTwin, sizeof gXeTwin);
     sysctl_register_oid(&sysctl__debug_anathema_xebusy);
     sysctl_register_oid(&sysctl__debug_anathema_xenap);
+    sysctl_register_oid(&sysctl__debug_anathema_xetwin);
 }
 // called and returns with the lock held; gives it up meanwhile. Returns the us it asked for.
 static uint32_t xeNap(IOLock *lock) {
@@ -425,6 +430,9 @@ public:
     uint64_t endNs[2] = {};                         // when the last job of each engine was seen to be over; 0: not yet
     uint64_t svSeen = 0, svNot = 0, svNs = 0, svMax = 0;       // saves the chip reported, ones it did not, end to saved: sum and longest
     void waitSaved(uint32_t e);
+    void *clients;                                  // linked list of active AnathemaXeUserClient* (under lock)
+    static IOService *findFB();
+    void twinDrop(IOMemoryDescriptor *md);
 };
 
 OSDefineMetaClassAndStructors(AnathemaXe, IOService)
