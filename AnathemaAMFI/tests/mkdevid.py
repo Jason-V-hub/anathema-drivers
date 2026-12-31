@@ -659,9 +659,19 @@ def main():
         ("apple_sha1_ca", ap(ca_=cert(ca_n, pk, root_n, rk, True, apple=["6.2.20"], alg="sha1")), "APPLE_FORM", 0, 0, ""),
         # expired since 2020: Apple's own code is timeless (spec 27, 2)
         ("apple_expired", ap(cert(sw, lk, ca_n, pk, False, apple=["6.22"], until=2020), cert(ca_n, pk, root_n, rk, True, apple=["6.2.20"], until=2020)), "OK", 1, A | LV, ""),
-        # the chain of the 26.6 tools: open question, refused
-        ("apple_old_ca", ap(ca_=ca_old), "KIND", 0, 0, ""),
-        ("apple_old_ca_no_ents", ap(ca_=ca_old, ents=()), "KIND", 0, 0, ""),
+        # the chain of the 26.6 tools (flag 0x8), whose certificates Apple signed with SHA-1
+        ("apple_old_ca", ap(ca_=ca_old), "OK", 1, A | LV, ""),
+        ("apple_old_ca_no_ents", ap(ca_=ca_old, ents=()), "OK", 1, A | LV, ""),
+        ("apple_old_sha1_certs", ap(cert(sw, lk, ca_n, pk, False, apple=["6.22"], alg="sha1"),
+                                    cert(ca_n, pk, root_n, rk, True, alg="sha1")), "OK", 1, A | LV, ""),
+        ("apple_old_sha1_cms", ap(ca_=ca_old, digest="sha1"), "APPLE_FORM", 0, 0, ""),
+        ("apple_old_adhoc_flag", ap(ca_=ca_old, cd_flags=2), "APPLE_FORM", 0, 0, ""),
+        ("apple_old_tampered_cd", ap(ca_=ca_old, tamper_cd=True), "DIGEST", 0, 0, ""),
+        ("apple_old_other_root", ap(cert(sw, lk, ca_n, ok, False, apple=["6.22"]), cert(ca_n, ok, root_n, xk, True), other_root), "LINK", 0, 0, ""),
+        ("apple_old_name_differs", ap(cert(sw, lk, inter_n, pk, False, apple=["6.22"]), cert(inter_n, pk, root_n, rk, True)), "POLICY", 0, 0, ""),
+        ("apple_old_no_marker", ap(cert(sw, lk, ca_n, pk, False), ca_old), "POLICY", 0, 0, ""),
+        ("apple_old_expired", ap(cert(sw, lk, ca_n, pk, False, apple=["6.22"], until=2020), cert(ca_n, pk, root_n, rk, True, until=2020)), "OK", 1, A | LV, ""),
+        ("apple_old_qa", ap(cert(sw, lk, ca_n, pk, False, apple=["6.22.1"]), ca_old), "KIND", 0, 0, ""),
         ("apple_qa", ap(cert(sw, lk, ca_n, pk, False, apple=["6.22.1"], critical_apple=True)), "KIND", 0, 0, ""),
         # Apple's names, no marker; Apple's names and markers under a root of one's own; the marker under other Apple CAs
         ("apple_names_only", ap(cert(sw, lk, ca_n, pk, False)), "POLICY", 0, 0, ""),

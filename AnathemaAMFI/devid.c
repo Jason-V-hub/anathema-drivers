@@ -482,6 +482,11 @@ static const struct { u8 n, arc[4]; u64 flags; } APPLE_EXT[] = {
 #define FLAG_DEVELOPER_ID 0x20ull
 #define FLAG_MAC_APP_STORE 0x40ull
 #define FLAG_MAC_PLATFORM 0x100000ull
+/* The older chain of Apple's own programs: the same leaf (6.22) under the intermediate that has no Apple extension. A
+ * release Mac counts it too; only the boot argument amfi_ready_to_roll (Apple's practice for a change of keys) stops
+ * that (spec 27, 1). The QA chain (0x800000000000) counts on Apple's own machines only, so never here. */
+#define FLAG_MAC_PLATFORM_OLD 0x8ull
+int anx_devid_ready_to_roll;
 
 /* index into APPLE_EXT of an Apple OID, -1 for any other Apple OID, -2 for a non-Apple one (all arcs here are < 128) */
 static int apple_ext(const struct tlv *o) {
@@ -1748,9 +1753,11 @@ int anx_devid_check_profile(const u8 *sb, size_t len, const u8 *cd, const struct
     flags = cert_flags(&w->certs[leaf], 0) & cert_flags(&w->certs[inter], 1) & APPLE_ROOT_FLAGS;
     out->chain_flags = flags;
     if (!(flags & POLICY_MASK) || (flags & ~cert_flags(&w->certs[leaf], 0))) return fin(out, ANX_DV_POLICY);
-    if (flags & FLAG_MAC_PLATFORM) {
-        if (dh < ANX_H_SHA256 || sh < ANX_H_SHA256 || w->certs[leaf].sig_hash < ANX_H_SHA256 ||
-            w->certs[inter].sig_hash < ANX_H_SHA256 || !apple_form(sb, len, cd, cd_n, cdh, keep))
+    if (flags & (FLAG_MAC_PLATFORM | (anx_devid_ready_to_roll ? 0 : FLAG_MAC_PLATFORM_OLD))) {
+        /* Apple signed the old chain's certificates with SHA-1; the code itself still needs better */
+        int old = !(flags & FLAG_MAC_PLATFORM);
+        if (dh < ANX_H_SHA256 || sh < ANX_H_SHA256 || (old ? 0 : w->certs[leaf].sig_hash < ANX_H_SHA256 ||
+            w->certs[inter].sig_hash < ANX_H_SHA256) || !apple_form(sb, len, cd, cd_n, cdh, keep))
             return fin(out, ANX_DV_APPLE_FORM);
         out->kind = ANX_DEVID_APPLE;
     } else if (flags & FLAG_MAC_APP_STORE) out->kind = ANX_DEVID_APP_STORE;

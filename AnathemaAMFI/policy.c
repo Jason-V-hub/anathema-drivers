@@ -616,6 +616,9 @@ int anx_amfi_register(void) {
         v = 1;
         PE_parse_boot_argn("anx_apple", &v, sizeof v);
         anx_apple = v != 0;
+        v = 0;
+        PE_parse_boot_argn("amfi_ready_to_roll", &v, sizeof v);
+        anx_devid_ready_to_roll = v != 0;
         v = 1;
         PE_parse_boot_argn("anx_devid_refuse", &v, sizeof v);
         anx_devid_refuse = v != 0;

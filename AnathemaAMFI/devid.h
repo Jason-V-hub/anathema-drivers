@@ -145,6 +145,7 @@ int anx_devid_has_cms(const uint8_t *sb, size_t len);
 int anx_devid_cms_names_apple(const uint8_t *sb, size_t len);
 /* 1 if the CMS holds the marker of Apple's software signing certificate (1.2.840.113635.100.6.22) anywhere. Proves
  * nothing; it spares every other program the second check. */
+extern int anx_devid_ready_to_roll; /* amfi_ready_to_roll: Apple's old chain does not count */
 int anx_devid_cms_marks_apple(const uint8_t *sb, size_t len);
 
 /* What the exec hook (policy.c, vnode_check_signature) answers, decided here so the host tests see it. A refusal is an
