@@ -60,3 +60,28 @@ or access the GPU.
 
 To test the checker with temporary synthetic files and Python 3, run
 `python3 -IB tests/test_xtx_c8_pins.py`. This test needs no firmware.
+
+## C8 firmware bridge on the host
+
+Run the C11 and C++17 synthetic loan tests with no firmware files.
+
+    CC=clang CXX=clang++ SANITIZE=1 bash tests/run_xtx_c8_bridge.sh
+
+For an additional C11 check, set XTX_C8_DIR to the absolute path of a
+directory containing the eleven uncompressed .bin files named in
+probe/xtx_c8_pins.h. Use the amdgpu directory itself.
+
+    XTX_C8_DIR=/path/to/linux-firmware/amdgpu CC=clang CXX=clang++ SANITIZE=1 bash tests/run_xtx_c8_bridge.sh
+
+The optional test reads local files into memory, then uses mock file
+callbacks and the shared SHA-256 implementation. It checks every returned
+loan against the input and its pin, parses SOS, SMU and SDMA layouts, then
+changes one byte in each image in turn. Each failed intake must expose
+zero loans and free every allocation. An unchanged reload must succeed.
+The test does not modify the supplied files or contact a GPU.
+
+Overlapping loans have distinct addresses. Release each loan exactly once
+with its original name, address and size. The interface cannot distinguish
+a stale release after an address has been reused. The test covers the
+pinned set only. It cannot establish that the driver requests precisely
+these files or that PSP accepted them.
