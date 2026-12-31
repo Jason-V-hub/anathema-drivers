@@ -22,9 +22,11 @@ static int fixture_clock(clockid_t id, struct timespec *ts)
 #include "transport.inc"
 #undef clock_gettime
 #include "client_open.inc"
+#define do_ioctl andrm_ioctl
 #define do_map andrm_mmap
 #define do_unmap andrm_munmap
 #include "client_maps.inc"
+#undef do_ioctl
 #undef do_map
 #undef do_unmap
 #define BACKEND "Mock XTX"
@@ -261,7 +263,9 @@ static const char *expected(enum scenario which)
     switch (which) {
     case OK: case PROBE: return NULL;
     case IGPU: case WRONG_BOARD: return "wrong device or family";
-    case NO_RING: case WRONG_ENGINE: return "GC 11.0 and SDMA 6.0 ring 0 required";
+    case FAIL_DEVICE: return "device query failed";
+    case FAIL_GFX: case FAIL_DMA: return "IP query failed";
+    case NO_BLOCKS: case NO_RING: case WRONG_ENGINE: return "GC 11.0 and SDMA 6.0 ring 0 required";
     case MISSING_IP: case MIXED_IP: return "missing or conflicting hardware IP discovery versions";
     case SHORT_VM: case BAD_ALIGN: return "incompatible VM or IB alignment";
     case ALIAS: case CPU_ALIAS: case MAP_NULL: return "private buffer allocation, mapping or identity failed";
@@ -296,6 +300,18 @@ int main(void)
     REJECT(revision);
     REJECT(func);
 #undef REJECT
+    /* A different Radeon can own the only service. Its reply identifies it
+     * even though the XTX client must stop before sending any DRM requests. */
+    info = (struct anradeon_info){ANRADEON_ABI, 0x1002, 0x13c0, 0x1234, 0xabcd, 0x81, 0x75, 0, 0};
+    assert(xtx_open_node() < 0 && opened == closed && !requests);
+
+    /* Bus and slot can change between boots. They are observations only. */
+    info = board;
+    info.bus = 0x2a;
+    info.slot = 0x1b;
+    int moved = xtx_open_node();
+    assert(moved >= 0 && !requests);
+    assert(!andrm_close(moved) && opened == closed);
     info = board;
     unsigned replayed = 0;
     for (test = 0; test < COUNT; ++test) {
@@ -308,17 +324,22 @@ int main(void)
         waits = queries = 0;
         int fd = xtx_open_node();
         assert(fd >= 0);
-        struct transport t = {fd, andrm_ioctl, map_bo, unmap_bo};
-        const char *err = run_copy(&t, test != PROBE, 0x12597631u + test);
+        const char *err = xtx_run(fd, test != PROBE, 0x12597631u + test);
         const char *want = expected(test);
         assert(want ? err && !strcmp(err, want) : !err);
-        assert(mapped == released && (test != PROBE || (!created && requests == 3)));
+        assert(mapped == released);
+        if (test == FAIL_DEVICE || test == IGPU || test == WRONG_BOARD)
+            assert(requests == 1 && !created);
+        else if (test == FAIL_GFX)
+            assert(requests == 2 && !created);
+        else if (test == PROBE || test == FAIL_DMA || test == NO_BLOCKS || test == NO_RING)
+            assert(requests == 3 && !created);
         assert(submitted == (test == OK || test >= NO_FENCE));
         assert(waited == (test == OK || test >= TIMEOUT));
         assert(retries == (test == TIMEOUT));
         assert(!andrm_close(fd) && opened == closed);
     }
-    printf("Host only: 10 open refusals and %u XTX-04 scenarios passed via andrm and gate checks\n", (unsigned)replayed);
+    printf("Host only: 11 open refusals and %u XTX-04 scenarios passed via andrm and gate checks\n", (unsigned)replayed);
     check_waits();
     /* Fail each CPU mapping. andrm returns MAP_FAILED and map_bo returns
      * NULL. The fixture's drop() checks every unique address in order. */

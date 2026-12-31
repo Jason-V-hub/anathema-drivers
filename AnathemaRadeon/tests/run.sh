@@ -24,6 +24,9 @@ echo "== desktop display register layouts"
   bash "$T/run_mes_gate.sh"
 )
 
+echo "== SDMA copies against the AMD writers"
+python3 -IB "$T/xtx/compare_sdma.py"
+
 echo "== rules of single files"
 cd "$T"
 for t in screens_test gate_rules smu_rules; do
@@ -48,6 +51,11 @@ python3 -I "$R/build.py" --host-test "$out/layer"
 
 echo "== amdgpu on the pretend Cezanne"
 python3 -I "$R/build.py" --chip-test "$out/chip"
+
+echo "== P0 and amdgpu on the same discovery records"
+for profile in apu dgpu; do
+  "$out/chip/discovery" "$profile"
+done
 
 # one run of the program: log name, then settings and arguments
 cez() {

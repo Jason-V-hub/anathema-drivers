@@ -18,7 +18,10 @@ card() {	# DIRECTORY, OPT, SAN
 	done
 	for i in 1 2 3 4 5 6 7 8 9 10 11; do wait -n; done
 	nice -n 39 clang ${3:+-fsanitize=address,undefined} "$1"/card/*.o $(ls "$1"/hal/*.o) -lpthread -o "$1/test_card"
-	ASAN_OPTIONS=detect_leaks=0 GLIBC_TUNABLES=glibc.malloc.perturb=165 timeout 1200 $LOW "$1/test_card"
+	local c p= bad=0		# each chip by itself: with other work on the PC one takes six minutes
+	for c in 0 1 2 3 4 5; do CARD=$c CARDS=$((c + 1)) ASAN_OPTIONS=detect_leaks=0 GLIBC_TUNABLES=glibc.malloc.perturb=165 timeout 1200 $LOW "$1/test_card" > "$1/chip$c.txt" 2>&1 & p="$p $!"; done
+	c=0; for p in $p; do wait $p || { bad=$?; echo "chip $c ended $bad"; }; cat "$1/chip$c.txt"; c=$((c + 1)); done
+	return $bad
 }
 O=$O bash test/ath9k/rate.sh
 card "$O" -O1 "-fsanitize=address,undefined -fno-sanitize=alignment,shift,shift-base,function"

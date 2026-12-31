@@ -137,6 +137,13 @@ int main()
 	assert(anaPictureEvery(60, 0.25, true) == 30 && anaPictureEvery(60, 0.0001, true) == 0.1); // Weather's sky stands still
 	assert(anaMetalOn(kAnaMetalDefault) && anaMetalOn(kAnaMetalArg));
 	assert(!anaMetalOn(kAnaMetalOff) && !anaMetalOn(kAnaMetalApps) && !anaMetalOn(kAnaMetalNoAccel));
+	// A different framebuffer ends the wait even if one of our outputs is still unready.
+	assert(!strcmp(anaScreenWaitEnded(true, false), "another framebuffer is present"));
+	assert(!strcmp(anaScreenWaitEnded(true, true), "another framebuffer is present and AnathemaFB is not ready"));
+	assert(!strcmp(anaScreenWaitEnded(false, false), "timed out waiting for AnathemaFB"));
+	assert(!strcmp(anaScreenWaitEnded(false, true), "timed out waiting for all AnathemaFB outputs"));
+	assert(strstr(anaMetalWhy(kAnaMetalApps), "no 3D support reported"));
+	assert(strstr(anaMetalWhy(kAnaMetalNoAccel), "no 3D support reported"));
 	// pipes: by default wherever Metal is on the pipe's device; anaiop=0 off
 	assert(anaPipesOn(true, true, false, 0) && anaPipesOn(true, true, true, 1));
 	assert(!anaPipesOn(true, true, true, 0) && !anaPipesOn(false, true, true, 1) && !anaPipesOn(true, false, false, 0));

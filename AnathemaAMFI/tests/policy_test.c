@@ -49,7 +49,8 @@ void clock_get_calendar_microtime(unsigned long *s, unsigned int *u) { *s = 1766
 const unsigned char anx_apple_roots[1];
 const unsigned int anx_apple_roots_len;
 const struct anx_tc_room anx_tc_room;
-int anx_rules_platform_mark;
+int anx_rules_platform_mark, anx_rules_ents_object = 1;
+uint64_t anx_ents_filled, anx_ents_malformed;
 int anx_amfi_take_over(void) { return 0; }
 static int screen_told, screen_error, told_first, expected_first, policy_error, thread_error;
 void anx_launchd_go(void) { told_first = screen_told; }

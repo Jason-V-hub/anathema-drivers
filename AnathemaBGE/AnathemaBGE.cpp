@@ -1,7 +1,8 @@
-/* AnathemaBGE: Anathema's driver for Broadcom's BCM57765 family of gigabit Ethernet controllers (BCM57761, 57762,
- * 57765, 57766, 57781, 57782, 57785, 57786; the BCM57762 is the chip in Thunderbolt Ethernet adapters), as an
- * IOEthernetController. This file is the IOKit side, written for Anathema after AnathemaRE; the chip is handled by
- * the port of OpenBSD's bge(4) and brgphy(4) in bge.cpp and brgphy.cpp (BSD licences, see their headers).
+/* AnathemaBGE: Anathema's driver for Broadcom's PCI Express gigabit Ethernet controllers without an APE: the BCM57765
+ * family (the BCM57762 is the chip in Thunderbolt Ethernet adapters) and the older BCM5721 to 5787 and 57780
+ * (kDevices below, README.md), as an IOEthernetController. This file is the IOKit side, written for Anathema after
+ * AnathemaRE; the chip is handled by the port of OpenBSD's bge(4) and brgphy(4) in bge.cpp and brgphy.cpp (BSD
+ * licences, see their headers).
  *
  * Why not Apple's own AppleBCM5701Ethernet, which 27.3 ships and which matches these chips: it attaches, but its
  * start() fails to get a single device address for its DMA buffers ("MyAllocIOBuffer - failed to get physical
@@ -10,8 +11,7 @@
  * Design: the standard receive ring (512 BDs), receive return ring (1024) and send ring (512) live in physically
  * contiguous blocks; every ring slot has a fixed 2 KB DMA buffer that frames are copied through, so no mbuf is
  * handed to the chip. Receive checksums are reported for IPv4 TCP/UDP; transmit checksums are left to the stack. No
- * TSO, no jumbo frames, no hardware VLAN tagging, no wake-on-LAN. MSI with tagged status, as bge(4) uses on these
- * chips. */
+ * TSO, no jumbo frames, no hardware VLAN tagging, no wake-on-LAN. MSI and tagged status where bge(4) uses them. */
 #include <IOKit/IOLib.h>
 #include <IOKit/IOWorkLoop.h>
 #include <IOKit/IOTimerEventSource.h>
@@ -132,8 +132,13 @@ private:
 #define super IOEthernetController
 OSDefineMetaClassAndStructors(AnathemaBGE, IOEthernetController)
 
-/* the BCM57765-family PCI IDs bge(4) attaches to (OpenBSD if_bge.c bge_devices) */
-static const uint16_t kDevices[] = { 0x16b0, 0x1682, 0x16b4, 0x1686, 0x16b1, 0x16b7, 0x16b5, 0x16b3 };
+/* the PCI IDs bge(4) attaches to (OpenBSD if_bge.c bge_devices): the BCM57765 family, then the older PCI Express chips
+ * without an APE: 5721 5722 5723 5751 5751F 5751M 5752 5752M 5753 5753F 5753M 5754 5754M 5755 5755M 5756
+ * 5764 5784 5785F 5785G 5786 5787 5787F 5787M 5789 57760 57780 57788 57790 */
+static const uint16_t kDevices[] = { 0x16b0, 0x1682, 0x16b4, 0x1686, 0x16b1, 0x16b7, 0x16b5, 0x16b3, 0x16b2, 0x16b6,
+    0x1659, 0x165a, 0x165b, 0x1677, 0x167e, 0x167d, 0x1600, 0x1601, 0x16f7, 0x16fe, 0x16fd, 0x167a,
+    0x1672, 0x167b, 0x1673, 0x1674, 0x1684, 0x1698, 0x16a0, 0x1699, 0x169a, 0x169b, 0x167f, 0x1693,
+    0x169d, 0x1690, 0x1692, 0x1691, 0x1694 };
 
 /* ---- callbacks from the port */
 
@@ -376,6 +381,13 @@ bool AnathemaBGE::start(IOService *provider) {
         if (msiIndex >= 0) sc.bge_flags |= BGE_MSI;
 
         if (bge_attach_chip(&sc) != 0) { LOG("chip setup failed"); goto fail; }
+        if (msiIndex >= 0 && !(sc.bge_flags & BGE_MSI)) {
+            /* the first BCM5750s: their MSI does not work (bge_can_use_msi), the line does */
+            msiIndex = -1;
+            for (index = 0; pci->getInterruptType(index, &type) == kIOReturnSuccess; index++)
+                if (!(type & kIOInterruptTypePCIMessaged)) { msiIndex = index; break; }
+            if (msiIndex < 0) { LOG("no interrupt line, and this chip's MSI does not work"); goto fail; }
+        }
 
         irq = IOFilterInterruptEventSource::filterInterruptEventSource(this,
             OSMemberFunctionCast(IOInterruptEventAction, this, &AnathemaBGE::interrupt),
@@ -402,6 +414,7 @@ bool AnathemaBGE::start(IOService *provider) {
             {&medium1000, kIOMediumEthernet1000BaseT | kIOMediumOptionFullDuplex, 1000000000},
         };
         for (auto &e : list) {
+            if (e.speed > 100000000 && (sc.bge_phy_flags & BGE_PHY_10_100_ONLY)) continue;
             IONetworkMedium *m = IONetworkMedium::medium(e.type, e.speed);
             if (!m) goto fail;
             IONetworkMedium::addMedium(media, m);

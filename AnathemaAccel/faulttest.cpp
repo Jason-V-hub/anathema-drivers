@@ -44,8 +44,8 @@ static void radeonBesideAnotherScreen()
 	assert(intel == "no accelerator from us");
 	// the line is the function's, not a fixed text
 	const std::string ga = file("AnathemaGA.cpp");
-	const size_t line = ga.find("but its picture is not AnathemaFB's: ");
-	assert(line != std::string::npos && ga.compare(line + 37, 2, "%s") == 0);
+	const size_t line = ga.find("anathema-ga: %s on %s, provider 0x%llx: %s\\n\", anaScreenWaitEnded(other, starting)");
+	assert(line != std::string::npos);
 	assert(ga.find("anaOtherScreen(pci->configRead16(kIOPCIConfigVendorID))", line) != std::string::npos);
 }
 

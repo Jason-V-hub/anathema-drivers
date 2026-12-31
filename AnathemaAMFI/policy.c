@@ -375,7 +375,11 @@ static int anx_devid_attach(struct vnode *vp, struct cs_blob *blob, unsigned int
  * Only while the mark is on (anx_rules_platform_mark: anx_tc_platform not off and a list whose checksum held): without
  * it no program is platform and Apple's own daemons, which hold these keys, would be refused too. THIS TIGHTENS A CHECK:
  * such a program used to run and hold what it declared. anx_ent_refuse=0 logs instead of refusing. */
-extern int anx_rules_platform_mark;
+extern int anx_rules_platform_mark, anx_rules_ents_object; /* amfi_rules.c */
+extern uint64_t anx_ents_filled, anx_ents_malformed;
+SYSCTL_INT(_kern, OID_AUTO, anx_ents, CTLFLAG_RD | CTLFLAG_LOCKED, &anx_rules_ents_object, 0, "rights tccd asks about passed on for trust cache programs, boot argument anx_ents");
+SYSCTL_QUAD(_kern, OID_AUTO, anx_ents_filled, CTLFLAG_RD | CTLFLAG_LOCKED, &anx_ents_filled, "signatures whose rights were passed on");
+SYSCTL_QUAD(_kern, OID_AUTO, anx_ents_malformed, CTLFLAG_RD | CTLFLAG_LOCKED, &anx_ents_malformed, "trust cache programs whose entitlements were not read (drivers included)");
 static int anx_ent_refuse = 1;
 static uint64_t anx_ent_refused;
 SYSCTL_INT(_kern, OID_AUTO, anx_ent_refuse, CTLFLAG_RD | CTLFLAG_LOCKED, &anx_ent_refuse, 0, "refuse non-platform code claiming restricted entitlements its signature does not allow, boot argument anx_ent_refuse");
@@ -533,6 +537,7 @@ int anx_amfi_register(void) {
     /* the AMFI interface's answers (amfi_rules.c), before any program runs: the category and team id rules follow the
      * mark; with no list loaded nothing is marked, so they keep every signature as it is, as with the mark off */
     anx_rules_platform_mark = anx_tc_platform && anx_tc.count > 0;
+    PE_parse_boot_argn("anx_ents", &anx_rules_ents_object, sizeof anx_rules_ents_object);
     anx_amfi_take_over();
     {
         int v = 1;
@@ -559,6 +564,9 @@ int anx_amfi_register(void) {
         else
             printf("AnathemaAMFI: no platform mark: restricted entitlements are not checked at exec\n");
     }
+    sysctl_register_oid(&sysctl__kern_anx_ents);
+    sysctl_register_oid(&sysctl__kern_anx_ents_filled);
+    sysctl_register_oid(&sysctl__kern_anx_ents_malformed);
     sysctl_register_oid(&sysctl__kern_anx_ent_refuse);
     sysctl_register_oid(&sysctl__kern_anx_ent_refused);
     sysctl_register_oid(&sysctl__kern_anx_devid);

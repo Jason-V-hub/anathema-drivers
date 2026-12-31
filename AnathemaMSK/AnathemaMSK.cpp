@@ -140,9 +140,10 @@ private:
 #define super IOEthernetController
 OSDefineMetaClassAndStructors(AnathemaMSK, IOEthernetController)
 
-/* the Yukon-2 PCI IDs msk(4) attaches to (OpenBSD if_msk.c mskc_devices); the 88E8036/8053 get no MSI there */
+/* the Yukon-2 PCI IDs msk(4) attaches to (OpenBSD if_msk.c mskc_devices); the 88E8036/8053 get no MSI there.
+ * 1186:4002 (D-Link DGE-560SX) is from FreeBSD's if_msk.c. Copper or fibre is read from the chip, not from here. */
 static const struct { uint16_t vendor, device; bool nomsi; } kDevices[] = {
-    {0x1186, 0x4001, false}, {0x1186, 0x4b02, false}, {0x1186, 0x4b03, false}, {0x1186, 0x4b00, false},
+    {0x1186, 0x4001, false}, {0x1186, 0x4002, false}, {0x1186, 0x4b02, false}, {0x1186, 0x4b03, false}, {0x1186, 0x4b00, false},
     {0x11ab, 0x4340, false}, {0x11ab, 0x4341, false}, {0x11ab, 0x4342, false}, {0x11ab, 0x4343, false},
     {0x11ab, 0x4344, false}, {0x11ab, 0x4345, false}, {0x11ab, 0x4346, false}, {0x11ab, 0x4347, false},
     {0x11ab, 0x4350, false}, {0x11ab, 0x4351, true},  {0x11ab, 0x4352, false}, {0x11ab, 0x4353, false},

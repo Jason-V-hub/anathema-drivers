@@ -86,6 +86,7 @@ bool a9k_hal_calibrate(struct a9k_hal *h, bool lengthy, bool *done);	/* false: t
 void a9k_hal_ani(struct a9k_hal *h);
 int a9k_hal_noise(struct a9k_hal *h);				/* dBm */
 bool a9k_hal_there(struct a9k_hal *h);
+bool a9k_hal_kept(struct a9k_hal *h, int slot);	/* the registers are as the last reset left them, and this key (-1: none) is in its place */
 
 /* what the hardware layer needs of the system; ath9k_drv.c has them */
 uint32_t a9k_os_read32(void *os, unsigned off);

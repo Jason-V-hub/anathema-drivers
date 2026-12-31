@@ -53,6 +53,8 @@ struct anx_ctr {
     char path[];
 };
 
+#define ANX_OWN_SELF 1
+#define ANX_OWN_GIVEN 2
 struct anx_proc {
     struct anx_proc *next;
     uint64_t uid; /* the kernel's unique id: never reused, an exec keeps it */
@@ -60,7 +62,9 @@ struct anx_proc {
     struct anx_ctr *ctr; /* NULL: no container */
     struct anx_prof *prof; /* the profile it runs (call 0), NULL: none evaluated */
     uint8_t sbx;           /* it has a sandbox: call 0 or 1, or a sandboxed parent */
-    uint8_t own;           /* its profile is one a program that is not the system's put on itself (or a parent did): enforced (sandbox.c, anx_own_rule) */
+    uint8_t own;           /* its profile is one a program that is not the system's put on itself (or a parent did): enforced (sandbox.c, anx_own_rule).
+                            * ANX_OWN_GIVEN: sandbox-exec put it on for its caller */
+    uint64_t inst;         /* which sandbox: the unique id of the process it was put on, the same in all its children */
     struct anx_exts ext;   /* the extensions it consumed (spec/14 §3.3): shared after a fork until one changes, kept over exec */
     /* the exec's "Sandbox" attribute for an app-sandboxed process (spec/17 §1.3 c): the profile name and container id
      * secinitd reads with call 51. NULL: none. Not inherited by a fork child; the next exec with an attribute replaces it. */
@@ -73,6 +77,7 @@ struct anx_procs {
     struct anx_proc *b[ANX_PROC_BUCKETS];
     int count;
     struct anx_prof *profs; /* every profile some process runs */
+    int given;              /* processes with ANX_OWN_GIVEN: 0 = the hooks of given.h have nothing to ask */
     int with_prof;          /* processes that run one: 0 = no hook has anything to evaluate */
     struct anx_proc *spare; /* empty entries for fork children (anx_proc_reserve) */
     int nspare;
@@ -253,6 +258,7 @@ static void anx_proc_del(struct anx_procs *t, uint64_t uid) {
         anx_proc_unstash(e);
         anx_ext_free_all(&e->ext);
         if (e->prof) t->with_prof--;
+        if (e->own == ANX_OWN_GIVEN) __atomic_fetch_sub(&t->given, 1, __ATOMIC_RELAXED);
         anx_prof_drop(t, e->prof);
         anx_mem_free(e, sizeof *e);
         return;
@@ -277,7 +283,8 @@ static int anx_proc_fork(struct anx_procs *t, uint64_t parent, uint64_t child, i
         c->prof = p->prof;
         c->prof->refs++;
         t->with_prof++;
-        c->own = p->own;
+        c->own = p->own, c->inst = p->inst;
+        if (c->own == ANX_OWN_GIVEN) __atomic_fetch_add(&t->given, 1, __ATOMIC_RELAXED);
     }
     c->sbx |= p->sbx;
     if (!c->ext.s) anx_ext_share(&c->ext, &p->ext), c->ext.uid = p->ext.uid;
@@ -295,7 +302,8 @@ static int anx_proc_fork(struct anx_procs *t, uint64_t parent, uint64_t child, i
 static inline int anx_proc_apply(struct anx_procs *t, uint64_t uid, int pid, struct anx_prof *prof, int enforce, int own, int *what) {
     struct anx_proc *e = anx_proc_add(t, uid, pid);
     if (!e) return 12;
-    if (prof && e->prof == prof) {
+    /* already has it. Unless sandbox-exec asks and it is only reported: then it would run unheld, so refuse below */
+    if (prof && e->prof == prof && (own != ANX_OWN_GIVEN || e->own == ANX_OWN_GIVEN)) {
         *what = ANX_APPLY_SAME;
         return 0;
     }
@@ -303,7 +311,9 @@ static inline int anx_proc_apply(struct anx_procs *t, uint64_t uid, int pid, str
     if (e->sbx && (enforce || e->own)) return 1;
     e->sbx = 1;
     if (prof && !e->prof) {
-        e->own = own && *what == ANX_APPLY_NEW;
+        e->own = *what == ANX_APPLY_NEW ? (uint8_t)own : 0;
+        e->inst = uid;
+        if (e->own == ANX_OWN_GIVEN) __atomic_fetch_add(&t->given, 1, __ATOMIC_RELAXED);
         e->prof = prof;
         prof->refs++;
         t->with_prof++;

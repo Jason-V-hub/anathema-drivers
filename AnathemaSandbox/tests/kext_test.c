@@ -47,7 +47,7 @@ void kfree_data_external(void *p, vm_size_t n) { fk_free(p, n, "kfree_data"); }
 /* ---- processes and their signatures ---- */
 struct cs_blob { const char *xml; size_t len; int err; };
 struct vnode { char path[256]; int type, refs, getattrs, nameless /* loaded by its number: its folder is not in memory */; struct cs_blob *csb; };
-struct proc { int pid, ver, uid, refs, platform, tc; const char *ident; uint64_t uniq; char name[33]; const char *ents[8]; /* held as true, or "key=string" */ struct vnode *exe; };
+struct proc { int pid, ppid, pgrp, ver, uid, refs, platform, tc; const char *ident; uint64_t uniq; char name[33]; const char *ents[8]; /* held as true, or "key=string" */ struct vnode *exe; };
 static struct proc P[600];
 static int nproc_;
 static struct proc *cur;
@@ -96,6 +96,8 @@ char *IOTaskGetEntitlement(task_t t, const char *e) {
 }
 uint32_t cs_entitlement_flags(struct proc *p) { return 0; }
 int cs_restricted(struct proc *p) { return 0; }
+int proc_ppid(struct proc *p) { return p->ppid; }
+int proc_pgrpid(struct proc *p) { return p->pgrp; }
 int proc_isinitproc(struct proc *p) { return p->pid == 1; }
 static struct proc *platform_;
 int csproc_get_platform_binary(struct proc *p) { return p == platform_ || p->tc; }
@@ -678,8 +680,337 @@ static void test_own(void) {
     exits(kid), exits(sys), exits(boxed), exits(ent), exits(late), exits(bad);
     init->pid = 9999;
 }
-/* launchd as platform code: the trust list is there, so ansb_enforce_own holds somebody */
+/* rule 4: sandbox-exec, known by its signature, is held to the profile it was given, and so are what it execs and all children */
+static void test_given(void) {
+    struct vnode *f = mkfile("/own", VREG), *ok = mkfile("/other", VREG);
+    struct proc *sx = mkproc("sandbox-exec", 501), *kid = mkproc("touch", 501), *grand = mkproc("cat", 501), *fake = mkproc("sandbox-exec", 501),
+                *off = mkproc("sandbox-exec", 501), *sys = mkproc("sandbox-exec", 501);
+    sx->tc = off->tc = sys->tc = 1, sx->ident = off->ident = fake->ident = "com.apple.sandbox-exec", sys->ident = "com.apple.mdworker";
+    mkprof(1, ANX_F_PATH, "\x45/other\x0f\x0a", 0, 5, 0);
+    anx_enforce_own = 3;
+    assert(!apply(off, 0) && opens(off, f));
+    anx_enforce_own = 4;
+    assert(opens(off, f)); /* what already ran stays as it was */
+    assert(!apply(sx, 0) && !opens(sx, f) && opens(sx, ok));
+    assert(strstr(out_, "sandbox-exec (com.apple.sandbox-exec) puts a sandbox on itself: held to it, and what it starts"));
+    strcpy(sx->name, "sh"), sx->ident = "com.apple.sh"; /* it execs the program: the same process */
+    assert(!opens(sx, f));
+    assert(!forks(sx, kid) && !opens(kid, f) && !forks(kid, grand));
+    exits(sx), exits(kid);
+    assert(!opens(grand, f) && opens(grand, ok));
+    /* a second sandbox from inside doesn't get it out */
+    grand->tc = 1, grand->ident = "com.apple.sandbox-exec";
+    mkprof(1, ANX_F_PATH, "\x43/own\x0f\x0a", 0, 5, 0);
+    assert(apply(grand, 0) == EPERM && !opens(grand, f));
+    /* not by the name, nor by the identifier alone */
+    mkprof(1, ANX_F_PATH, "\x45/other\x0f\x0a", 0, 5, 0);
+    assert(!apply(sys, 0) && opens(sys, f) && !apply(fake, 0) && opens(fake, f));
+    anx_enforce_own = 0;
+    exits(grand), exits(fake), exits(off), exits(sys);
+}
+/* ---- the hooks of given.h: asked only for what sandbox-exec started ---- */
+struct fsock { int dom, type, proto; struct sockaddr_storage me, peer; int err; };
+int sock_gettype(socket_t s, int *d, int *t, int *p) { if (s->err) return s->err; return *d = s->dom, *t = s->type, *p = s->proto, 0; }
+int sock_getsockname(socket_t s, struct sockaddr *a, int n) { assert(!locked); return memcpy(a, &s->me, (size_t)n), 0; }
+int sock_getpeername(socket_t s, struct sockaddr *a, int n) { assert(!locked); return s->peer.ss_len ? (memcpy(a, &s->peer, (size_t)n), 0) : ENOTCONN; }
+static int ifrefs;
+/* this computer is 10.0.0.5 and fe80::5; the search compares the whole address, so port and rest must be cleared */
+ifaddr_t ifaddr_withaddr(const struct sockaddr *a) {
+    static const uint8_t v4[16] = { 16, 2, 0, 0, 10, 0, 0, 5 }, v6[28] = { 28, 30, 0, 0, 0, 0, 0, 0, 0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5 };
+    if (memcmp(a, v4, 16) && (a->sa_len != 28 || memcmp(a, v6, 28))) return 0;
+    return ifrefs++, (ifaddr_t)&ifrefs;
+}
+void ifaddr_release(ifaddr_t i) { assert(i); ifrefs--; }
+static struct sockaddr *sa(int fam, const char *addr, int port) { /* addr: the raw bytes, 4 or 16 */
+    static struct sockaddr_storage s[4];
+    static int k;
+    uint8_t *b = (uint8_t *)&s[k = (k + 1) % 4];
+    memset(b, 0, 128), b[0] = fam == AF_INET ? 16 : 28, b[1] = (uint8_t)fam, b[2] = (uint8_t)(port >> 8), b[3] = (uint8_t)port;
+    memcpy(b + (fam == AF_INET ? 4 : 8), addr, fam == AF_INET ? 4 : 16);
+    return (struct sockaddr *)b;
+}
+/* everything allowed; the operations of ops (ended by -1) start at the profile's first node */
+static void mkops(const int *ops, unsigned n, int id, const char *s, unsigned arg, unsigned flags, unsigned flags2) {
+    mkprof(n, id, s, arg, flags, flags2);
+    for (int op = 0; op < ANX_SB_OPS; op++) w16(ANX_SB_HDR + 2 * (uint32_t)op, n + 2);
+    for (; *ops >= 0; ops++) w16(ANX_SB_HDR + 2 * (uint32_t)*ops, 0);
+}
+static void netdata(int kind, int host, int port) { uint32_t o = prof_len; prof[o] = (uint8_t)kind, prof[o + 1] = (uint8_t)host, w16(o + 2, (unsigned)port), prof_len += 8; }
+static struct proc *given(void) {
+    struct proc *p = mkproc("sandbox-exec", 501);
+    p->tc = 1, p->ident = "com.apple.sandbox-exec", p->pgrp = p->pid;
+    assert(!apply(p, 0));
+    return p;
+}
 static void trusted_launchd(int on) { struct proc *i = proc_find(1); if (!i) i = mkproc("launchd", 0), i->pid = 1, i->refs++; i->tc = on; proc_rele(i); }
+/* an app launchd put under the same profile: held by the old hooks, and the new ones have no business with it */
+static struct proc *boxed(void) {
+    struct proc *p = mkproc("app", 501);
+    trusted_launchd(1);
+    assert(!apply(p, 0));
+    trusted_launchd(0);
+    return p;
+}
+/* by its slot, so a wrong one fails; integers and pointers go in the same places with and without the ... on x86-64 */
+#define HOOK(slot, ...) (((int (*)(kauth_cred_t, ...))(uintptr_t)anx_ops[slot])(__VA_ARGS__))
+#define AS(p, expr) ({ struct proc *o_ = cur; cur = (p); int e_ = (expr); cur = o_; assert(!locked); for (int i_ = 0; i_ < nproc_; i_++) assert(P[i_].pid == 1 || !P[i_].refs); e_; })
+static struct vnode *G_f, *G_d, *G_f2;
+static struct componentname G_cn = { "new/rest", 3 };
+static int file_case(int k) {
+    struct attrlist finder = { 5, 0, 0x4000 }, mode = { 5, 0, 0x20000 }, both = { 5, 0, 0x24000 };
+    struct timespec t = { 1, 2 };
+    typedef int st(kauth_cred_t, struct vnode *, void *, struct timespec, struct timespec);
+    switch (k) {
+    case 0: return HOOK(281, (kauth_cred_t)0, (kauth_cred_t)0, G_f, (void *)0);
+    case 1: return HOOK(270, (kauth_cred_t)0, G_f, (void *)0);
+    case 2: return HOOK(259, (kauth_cred_t)0, G_f, (void *)0, &mode, (uint64_t)0);
+    case 3: return HOOK(265, (kauth_cred_t)0, G_f, (void *)0);
+    /* access(2): the MAC framework hands the policy the mode moved up by 6 (ACCESS_MODE_TO_VNODE_MASK, security/mac_vfs.c) */
+    case 4: return HOOK(252, (kauth_cred_t)0, G_f, (void *)0, 4 << 6);
+    case 5: return HOOK(252, (kauth_cred_t)0, G_f, (void *)0, 2 << 6);
+    case 6: return HOOK(252, (kauth_cred_t)0, G_f, (void *)0, 1 << 6);
+    case 7: return HOOK(260, (kauth_cred_t)0, G_f, (void *)0, "user.a", (void *)0);
+    case 8: return HOOK(276, (kauth_cred_t)0, G_f, (void *)0, "user.a", (void *)0);
+    case 9: return HOOK(256, (kauth_cred_t)0, G_f, (void *)0, "user.a");
+    case 10: return HOOK(278, (kauth_cred_t)0, G_f, (void *)0, (mode_t)0644);
+    case 11: return HOOK(278, (kauth_cred_t)0, G_f, (void *)0, (mode_t)04755);
+    case 12: return HOOK(279, (kauth_cred_t)0, G_f, (void *)0, 1u, 1u);
+    case 13: return HOOK(277, (kauth_cred_t)0, G_f, (void *)0, 2ul);
+    case 14: return ((st *)(uintptr_t)anx_ops[280])(0, G_f, 0, t, t);
+    case 15: return HOOK(320, (kauth_cred_t)0, G_f, (void *)0, (void *)0);
+    case 16: return HOOK(275, (kauth_cred_t)0, G_f, (void *)0, &finder);
+    case 17: return HOOK(275, (kauth_cred_t)0, G_f, (void *)0, &mode);
+    case 18: return HOOK(275, (kauth_cred_t)0, G_f, (void *)0, &both);
+    case 19: return HOOK(264, (kauth_cred_t)0, G_d, (void *)0, G_f, (void *)0, &G_cn);
+    case 20: return HOOK(248, (kauth_cred_t)0, G_d, (void *)0, G_f, (void *)0, &G_cn);
+    case 21: return HOOK(82, (kauth_cred_t)0, G_d, (void *)0, (void *)0, (void *)0, G_f, (void *)0, &G_cn, 0644, 0);
+    case 22: return HOOK(257, (kauth_cred_t)0, G_f, (void *)0, G_f2, (void *)0);
+    case 23: return HOOK(78, (kauth_cred_t)0, G_f, (void *)0, G_f2, (void *)0);
+    case 24: return HOOK(305, (kauth_cred_t)0, G_d, (void *)0, &G_cn, (void *)0);
+    case 25: return HOOK(306, (kauth_cred_t)0, G_f, (void *)0, (socket_t)0);
+    case 26: return HOOK(273, (kauth_cred_t)0, G_f, (void *)0);
+    case 27: return HOOK(254, (kauth_cred_t)0, G_d, (void *)0, &G_cn);
+    case 28: return HOOK(312, (kauth_cred_t)0, G_f, (void *)0, (void *)0, (void *)0);
+    }
+    return -1;
+}
+static void test_given_files(void) {
+    /* what each asks, by the operation's number in spec/14 */
+    static const int want[29][5] = { { 27, -1 }, { 27, -1 }, { 27, -1 }, { 27, -1 }, { 26, -1 }, { 37, -1 }, { 125, -1 }, { 28, -1 }, { 45, -1 }, { 45, -1 },
+        { 40, -1 }, { 40, 42, -1 }, { 41, -1 }, { 39, -1 }, { 43, -1 }, { 35, -1 }, { 38, -1 }, { 34, -1 }, { 38, 34, -1 }, { 19, 36, -1 }, { 15, 26, 36, -1 },
+        { 26, 36, -1 }, { 25, 34, -1 }, { 44, 36, -1 }, { 116, -1 }, { 117, -1 }, { 29, -1 }, { 14, -1 }, { 30, -1 } };
+    G_d = mkfile("/gd", VDIR), G_f = mkfile("/gd/f", VREG), G_f2 = mkfile("/gd/g", VREG);
+    struct proc *app = mkproc("app", 501);
+    for (int k = 0; k < 29; k++) {
+        /* everything but what it asks is denied: it goes through */
+        int rest[ANX_SB_OPS + 1], n = 0;
+        for (int op = 0; op < ANX_SB_OPS; op++) { int in = 0; for (int j = 0; want[k][j] >= 0; j++) in |= want[k][j] == op; if (!in) rest[n++] = op; }
+        rest[n] = -1;
+        mkops(rest, 0, 0, 0, 0, 5, 0);
+        struct proc *p = given();
+        if (AS(p, file_case(k))) fprintf(stderr, "file hook case %d asks something else\n", k), abort();
+        exits(p);
+        for (int j = 0; want[k][j] >= 0; j++) { /* each one alone refuses it */
+            int one[2] = { want[k][j], -1 };
+            mkops(one, 0, 0, 0, 0, 5, 0);
+            p = given();
+            if (AS(p, file_case(k)) != EPERM) fprintf(stderr, "file hook case %d doesn't ask %d\n", k, want[k][j]), abort();
+            struct proc *box = boxed();
+            assert(!AS(app, file_case(k)) && !AS(box, file_case(k))); /* somebody else, while it runs */
+            exits(box);
+            exits(p);
+            anx_enforce_own = 3; /* the way back: attached, reported by the old hooks alone */
+            p = given();
+            assert(!AS(p, file_case(k)));
+            exits(p), anx_enforce_own = 7;
+        }
+    }
+    /* the new name is what a link is asked about, not the folder */
+    static const int create[] = { 36, -1 }, xw[] = { 45, -1 };
+    mkops(create, 1, ANX_F_PATH, "\x46/gd/new\x0f\x0a", 0, 0, 5);
+    struct proc *p = given();
+    assert(AS(p, file_case(19)) == EPERM);
+    G_cn.cn_nameptr = "old/rest";
+    assert(!AS(p, file_case(19)));
+    G_cn.cn_nameptr = "new/rest", exits(p);
+    /* an extended attribute by name */
+    mkops(xw, 1, 3, "\x45user.a\x0f\x0a", 0, 5, 0);
+    p = given();
+    assert(!AS(p, file_case(8)) && AS(p, HOOK(276, (kauth_cred_t)0, G_f, (void *)0, "user.b", (void *)0)) == EPERM);
+    exits(p), exits(app);
+}
+static void test_given_sockets(void) {
+    static const int out[] = { 117, -1 }, in[] = { 115, -1 }, bind_[] = { 116, -1 }, sys[] = { 194, -1 };
+    static const char lo[] = "\x7f\0\0\1", me[] = "\x0a\0\0\5", far[] = "\1\2\3\4", any[16] = "", lo6[16] = { [15] = 1 }, far6[16] = { 0x20, 1, [15] = 9 }, me6[16] = { (char)0xfe, (char)0x80, [15] = 5 },
+                      map_lo[16] = { [10] = (char)0xff, [11] = (char)0xff, 127, 0, 0, 1 }, map_far[16] = { [10] = (char)0xff, [11] = (char)0xff, 1, 2, 3, 4 };
+    struct fsock t4 = { AF_INET, 1, 6 }, t6 = { AF_INET6, 1, 6 }, un = { AF_UNIX, 1, 0 }, bad = { .err = EINVAL };
+    struct proc *app = mkproc("app", 501);
+#define CON(s, a) AS(p, HOOK(176, (kauth_cred_t)0, &(s), (void *)0, a))
+#define SND(s, a) AS(p, HOOK(185, (kauth_cred_t)0, &(s), (void *)0, a))
+#define BND(s, a) AS(p, HOOK(175, (kauth_cred_t)0, &(s), (void *)0, a))
+#define LSN(s) AS(p, HOOK(181, (kauth_cred_t)0, &(s), (void *)0))
+#define RCV(s) AS(p, HOOK(182, (kauth_cred_t)0, &(s), (void *)0))
+#define FLO(slot, a) AS(p, HOOK(slot, (kauth_cred_t)0, (void *)0, a, 1, 6))
+    mkops(out, 0, 0, 0, 0, 5, 0);
+    struct proc *p = given();
+    assert(CON(t4, sa(AF_INET, lo, 80)) == EPERM && SND(t4, sa(AF_INET, far, 80)) == EPERM && FLO(138, sa(AF_INET, far, 80)) == EPERM);
+    assert(!CON(un, sa(AF_INET, lo, 80)) && !BND(t4, sa(AF_INET, any, 80)) && !LSN(t4) && !RCV(t4) && !FLO(139, sa(AF_INET, any, 80)));
+    struct proc *box = boxed();
+    assert(!AS(app, HOOK(176, (kauth_cred_t)0, &t4, (void *)0, sa(AF_INET, far, 80))) && !AS(box, HOOK(176, (kauth_cred_t)0, &t4, (void *)0, sa(AF_INET, far, 80))));
+    exits(box);
+    assert(CON(bad, sa(AF_INET, lo, 80)) == EPERM);
+    exits(p);
+    mkops(in, 0, 0, 0, 0, 5, 0), p = given();
+    assert(LSN(t4) == EPERM && RCV(t4) == EPERM && FLO(139, sa(AF_INET, any, 80)) == EPERM && !CON(t4, sa(AF_INET, far, 80)) && !BND(t4, sa(AF_INET, any, 80)));
+    exits(p);
+    mkops(bind_, 0, 0, 0, 0, 5, 0), p = given();
+    assert(BND(t4, sa(AF_INET, any, 80)) == EPERM && FLO(139, sa(AF_INET, any, 80)) == EPERM && !LSN(t4));
+    exits(p);
+    /* only to this computer: (allow network-outbound (remote ip "localhost:*")) */
+    struct fsock u4 = { AF_INET, 2, 17 }, i4 = { AF_INET, 2, 1 };
+    mkops(out, 1, 9, 0, 0, 5, 0), netdata(0x3, 1, 0), p = given(); /* 03 01 00 00: what 27.3's compiler writes for it */
+    assert(!CON(u4, sa(AF_INET, lo, 80)) && !CON(i4, sa(AF_INET, lo, 0)));
+    assert(!CON(t4, sa(AF_INET, lo, 80)) && !CON(t4, sa(AF_INET, me, 80)) && !CON(t4, sa(AF_INET, any, 80)) && CON(t4, sa(AF_INET, far, 80)) == EPERM);
+    assert(!CON(t6, sa(AF_INET6, lo6, 80)) && !CON(t6, sa(AF_INET6, me6, 80)) && !CON(t6, sa(AF_INET6, map_lo, 80)) && CON(t6, sa(AF_INET6, far6, 80)) == EPERM && CON(t6, sa(AF_INET6, map_far, 80)) == EPERM);
+    /* connected: the address isn't given again, the peer's counts; not connected and cut short: refused */
+    memcpy(&t4.peer, sa(AF_INET, far, 80), 16);
+    assert(SND(t4, (struct sockaddr *)0) == EPERM);
+    memcpy(&t4.peer, sa(AF_INET, lo, 80), 16);
+    assert(!SND(t4, (struct sockaddr *)0) && SND(t6, (struct sockaddr *)0));
+    struct sockaddr *cut = sa(AF_INET, lo, 80);
+    cut->sa_len = 4;
+    assert(CON(t4, cut) && !ifrefs);
+    exits(p);
+    /* (remote tcp "*:9") is 07 00 09 00, (remote udp "*:9") 0b 00 09 00: TCP only, UDP only */
+    mkops(out, 1, 9, 0, 0, 5, 0), netdata(0x7, 0, 9), p = given();
+    assert(!CON(t4, sa(AF_INET, far, 9)) && !CON(t6, sa(AF_INET6, far6, 9)) && CON(t4, sa(AF_INET, far, 10)) == EPERM && CON(u4, sa(AF_INET, far, 9)) == EPERM);
+    exits(p);
+    mkops(out, 1, 9, 0, 0, 5, 0), netdata(0xb, 0, 9), p = given();
+    assert(!CON(u4, sa(AF_INET, far, 9)) && CON(t4, sa(AF_INET, far, 9)) == EPERM && CON(i4, sa(AF_INET, far, 9)) == EPERM);
+    exits(p);
+    /* one port, IPv4 only */
+    mkops(out, 1, 9, 0, 0, 5, 0), netdata(0x1, 0, 443), p = given();
+    assert(!CON(t4, sa(AF_INET, far, 443)) && CON(t4, sa(AF_INET, far, 80)) == EPERM && CON(t6, sa(AF_INET6, far6, 443)) == EPERM);
+    exits(p);
+    /* a listener on every address isn't "localhost" */
+    mkops(bind_, 1, 8, 0, 0, 5, 0), netdata(0x3, 1, 0), p = given();
+    assert(!BND(t4, sa(AF_INET, lo, 80)) && BND(t4, sa(AF_INET, any, 80)) == EPERM);
+    exits(p);
+    /* the ordinary domains aren't asked at creation, the others are, by domain */
+    mkops(sys, 1, 0x0b, 0, AF_ROUTE, 5, 0), p = given();
+#define NEW(d) AS(p, HOOK(177, (kauth_cred_t)0, d, 3, 0))
+    assert(!NEW(AF_UNIX) && !NEW(AF_INET) && !NEW(AF_INET6) && !NEW(AF_ROUTE) && NEW(AF_SYSTEM) == EPERM);
+    exits(p), exits(app);
+}
+static void test_given_calls(void) {
+    static const int fork_[] = { 127, -1 }, sig[] = { 158, -1 }, rd[] = { 168, -1 }, wr[] = { 169, -1 };
+    struct proc *p, *kid = mkproc("kid", 501), *other = mkproc("other", 501), *grand = mkproc("grand", 501);
+    mkops(fork_, 0, 0, 0, 0, 5, 0), p = given();
+    assert(forks(p, kid) == EPERM && !forks(other, kid));
+    exits(p), exits(kid);
+    /* (allow signal (target self)), then (target children), (target same-sandbox) */
+#define ID(q) ((uint64_t[2]){ (q)->uniq, (uint64_t)(q)->pid << 4 | (uint64_t)(q)->ver << 32 })
+#define KILL(q) AS(p, HOOK(169, (kauth_cred_t)0, ID(p), ID(q), 15))
+    static const int can[][4] = { { 1, 1, 0, 0 }, { 2, 1, 0, 1 }, { 3, 0, 1, 1 }, { 4, 0, 0, 1 }, { 5, 1, 0, 1 } }; /* target: self, other, kid */
+    for (int i = 0; i < 5; i++) {
+        mkops(sig, 1, 0x0e, 0, (unsigned)can[i][0], 5, 0), p = given();
+        kid->ppid = p->pid, kid->pgrp = p->pid, other->pgrp = 77;
+        assert(!forks(p, kid));
+        int got[3] = { !KILL(p), !KILL(other), !KILL(kid) };
+        if (got[0] != can[i][1] || got[1] != can[i][2] || got[2] != can[i][3]) fprintf(stderr, "signal target %d: %d %d %d\n", can[i][0], got[0], got[1], got[2]), abort();
+        /* the number belongs to somebody new: that one is not asked about as the old one */
+        uint64_t stale[2] = { p->uniq + 5000, (uint64_t)p->pid << 4 };
+        assert(AS(p, HOOK(169, (kauth_cred_t)0, ID(p), stale, 15)) == (can[i][0] == 3 ? 0 : EPERM));
+        exits(p), exits(kid);
+    }
+    /* another sandbox of the same profile is not the same sandbox */
+    mkops(sig, 1, 0x0e, 0, 5, 5, 0), p = given();
+    struct proc *q = given();
+    assert(KILL(q) == EPERM && !KILL(p));
+    exits(q);
+    assert(!forks(p, kid) && !forks(kid, grand) && !KILL(grand));
+    exits(p), exits(kid), exits(grand);
+    mkops(sig, 1, 0x34, 0, 15, 5, 0), p = given();
+    assert(!KILL(other) && AS(p, HOOK(169, (kauth_cred_t)0, ID(p), ID(other), 9)) == EPERM);
+    exits(p);
+#define CTL(name, o, n) AS(p, HOOK(118, (kauth_cred_t)0, name, (int *)0, (size_t)0, (user_addr_t)(o), (size_t)(o), (user_addr_t)(n), (size_t)(n)))
+    mkops(rd, 1, 0x26, "\x46hw.ncpu\x0f\x0a", 0, 5, 0), p = given();
+    assert(!CTL("hw.ncpu", 8, 0) && CTL("kern.osversion", 8, 0) == EPERM && CTL("sysctl.name2oid", 8, 8) == EPERM && !CTL("kern.x", 0, 8) && CTL("kern.x", 8, 8) == EPERM);
+    exits(p);
+    mkops(wr, 0, 0, 0, 0, 5, 0), p = given();
+    assert(!CTL("kern.x", 8, 0) && CTL("kern.x", 0, 8) == EPERM);
+    /* looking up a name's number passes the name as the new value and sets nothing: a read */
+    assert(!CTL("sysctl.name2oid", 8, 8) && CTL("sysctl.name2oidx", 8, 8) == EPERM);
+    exits(p), exits(other);
+}
+#define OK(e) ((e) == 0)
+static int named(struct proc *p, const char *name) { uint64_t r[3] = { (uintptr_t)name }; return call(p, 1, r); }
+static void test_given_names(void) {
+    struct fsock t4 = { AF_INET, 1, 6 }, t6 = { AF_INET6, 1, 6 }, sys = { AF_SYSTEM, 2, 2 };
+    static const char one6[16] = { 0x20, 1, [15] = 1 };
+    static const struct { const char *name; int inet, other, write, read, fork; } c[] = { /* 1: allowed */
+        { "no-internet", 0, 1, 1, 1, 1 }, { "no-network", 0, 0, 1, 1, 1 }, { "no-write", 1, 1, 0, 1, 1 }, { "pure-computation", 0, 0, 0, 0, 0 } };
+    for (int i = 0; i < 4; i++) {
+        struct proc *p = mkproc("sandbox-exec", 501), *kid = mkproc("kid", 501);
+        p->tc = 1, p->ident = "com.apple.sandbox-exec";
+        assert(!named(p, c[i].name));
+        assert(OK(CON(t4, sa(AF_INET, "\1\2\3\4", 80))) == c[i].inet && OK(CON(sys, (struct sockaddr *)0)) == c[i].other && OK(AS(p, file_case(25))) == (i == 0 || i == 2));
+        /* the older and the newer internet alike: a profile that shut only one of them would shut nothing */
+        assert(OK(CON(t6, sa(AF_INET6, one6, 80))) == c[i].inet && OK(SND(t6, sa(AF_INET6, one6, 80))) == c[i].inet && OK(NEW(AF_INET6)) == OK(NEW(AF_INET)));
+        assert(OK(AS(p, file_case(10))) == c[i].write && OK(AS(p, file_case(19))) == c[i].write && OK(AS(p, file_case(0))) == c[i].read && opens(p, G_f) == c[i].read);
+        assert(OK(forks(p, kid)) == c[i].fork);
+        if (c[i].fork) assert(OK(CON(t4, sa(AF_INET, "\1\2\3\4", 80))) == c[i].inet), exits(kid);
+        assert(named(p, i ? "no-internet" : "no-write") == EPERM && !named(p, c[i].name)); /* no second one; the same again is no change */
+        exits(p);
+    }
+    /* what we have no profile for doesn't run */
+    struct proc *p = mkproc("sandbox-exec", 501), *app = mkproc("app", 501);
+    p->tc = 1, p->ident = "com.apple.sandbox-exec";
+    outn = 0, memset(out_, 0, sizeof out_);
+    assert(named(p, "no-write-except-temporary") && strstr(out_, "sandbox-exec -n no-write-except-temporary: REFUSED, the program was not started"));
+    fail_at = 0;
+    assert(named(p, "no-internet") == ENOMEM);
+    fail_at = 1;
+    assert(named(p, "no-internet"));
+    fail_at = -1;
+    /* one that already has the very same profile, but only reported, isn't taken for held */
+    static const int st[] = { 27, -1 };
+    struct proc *rep = mkproc("rep", 501);
+    mkops(st, 0, 0, 0, 0, 5, 0);
+    anx_enforce_own = 4;
+    assert(!apply(rep, 0) && !AS(rep, file_case(0)));
+    rep->tc = 1, rep->ident = "com.apple.sandbox-exec";
+    assert(apply(rep, 0) == EPERM);
+    exits(rep), anx_enforce_own = 7;
+    /* everybody else, and the way back: as it was */
+    assert(!named(app, "no-write-except-temporary"));
+    anx_enforce_own = 0;
+    assert(!named(p, "no-internet") && !AS(p, file_case(10)));
+    anx_enforce_own = 7;
+    exits(p), exits(app);
+}
+static void test_given_open(void) {
+    static const int ops[] = { 17, 26, 100, -1 }, none[] = { 26, 27, 158, -1 };
+    outn = 0, memset(out_, 0, sizeof out_);
+    mkops(none, 0, 0, 0, 0, 5, 0);
+    struct proc *p = given();
+    assert(!strstr(out_, "NOT HELD"));
+    exits(p);
+    mkops(ops, 0, 0, 0, 0, 5, 0), p = given();
+    assert(strstr(out_, "sandbox-exec: NOT HELD, the profile limits these and nothing here asks: file-ioctl\n"));
+    exits(p);
+    /* a longer list than the line */
+    int all[ANX_SB_OPS + 1];
+    for (int i = 0; i < ANX_SB_OPS; i++) all[i] = i;
+    all[ANX_SB_OPS] = -1;
+    outn = 0, memset(out_, 0, sizeof out_);
+    mkops(all, 0, 0, 0, 0, 5, 0), p = given();
+    const char *l = strstr(out_, "NOT HELD");
+    assert(l && strchr(l, '\n') - l < 800 && strstr(l, " and more\n"));
+    exits(p);
+    assert(!anx_P.given);
+}
+/* launchd as platform code: the trust list is there, so ansb_enforce_own holds somebody */
 /* a library may be mapped as code only from where the profile says so; as data, or when nothing is held, from anywhere */
 static void test_map(void) {
     struct vnode *in = mkfile("/lib", VREG), *out = mkfile("/evil", VREG);
@@ -808,13 +1139,13 @@ int main(void) {
     bootargs = "ansb_enforce=1 ansb_enforce_proc=Enforced,com.apple.WebKit.WebContent.x";
     anx_off = 0, anx_eval_on = anx_enforce_self = 1, anx_conf.ops = anx_ops, anx_L = (struct anx_log){ 0 };
     /* the sum arrives as it was given: 2 is not 1 */
-    static const char *const sums[] = { "ansb_enforce_own=0", "ansb_enforce_own=1", "ansb_enforce_own=2", "ansb_enforce_own=3", "ansb_enforce_own=2" /* with ansb_eval=0 */ };
-    static const int want[] = { 0, 1, 2, 3, 0 };
+    static const char *const sums[] = { "ansb_enforce_own=0", "ansb_enforce_own=1", "ansb_enforce_own=2", "ansb_enforce_own=3", "ansb_enforce_own=2" /* with ansb_eval=0 */, "ansb_enforce_own=7" };
+    static const int want[] = { 0, 1, 2, 3, 0, 7 };
     const char *real = bootargs;
     bootargs = "keepsyms=1", anx_enforce_own = own_default;
     anx_read_enforce_own();
-    assert(anx_enforce_own == 3); /* a PC as the installer sets it up: on */
-    for (int i = 0; i < 5; i++) {
+    assert(anx_enforce_own == 7); /* a PC as the installer sets it up: on */
+    for (int i = 0; i < 6; i++) {
         bootargs = sums[i], anx_enforce_own = 0, anx_eval_on = i != 4;
         anx_read_enforce_own();
         assert(anx_enforce_own == want[i]);
@@ -834,6 +1165,10 @@ int main(void) {
     test_budget();
     test_bulk();
     test_own();
+    test_given();
+    anx_enforce_own = 7;
+    test_given_files(), test_given_sockets(), test_given_calls(), test_given_names(), test_given_open();
+    anx_enforce_own = 0;
     test_map();
     test_sysctls();
     test_long_container();

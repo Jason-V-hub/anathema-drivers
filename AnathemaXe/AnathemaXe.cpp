@@ -422,7 +422,9 @@ public:
     uint64_t spShared = 0;                          // times a job had to wait for another channel's job
     XeChan *engineBusy(XeChan *ch);
     void hung(XeChan *ch);
-    uint64_t lastSubmitNs;                          // when the previous job was handed to the hardware
+    uint64_t endNs[2] = {};                         // when the last job of each engine was seen to be over; 0: not yet
+    uint64_t svSeen = 0, svNot = 0, svNs = 0, svMax = 0;       // saves the chip reported, ones it did not, end to saved: sum and longest
+    void waitSaved(uint32_t e);
 };
 
 OSDefineMetaClassAndStructors(AnathemaXe, IOService)
@@ -805,8 +807,11 @@ void AnathemaXe::programCaches(bool report) {
     fwPut();
 }
 
+static uint64_t nowNs() { uint64_t t = 0, ns = 0; clock_get_uptime(&t); absolutetime_to_nanoseconds(t, &ns); return ns; }
+
 // pending signals whose job has finished
 void AnathemaXe::retire() {
+    for (int e = 0; e < 2; e++) if (onEngine[e] && !endNs[e] && chanIdle(onEngine[e])) endNs[e] = nowNs();
     for (uint32_t i = 0; i < xe::kMaxPending; i++) {
         XePending &p = pend[i];
         if (!p.used) continue;
@@ -859,6 +864,30 @@ XeChan *AnathemaXe::engineBusy(XeChan *ch) {
     return o && o != ch && !o->dead && !chanIdle(o) ? o : nullptr;
 }
 
+// The sequence number comes before the end: the engine still saves the context after it. Until that is done, the context's memory
+// is the engine's, and no other context may be loaded. The engine writes the time it finished into the context's status page (Intel's
+// TGL PRM, volume 2d, PPHWSP_LAYOUT, "Context Save Finished Timestamp"). If that does not come, 400 us after the end have to do.
+static volatile uint32_t *savedStamp(XeChan *ch) { return (volatile uint32_t *)(ch->mem->va + 0x1000) + 22; }
+
+void AnathemaXe::waitSaved(uint32_t e) {
+    XeChan *o = onEngine[e];                        // its job is over
+    if (!o || o->dead) return;
+    retire();                                       // the end is seen now, if nobody has yet
+    const volatile uint32_t *st = savedStamp(o);
+    const uint64_t t0 = mach_absolute_time();
+    uint64_t now = nowNs();
+    const uint64_t in = now;
+    while (!(st[0] | st[1]) && now - endNs[e] < 400000) { IODelay(10); now = nowNs(); }
+    if (now != in) spGap += mach_absolute_time() - t0;
+    if (!(st[0] | st[1])) { svNot++; return; }
+    svSeen++;
+    if (kEngines[e].render) {                       // both stamps are the engine's own clock, 19.2 MHz
+        const uint64_t end = *(const volatile uint64_t *)(o->mem->va + 0x1208), saved = st[0] | (uint64_t)st[1] << 32;
+        const uint64_t ns = end && saved > end ? (saved - end) * 625 / 12 : 0;
+        if (ns < 1000000000) { svNs += ns; if (ns > svMax) svMax = ns; }
+    }
+}
+
 // A job that did not end in time: write down what the engine is stuck on, end the job for its waiters, reset the engine.
 void AnathemaXe::hung(XeChan *ch) {
     const uint32_t base = kEngines[ch->engine].base;
@@ -901,7 +930,6 @@ uint32_t AnathemaXe::exec(XeChan *ch, const uint64_t *va, uint32_t n, const uint
             if (us > 2000000) { hung(o); break; }    // the other program loses its channel, this one goes on
             IODelay(50);
         }
-        IODelay(400);                                // and its context has to be saved
     }
     spBusyWait += mach_absolute_time() - spW0;
     if (ed.render && ch->seqno) {
@@ -925,6 +953,8 @@ uint32_t AnathemaXe::exec(XeChan *ch, const uint64_t *va, uint32_t n, const uint
             snprintf(line, sizeof line, "speed up_ms=%llu jobs=%llu gpu_ticks=%llu tick_span=%llu span_us=%llu busywait_us=%llu gap_us=%llu callerwait_us=%llu copy=%llu overlap=%llu shared=%llu",
                      up / 1000000, spJobs, spTicks, spTs - spTs0, d / 1000, a / 1000, b / 1000, c / 1000, spCopyJobs, spOverlap, spShared);
             setProperty("AnathemaXeSpeed", line);
+            snprintf(line, sizeof line, "saves reported=%llu not_reported=%llu sum_us=%llu longest_us=%llu", svSeen, svNot, svNs / 1000, svMax / 1000);
+            setProperty("AnathemaXeSaves", line);
             spShown = now;
         }
     }
@@ -997,16 +1027,8 @@ uint32_t AnathemaXe::exec(XeChan *ch, const uint64_t *va, uint32_t n, const uint
     }
     while (q & 1) ring[q++] = 0;
     uint32_t newTail = q * 4;
-    {   // the previous context must have finished saving itself: that takes well under 400 us after it was submitted, so wait only for
-        // whatever is left of that time (a job submitted long ago, or after the caller did other work, costs nothing)
-        uint64_t nowAbs = 0, nowNs = 0;
-        clock_get_uptime(&nowAbs);
-        absolutetime_to_nanoseconds(nowAbs, &nowNs);
-        if (lastSubmitNs && nowNs - lastSubmitNs < 400000) {
-            const uint64_t g0 = mach_absolute_time();
-            IODelay((uint32_t)((400000 - (nowNs - lastSubmitNs)) / 1000) + 1);
-            spGap += mach_absolute_time() - g0;
-        }
+    waitSaved(ch->engine);
+    {
         // tick rate: the start stamp of the previous job of this channel against the time it was submitted
         if (ed.render && ch->seqno) {
             const uint64_t ts = *(const volatile uint64_t *)(ch->mem->va + 0x1200);
@@ -1016,6 +1038,7 @@ uint32_t AnathemaXe::exec(XeChan *ch, const uint64_t *va, uint32_t n, const uint
     }
     if (clkAsk && fwGet()) W(m, 0xa008, clkAsk);
     if (clkAsk) fwPut();
+    savedStamp(ch)[0] = savedStamp(ch)[1] = 0;
     *ch->tailSlot = newTail;                        // new ring tail in the context image
     __sync_synchronize();
     if (!fwGet()) { fwPut(); refuse("forcewake failed", 0, 0); return 0; }
@@ -1033,11 +1056,7 @@ uint32_t AnathemaXe::exec(XeChan *ch, const uint64_t *va, uint32_t n, const uint
     ch->seqno = seq;
     lastChan = ch;
     onEngine[ch->engine] = ch;
-    {
-        uint64_t nowAbs = 0;
-        clock_get_uptime(&nowAbs);
-        absolutetime_to_nanoseconds(nowAbs, &lastSubmitNs);
-    }
+    endNs[ch->engine] = 0;
     return seq;
 }
 

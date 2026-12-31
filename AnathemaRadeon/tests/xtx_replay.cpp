@@ -39,8 +39,26 @@ static bool simulate(const Discovery &ip, unsigned width, unsigned height)
 static void reportVersion(const rp_result &table, unsigned id, const char *name)
 {
     const int v=rp_version(&table,id);
-    if (v<0) std::fprintf(stderr,", %s unknown",name);
-    else std::fprintf(stderr,", %s %d.%d.%d",name,v>>16,(v>>8)&255,v&255);
+    if (v<0) {
+        std::fprintf(stderr,", %s unknown [no primary row]",name);
+        return;
+    }
+    std::fprintf(stderr,", %s %d.%d.%d",name,v>>16,(v>>8)&255,v&255);
+
+    // Report facts about all die 0, instance 0 rows, even if the first
+    // version looks right. Only discover() decides whether to accept.
+    unsigned rows=0;
+    bool marked=false, missing=false;
+    for (int i=0;i<table.count;++i) {
+        const rp_block &b=table.block[i];
+        if (b.hw_id!=id || b.die || b.instance) continue;
+        ++rows;
+        if (b.harvest) marked=true;
+        if (!b.num_base) missing=true;
+    }
+    if (rows>1) std::fputs(" [duplicate primary rows]",stderr);
+    if (marked) std::fputs(" [harvest-marked primary]",stderr);
+    if (missing) std::fputs(" [primary missing base entries]",stderr);
 }
 
 int main(int argc, char **argv)

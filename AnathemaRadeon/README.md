@@ -185,6 +185,9 @@ The host test uses Clang, LLVM tools, `nm` and glibc.
     export DRMKMOD="$PWD/SRC/drm-kmod" FBSD_SYS="$PWD/SRC/freebsd-src/sys"
     python3 -I build.py --host-test HOST_OUT
 
+With the same sources, `python3 -IB tests/xtx/compare_sdma.py` compares linear-copy packets with
+the SDMA 5.2 and 6.0 writers in drm-kmod. It uses CPU memory only and submits no work to a GPU.
+
 To compile the kext from source headers, keep those variables and export `XNU` and `IOKIT_HEADERS`
 to the roots of Apple's [xnu](https://github.com/apple-oss-distributions/xnu/tree/xnu-12377.121.6)
 and [IOPCIFamily](https://github.com/apple-oss-distributions/IOPCIFamily/tree/IOPCIFamily-726.100.6)
@@ -197,6 +200,17 @@ With `SDK`, `FIRMWARE` and `REQUIRE_FIRMWARE` unset, this checks the build only.
 The resulting kext lacks the firmware needed for hardware.
 
     python3 -I build.py KEXT_OUT
+
+On Linux, the simulated chip build also compares P0 and amdgpu on two synthetic discovery tables.
+
+    python3 -I build.py --chip-test CHIP_OUT
+    CHIP_OUT/discovery apu
+    CHIP_OUT/discovery dgpu
+
+These commands need only the two source trees above. Each process checks the selected graphics and
+copy blocks, then calls the SDMA block's `early_init` on its own. The host checks the requested filename
+against P0's prediction and deliberately returns no file. The missing-image message is expected.
+This tests neither PCI matching nor hardware initialization.
 
 The [full CI suite](../.github/workflows/radeon.yml) also needs firmware for the simulated Cezanne.
 Use the default fetch to add it to the same source directory.

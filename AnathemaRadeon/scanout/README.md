@@ -30,6 +30,12 @@ and rejection of stale or cross-adapter bindings. For a tightly packed
 1024 × 768 frame backed by 768 consecutive 4 KiB mappings, one packet now
 covers all 3 MiB. A caller already passing a single span sees no change.
 
+The [Radeon PCI layer](../lkpi/lx_pci.c) currently attaches one adapter at a
+time. The [user library](../user/andrm_iokit.c) asks for one matching service.
+[The host test](../tests/andrm_test.c) supplies two mock connections to check
+which adapter each descriptor reports. Two opens can refer to the same card.
+Passing both synthetic profiles leaves simultaneous operation untested.
+
 This code registers no framebuffer and submits no packets. Firmware, queues,
 residency management and a real display backend remain separate work.
 
@@ -178,9 +184,9 @@ an active physical display or GPU fence completion.
 ### Offscreen discovery replay for the 610M and XTX
 
 Run `bash tests/run_scanout.sh` from AnathemaRadeon. With no arguments the
-script checks synthetic records only. Each fixture has to pass under its own
-profile and fail under the other. The two expected refusals are checked
-silently.
+script checks synthetic records only. Each reference fixture must pass under
+its own profile and fail under the other. The script also checks the exact
+refusal messages for four primary row problems on both profiles.
 
 To also check one locally supplied discovery table, select the known adapter
 with `--610m-stdin` (1002:13c0) or `--xtx-stdin` (1002:744c). The script
@@ -192,8 +198,13 @@ Keep raw tables private.
 Unknown or extra arguments and empty, unreadable or oversized input return
 status 2. A rejected record returns 1. When P0 retained records, the
 diagnostic lists the table version, die count and the first GC and SDMA
-versions reported for die zero, instance zero. Matching versions alone do not
-establish a usable block.
+versions reported for die zero, instance zero. These are the primary rows.
+The replay flags a missing primary row, duplicates, harvest marks and
+missing base entries. It checks every retained primary row, so a second
+row can explain a refusal even when the first version matches. A row on
+another die or instance cannot supply the primary version. The [P0 parser](../probe/radeon_probe.c)
+applies a separate harvest table entry to the matching block and instance
+on every die.
 
 The test plans linear BGRA transfers at 1024×768, 1280×800 and 3840×2160 using
 fictional GPU virtual mappings. It checks each packet and the total byte

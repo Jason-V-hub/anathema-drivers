@@ -44,6 +44,10 @@
 #include <sys/vnode.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
+#include <sys/attr.h>
+#include <sys/socket.h>
+#include <sys/kpi_socket.h>
+#include <net/kpi_interface.h>
 #include "unimpl.h"
 #include "calls.h"
 #include "bulk.h"
@@ -275,8 +279,10 @@ static int anx_enforce_self = 1; /* ansb_enforce_self=0: programs that test thei
 /* ansb_enforce_own, a sum: whose profile, put on by the program itself, is enforced and not only reported.
  * 1: programs that are not the system's (sandbox_init: the page, GPU and network helpers of Chromium and Electron, Firefox's
  *    content processes). They were written to live inside it and trust it to hold a taken-over page back.
- * 2: the system's own programs that take in what strangers made (anx_hostile_input in calls.h: WebKit's). */
-static int anx_enforce_own = 3; /* ansb_enforce_own=0 in the boot arguments: only reported, as in 0.1.2 */
+ * 2: the system's own programs that take in what strangers made (anx_hostile_input in calls.h: WebKit's).
+ * 4: what is started through sandbox-exec: the profile is the caller's, who asked for it to hold. Programs check that it does:
+ *    Homebrew tries to write from inside and installs nothing when that works. */
+static int anx_enforce_own = 7; /* ansb_enforce_own=0 in the boot arguments: only reported, as in 0.1.2 */
 static void anx_read_enforce_own(void) {
     PE_parse_boot_argn("ansb_enforce_own", &anx_enforce_own, sizeof anx_enforce_own);
     if (!anx_eval_on) anx_enforce_own = 0; /* a sum of bits, not a yes or no */
@@ -290,14 +296,15 @@ static int anx_own(struct proc *p) {
     return own;
 }
 /* Does the rule hold for p, which hands in a profile of its own now? Not for the system's programs: platform code, known by
- * its hash in the trust list, never by a name, except those of rule 2. Without that list nobody is platform code, launchd neither, and then the
+ * its hash in the trust list, never by a name, except those of rules 2 and 4. Without that list nobody is platform code, launchd neither, and then the
  * rule holds for nobody. Not for an app with the app sandbox: secinitd wrote that profile, and it brings a container. */
 static int anx_own_rule(struct proc *p, int container) {
     if (!anx_enforce_own) return 0;
     if (csproc_get_platform_binary(p)) {
         /* by the identifier its signature carries; the hash of that signature is in the trust list */
         const char *id = cs_identity_get(p);
-        return (anx_enforce_own & 2) && id && anx_hostile_input(id);
+        if ((anx_enforce_own & 4) && id && anx_gives_sandbox(id)) return ANX_OWN_GIVEN;
+        return (anx_enforce_own & 2) && id && anx_hostile_input(id) ? ANX_OWN_SELF : 0;
     }
     if (!(anx_enforce_own & 1) || container) return 0;
     struct proc *init = proc_find(1);
@@ -327,9 +334,9 @@ static void anx_own_log(struct proc *p, const char *who, int own, int container)
     while (who[n]) n++;
     while (id && id[m]) m++;
     uint64_t h = anx_prof_hash((const uint8_t *)who, n) * 31 + (m ? anx_prof_hash((const uint8_t *)id, m) : 0);
-    if (!anx_own_first((h << 1 | (uint64_t)own) ?: 1)) return;
+    if (!anx_own_first((h << 1 | (uint64_t)!!own) ?: 1)) return;
     printf("AnathemaSandbox: %s (%s) puts a sandbox on itself: %s\n", who, id ? id : "no identifier",
-           own ? "held to it" : csproc_get_platform_binary(p) ? "reported only, the system's" : container ? "reported only, app container" : "reported only");
+           own == ANX_OWN_GIVEN ? "held to it, and what it starts" : own ? "held to it" : csproc_get_platform_binary(p) ? "reported only, the system's" : container ? "reported only, app container" : "reported only");
 }
 static int anx_enforcing(struct proc *p, const char *who) {
     return anx_own(p) || (anx_enforce && (!anx_enforce_proc[0] || anx_in_names(anx_enforce_proc, who))) || (anx_enforce_self && anx_self_checker(who));
@@ -787,10 +794,12 @@ static int anx_vtype(struct vnode *vp) {
 }
 
 /* The file hooks: operations op[0..n) on vp's path (+ "/name"), for the current process. The first denial wins. */
-static int anx_file(const int *ops, int nops, struct vnode *vp, const char *name, int nlen, int vtype) {
+/* given: only for what sandbox-exec started, and held. xname: the extended attribute it is about. */
+static struct anx_prof *anx_given_get(struct proc *p, struct anx_ctr **ctr, uint64_t *inst);
+static int anx_file_as(int given, const char *xname, const int *ops, int nops, struct vnode *vp, const char *name, int nlen, int vtype) {
     struct proc *p = current_proc();
     struct anx_ctr *c;
-    struct anx_prof *f = anx_prof_get(p, &c);
+    struct anx_prof *f = given ? anx_given_get(p, &c, 0) : anx_prof_get(p, &c);
     if (!f) return 0;
     int e = 0;
     char who[ANX_WHO];
@@ -798,7 +807,7 @@ static int anx_file(const int *ops, int nops, struct vnode *vp, const char *name
     char *buf = IOMallocZeroData_external(ANX_PATH_MAX + ANX_DPATH_MAX);
     int n = buf ? anx_path_of(vp, buf, name, nlen) : -1;
     struct anx_sbq q = { 0 };
-    q.file = 1;
+    q.file = 1, q.xname = xname;
     q.vtype = name ? vtype : anx_vtype(vp);
     if (n < 0) {
         /* a path filter on the walk then denies with this errno (F.0) */
@@ -810,11 +819,15 @@ static int anx_file(const int *ops, int nops, struct vnode *vp, const char *name
     }
     for (int k = 0; k < nops && !e; k++) {
         q.op = ops[k];
-        e = anx_decide(p, who, f, c, &q, q.path ? q.path : "(no path)", 0, vp, name != 0, 0);
+        e = anx_decide_as(given ? 1 : -1, p, who, f, c, &q, q.path ? q.path : "(no path)", 0, vp, name != 0, 0);
     }
     if (buf) IOFreeData(buf, ANX_PATH_MAX + ANX_DPATH_MAX);
     anx_prof_put(f, c);
     return e;
+}
+
+static int anx_file(const int *ops, int nops, struct vnode *vp, const char *name, int nlen, int vtype) {
+    return anx_file_as(0, 0, ops, nops, vp, name, nlen, vtype);
 }
 
 #define ANX_FREAD 0x1
@@ -1001,6 +1014,9 @@ static int anx_f_mmap(kauth_cred_t cred, struct fileglob *fg, void *label, int p
     return vp ? anx_file(ops, 1, vp, 0, 0, 0) : 0;
 }
 
+static struct proc *anx_find(int pid, uint64_t id, int check_id);
+#include "given.h"
+
 /* ---- call 0: load a profile ---- */
 static struct anx_prof *anx_last; /* the last profile loaded, for sysctl security.mac.sandbox.profile */
 static int anx_profile_pid;
@@ -1015,7 +1031,8 @@ static uint32_t anx_uid(struct proc *p) {
 
 /* copies in and parses len bytes at ub, or finds the loaded profile with the same bytes; one reference for the
  * caller. NULL with *err (and why for EINVAL). */
-static struct anx_prof *anx_prof_load(struct proc *p, user_addr_t ub, uint32_t len, struct anx_sbp_why *why, int *err) {
+/* the profile at user address ub, or (kb) one of ours */
+static struct anx_prof *anx_prof_load(struct proc *p, user_addr_t ub, const uint8_t *kb, uint32_t len, struct anx_sbp_why *why, int *err) {
     int acct;
     const uint32_t uid = anx_uid(p);
     lck_mtx_lock(anx_Pl);
@@ -1024,7 +1041,7 @@ static struct anx_prof *anx_prof_load(struct proc *p, user_addr_t ub, uint32_t l
     if (*err) return 0;
     struct anx_prof *f = IOMallocZero_external(sizeof *f + len), *old = 0;
     if (!f) *err = ENOMEM;
-    else if (!(*err = copyin(ub, f->blob, len))) {
+    else if (!(*err = kb ? (memcpy(f->blob, kb, len), 0) : copyin(ub, f->blob, len))) {
         f->len = len, f->refs = 1, f->acct = acct;
         anx_prof_name(f);
         lck_mtx_lock(anx_Pl);
@@ -1072,7 +1089,7 @@ static int anx_set_profile(struct proc *p, const uint64_t *r) {
     int e = 0, what = ANX_APPLY_NEW;
     proc_selfname(who, sizeof who);
     int own = anx_own_rule(p, r[2] && r[3]), enf = own || anx_enforcing(p, who);
-    struct anx_prof *f = r[0] && r[1] ? anx_prof_load(p, r[0], (uint32_t)r[1], &why, &e) : 0;
+    struct anx_prof *f = r[0] && r[1] ? anx_prof_load(p, r[0], 0, (uint32_t)r[1], &why, &e) : 0;
     if (!f && e != EINVAL) {
         /* no bytes, unreadable bytes, no memory: as before the evaluator in report mode */
         anx_sys_note(0, 7, "set_profile_unread", e ? "copyin or memory" : "no profile bytes", enf ? (e ? e : EINVAL) : 0,
@@ -1100,6 +1117,7 @@ static int anx_set_profile(struct proc *p, const uint64_t *r) {
             }
         }
     }
+    if (f && own == ANX_OWN_GIVEN) anx_given_open(who, f);
     const int evaluated = f != 0;
     const uint64_t hash = f ? f->hash : 0;
     lck_mtx_lock(anx_Pl);
@@ -1117,7 +1135,7 @@ static int anx_set_profile(struct proc *p, const uint64_t *r) {
     } else if (evaluated) {
         anx_inc(applied);
     }
-    if (what == ANX_APPLY_NEW) anx_own_log(p, who, own && !e, r[2] && r[3]);
+    if (what == ANX_APPLY_NEW) anx_own_log(p, who, e ? 0 : own, r[2] && r[3]);
     if (e) return e;
     if ((e = anx_profile_container(p, r[2], r[3], what == ANX_APPLY_NEW))) return e;
     size_t at = anx_strlcpy(args, what == ANX_APPLY_NEW ? "applied" : "reinit", sizeof args);
@@ -1125,6 +1143,33 @@ static int anx_set_profile(struct proc *p, const uint64_t *r) {
     if (evaluated) anx_fmt_x(args + at, sizeof args - at, hash);
     anx_sys_note(0, what == ANX_APPLY_NEW ? 5 : 6, "set_profile", args, 0, "0");
     return 0;
+}
+
+/* call 1 from sandbox-exec -n: held to our profile of that name, or refused. It never runs unheld. */
+static int anx_set_named(struct proc *p, const char *name) {
+    char who[ANX_WHO];
+    struct anx_sbp_why why = { 0, 0 };
+    int e = 0, what = ANX_APPLY_NEW;
+    proc_selfname(who, sizeof who);
+    uint8_t *b = IOMallocZeroData_external(ANX_NAMED_LEN);
+    if (!b) return ENOMEM;
+    uint32_t n = anx_named_build(name, b);
+    struct anx_prof *f = n ? anx_prof_load(p, 0, b, n, &why, &e) : 0;
+    IOFreeData(b, ANX_NAMED_LEN);
+    if (!f) {
+        printf("AnathemaSandbox: %s -n %s: REFUSED, the program was not started: %s. Write the rules with -p or -f instead.\n", who, name,
+               n ? "the profile could not be loaded" : "this profile is Apple's own and not available here");
+        return e ? e : ENOTSUP;
+    }
+    anx_given_open(who, f);
+    lck_mtx_lock(anx_Pl);
+    e = anx_proc_apply(&anx_P, proc_uniqueid(p), proc_pid(p), f, 1, ANX_OWN_GIVEN, &what);
+    anx_prof_drop(&anx_P, f);
+    lck_mtx_unlock(anx_Pl);
+    if (what == ANX_APPLY_NEW && !e) anx_inc(applied);
+    if (what == ANX_APPLY_NEW) anx_own_log(p, who, e ? 0 : ANX_OWN_GIVEN, 0);
+    anx_sys_note(1, 8 + (e != 0), "set_builtin_profile", name, e, e ? "refused" : "0 (held)");
+    return e;
 }
 
 /* call 0/1: 1 new, 0 already recorded (a second profile, or a fork child of a sandboxed process), -1 no memory */
@@ -1144,6 +1189,11 @@ static int anx_fork_check(kauth_cred_t cred, struct proc *p) {
     int e = anx_proc_reserve(&anx_P, proc_uniqueid(p));
     lck_mtx_unlock(anx_Pl);
     if (e) anx_say(printf, "AnathemaSandbox: no memory, pid %d may not fork (its child would lose the sandbox)\n", proc_pid(p));
+    if (!e && ANX_ANY_GIVEN()) {
+        static const int ops[] = { 127 };
+        struct anx_sbq q = { 0 };
+        e = anx_given_ask(&q, ops, 1, "fork", 0); /* a refused fork leaves the spare entry to the next one */
+    }
     return e;
 }
 
@@ -1940,6 +1990,7 @@ int anx_sbx_syscall(struct proc *p, int call, user_addr_t arg) {
             anx_sys_note(1, anx_log_key(name, 0, 0, 1), "set_builtin_profile", name, EINVAL, "EINVAL (not a 27.3 built-in)");
             return EINVAL;
         }
+        if (anx_eval_on && anx_own_rule(p, 0) == ANX_OWN_GIVEN) return anx_set_named(p, name);
     }
     if (call == 0 || call == 1) {
         /* set userland profile (0) / kext built-in profile (1): nothing is applied, the process is only recorded */
@@ -2250,6 +2301,40 @@ static const void *const anx_ops[512] = {
     [282] = (const void *)anx_v_truncate,
     [36] = (const void *)anx_f_mmap,
     [158] = (const void *)anx_fork_check,
+    [281] = (const void *)anx_g_vnode_check_stat,
+    [259] = (const void *)anx_g_vnode_check_getattrlist,
+    [265] = (const void *)anx_g_vnode_check_listextattr,
+    [252] = (const void *)anx_g_vnode_check_access,
+    [260] = (const void *)anx_g_vnode_check_getextattr,
+    [276] = (const void *)anx_g_vnode_check_setextattr,
+    [256] = (const void *)anx_g_vnode_check_deleteextattr,
+    [275] = (const void *)anx_g_vnode_check_setattrlist,
+    [277] = (const void *)anx_g_vnode_check_setflags,
+    [278] = (const void *)anx_g_vnode_check_setmode,
+    [279] = (const void *)anx_g_vnode_check_setowner,
+    [280] = (const void *)anx_g_vnode_check_setutimes,
+    [320] = (const void *)anx_g_vnode_check_setacl,
+    [273] = (const void *)anx_g_vnode_check_revoke,
+    [254] = (const void *)anx_g_vnode_check_chroot,
+    [312] = (const void *)anx_g_vnode_check_searchfs,
+    [264] = (const void *)anx_g_vnode_check_link,
+    [248] = (const void *)anx_g_vnode_check_clone,
+    [82] = (const void *)anx_g_vnode_check_copyfile,
+    [257] = (const void *)anx_g_vnode_check_exchangedata,
+    [78] = (const void *)anx_g_vnode_check_swap,
+    [305] = (const void *)anx_g_vnode_check_uipc_bind,
+    [306] = (const void *)anx_g_vnode_check_uipc_connect,
+    [177] = (const void *)anx_g_socket_check_create,
+    [175] = (const void *)anx_g_socket_check_bind,
+    [176] = (const void *)anx_g_socket_check_connect,
+    [185] = (const void *)anx_g_socket_check_send,
+    [181] = (const void *)anx_g_socket_check_listen,
+    [182] = (const void *)anx_g_socket_check_receive,
+    [138] = (const void *)anx_g_skywalk_flow_check_connect,
+    [139] = (const void *)anx_g_skywalk_flow_check_listen,
+    [270] = (const void *)anx_g_vnode_check_readlink,
+    [169] = (const void *)anx_g_proc_check_signal,
+    [118] = (const void *)anx_g_system_check_sysctlbyname,
 #pragma clang diagnostic pop
 };
 /* ansb_off=1, for a PC that does not start or runs badly: the least a boot needs, and NO PROTECTION. Only the sysctls (the

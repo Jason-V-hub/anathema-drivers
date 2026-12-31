@@ -231,8 +231,8 @@ AnathemaRadeon::start(IOService *provider)
 		return false;
 	}
 	xb_xnu_init();
-	IOLog("AnathemaRadeon: radeon=%s, %02x:%02x.%x\n", mode, device.pci->getBusNumber(),
-	    device.pci->getDeviceNumber(), device.pci->getFunctionNumber());
+	IOLog("AnathemaRadeon: radeon=%s, %02x:%02x.%x, provider 0x%llx\n", mode, device.pci->getBusNumber(),
+	    device.pci->getDeviceNumber(), device.pci->getFunctionNumber(), device.pci->getRegistryEntryID());
 	// amdgpu's init takes seconds and may wait on the GPU: not on IOKit's matching thread
 	retain();
 	if (kernel_thread_start(run, this, &t) != KERN_SUCCESS) {
@@ -262,6 +262,7 @@ void
 AnathemaRadeon::offerDesk()
 {
 	IOPCIDevice *pci = device.pci;
+	const uint64_t providerID = pci->getRegistryEntryID();
 	RadeonScreens s = { 0, 0, 3, kRadeonScreensVersion };
 	const int have = xkpi_desk_state(&s.off, &s.room);
 	bool gpu = have & 2;
@@ -272,11 +273,11 @@ AnathemaRadeon::offerDesk()
 		if (d != NULL)
 			pci->setProperty(kRadeonScreensKey, d);
 		OSSafeReleaseNULL(d);
-		IOLog("AnathemaRadeon: desk: screens %s, programs %s%s\n", have & 1 ? "there" : "none", have & 2 ? "may" : "may not",
-		    late ? "; too late, WindowServer is there already: software in this start" : "");
+		IOLog("AnathemaRadeon: desk: screens %s, programs %s%s, provider 0x%llx\n", have & 1 ? "there" : "none", have & 2 ? "may" : "may not",
+		    late ? "; too late, WindowServer is there already: software in this start" : "", providerID);
 		gpu = offer.gpu;
 	} else		// the screen stays IONDRV's, programs get the 3D side (radeonapps=)
-		IOLog("AnathemaRadeon: desk: the screen stays the firmware's, programs %s\n", gpu ? "may" : "may not");
+		IOLog("AnathemaRadeon: desk: the screen stays the firmware's, programs %s, provider 0x%llx\n", gpu ? "may" : "may not", providerID);
 	if (!gpu)
 		return;
 	setProperty("AnathemaGPU3D", true);
@@ -284,7 +285,10 @@ AnathemaRadeon::offerDesk()
 	pci->registerService();		// AnathemaAccel's Radeon personalities want the key
 	for (int ms = 0; pci->getProperty("AnathemaMetal") == NULL && ms < 15000; ms += 50)
 		IOSleep(50);
-	IOLog("AnathemaRadeon: desk: accelerator %s\n", pci->getProperty("AnathemaMetal") == kOSBooleanTrue ? "there" : "NOT there");
+	// AnathemaGA sets this property before IOGraphicsAccelerator2::start. It reports the Metal decision only.
+	const OSObject *metal = pci->getProperty("AnathemaMetal");
+	IOLog("AnathemaRadeon: desk: AnathemaMetal %s, provider 0x%llx\n", !metal ? "not reported" :
+	    metal == kOSBooleanTrue ? "true" : metal == kOSBooleanFalse ? "false" : "unexpected value", providerID);
 }
 
 int

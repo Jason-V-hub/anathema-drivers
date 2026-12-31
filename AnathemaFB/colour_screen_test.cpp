@@ -3,12 +3,129 @@
 // changes the mode or lets go of the driver; without memory, and when xnu does not exchange. The kit ends the test at a hang.
 #include "hosttest/colour/colour_kit.h"
 #include "colour_screen.cpp"
+#include "boot_screen.cpp"
 #include <assert.h>
 
 namespace kit { void (*sync)(); uint64_t now = 1, slow; int failAt, live, refuse; bool keep; unsigned lines; int task, bootArg = 1; void (*drawing)(); IOMemoryMap *fault; bool soon; Console console; void broke(const char *w) { printf("BROKE: %s\n", w); exit(1); } }
 std::set<IOMemoryMap *> IOMemoryMap::all; int IOMemoryMap::made; IOMemoryMap *IOMemoryMap::last;
 std::vector<Mem> IODeviceMemory::cards;
 #define CHECK(x) do { if (!(x)) { printf("line %d: %s\n", __LINE__, #x); exit(1); } } while (0)
+
+static void runTimer(IOTimerEventSource *t, uint32_t ms)
+{
+	const uint64_t end = kit::now + ms * 1000000ull;
+	while (t->at && t->at <= end) {
+		if (kit::now < t->at) kit::now = t->at;
+		t->at = 0;
+		t->fn(t->me, t);
+	}
+	if (kit::now < end) kit::now = end;
+}
+
+static void bootScreen()
+{
+	// Probe the boot adapter itself. A disabled table or a different parent class size leaves it out.
+	auto *b = new AnathemaBootScreen();
+	SInt32 score = 0;
+	IONDRVFramebuffer::meta.bytes = sizeof(IONDRVFramebuffer);
+	kit::bootArg = -1;
+	CHECK(!b->probe(nullptr, &score));
+	kit::bootArg = 0;
+	CHECK(!b->probe(nullptr, &score));
+	kit::bootArg = 1;
+	IONDRVFramebuffer::meta.bytes++;
+	CHECK(!b->probe(nullptr, &score) && !score);
+	IONDRVFramebuffer::meta.bytes--;
+	CHECK(b->probe(nullptr, &score) == b && score == 1);
+	CHECK(b->start(nullptr) && !b->sleep);
+	b->enabled = kIOReturnError;
+	CHECK(b->enableController() == kIOReturnError && b->gammaWidth == -1 && b->gammaCount == -1 && b->gammaHeader == -1);
+	b->enabled = 0;
+	CHECK(!b->enableController() && b->gammaWidth == 16 && b->gammaCount == 256 && b->gammaHeader == 0);
+
+	// Two rows of three pixels, each with a spare word. The parent reports another 128 bytes after them.
+	Mem mem = std::make_shared<std::vector<uint8_t>>(32 + 128, 0x5a);
+	IODeviceMemory::cards = {mem};
+	auto range = [&](unsigned bytes) { return IODeviceMemory::withRange((addr64_t)mem->data(), bytes); };
+	auto plain = [&](unsigned bytes, IOPixelAperture a = kIOFBSystemAperture) {
+		auto *d = b->aperture = range(bytes);
+		CHECK(b->getApertureRange(a) == d);
+		d->release();
+	};
+	CHECK(!b->getApertureRange(kIOFBSystemAperture));
+	plain(160, kIOFBSystemAperture + 1);
+	b->modeResult = kIOReturnError; plain(160); b->modeResult = 0;
+	b->infoResult = kIOReturnError; plain(160); b->infoResult = 0;
+	b->pixel.bitsPerPixel = 16; plain(160); b->pixel.bitsPerPixel = 32;
+	b->pixel.bitsPerComponent = 10; plain(160); b->pixel.bitsPerComponent = 8;
+	plain(31);
+	b->aperture = range(32);
+	IOMemoryDescriptor *exact = b->getApertureRange(kIOFBSystemAperture);
+	CHECK(dynamic_cast<AnathemaFBAperture *>(exact));
+	exact->release();
+
+	const uint32_t before[] = {0x00001020, 0x114080c0, 0x55ff00ff, 0xdead0000, 0x80123456, 0xfe7fff40, 0xffc39a00, 0xdead0001};
+	const uint32_t after[]  = {0x00ff1040, 0x11bf8040, 0x55000040, 0xdead0000, 0x80ed3440, 0xfe80ff40, 0xff3c9a40, 0xdead0001};
+	memcpy(mem->data(), before, sizeof(before));
+	b->aperture = range(160);
+	IOMemoryDescriptor *a = b->getApertureRange(kIOFBSystemAperture);
+	CHECK(a && a->getLength() == 32);
+	IOMemoryMap *cursor = a->createMappingInTask(kernel_task, 0, 0);
+	CHECK(cursor && cursor->touch());
+	kit::task = 1;
+	b->video = range(32);
+	IOMemoryDescriptor *v = b->getVRAMRange();
+	kit::task = kernel_task;
+	CHECK(v == a);
+	IOMemoryMap *ws = v->createMappingInTask(1, 0, 0);
+	CHECK(ws && ws->touch());
+	uint8_t table[768];   // invert red, keep green, set blue
+	for (unsigned i = 0; i < 256; i++) { table[i] = 255 - i; table[i + 256] = i; table[i + 512] = 0x40; }
+	CHECK(b->setGammaTable(2, 256, 8, table) == kIOReturnBadArgument);
+	CHECK(!b->setGammaTable(3, 256, 8, table, true));
+	auto *timer = IOWorkLoop::attached;
+	CHECK(timer);
+	runTimer(timer, 200);
+	CHECK(!b->shown && !memcmp(mem->data(), before, sizeof(before)));
+	runTimer(timer, 800);
+	CHECK(b->shown && !memcmp(mem->data(), after, sizeof(after)));
+	for (unsigned y = 0; y < 2; y++) CHECK(!memcmp(ws->touch() + y * 16, before + y * 4, 12));
+	// WindowServer draws one pixel while the table is in use. The picture keeps the other five.
+	uint32_t changed = 0x7a86ca11, expected = 0x7a79ca40;
+	memcpy(ws->touch() + 24, &changed, 4);
+	runTimer(timer, 250);
+	CHECK(!memcmp(mem->data(), after, 24) && !memcmp(mem->data() + 24, &expected, 4));
+	CHECK(!b->setGammaTable(1, 256, 8, table + 256));
+	runTimer(timer, 1000);
+	CHECK(!b->shown && !memcmp(mem->data(), before, 24) && !memcmp(mem->data() + 24, &changed, 4));
+	CHECK(!memcmp(mem->data() + 28, before + 7, 4));
+	// Stop while the picture is transformed. Give the original mapping back before the parent stops.
+	CHECK(!b->setGammaTable(3, 256, 8, table));
+	runTimer(timer, 1000);
+	CHECK(b->shown && timer->at && ws->touch() != mem->data());
+	b->stop(nullptr);
+	CHECK(b->stopped && !b->shown && !timer->at && ws->touch() == mem->data());
+	CHECK(!memcmp(mem->data(), before, 24) && !memcmp(mem->data() + 24, &changed, 4));
+	cursor->release(); ws->release(); v->release(); a->release(); b->release();
+	CHECK(!IOWorkLoop::attached);
+	for (unsigned i = 32; i < mem->size(); i++) CHECK((*mem)[i] == 0x5a);
+	IODeviceMemory::cards.clear();
+
+	b = new AnathemaBootScreen();
+	b->canStart = false;
+	CHECK(!b->start(nullptr));
+	b->release();
+	CHECK(!IOWorkLoop::attached);
+
+	// Without a colour service the parent still starts and receives both gamma calls.
+	b = new AnathemaBootScreen();
+	kit::failAt = 1;
+	CHECK(b->start(nullptr) && !b->enableController() && b->gammaWidth == -1);
+	CHECK(b->setGammaTable(3, 256, 8, table) == kIOReturnUnsupported);
+	CHECK(b->setGammaTable(3, 256, 8, table, true) == kIOReturnError);
+	b->stop(nullptr);
+	b->release();
+}
 
 struct Screen {
 	static const uint32_t W = 64, H = 16, S = 80 * 4;
@@ -30,7 +147,7 @@ struct Screen {
 		if (kit::now < t->at) kit::now = t->at;
 		const uint64_t b = kit::now; t->at = 0; t->fn(c, t); return kit::now - b;
 	}
-	void run(uint32_t ms) { const uint64_t end = kit::now + ms * 1000000ull; while (c->timer->at && c->timer->at <= end) { if (kit::now < c->timer->at) kit::now = c->timer->at; c->timer->at = 0; c->timer->fn(c, c->timer); } if (kit::now < end) kit::now = end; }
+	void run(uint32_t ms) { runTimer(c->timer, ms); }
 	void draw(IOMemoryMap *m, uint32_t x, uint32_t y, uint32_t v) { if (m) ((uint32_t *)(m->touch() + y * S))[x] = v; }
 	IOMemoryDescriptor *left() { return c->aper->plain; }
 	bool still() { return !c->timer->at; }
@@ -55,6 +172,8 @@ static int chipLoad(void *, const AnaRamp *t, bool all)
 static Screen *drawn; static int asked;
 int main()
 {
+	bootScreen();
+	CHECK(!kit::live);
 	{   // a chip with a table of its own: it gets every table, the picture is never copied, and one look a second finds what was lost
 		Screen s; s.c->hardware(chipLoad, nullptr); chip = {};
 		s.table(false); s.run(3000); CHECK(chip.calls && !chip.has && s.still());                  // a straight line: nothing, and no timer
