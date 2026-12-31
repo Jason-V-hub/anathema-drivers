@@ -248,9 +248,10 @@ training(void)
 static void
 console_picture(void)
 {
+	static const uint32_t pitches[] = { 1985, 2000 };
 	const struct xtx_guard_console c = { 4096, 1920, 1080, 8192, 32 };
 	struct xtx_guard_console other;
-	uint32_t n;
+	uint32_t i, n;
 	const uint64_t start = 40 * MIB, pixel = start + c.offset, span = 10 * MIB;
 
 	for (n = 0; n < XTX_PIPES; n++) {
@@ -277,6 +278,21 @@ console_picture(void)
 		assert(kept(start + span, 1, 1) && !xtx_guard_matches_console(&state, &memory, &c));
 		light(n, 1920, 1080, 1920, pixel);
 		assert(kept(start + span, 1, 1) && !xtx_guard_matches_console(&state, &memory, &c));
+		/* Both decoded pitches would round down to 1984 on the APU path.
+		 * This comparison and the footprint use the full Navi 31 pitch. */
+		for (i = 0; i < sizeof(pitches) / sizeof(*pitches); i++) {
+			const uint64_t row = 4 * pitches[i];
+			light(n, 1920, 1080, pitches[i], pixel);
+			other = c;
+			other.row_bytes = row;
+			assert(kept(start + span, 1, 1) && xtx_guard_matches_console(&state, &memory, &other));
+			other.row_bytes = 7936;
+			assert(!xtx_guard_matches_console(&state, &memory, &other));
+			/* Now let the primary determine the end, past the smaller console. */
+			memory.boot_fb_bytes = c.offset + other.row_bytes * c.height;
+			assert(kept(pixel + row * c.height, 1, 1));
+			memory.boot_fb_bytes = span;
+		}
 		light(n, 1919, 1080, 2048, pixel);
 		assert(kept(start + span, 1, 1) && !xtx_guard_matches_console(&state, &memory, &c));
 		light(n, 1920, 1079, 2048, pixel);
