@@ -819,6 +819,42 @@ efi(void)
 	assert(xtx_guard_make_efi(&state, NULL, &hint) == XTX_GUARD_BAD_INPUT && !hint.bytes);
 }
 
+static void
+clock_readback(void)
+{
+	struct xtx_clock_sample s;
+	struct xtx_offscreen_sample a;
+	const char *issue;
+	card(HIGH_BAR);
+	memory.bar0_bytes = 32768 * MIB;
+	memory.boot_fb = LOW_BAR;
+	for (unsigned n = 0; n < XTX_PIPES; ++n) {
+		*hubp(n, XTX_HUBP_CLK_CNTL) = 0x500000;
+		*hubp(n, XTX_HUBP_CNTL) = 0xf000a | (n << 4);
+		*otg(n) = 0x300;
+	}
+	assert(xtx_clock_observe(&io, &s) && reads == 4);
+	assert(!s.enabled && s.disp_r == 15 && !s.dpp_g && s.dcf_r == 15 && !s.dcf_g);
+	issue = xtx_offscreen_issue(&a, &io, &memory);
+	assert(issue && !strcmp(issue, "blank-status-only") && !a.valid);
+	for (unsigned n = 0; n < XTX_PIPES; ++n) {
+		*hubp(n, XTX_HUBP_CLK_CNTL) = (1u << (20 + n)) | (n & 1);
+		fail_at = reads + n + 1;
+		assert(!xtx_clock_observe(&io, &s) && reads == fail_at);
+		assert(!(s.enabled | s.disp_r | s.dpp_g | s.dcf_r | s.dcf_g));
+	}
+	assert(xtx_clock_observe(&io, &s));
+	assert(s.enabled == 10 && s.disp_r == 1 && s.dpp_g == 2 && s.dcf_r == 4 && s.dcf_g == 8);
+	*hubp(3, XTX_HUBP_CLK_CNTL) = UINT32_MAX;
+	assert(!xtx_clock_observe(&io, &s));
+	assert(!(s.enabled | s.disp_r | s.dpp_g | s.dcf_r | s.dcf_g));
+	*hubp(3, XTX_HUBP_CLK_CNTL) = 0;
+	io.bar_bytes = (DCN + XTX_HUBP_CLK_CNTL + 3 * XTX_HUBP_STRIDE + 1) * 4;
+	assert(xtx_clock_observe(&io, &s));
+	--io.bar_bytes;
+	assert(!xtx_clock_observe(&io, &s));
+}
+
 int
 main(void)
 {
@@ -834,6 +870,7 @@ main(void)
 	unreadable();
 	inputs();
 	wide_window();
+	clock_readback();
 	comparison();
 	efi();
 	puts("Standalone Navi 31 display guard passed");

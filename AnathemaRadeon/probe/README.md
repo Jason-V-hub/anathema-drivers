@@ -264,6 +264,12 @@ build declines both dedicated arguments. Never load both probes together.
 
 Inspect Result and OffscreenGuard on AnathemaRadeonP0. Only
 offscreen-observed-only with idle-samples-only means both samples passed.
+The optional host clock test replays three matching XTX snapshots. All
+four HUBP clock control words were 0x00500000. DISPCLK_R and DCFCLK_R
+reported on, DPPCLK_G and DCFCLK_G reported off, and CLOCK_ENABLE was
+clear. None of these bits substitutes for BLANK_EN. The host replay does
+not add clock reads to the guest probe.
+
 A `display-fault` refusal means a HUBP reports soft reset, segment allocation
 error, timeout or underflow. The observation never clears these bits.
 A `blank-not-drained` refusal means all four blank requests are set, but at

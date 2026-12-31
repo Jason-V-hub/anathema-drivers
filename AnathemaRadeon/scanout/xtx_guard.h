@@ -22,6 +22,7 @@ enum {
 	XTX_VIEWPORT_START = 0x5e9,	/* 13:0 x, 29:16 y */
 	XTX_VIEWPORT_SIZE = 0x5ea,	/* 13:0 width, 29:16 height */
 	XTX_HUBP_CNTL = 0x5f3,		/* 0 blank, 7:4 timing generator */
+	XTX_HUBP_CLK_CNTL = 0x5f4,
 	XTX_SURFACE_PITCH = 0x607,	/* 13:0 pixels - 1 */
 	XTX_SURFACE_ADDR = 0x60a,
 	XTX_SURFACE_ADDR_HIGH = 0x60b,	/* 15:0 */
@@ -103,6 +104,33 @@ xtx_guard_read1(const struct xtx_guard_regs *io, uint32_t base, uint32_t offset,
 	const uint64_t dword = (uint64_t)base + offset;
 
 	return (dword <= UINT32_MAX && dword < io->bar_bytes / 4 && io->read(io->context, (uint32_t)dword, value));
+}
+
+/* Optional diagnostic, independent of the display plan. Requested clocks
+ * and reported clock activity can disagree. Neither proves blanking. */
+struct xtx_clock_sample {
+	uint32_t enabled, disp_r, dpp_g, dcf_r, dcf_g;
+};
+
+static inline int
+xtx_clock_observe(const struct xtx_guard_regs *io, struct xtx_clock_sample *out)
+{
+	struct xtx_clock_sample s = {0, 0, 0, 0, 0};
+	if (!out) return 0;
+	*out = s;
+	if (!io || !io->read || !io->dcn_base) return 0;
+	for (unsigned n = 0; n < XTX_PIPES; ++n) {
+		uint32_t v;
+		if (!xtx_guard_read1(io, io->dcn_base, XTX_HUBP_CLK_CNTL + n * XTX_HUBP_STRIDE, &v) ||
+		    v == UINT32_MAX) return 0;
+		s.enabled |= (v & 1u) << n;
+		s.disp_r |= ((v >> 20) & 1u) << n;
+		s.dpp_g |= ((v >> 21) & 1u) << n;
+		s.dcf_r |= ((v >> 22) & 1u) << n;
+		s.dcf_g |= ((v >> 23) & 1u) << n;
+	}
+	*out = s;
+	return 1;
 }
 
 /* This planner only handles direct VRAM addresses. A virtual address in
