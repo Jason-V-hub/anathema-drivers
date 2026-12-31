@@ -97,6 +97,12 @@ int main() {
     bad=0;
     for(unsigned i=0;i<3;i++) {
         auto &b=r.block[i];
+        // A plausible block count must not hide a missing GC or SDMA engine.
+        const auto id=b.hw_id;
+        assert(run() && reads==4);
+        b.hw_id=99;
+        assert(!run() && !checks && !reads);
+        b.hw_id=id;
 #define FAULT(x) ++b.x; assert(!run() && !reads); --b.x
         FAULT(instance); FAULT(die); FAULT(harvest); FAULT(major);
         FAULT(minor); FAULT(revision); FAULT(num_base); FAULT(base0);

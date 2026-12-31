@@ -679,6 +679,15 @@ wide_window(void)
 	assert(state.fb_base == 0x8000 && state.fb_top == 0x85ff && !state.fb_offset);
 	assert(xtx_offscreen_capture(&a, &io, &memory));
 
+	assert(xtx_offscreen_capture(&b, &io, &memory));
+	assert(xtx_offscreen_stable(&a, &b));
+	for (n = 0; n < XTX_PIPES; ++n) {
+		*hubp(n, XTX_HUBP_CNTL) ^= 1u << 4;
+		assert(xtx_offscreen_capture(&b, &io, &memory));
+		assert(!xtx_offscreen_stable(&a, &b));
+		*hubp(n, XTX_HUBP_CNTL) ^= 1u << 4;
+	}
+
 	/* The top is inclusive, in 16 MiB units. A single page more
 	 * than an exact fit must fail even though BAR0 is much larger. */
 	bar[HUB + XTX_FB_TOP] = 0x85fe;
