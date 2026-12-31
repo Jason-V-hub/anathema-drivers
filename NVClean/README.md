@@ -200,6 +200,9 @@ What happened is kept in `/private/var/db/nvclean.accel` (`src/kext/accelstate.h
 - **the card itself does not finish starting** (nothing answers, or the machine stops during it): after 100 s the start is given up and the desktop comes without the card. The next start gives it 40 s.
   When that fails too, the card is left alone at every start and the firmware's picture stays, so that nobody waits again. The slowest of 64 logged starts on real cards took 13 s. Waiting for the disk is not part of the limit.
 
+With `nvc_accel=1` the card is tried at every start and nothing is counted, with one exception: the start after a lost card is plain, and the one after tries it again. A card that
+is lost each time then costs one restart per try and never a loop.
+
 "Off" ends with another build of the driver, another card, `nvc_accel=1`, or "Try again" in the companion app, which removes the file.
 
 What the system drive needs besides macOS 27.3, for WindowServer to draw through Metal, Vulkan and this driver:
