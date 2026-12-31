@@ -7,6 +7,8 @@
 #include <sys/sema.h>
 #include "selftest.h"
 
+extern struct taskqueue *linux_irq_work_tq;
+
 int st_fail, st_ok;
 
 void
@@ -270,6 +272,9 @@ test_malloc(void)
 	u_long before, bytes, after;
 	char *p, *q;
 
+	/* SYSINIT queues the IRQ worker's first use of current. Let it allocate
+	 * its task_struct before we sample the global live block count. */
+	taskqueue_drain_all(linux_irq_work_tq);
 	before = xkpi_malloc_live(&bytes);
 	p = malloc(4096, M_TEMP, M_WAITOK | M_ZERO);
 	ST(((uintptr_t)p & 4095) == 0);
