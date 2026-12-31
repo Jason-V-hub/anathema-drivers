@@ -10,6 +10,11 @@
 #define REG(ours, amd, n, stride) _Static_assert(reg##amd == (ours) + (n) * (stride) && reg##amd##_BASE_IDX == 2, #amd)
 #define FIELD(reg, field, mask) _Static_assert(reg##__##field##_MASK == (mask), #reg " " #field)
 #define PIPE(n) \
+	REG(XTX_DOMAIN_PG_STATUS, DOMAIN##n##_PG_STATUS, n, XTX_DOMAIN_STRIDE); \
+	FIELD(DOMAIN##n##_PG_STATUS, DOMAIN_PGFSM_PWR_STATUS, 0xc0000000u); \
+	FIELD(DOMAIN##n##_PG_STATUS, DOMAIN_DESIRED_PWR_STATE, 0x10000000u); \
+	_Static_assert(DOMAIN##n##_PG_STATUS__DOMAIN_PGFSM_PWR_STATUS__SHIFT == XTX_DOMAIN_STATUS_SHIFT, "status shift"); \
+	_Static_assert(DOMAIN##n##_PG_STATUS__DOMAIN_DESIRED_PWR_STATE__SHIFT == XTX_DOMAIN_DESIRED_SHIFT, "desired shift"); \
 	REG(XTX_SURFACE_CONFIG, HUBP##n##_DCSURF_SURFACE_CONFIG, n, XTX_HUBP_STRIDE); \
 	REG(XTX_TILING_CONFIG, HUBP##n##_DCSURF_TILING_CONFIG, n, XTX_HUBP_STRIDE); \
 	REG(XTX_VIEWPORT_START, HUBP##n##_DCSURF_PRI_VIEWPORT_START, n, XTX_HUBP_STRIDE); \
