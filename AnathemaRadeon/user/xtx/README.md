@@ -12,7 +12,7 @@ driver matching, load a driver, initialize hardware or access the display.
 | --- | --- |
 | Fedora, physical card with amdgpu | The original XTX-04 client completed one SDMA copy. The fence signaled and the payload, source and both guards passed verification. Linux reported GC 11.0.0 and SDMA 6.0.0. |
 | Native Anathema, same board | The original client exited with status 2 before submission. No AnathemaRadeon service was available. A firmware framebuffer alone cannot run the test. |
-| This revision on Fedora | Linux build and host tests passed with GCC and Clang. The host tests also passed with Clang ASan/UBSan. This revision has no live result or macOS build result yet. |
+| This revision on Fedora | Linux build and host tests passed with GCC and Clang, including host tests under ASan and UBSan. This revision has no live result or macOS build result yet. |
 
 The Fedora result establishes a system-memory copy under Linux. Native
 driver initialization, VRAM bandwidth, graphics rendering and Metal remain
@@ -36,10 +36,10 @@ submission-copy function, gate rules and andrm library with test doubles.
 
 - Check 52 encoder plans and 160 refusals across SDMA 5.2 and 6.0.
 - Exercise 10 valid and 14 rejected submission copies. Count all 23 frees.
-- Exercise 24 mock transports, including an aliased mapping, a missing
-  command-buffer mapping, invalid fence values, a timeout, a reset,
-  an unmap failure and corrupted bytes.
-- Replay 22 cases through andrm with simulated IOKit calls. The two direct
+- Exercise 28 mock transports, including failed queries, all-zero IP replies,
+  an aliased mapping, a missing command-buffer mapping, invalid fence
+  values, a timeout, a reset, an unmap failure and corrupted bytes.
+- Replay 26 cases through andrm with simulated IOKit calls. The two direct
   pointer failures stay in the transport test. The replay separately
   checks 11 service or identity refusals and fails each of the three
   mappings before any submission.
@@ -69,8 +69,16 @@ bus, slot and function with the PCI inventory from the same boot. The line
 alone says nothing about the display owner or whether a copy ran.
 
 Run `"$out/xtx" --probe` as a regular user on an initialized driver.
-This is the default mode. It checks the board, GC 11.0, SDMA 6.0, ring 0
-and address and packet alignment without allocating buffers or submitting.
+This is the default mode. When both hardware IP queries succeed, stderr
+shows each block version and discovery value separately, the advertised
+SDMA ring mask, and the start and size alignments for its command buffer
+in bytes. A zero mask means no SDMA ring was advertised. A successful query
+can return all zeros for an unavailable block. If either query fails the
+client omits this line. Even a nonzero mask cannot establish that a copy
+completed.
+
+The client checks the board, GC 11.0, SDMA 6.0, ring 0 and address and
+packet alignment without allocating buffers or submitting.
 Stop if the probe fails. A successful probe alone cannot prove execution.
 
 Only `--copy` requests hardware work. Reserve that option for a known

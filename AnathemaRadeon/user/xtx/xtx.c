@@ -54,6 +54,18 @@ static int unmap_bo(void *p) {
     if (do_unmap(p,XTX_SIZE)) { perror("release CPU mapping"); return -1; }
     return 0;
 }
+// A successful IP query can return zero fields for a block that is not ready.
+static void report_ip(const struct drm_amdgpu_info_hw_ip *gfx,const struct drm_amdgpu_info_hw_ip *dma) {
+    fprintf(stderr,BACKEND " GC %u.%u discovery 0x%06x, SDMA %u.%u discovery 0x%06x, "
+            "SDMA ring mask 0x%08x, SDMA IB start/size alignment %u/%u bytes\n",
+            gfx->hw_ip_version_major,gfx->hw_ip_version_minor,gfx->ip_discovery_version,
+            dma->hw_ip_version_major,dma->hw_ip_version_minor,dma->ip_discovery_version,
+            dma->available_rings,dma->ib_start_alignment,dma->ib_size_alignment);
+}
+static const char *xtx_run(int fd,int submit,uint32_t seed) {
+    struct transport t={fd,issue,map_bo,unmap_bo};
+    return run_copy_with_report(&t,submit,seed,report_ip);
+}
 // Keep the close exit status without losing an earlier probe or copy error.
 static int xtx_result(const char *err,int close_error) {
     if (close_error) perror("render connection close");
@@ -68,8 +80,7 @@ int main(int argc,char **argv) {
     _Static_assert(sizeof(void*)==8 && sizeof(off_t)==8,"64-bit clients only");
     int fd=xtx_open_node();
     if (fd<0) { fputs(BACKEND ": no matching accessible XTX render connection.\n",stderr); return 2; }
-    struct transport t={fd,issue,map_bo,unmap_bo};
-    const char *err=run_copy(&t,submit,(uint32_t)ticks()^(uint32_t)getpid());
+    const char *err=xtx_run(fd,submit,(uint32_t)ticks()^(uint32_t)getpid());
     int status=xtx_result(err,do_close(fd));
     if (status) return status;
     if (submit) puts(BACKEND ": SDMA fence completed. All 57,344 payload bytes, source and guards verified.");
