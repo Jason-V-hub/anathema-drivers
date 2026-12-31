@@ -155,8 +155,10 @@ static int pm_transfer(u32 previous, u32 reply_code, int expected)
 	return 0;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+	const bool explicit_failure = argc == 2 && !strcmp(argv[1], "command-failed");
+	if (argc != 1 && !explicit_failure) return 2;
 	static u32 segments[8] = {0x16000};
 	static const struct amdgpu_asic_funcs ops = { .invalidate_hdp = pm_invalidate };
 	struct smu_context *smu = &combo_smu;
@@ -201,19 +203,29 @@ int main(void)
 	CHECK(!pm_transfer(1, 0xfc, -EBUSY));
 	CHECK(!pm_transfer(1, 0xfd, -EINVAL));
 	CHECK(!pm_transfer(1, 0xfe, -EOPNOTSUPP));
-	CHECK(!pm_transfer(1, 0xff, -EIO));
 	reply.smc_pptable.SkuTable.Version ^= 0x1234;
 	memcpy(pm.incoming.data, &reply, sizeof(reply));
 	pm.incoming.data[PM_BYTES-1] ^= 1;
 	CHECK(!pm_transfer(1, 1, 0));
-	CHECK(!pm_transfer(1, 0xffffffff, -EREMOTEIO));
-	CHECK(smu->smc_fw_state == SMU_FW_HANG);
-	/* A latched failure must not issue another command or publish cached bytes. */
-	pm.before = pm.after = pm.writes = pm.invalidations = pm.diagnostics = pm.fresh = 0;
-	CHECK(smu->ppt_funcs->setup_pptable(smu) == -EREMOTEIO);
-	CHECK(!pm.before && !pm.after && !pm.writes && !pm.invalidations && !pm.fresh);
-	CHECK(!t->power_play_table && !t->power_play_table_size && pm_parsed(false));
-	CHECK(!memcmp(&pm.combo, &pm.sentinels, sizeof(pm.combo)));
+	/* The common SMU code latches a hang on -EREMOTEIO. Some
+	 * compatibility headers give -EIO this same value. Exercise the
+	 * two final statuses in fresh processes, never clear a latched fault. */
+	printf("CPU PMFW: final=%#x EIO=%d EREMOTEIO=%d\n",
+	    explicit_failure ? 0xff : 0xffffffffu, EIO, EREMOTEIO);
+	if (explicit_failure) CHECK(!pm_transfer(1, 0xff, -EIO));
+	else CHECK(!pm_transfer(1, 0xffffffff, -EREMOTEIO));
+	if (explicit_failure && EIO != EREMOTEIO) {
+		CHECK(smu->smc_fw_state == SMU_FW_RUNTIME);
+		CHECK(!pm_transfer(1, 1, 0));
+	} else {
+		CHECK(smu->smc_fw_state == SMU_FW_HANG);
+		/* A latched failure must not issue another command or publish cached bytes. */
+		pm.before = pm.after = pm.writes = pm.invalidations = pm.diagnostics = pm.fresh = 0;
+		CHECK(smu->ppt_funcs->setup_pptable(smu) == -EREMOTEIO);
+		CHECK(!pm.before && !pm.after && !pm.writes && !pm.invalidations && !pm.fresh);
+		CHECK(!t->power_play_table && !t->power_play_table_size && pm_parsed(false));
+		CHECK(!memcmp(&pm.combo, &pm.sentinels, sizeof(pm.combo)));
+	}
 	mutex_destroy(&smu->message_lock);
 	t->driver_table.cpu_addr = NULL;
 	t->power_play_table = NULL;

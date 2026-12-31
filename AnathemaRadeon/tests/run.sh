@@ -57,6 +57,7 @@ python3 -I "$R/build.py" --chip-test "$out/chip"
 
 echo "== SMU 13.0.0 combo-table mailbox (CPU only)"
 "$out/chip/pmfw"
+"$out/chip/pmfw" command-failed
 
 echo "== the same programs in a Mac without the chip"
 bash "$T/cez/run_nochip.sh" "$DRMKMOD" "$out/nochip"

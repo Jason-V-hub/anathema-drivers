@@ -244,6 +244,10 @@ reply only after the expected mailbox exchange and cache invalidation.
 The test compares the full transfer, the smaller packed table and the
 extracted driver table. It rejects a stale success word, timeouts, error
 responses and previously staged data returned without a new command.
+Run `CHIP_OUT/pmfw command-failed` as well. Some compatibility headers
+give EIO and EREMOTEIO the same value. A failed command can then latch
+the same hang as an unreadable response. Each terminal case starts in a
+new process and checks whether the next request was actually issued.
 No hardware, external selector substitution or firmware files are involved.
 
 The host compares the requested names with the candidates P0 lists for that block and returns
