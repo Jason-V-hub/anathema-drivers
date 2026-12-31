@@ -673,7 +673,7 @@ wide_window(void)
 	memory.boot_fb = LOW_BAR;
 	for (n = 0; n < XTX_PIPES; ++n) {
 		*otg(n) = 0x300;
-		*hubp(n, XTX_HUBP_CNTL) = 1;
+		*hubp(n, XTX_HUBP_CNTL) = 0xf000b | (n << 4);
 	}
 	assert(kept(0, 0, 0));
 	assert(state.fb_base == 0x8000 && state.fb_top == 0x85ff && !state.fb_offset);

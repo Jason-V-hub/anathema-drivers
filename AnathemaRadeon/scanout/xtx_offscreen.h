@@ -27,6 +27,7 @@ xtx_control_issue(const struct xtx_pipe_controls *raw)
 		if ((h & drained) != drained) quiet = 0;
 	}
 	if (missing) return quiet ? "blank-status-only" : "display-active";
+	if (!quiet) return "blank-not-drained";
 	return 0;
 }
 

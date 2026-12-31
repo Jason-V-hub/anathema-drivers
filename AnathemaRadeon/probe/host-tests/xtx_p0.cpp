@@ -326,7 +326,7 @@ int main() {
     boardFixture(0,true);
     regs[xtxHub+XTX_FB_BASE]=0x8000;
     regs[xtxHub+XTX_FB_TOP]=0x85ff;
-    for(unsigned n=0;n<4;++n) regs[xtxDcn+XTX_HUBP_CNTL+n*XTX_HUBP_STRIDE]=1;
+    for(unsigned n=0;n<4;++n) regs[xtxDcn+XTX_HUBP_CNTL+n*XTX_HUBP_STRIDE]=0xf000b;
     pci.revision++; check("xtx-bar-stale","xtx-dark"); assert(!five.calls); pci.revision--;
     pci.subsystem++; check("xtx-bar-stale","xtx-dark"); assert(!five.calls); pci.subsystem--;
     pci.command=0; check("xtx-bar-stale","xtx-dark"); assert(!five.calls && !zero.calls); pci.command=2;
@@ -362,7 +362,7 @@ int main() {
     regs[xtxDcn+XTX_OTG_CONTROL]=1; vga("display-active");
     regs[xtxDcn+XTX_OTG_CONTROL]=0;
     regs[xtxDcn+XTX_HUBP_CNTL]=0; vga("display-active");
-    regs[xtxDcn+XTX_HUBP_CNTL]=1;
+    regs[xtxDcn+XTX_HUBP_CNTL]=0xf000b;
     console.v_baseAddr=zero.getPhysicalAddress()|1; vga("picture-outside-vga");
     console.v_baseAddr=0x80000001;
     console.v_length=igpu.size; vga("idle-samples-only");
@@ -370,7 +370,7 @@ int main() {
     for (unsigned timing : {0u, 0x300u}) {
         for (unsigned mask=0;mask<16;mask++) {
             for (unsigned n=0;n<4;n++) {
-                regs[xtxDcn+XTX_HUBP_CNTL+n*XTX_HUBP_STRIDE]=!(mask&(1u<<n));
+                regs[xtxDcn+XTX_HUBP_CNTL+n*XTX_HUBP_STRIDE]=(mask&(1u<<n)) ? 0 : 0xf000b;
                 regs[xtxDcn+XTX_OTG_CONTROL+n*XTX_OTG_STRIDE]=timing;
             }
             vga(mask ? "display-active" : "idle-samples-only");
@@ -387,7 +387,14 @@ int main() {
         for (unsigned bit : {1u,3u,16u,17u,18u,19u}) {
             h ^= 1u<<bit; vga("display-active"); h ^= 1u<<bit;
         }
-        h=1;
+        h |= 1;
+    }
+    vga("idle-samples-only");
+    for (unsigned n=0;n<4;n++) {
+        auto &h=regs[xtxDcn+XTX_HUBP_CNTL+n*XTX_HUBP_STRIDE];
+        for (unsigned bit : {1u,3u,16u,17u,18u,19u}) {
+            h ^= 1u<<bit; vga("blank-not-drained"); h ^= 1u<<bit;
+        }
     }
     for (unsigned n=0;n<4;n++) {
         auto &t=regs[xtxDcn+XTX_OTG_CONTROL+n*XTX_OTG_STRIDE];
