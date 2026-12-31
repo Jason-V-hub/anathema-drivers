@@ -23,7 +23,7 @@ struct a9k_hal {
 	void *os;
 	struct ieee80211_channel chan[CHANNELS_MAX], *cur;
 	int nchan, queue_of[A9K_QUEUES];
-	uint32_t ints;
+	uint32_t ints, own;			/* own: what AR_STA_ID0 has since the last reset */
 	HAL_NODE_STATS stats;
 };
 
@@ -171,6 +171,7 @@ int a9k_hal_reset(struct a9k_hal *h, uint16_t freq, bool ht, int ht40, bool only
 		return st ? -(int)st - 1000 : -1000;
 	}
 	h->cur = c;
+	h->own = LE_READ_4(AH9300(h->ah)->ah_macaddr);
 	return 0;
 }
 void a9k_hal_mac(struct a9k_hal *h, const uint8_t *mac) { h->ah->ah_setMacAddress(h->ah, mac); }
@@ -395,3 +396,24 @@ int a9k_hal_noise(struct a9k_hal *h)
 	return -95 + (over > 0 ? over : 0);
 }
 bool a9k_hal_there(struct a9k_hal *h) { return h->ah->ah_detectCardPresent(h->ah) != AH_FALSE; }
+
+/* A card without power for a moment answers again, and has its number (that is all the above looks at), but its registers are as after switching on.
+ * Our address is never nought while it runs. The key has a memory of its own, so it is looked at by itself: with an empty entry the chip may
+ * send what it should encrypt as it is.
+ * Only what the hardware layer itself expects to find again is compared: the three bits of the cipher (AR_KEY_TYPE; the rest of that word is
+ * partly the chip's own: the antenna it used last, the other side's power save) and the bit "valid" (as ar9300_is_key_cache_entry_valid). That the
+ * address reads back as it was written is said nowhere, and a wrong guess would give up a healthy card. A lost entry fails both, as noughts and as ones */
+#define KEYS 0x8800				/* 32 bytes each: five words of key, the cipher, the address without its lowest bit, with "valid" */
+static bool kept(struct a9k_hal *h, int slot)
+{
+	const uint32_t e = KEYS + 32 * (uint32_t)slot;
+	if (a9k_os_read32(h->os, 0x8000) != h->own)
+		return false;
+	if (slot < 0)
+		return true;
+	if ((a9k_os_read32(h->os, e + 20) & 7) != 6)
+		return false;
+	const uint32_t mac = a9k_os_read32(h->os, e + 28);
+	return mac & 0x8000 && mac != ~0u;		/* (only ones: it fell silent since the word before) */
+}
+bool a9k_hal_kept(struct a9k_hal *h, int slot) { return kept(h, slot) || kept(h, slot); }	/* one odd answer is no loss */
