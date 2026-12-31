@@ -1855,7 +1855,6 @@ static void testBroadwellPanel()
 		const uint32_t pages = broadwell(&h, as), first = (uint32_t)(regs.size() * 2), last = pages - 1;
 		if (as == kTiled) reg(0x70184) = 0x3000;                 // a tiled plane doesn't use it
 		CHECK(intelProbe(&h) && !h.surfOffset && !I(&h)->fwHoles);
-		if (as == kTiled) reg(0x70184) = 0;                      // else the flips are refused for that, not for the tiles
 		CHECK(h.stride == (as == kTiled ? 6144u : 5760u) && h.surfMax == h.stride * 900u && I(&h)->d.fence.used == (as == kTiled));
 		I(&h)->d.trans = panel ? 3 : 0;
 		h.flags |= kANFBScaled;
@@ -1868,7 +1867,30 @@ static void testBroadwellPanel()
 			const uint32_t ctl = reg(PLANE_CTL);
 			CHECK(h.modeCount == 1 && intelSetMode(&h, 0) && !intelSetMode(&h, 1));
 			CHECK(h.stride == 6144 && reg(PLANE_STRIDE) == 6144 && reg(PLANE_CTL) == ctl && reg(PIPESRC) == 0x059f0383);
-			CHECK(!intelFlipMemory(&h) && !I(&h)->flip.n);
+			// the display pipe's screens are linear: the plane's tiled bit and offset change with the address, there and back
+			const uint32_t home = reg(PLANE_SURF), off = reg(PLANE_LINOFF);
+			CHECK(intelFlipMemory(&h) && I(&h)->flip.n >= 2 && reg(PLANE_CTL) == ctl && reg(PLANE_SURF) == home);
+			IOMemoryDescriptor *frame = new IOMemoryDescriptor;
+			frame->b.resize(1440 * 900 * 4);
+			AnaScanoutFrame f = {};
+			f.md = frame; f.w = 1440; f.h = 900; f.stride = 5760;
+			for (int k = 0; k < 4; k++) {
+				CHECK(intelFlipShow(&h, &f) == kIOReturnSuccess && f.seq == (uint64_t)k + 1);
+				CHECK(reg(PLANE_SURF) != home && reg(PLANE_CTL) == (ctl & ~idi::TILED) && !reg(PLANE_LINOFF) && reg(PLANE_STRIDE) == 6144);
+				reg(PLANE_SURFLIVE) = reg(PLANE_SURF);
+			}
+			CHECK(intelFlipFrames(&h) == 4);
+			if (panel) {                                         // and before the panel goes off, for idisp switches off only the firmware's picture
+				CHECK(intelPower(&h, false) && reg(PLANE_CTL) == ctl && !I(&h)->d.on);
+				CHECK(intelPower(&h, true) && I(&h)->d.on);
+				reg(PLANE_SURFLIVE) = reg(PLANE_SURF);
+				CHECK(intelFlipShow(&h, &f) == kIOReturnSuccess && !(reg(PLANE_CTL) & idi::TILED));
+			}
+			intelFlipHome(&h, true);
+			CHECK(reg(PLANE_SURF) == home && reg(PLANE_CTL) == ctl && reg(PLANE_LINOFF) == off);
+			reg(PLANE_SURFLIVE) = home;
+			delete frame;
+			powers = 0;
 			reg(0x100000) = 0;                                   // a reset of the 3D engine
 			CHECK(intelFenceBack(&h) && reg(0x100000) == 1 && reg(0x100004) == 0x021ff02f);
 		}

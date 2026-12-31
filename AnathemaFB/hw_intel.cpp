@@ -67,6 +67,7 @@ struct Intel {
 	FBMode pref;                           // the timing the monitor likes best of those this output can make
 	bool none;                             // no monitor yet: a screen in memory, the output off
 	bool asleep;                           // macOS has turned the output off
+	uint32_t fwLinOff;                     // Broadwell's tiled picture: the plane's linear offset, while one of ours is shown
 	uint64_t *fwPTE;                       // Broadwell's panel: the table's entries under the firmware's picture, for after a sleep
 	uint32_t fwPTEs;
 	bool gone;                             // it was pulled, and macOS has been told. The output runs on
@@ -842,7 +843,18 @@ static void planeSet(void *c, uint32_t a)
 {
 	FBHW *h = (FBHW *)c;
 	RegLock l(h);
-	if (planeRuns(h)) iWr(h, PLANE_SURF + pipeOff(h->pipe), a);
+	if (!planeRuns(h)) return;
+	const uint32_t po = pipeOff(h->pipe);
+	if (I(h)->d.fence.used && !I(h)->setsModes) {           // the firmware's picture is tiled, our screens aren't: the plane takes both words with the address
+		const uint32_t c0 = iRd(h, PLANE_CTL + po), c1 = (a & ~0xfffu) == ((uint32_t)h->surfOffset & ~0xfffu) ? c0 | idi::TILED : c0 & ~idi::TILED;
+		if (c1 != c0) {
+			uint32_t &off = I(h)->fwLinOff;         // a tiled plane doesn't use it, whatever the firmware left there
+			if (!(c1 & idi::TILED)) off = iRd(h, PLANE_LINOFF + po);
+			iWr(h, PLANE_LINOFF + po, c1 & idi::TILED ? off : 0);
+			iWr(h, PLANE_CTL + po, c1);
+		}
+	}
+	iWr(h, PLANE_SURF + po, a);
 }
 static FlipPlane plane(FBHW *h) { return FlipPlane{h, planeLive, planeSet}; }
 static uint64_t nowNS() { uint64_t ns; absolutetime_to_nanoseconds(mach_absolute_time(), &ns); return ns; }
@@ -868,8 +880,6 @@ static bool flipMake(FBHW *h)          // flipLock held
 	Intel *in = I(h);
 	if (in->stopped) return false;
 	if (in->flip.n) return true;
-	// a tiled plane would read the screens made here, which are linear, as tiles
-	if (in->d.fence.used && !in->setsModes) return false;
 	if (h->kind != kFBIntelHSW || in->flipBytes || in->d.num) return false;            // tried since the last mode set; there is room for the first output's only
 	if (!in->flipLine && !(in->flipLine = (uint32_t *)IOMalloc(FLIP_LINE))) return false;
 	// as large as this monitor's largest mode (4K fits twice, anything up to 3840x1600 three times); for one plugged in later that
@@ -886,7 +896,7 @@ static bool flipMake(FBHW *h)          // flipLock held
 	// behind idisp's own screen, below the cursor
 	const uint32_t at = (uint32_t)(h->apertureLen / 2 + (40ull << 20));
 	if (bytes + 2 * SCREEN_GUARD * 4096 > room || at + n * room > h->apertureLen - (1u << 20) || h->surfOffset + h->surfMax > at - SCREEN_GUARD * 4096 ||
-	    planeMoved(h, PLANE_LINOFF) || planeMoved(h, PLANE_OFFSET)) {
+	    (!(in->d.fence.used && !in->setsModes) && planeMoved(h, PLANE_LINOFF)) || planeMoved(h, PLANE_OFFSET)) {
 		if (in->none) FB_LOG("intel: no room for the display pipe's screens (%llu bytes)", bytes);
 		else FB_LOG("intel: no room for the display pipe's screens (%llu bytes, aperture %llu, plane offset 0x%x 0x%x)", bytes, h->apertureLen,
 		       planeMoved(h, PLANE_LINOFF), planeMoved(h, PLANE_OFFSET));
@@ -1151,6 +1161,7 @@ bool intelPower(FBHW *h, bool on)
 	if (!in->setsModes) {
 		// macOS switches a locked screen off after 30 s, also with display sleep set to never. Lighting it again is what a first start hasn't shown yet
 		if (!on && h->staysLit) return false;
+		if (!on) intelFlipHome(h, true);                // idisp switches off only what it knows: the firmware's picture
 		return !in->d.g9.armed || idSetPower(&in->d, on);
 	}
 	intelFlipHome(h, false);
