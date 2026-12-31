@@ -41,7 +41,7 @@ submission-copy function, gate rules and andrm library with test doubles.
   an unmap failure and corrupted bytes.
 - Replay 22 cases through andrm with simulated IOKit calls. The two direct
   pointer failures stay in the transport test. The replay separately
-  checks 10 service or identity refusals and fails each of the three
+  checks 11 service or identity refusals and fails each of the three
   mappings before any submission.
 - Exercise four more fence cases through andrm. A final poll can report
   completion, but a one-byte short copy must still fail verification.
@@ -61,6 +61,12 @@ The build never runs the client. On Linux it uses a single matching
 amdgpu render node. On macOS it requires exactly one accessible
 AnathemaRadeon service. The client uses its own IOKit binding to count
 services before opening one and the repository's andrm code for requests.
+
+On Anathema, a successful `andrm_info` reply prints the connected function
+to stderr before the board check. For example, if the only service belongs
+to a 610M, the line shows `1002:13c0` and the XTX check stops. Compare the
+bus, slot and function with the PCI inventory from the same boot. The line
+alone says nothing about the display owner or whether a copy ran.
 
 Run `"$out/xtx" --probe` as a regular user on an initialized driver.
 This is the default mode. It checks the board, GC 11.0, SDMA 6.0, ring 0

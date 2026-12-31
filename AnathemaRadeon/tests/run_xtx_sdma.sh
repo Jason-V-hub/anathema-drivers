@@ -53,7 +53,13 @@ fi
 [[ $(grep -c '^render connection close:' "$tmp/diagnostics") == 2 ]]
 grep -Fxq 'No AnathemaRadeon service. No GPU submission.' "$tmp/diagnostics"
 grep -Fxq 'Ambiguous Radeon services.' "$tmp/diagnostics"
-[[ $(grep -Fxc 'Unexpected PCI identity or gate ABI.' "$tmp/diagnostics") == 7 ]]
+# The first identity refusal is a failed ABI check. No PCI fields are valid yet.
+first=$(grep -Em1 '^(AnathemaRadeon PCI |Unexpected PCI identity)' "$tmp/diagnostics")
+[[ $first == 'Unexpected PCI identity or gate ABI.' ]]
+[[ $(grep -Fxc 'Unexpected PCI identity or gate ABI.' "$tmp/diagnostics") == 8 ]]
+[[ $(grep -Fxc 'AnathemaRadeon PCI 75:00.0 1002:13c0 rev 81 subsystem 1234:abcd' "$tmp/diagnostics") == 1 ]]
+[[ $(grep -Fxc 'AnathemaRadeon PCI 2a:1b.0 1002:744c rev c8 subsystem 1eae:7901' "$tmp/diagnostics") == 1 ]]
+grep -Fxq 'AnathemaRadeon PCI 03:00.0 1002:744c rev c8 subsystem 1eae:7901' "$tmp/diagnostics"
 
 # Compare the actual client IB to both discovery-based plans at identical VAs.
 mkdir "$tmp/IOKit"

@@ -296,6 +296,18 @@ int main(void)
     REJECT(revision);
     REJECT(func);
 #undef REJECT
+    /* A different Radeon can own the only service. Its reply identifies it
+     * even though the XTX client must stop before sending any DRM requests. */
+    info = (struct anradeon_info){ANRADEON_ABI, 0x1002, 0x13c0, 0x1234, 0xabcd, 0x81, 0x75, 0, 0};
+    assert(xtx_open_node() < 0 && opened == closed && !requests);
+
+    /* Bus and slot can change between boots. They are observations only. */
+    info = board;
+    info.bus = 0x2a;
+    info.slot = 0x1b;
+    int moved = xtx_open_node();
+    assert(moved >= 0 && !requests);
+    assert(!andrm_close(moved) && opened == closed);
     info = board;
     unsigned replayed = 0;
     for (test = 0; test < COUNT; ++test) {
@@ -318,7 +330,7 @@ int main(void)
         assert(retries == (test == TIMEOUT));
         assert(!andrm_close(fd) && opened == closed);
     }
-    printf("Host only: 10 open refusals and %u XTX-04 scenarios passed via andrm and gate checks\n", (unsigned)replayed);
+    printf("Host only: 11 open refusals and %u XTX-04 scenarios passed via andrm and gate checks\n", (unsigned)replayed);
     check_waits();
     /* Fail each CPU mapping. andrm returns MAP_FAILED and map_bo returns
      * NULL. The fixture's drop() checks every unique address in order. */

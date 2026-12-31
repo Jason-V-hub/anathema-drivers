@@ -13,7 +13,11 @@ static int xtx_open_node(void) {
     int fd=andrm_open();
     if (fd<0) return -1;
     struct anradeon_info id={0};
-    if (andrm_info(fd,&id) || id.vendor!=0x1002 || id.device!=0x744c ||
+    int status=andrm_info(fd,&id);
+    if (!status)
+        fprintf(stderr,"AnathemaRadeon PCI %02x:%02x.%x %04x:%04x rev %02x subsystem %04x:%04x\n",
+                id.bus,id.slot,id.func,id.vendor,id.device,id.revision,id.subvendor,id.subdevice);
+    if (status || id.vendor!=0x1002 || id.device!=0x744c ||
         id.subvendor!=0x1eae || id.subdevice!=0x7901 || id.revision!=0xc8 || id.func) {
         fputs("Unexpected PCI identity or gate ABI.\n",stderr);
         andrm_close(fd); return -1;
