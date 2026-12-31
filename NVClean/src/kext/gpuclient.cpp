@@ -590,6 +590,22 @@ static int shareAsk(Chan *c, int on)
     IOLockWakeup(pollLock, &c->sharing, false);
     return r;
 }
+static void shareSeen(Chan *seen, uint64_t now)
+{
+    if (seen && seen == holder) holderSeen++;
+    else { holderFrom = looked ? now : holdFrom; holder = seen; holderSeen = seen ? 1 : 0; }
+    looked = true;
+}
+// Remember a confirmed holder for short pieces as before. A later arrival
+// only starts taking turns after its own share of the wait reaches the limit.
+static void shareConfirm(uint64_t now)
+{
+    if (!holdFrom || holdBlind || !holder || holderSeen < 3 || now < holdFrom + NVC_SHARE_MS * kMsec) return;
+    holdSure = true;
+    if (now < holderFrom + NVC_SHARE_MS * kMsec) return;
+    holderSeen = 0;                    // consume this observation only once
+    if (!holder->yielding) blocksLocked(holder);        // off already now: its next job, queued behind this one, must not start
+}
 static void shareLook(void)
 {
     Chan *seen = nullptr, *next = nullptr;      // at work; at work or the next one
@@ -629,12 +645,7 @@ static void shareLook(void)
     Chan *there = liveChans;            // it may have gone while the later ones were asked
     while (there && there != seen) there = there->nextLive;
     seen = there;
-    if (seen && seen == holder) holderSeen++;
-    else { holderFrom = looked ? mk_now_ns() : holdFrom; holder = seen; holderSeen = seen ? 1 : 0; }
-    looked = true;
-    if (!holder || holderSeen < 3 || mk_now_ns() < holdFrom + NVC_SHARE_MS * kMsec) return;
-    holdSure = true;
-    if (!holder->yielding) blocksLocked(holder);        // off already now: its next job, queued behind this one, must not start
+    shareSeen(seen, mk_now_ns());
 }
 // Is another channel at work on the card? c is kept meanwhile. Nor is anybody asked here who waits at a gate: in a pause that may be all of them
 static bool othersAtWork(Chan *c)
@@ -659,6 +670,7 @@ static void shareThread(void *)
     for (;;) {
         if (holdFrom && !holdSure) shareLook();
         const uint64_t now = mk_now_ns();
+        shareConfirm(now);
         // While one has the card for long all others stay off the runlist, whatever is known of them, and WindowServer is next when that job
         // ends. It costs them nothing: they had to wait anyway. Who has it is not known on every card
         const bool aside = nvc_accel_rule(NVC_RULE_NEW) && holdFrom && (holdSure ? holder != nullptr : holdBlind) && now >= (holdSure ? holderFrom : holdFrom) + NVC_SHARE_LONG_MS * kMsec;
