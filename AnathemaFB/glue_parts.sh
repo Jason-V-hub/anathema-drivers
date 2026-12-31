@@ -19,3 +19,9 @@ grep 'struct IrqClient {\|typedef FBIrqClient\|IrqClient irqClient\[2\];' Anathe
 grep '^	bool \(restoresPicture\|hd4600Wakes\)()' AnathemaFB.cpp > "$1/fb_sleep.inc" || { echo "glue_parts: no restoresPicture in AnathemaFB.cpp"; exit 1; }
 [ "$(grep -c 'registerPowerDriver(this, restoresPicture() ? canSleep : keepsAwake, 3);\|"AnathemaSystemSleep", restoresPicture() ? kOSBooleanTrue : kOSBooleanFalse' AnathemaFB.cpp)" = 2 ] ||
 	{ echo "glue_parts: the sleep rule isn't what the kernel and the start-up job are told"; exit 1; }
+# Intel Xe's surface twins (xe_twin_test.cpp): the table, show, release and the two calls AnathemaXe makes
+sed -n '/^static IOLock \*gMarksLock/,/^static uint32_t metalArg()/p' AnathemaFB.cpp | sed '$d' > "$1/xe_table.inc"
+sed -n '/^IOReturn AnathemaFB::opShow(/,/^}/p' AnathemaFB.cpp | sed -n '/^	if (fb->shadow) {/,/^	}/p' > "$1/xe_show.inc"
+sed -n '/^void AnathemaFB::opRelease(/,/^}/p' AnathemaFB.cpp | sed -n '/^	if (fb && fb->shadow) {/,/^	}/p' > "$1/xe_release.inc"
+sed -n '/^	if (name->isEqualTo("AnathemaFBSurfaceTwin")) {/,/^	if (name->isEqualTo("AnathemaFBFlush"))/p' AnathemaFB.cpp | sed '$d' > "$1/xe_calls.inc"
+for f in table show release calls; do [ -s "$1/xe_$f.inc" ] || { echo "glue_parts: no $f of the Xe twins in AnathemaFB.cpp"; exit 1; }; done

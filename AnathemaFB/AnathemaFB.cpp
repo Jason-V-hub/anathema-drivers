@@ -49,6 +49,7 @@ typedef uint32_t IOPMDriverAssertionLevel;
 #include "../shared/radeon_desk.h"
 #include "../shared/radeon_sleep.h"
 #include "../shared/xe_driver.h"
+#include "../shared/xe_twin.h"
 #include <sys/proc.h>
 
 // the display pipe hands its frame over as an AnaScanoutFrame; virtio-gpu reads it as a VPipeFrame
@@ -325,23 +326,56 @@ public:
 
 OSDefineMetaClassAndStructors(AnathemaFB, IOFramebuffer)
 
-static IOLock *gMarksLock;              // for gMarks, gIntelTwins, gIntelShown below: Intel Xe only
+static IOLock *gMarksLock;              // for gMarks and gIntelTwins, below: Intel Xe only
 
-// Intel SURFACE_TWIN state (guarded by gMarksLock). AnathemaXe sends twin requests over "AnathemaFBSurfaceTwin".
-struct AnaIntelTwinReq {
-	uint32_t sid;
-	uint32_t stride;
-	uint64_t off;
-	uint64_t size;
-	IOMemoryDescriptor *md;
-	uint32_t state;
-};
+// Intel Xe: a surface's picture in the GPU's own linear memory (its twin), which the display shows instead of the surface's pages. While
+// a twin is set the pages hold an OLD picture. Whenever the twin cannot be shown, the last frame therefore stays on the screen and the twin
+// is stale: the Metal layer sees that at its next frame, writes the pages again and clears the twin. All guarded by gMarksLock.
 struct IntelTwin { uint32_t sid, stride; uint64_t off, need; IOMemoryDescriptor *md; bool stale; };
 struct IntelShown { uint32_t sid; uint64_t at; };
 static IntelTwin gIntelTwins[4];
-static IntelShown gIntelShown[8];
-static uint32_t gIntelShownNext;
-static uint32_t gIntelTwinFlips, gIntelTwinFallbacks;
+static IntelShown gIntelShown[8];       // the last surfaces shown in the screen's size: only these get a twin
+static uint32_t gIntelShownNext, gIntelTwinFailed;
+static bool gIntelTwinsOff;             // the display engine does not take them: none on this boot
+
+enum { kIntelTwinNone, kIntelTwinStale, kIntelTwinShow };
+// fits: the frame has the screen's size. kIntelTwinShow: the caller releases out->md
+static int intelTwinLookup(const AnaScanoutFrame *f, bool fits, IntelTwin *out)
+{
+	int r = kIntelTwinNone;
+	if (!f->sid || !gMarksLock) return r;
+	IOLockLock(gMarksLock);
+	uint32_t at = 8;
+	for (uint32_t i = 0; i < 8; i++) if (gIntelShown[i].sid == f->sid) at = i;
+	if (fits) {
+		if (at == 8) at = gIntelShownNext++ % 8;
+		gIntelShown[at] = {f->sid, mach_absolute_time()};
+	} else if (at < 8) {
+		gIntelShown[at] = {};                    // or it got a twin again at once
+	}
+	for (auto &t : gIntelTwins) {
+		if (t.sid != f->sid) continue;
+		if (!fits || t.stride < (uint64_t)f->w * 4 || (uint64_t)t.stride * (f->h - 1) + (uint64_t)f->w * 4 > t.need) t.stale = true;
+		r = t.stale ? kIntelTwinStale : kIntelTwinShow;
+		if (t.stale) break;
+		*out = t;
+		out->md->retain();
+		break;
+	}
+	IOLockUnlock(gMarksLock);
+	return r;
+}
+
+// The flip to a twin failed. Short of memory or places: that may pass, but not for ever
+static void intelTwinRefused(uint32_t sid, IOReturn why)
+{
+	IOLockLock(gMarksLock);
+	const bool off = (why != kIOReturnNoResources && why != kIOReturnNoMemory) || ++gIntelTwinFailed >= 4;
+	if (off) gIntelTwinsOff = true;
+	for (auto &t : gIntelTwins) if (t.sid && (off || t.sid == sid)) t.stale = true;
+	IOLockUnlock(gMarksLock);
+	FB_LOG("surface %u: its twin cannot be shown (0x%x)%s", sid, why, off ? ": no twins on this boot" : "");
+}
 
 static uint32_t metalArg()
 {
@@ -1694,51 +1728,20 @@ IOReturn AnathemaFB::opShow(IOService *s, AnaScanoutFrame *f)
 		return rc;
 	}
 	if (!fb || !f) return kIOReturnUnsupported;
-	if (fb->shadow) {                                // Intel: flip to the surface (or its GPU twin) directly
+	if (fb->shadow) {                                // Intel: flip to the surface's twin or to the surface itself; the accelerator copies if not
 		if (f->addressFormat || f->compression) return kIOReturnUnsupported;
-		uint32_t anflip = 1;
-		PE_parse_boot_argn("anflip", &anflip, sizeof anflip);
 		const FBMode &m = fb->hw.modes[fb->hw.curMode];
-		if (anflip && f->sid && f->w == m.srcW && f->h == m.srcH && gMarksLock) {
-			const uint64_t now = mach_absolute_time();
-			IOMemoryDescriptor *twMd = nullptr;
-			uint64_t twOff = 0;
-			uint32_t twStride = 0;
-			bool twStale = false;
-			IOLockLock(gMarksLock);
-			uint32_t at = 8;
-			for (uint32_t i = 0; i < 8; i++)
-				if (gIntelShown[i].sid == f->sid) { at = i; break; }
-			if (at == 8) at = gIntelShownNext++ % 8;
-			gIntelShown[at] = {f->sid, now};
-			for (auto &t : gIntelTwins) {
-				if (t.sid != f->sid) continue;
-				const uint64_t need = (uint64_t)t.stride * (f->h - 1) + (uint64_t)f->w * 4;
-				if (t.stale || !t.md || (t.stride & 63) || (t.off & 4095) || t.stride < (uint64_t)f->w * 4 || need > t.need) {
-					twStale = true;
-				} else {
-					twMd = t.md;
-					twMd->retain();
-					twOff = t.off;
-					twStride = t.stride;
-				}
-				break;
-			}
-			IOLockUnlock(gMarksLock);
-			if (twStale) { f->seq = 0; return kIOReturnSuccess; }
-			if (twMd) {
-				const IOReturn tr = gen12Flip(&fb->hw, twMd, f->surface, twOff, f->w, f->h, twStride, &f->seq);
-				twMd->release();
-				if (tr == kIOReturnSuccess) {
-					if (++gIntelTwinFlips == 1)
-						FB_LOG("surface %u: flipping directly to GPU twin (%ux%u, stride %u)", f->sid, f->w, f->h, twStride);
-					return kIOReturnSuccess;
-				}
-				if (++gIntelTwinFallbacks <= 4)
-					FB_LOG("surface %u: twin flip failed (0x%x), falling back to surface pages", f->sid, tr);
-			}
+		IntelTwin t = {};
+		const int twin = intelTwinLookup(f, f->w == m.srcW && f->h == m.srcH, &t);
+		if (twin == kIntelTwinNone) return gen12Flip(&fb->hw, f->md, f->surface, f->mdOffset, f->w, f->h, f->stride, &f->seq);
+		if (twin == kIntelTwinShow) {
+			const IOReturn rc = gen12Flip(&fb->hw, t.md, f->surface, t.off, f->w, f->h, t.stride, &f->seq);
+			t.md->release();
+			if (rc == kIOReturnSuccess) return rc;
+			intelTwinRefused(f->sid, rc);
 		}
-		return gen12Flip(&fb->hw, f->md, f->surface, f->mdOffset, f->w, f->h, f->stride, &f->seq);
+		f->seq = 0;                              // nothing new shown: the pages hold an old picture
+		return kIOReturnSuccess;
 	}
 	if (fb->hw.kind != kFBVirtio) return kIOReturnUnsupported;
 	return virtioPipeShow(&fb->hw, f);
@@ -1767,19 +1770,12 @@ void AnathemaFB::opRelease(IOService *s)
 {
 	AnathemaFB *fb = OSDynamicCast(AnathemaFB, s);
 	if (fb && fb->shadow) {
-		IOMemoryDescriptor *drop[4] = {};
-		if (gMarksLock) {
+		if (gMarksLock) {                        // the twins stay: they hold the only new picture of their surfaces
 			IOLockLock(gMarksLock);
 			gMarksAsked = false;
-			for (int i = 0; i < 4; i++) {
-				drop[i] = gIntelTwins[i].md;
-				gIntelTwins[i] = {};
-			}
-			bzero(gIntelShown, sizeof gIntelShown);
 			IOLockUnlock(gMarksLock);
 		}
 		gen12FlipRelease(&fb->hw);
-		for (int i = 0; i < 4; i++) if (drop[i]) drop[i]->release();
 	}
 	if (fb && fb->hw.kind == kFBVirtio) virtioPipeRelease(&fb->hw);
 	if (fb && fb->hw.kind == kFBIntelHSW) intelFlipHome(&fb->hw, true);
@@ -1896,7 +1892,6 @@ IOReturn AnathemaFB::callPlatformFunction(const OSSymbol *name, bool wait, void 
 		req->state = 0;
 		uint32_t anflip = 1;
 		PE_parse_boot_argn("anflip", &anflip, sizeof anflip);
-		const bool usable = anflip != 0 && !poweredOff;
 		if (op == 1 && (!req->sid || !req->md || !req->size || req->size > (64ull << 20) || (req->off & 4095) ||
 		                !req->stride || (req->stride & 63) || req->stride > req->size ||
 		                req->off + req->size < req->off || req->off + req->size > req->md->getLength()))
@@ -1905,6 +1900,7 @@ IOReturn AnathemaFB::callPlatformFunction(const OSSymbol *name, bool wait, void 
 		IOReturn rc = kIOReturnSuccess;
 		IOMemoryDescriptor *oldMd = nullptr;
 		IOLockLock(gMarksLock);
+		const bool usable = anflip != 0 && !poweredOff && !gIntelTwinsOff;
 		uint64_t age = ~0ull;
 		for (auto &q : gIntelShown)
 			if (q.sid == req->sid) { absolutetime_to_nanoseconds(now - q.at, &age); break; }
@@ -1935,19 +1931,19 @@ IOReturn AnathemaFB::callPlatformFunction(const OSSymbol *name, bool wait, void 
 		return rc;
 	}
 	if (name->isEqualTo("AnathemaFBSurfaceTwinDrop")) {
-		if (!shadow || !gMarksLock || !p1) return kIOReturnUnsupported;
-		IOMemoryDescriptor *md = (IOMemoryDescriptor *)p1;
+		if (!shadow || !gMarksLock) return kIOReturnUnsupported;
 		IOMemoryDescriptor *drop[4] = {};
 		IOLockLock(gMarksLock);
 		for (int i = 0; i < 4; i++) {
-			if (gIntelTwins[i].sid && gIntelTwins[i].md == md) {
-				drop[i] = gIntelTwins[i].md;
-				gIntelTwins[i].md = nullptr;
-				gIntelTwins[i].stale = true;
-			}
+			if (!gIntelTwins[i].sid || (p1 && gIntelTwins[i].md != p1)) continue;
+			drop[i] = gIntelTwins[i].md;
+			gIntelTwins[i].md = nullptr;
+			gIntelTwins[i].stale = true;
+			if (!p1) gIntelTwins[i] = {};    // the next server's surfaces may get the same numbers
 		}
+		if (!p1) bzero(gIntelShown, sizeof gIntelShown);
 		IOLockUnlock(gMarksLock);
-		for (int i = 0; i < 4; i++) if (drop[i]) drop[i]->release();
+		for (auto *md : drop) if (md) md->release();
 		return kIOReturnSuccess;
 	}
 	if (name->isEqualTo("AnathemaFBFlush")) return opFlush(this);

@@ -3,6 +3,9 @@
 // the chip into memory that the driver gave back fails the test. SPDX-License-Identifier: MIT
 #include "../../shared/test_nomem.h"
 #include <signal.h>
+#ifndef kIOReturnNotAligned
+#define kIOReturnNotAligned 0xe00002d0
+#endif
 
 // ---- the rest of the kernel
 typedef int task_t, kern_return_t, uid_t_; typedef uint64_t AbsoluteTime, addr64_t, mach_vm_size_t; typedef uint32_t u_int; typedef int32_t SInt32;
@@ -181,7 +184,7 @@ struct IOUserClient : IOService {
 #define OSDeclareDefaultStructors(T)
 
 
-#define copyMatchingService(m) getProvider() ? nullptr : nullptr
+#define copyMatchingService(m) screens.empty() ? nullptr : (IOService *)IOService::screens[0]
 #define withCStringNoCopy withCString
 #define callPlatformFunction(name, ...) callPlatformFunction(name->getCStringNoCopy(), __VA_ARGS__)
 #define private public
@@ -220,6 +223,17 @@ struct Program {
         if (!closed) { closed = true; u->clientDied(); }
     }
     ~Program() { if (!u) return; end(); u->release(); }
+};
+// ---- AnathemaFB, as far as the display server's twins go: what arrived there
+struct Screen : IOService {
+    struct Call { std::string what; uint32_t op; AnaIntelTwinReq q; void *md; }; std::vector<Call> calls; bool takes = true;
+    IOReturn (callPlatformFunction)(const char *n, bool, void *a, void *b, void *, void *) override {
+        Call c = {n, 0, {}, nullptr};
+        if (c.what == "AnathemaFBSurfaceTwin") { c.op = (uintptr_t)a; auto *q = (AnaIntelTwinReq *)b; c.q = *q; q->state = takes && c.op == 1 ? 3 : 1; }
+        else if (c.what == "AnathemaFBSurfaceTwinDrop") c.md = a; else return kIOReturnUnsupported;
+        calls.push_back(c); return 0;
+    }
+    unsigned drops(void *md) { unsigned n = 0; for (auto &c : calls) n += c.what == "AnathemaFBSurfaceTwinDrop" && c.md == md; return n; }
 };
 static Pci *slot;
 static AnathemaXe *load() {
@@ -375,6 +389,41 @@ int main(int argc, char **argv) {
         for (unsigned id = 0; id < 0x10000; id += id >= 0xa700 && id < 0xa7ff ? 1 : 0xff) if (id != 0xa7ad && id != 0xa7a8) {
             Fresh f; slot->device = id; auto *d = load(); CHECK(!d && !f.c.writes, "%04x is taken", id); if (d) unload(d); }
         slot->device = 0xa7ad;
+    }
+    SECTION("the display server's twins: whose memory, which part of it, and when it is taken back");
+    {
+        Fresh f; auto *d = load(); auto *fb = new Screen; IOService::screens = {fb}; const uint64_t A = 0x10000000, M = 1 << 20;
+        auto twin = [&](Program &p, uint32_t op, uint64_t va, uint64_t size = M, uint32_t pitch = 4096, uint32_t *state = nullptr) {
+            agpu_surface_twin t = {5, op, va, size, pitch, 0}; uint64_t out = 99; const IOReturn r = p.call(AGPU_SURFACE_TWIN, &t, sizeof t, nullptr, 0, nullptr, 0, &out, 1); if (state) *state = out; return r; };
+        {
+            Program metal(d), twins(d); metal.vm(); twins.vm(); const uint32_t h = metal.bo(4 * M); CHECK(!metal.bind(h, A, 3 * M, M), "bind");
+            void *md = metal.u->bos[h - 1].mem->md; uint32_t st = 0;
+            uid = 501; CHECK(twin(twins, 1, A) && twin(twins, 0, 0) && twin(twins, 2, 0) && fb->calls.empty(), "an ordinary program may ask"); uid = 88;
+            CHECK(!twin(twins, 1, A + M, M, 4096, &st) && st == 3 && fb->calls.back().q.md == md && fb->calls.back().q.off == 2 * M && fb->calls.back().q.stride == 4096 && fb->calls.back().q.size == M, "the drawing connection's buffer is not found");
+            const uint64_t H = 0xefff00000000ull; CHECK(!metal.bind(h, H, M) && !twin(twins, 1, H | 0xffffull << 48) && fb->calls.back().q.md == md && !fb->calls.back().q.off, "a canonical address is not found");
+            auto sets = [&] { size_t n = 0; for (auto &c : fb->calls) n += c.op == 1; return n; }; auto no = [&](const char *what, uint64_t va, uint64_t size = M, uint32_t pitch = 4096) { const size_t n = sets(); CHECK(twin(twins, 1, va, size, pitch) && sets() == n, "%s is taken", what); };
+            no("a part behind the end", A + 2 * M + 4096); no("nothing", 0x40000000); no("an odd address", A + 64); no("an odd pitch", A, M, 4100); no("no pitch", A, M, 0); no("no size", A, 0);
+            no("a size over the top", A, ~0ull); no("a size over the top", (1ull << 48) - 4096, M); no("an address with odd top bits", A | 1ull << 60); no("too much", A, 65 * M);
+            const uint32_t h2 = metal.bo(M); metal.bind(h2, A + M, 4096); no("another buffer in the middle", A + M / 2); metal.bind(0, A + M, 4096); no("a hole", A + M / 2);
+            metal.bind(h, A + M, 4096, 0); no("a page out of order", A + M / 2);
+            program[0x200000000] = {256, true, true}; const uint32_t own = metal.import(0x200000000, M); CHECK(own && !metal.bind(own, 0x50000000, M), "import"); no("the program's own memory", 0x50000000);
+            { Program other(d); other.vm(); other.u->task = 8; const uint32_t o = other.bo(M); other.bind(o, 0x60000000, M); no("another program's memory", 0x60000000); }
+            metal.close(h2); metal.close(h); metal.bind(0, A, 3 * M); no("memory given back", A);
+            metal.bind(0, H, M); CHECK(fb->drops(md) == 1, "memory is given back, and the display does not hear of it");
+        }
+        CHECK(fb->drops(nullptr) == 1, "the display server is gone, and its twins stay"); fb->calls.clear();
+        {   // switched off while a twin is set: the layer then clears it
+            Program p(d); p.vm(); p.bind(p.bo(M), A, M); uint32_t st; CHECK(!twin(p, 1, A), "set"); gXeTwin = 0; fb->calls.clear();
+            CHECK(!twin(p, 0, 0, 0, 0, &st) && !st && !twin(p, 1, A, M, 4096, &st) && !st && fb->calls.empty(), "switched off, and still there");
+            CHECK(!twin(p, 2, 0, 0, 0) && fb->calls.size() == 1 && fb->calls[0].op == 2, "switched off: the display never hears that the twin is over"); gXeTwin = 1;
+        }
+        fb->calls.clear(); { Program p(d); p.vm(); p.bind(p.bo(M), A, M); } CHECK(fb->calls.empty(), "a program without twins ends, and the display server's go");
+        { Program p(d); p.vm(); p.bind(p.bo(M), A, M); fb->takes = false; CHECK(!twin(p, 1, A), "set"); fb->takes = true; } CHECK(!fb->drops(nullptr), "a refused twin counts");
+        {   // a bind does not need memory for lists of its own, whoever draws and however much
+            Program p(d); p.vm(); const uint32_t h = p.bo(4096); CHECK(!p.bind(h, A, 4096), "bind"); int before = asked; unsigned failed = p.bind(h, A + 4096, 4096) != 0; const int one = asked - before; before = asked;
+            for (unsigned i = 2; i < 512; i++) failed += p.bind(h, A + i * 4096ull, 4096) != 0; CHECK(!failed && asked == before + 510 * one, "%d requests for memory for 510 binds, one needs %d", asked - before, one);
+        }
+        uid = 0; unload(d); IOService::screens.clear();
     }
     CHECK(pages.empty(), "%zu pages left", pages.size());
     printf(bad ? "AnathemaXe: %d FAILED\n" : "AnathemaXe: ok\n", bad); return bad != 0;

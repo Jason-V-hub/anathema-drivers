@@ -26,6 +26,7 @@
 #include "../NVClean/src/uapi/AnathemaGPU.h"     // MIT
 #include "../shared/user_memory.h"
 #include "../shared/xe_chips.h"
+#include "../shared/xe_twin.h"
 #include "../AnathemaFB/guest_account.h"            // runsOverlap, GUEST_IMPORTS
 
 // ---- registers and constants ---------------------------------------------------------------------------------------------
@@ -230,6 +231,37 @@ static bool vmMap(XeVM *vm, uint64_t va, XeMem *bo, uint32_t boPage) {
     if (own[e]) own[e]->mapped--;
     own[e] = bo;
     return true;
+}
+
+// The buffer of ours that is mapped, in one piece and in order, at a 48-bit address. Null: another one's in between, a hole, a program's own memory
+static XeMem *vmFind(XeVM *vm, uint64_t va, uint64_t bytes, uint64_t *off) {
+    if (!vm || !bytes || (va & 0xfff)) return nullptr;
+    XeMem *m = nullptr;
+    XeMem **own = nullptr;
+    uint64_t *l0 = nullptr;
+    uint32_t first = 0;
+    const uint64_t n = (bytes + 4095) >> 12;
+    for (uint64_t i = 0; i < n; i++, va += 4096) {
+        const uint32_t e = (va >> 12) & 511;
+        if (!i || !e) {
+            uint32_t t = 0;
+            uint64_t *l2 = vmTable(vm, vm->root, (va >> 39) & 511, 2, false, &t);
+            uint64_t *l1 = l2 ? vmTable(vm, l2, (va >> 30) & 511, 1, false, &t) : nullptr;
+            l0 = l1 ? vmTable(vm, l1, (va >> 21) & 511, 0, false, &t) : nullptr;
+            if (!l0) return nullptr;
+            own = vm->owners[t];
+        }
+        if (!own || !own[e] || (m && own[e] != m)) return nullptr;
+        const uint64_t phys = l0[e] & 0x7ffffff000ull;
+        if (!m) {
+            m = own[e];
+            if (m->user) return nullptr;
+            while (first < m->pages && m->phys[first] != phys) first++;
+        }
+        if (first + i >= m->pages || m->phys[first + i] != phys) return nullptr;
+    }
+    *off = (uint64_t)first * 4096;
+    return m;
 }
 
 // ---- engines and hardware contexts ("channels") ------------------------------------------------------------------------------
