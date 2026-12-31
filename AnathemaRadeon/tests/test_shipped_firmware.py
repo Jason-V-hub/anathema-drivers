@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
-"""The kext that installers carry (build.sh) needs AMD's firmware for every chip Info.plist offers it: without it amdgpu stops at its first
-request_firmware, and the arguments the README names do nothing."""
+"""The kext that installers carry (build.sh) needs AMD's firmware for every chip Info.plist offers it: stages that request
+those images cannot complete without them."""
 
 import ast
 from pathlib import Path

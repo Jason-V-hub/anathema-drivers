@@ -78,6 +78,7 @@ start() {
   runs+=("$1")
 }
 for s in discovery selftest; do start $s "$P" $s; done
+start nofirmware env -u XB_FIRMWARE_DIR "$P" gmc
 for t in prog spaces compute register stray again reggfx regcomp straygfx straycomp alias closed length endless stubborn stuck double queue lost exit hog scatter changes brim; do
   start $t "$P" sdma $t
 done
@@ -90,6 +91,9 @@ wait
 says() { # LOG with|without TEXT
   if grep -q "$3" "$out/$1.log"; then [ "$2" = with ]; else [ "$2" = without ]; fi || { echo "$1.log: expected $2 '$3'" >>"$out/$1.log"; touch "$out/$1.failed"; }
 }
+says discovery with "firmware: host directory configured"
+says nofirmware with "firmware: 0 files embedded - stages that require firmware cannot complete"
+says nofirmware without "could not load firmware image"
 says exit with "work left behind by process"
 says exit without "a job that hung"
 says endless with "a job that hung, of process"
