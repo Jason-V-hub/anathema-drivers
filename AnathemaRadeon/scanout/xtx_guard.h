@@ -21,11 +21,20 @@ enum {
 	XTX_TILING_CONFIG = 0x5e7,	/* 4:0 swizzle mode, 0: linear */
 	XTX_VIEWPORT_START = 0x5e9,	/* 13:0 x, 29:16 y */
 	XTX_VIEWPORT_SIZE = 0x5ea,	/* 13:0 width, 29:16 height */
-	XTX_HUBP_CNTL = 0x5f3,		/* 0 blank */
+	XTX_HUBP_CNTL = 0x5f3,		/* 0 blank, 7:4 timing generator */
 	XTX_SURFACE_PITCH = 0x607,	/* 13:0 pixels - 1 */
 	XTX_SURFACE_ADDR = 0x60a,
 	XTX_SURFACE_ADDR_HIGH = 0x60b,	/* 15:0 */
 	XTX_SURFACE_CONTROL = 0x61a,	/* 1 DCC */
+
+	/* Primary surface status, DCN 3.2 */
+	XTX_VMID = 0x609,		/* 3:0 */
+	XTX_FLIP_CONTROL = 0x61b,	/* 8 flip pending */
+	XTX_INUSE = 0x620,
+	XTX_INUSE_HIGH = 0x621,		/* 15:0 address, 31:28 VMID */
+	XTX_EARLIEST = 0x624,
+	XTX_EARLIEST_HIGH = 0x625,	/* same fields */
+
 	XTX_CURSOR_CONTROL = 0x678,	/* 0 enable, 10:8 mode, 17:16 pitch: 64 << n pixels */
 	XTX_CURSOR_ADDR = 0x679,
 	XTX_CURSOR_ADDR_HIGH = 0x67a,	/* 15:0 */
@@ -46,7 +55,8 @@ enum xtx_guard_result {
 	XTX_GUARD_BAD_SURFACE,		/* geometry or layout that can't be sized: format, tiling, DCC, rotation */
 	XTX_GUARD_OUTSIDE_VRAM,		/* a lit pipe's surface or cursor isn't wholly in VRAM */
 	XTX_GUARD_PARTIAL_BOOT_FB,	/* the boot framebuffer is half in BAR0, or in BAR0 but past the end of VRAM */
-	XTX_GUARD_BAD_CURSOR		/* a lit pipe's cursor is on, but its size, pitch or mode make no sense */
+	XTX_GUARD_BAD_CURSOR,		/* a lit pipe's cursor is on, but its size, pitch or mode make no sense */
+	XTX_GUARD_EFI_RANGE		/* the display footprint cannot be represented by the EFI reservation */
 };
 
 /* 1 and *value set, or 0 when the register can't be read. dword counts from the start of the register BAR. */
@@ -61,7 +71,8 @@ struct xtx_guard_regs {
 };
 
 struct xtx_guard_pipe {
-	uint32_t blank, running;	/* the pipe's, and its own timing generator's */
+	uint32_t blank;
+	uint16_t running, timing;	/* whether its own timing generator runs, and which generator this pipe selects */
 	uint32_t config, tiling, start, size, pitch, control;	/* raw */
 	uint64_t address;		/* in the GPU's memory space */
 	uint32_t cursor, cursor_size;	/* raw */
@@ -94,16 +105,26 @@ xtx_guard_read1(const struct xtx_guard_regs *io, uint32_t base, uint32_t offset,
 	return (dword <= UINT32_MAX && dword < io->bar_bytes / 4 && io->read(io->context, (uint32_t)dword, value));
 }
 
+/* This planner only handles direct VRAM addresses. A virtual address in
+ * another context can have the same low 48 bits as the requested picture. */
+static inline int
+xtx_guard_in_use(uint64_t requested, uint32_t lo, uint32_t hi)
+{
+	return (!(hi & 0xf0000000u) && (((uint64_t)(hi & 0xffff) << 32) | lo) == requested);
+}
+
 /* Takes the state from the registers. On a refusal *state is all zeros. */
 static inline enum xtx_guard_result
 xtx_guard_sample(const struct xtx_guard_regs *io, struct xtx_guard_state *state)
 {
-	static const struct xtx_guard_state none = { 0, 0, 0, { { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
-	    { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
-	    { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 } } };
+	static const struct xtx_guard_state none = { 0, 0, 0, { { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+	    { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+	    { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 } } };
 	static const uint32_t surface[] = { XTX_SURFACE_CONFIG, XTX_TILING_CONFIG, XTX_VIEWPORT_START, XTX_VIEWPORT_SIZE,
 	    XTX_SURFACE_PITCH, XTX_SURFACE_CONTROL, XTX_SURFACE_ADDR, XTX_SURFACE_ADDR_HIGH };
 	static const uint32_t cursor[] = { XTX_CURSOR_SIZE, XTX_CURSOR_ADDR, XTX_CURSOR_ADDR_HIGH };
+	static const uint32_t status[] = { XTX_FLIP_CONTROL, XTX_VMID, XTX_EARLIEST, XTX_EARLIEST_HIGH,
+	    XTX_INUSE, XTX_INUSE_HIGH };
 	const uint32_t ones = UINT32_MAX;
 	struct xtx_guard_state now = none;
 	uint32_t n, i, cntl, otg, v[8];
@@ -128,6 +149,7 @@ xtx_guard_sample(const struct xtx_guard_regs *io, struct xtx_guard_state *state)
 		    !xtx_guard_read1(io, io->dcn_base, XTX_OTG_CONTROL + n * XTX_OTG_STRIDE, &otg) || otg == ones)
 			return (XTX_GUARD_UNREADABLE);
 		p->blank = cntl & 1;
+		p->timing = cntl >> 4 & 15;
 		p->running = otg & 1;
 		for (i = 0; i < 8; i++)
 			/* an idle pipe's leftovers may be anything; a lit one's surface registers can't be all ones */
@@ -141,6 +163,15 @@ xtx_guard_sample(const struct xtx_guard_regs *io, struct xtx_guard_state *state)
 		p->pitch = v[4];
 		p->control = v[5];
 		p->address = (uint64_t)(v[7] & 0xffff) << 32 | v[6];
+		if (p->running && !p->blank) {
+			/* Reserving just the requested surface can miss the one still being scanned out. */
+			for (i = 0; i < sizeof(status) / sizeof(status[0]); i++)
+				if (!xtx_guard_read1(io, io->dcn_base, status[i] + n * XTX_HUBP_STRIDE, &v[i]) || v[i] == ones)
+					return (XTX_GUARD_UNREADABLE);
+			if ((v[0] & 0x100) || (v[1] & 0xf) || !xtx_guard_in_use(p->address, v[2], v[3]) ||
+			    !xtx_guard_in_use(p->address, v[4], v[5]))
+				return (XTX_GUARD_BAD_SURFACE);
+		}
 		if (!xtx_guard_read1(io, io->dcn_base, XTX_CURSOR_CONTROL + n * XTX_HUBP_STRIDE, &p->cursor) || p->cursor == ones)
 			return (XTX_GUARD_UNREADABLE);
 		for (i = 0; i < 3; i++)
@@ -247,6 +278,9 @@ xtx_guard_make_plan(const struct xtx_guard_state *state, const struct xtx_guard_
 				return (XTX_GUARD_UNPAIRED_PIPE);
 			continue;
 		}
+		/* Two running generators do not prove two direct pairs. */
+		if (p->timing != n)
+			return (XTX_GUARD_UNPAIRED_PIPE);
 		if (!width || !height || x + width > pitch || !pixel || (p->config & 0x700) || (p->tiling & 0x1f) ||
 		    (p->control & 2))
 			return (XTX_GUARD_BAD_SURFACE);
@@ -284,6 +318,42 @@ xtx_guard_make_plan(const struct xtx_guard_state *state, const struct xtx_guard_
 	return (XTX_GUARD_OK);
 }
 
+/* An offline candidate for the EFI framebuffer metadata consumed by
+ * amdgpu_gmc_efifb_size. A zero size means there is no hint to supply.
+ * The footprint can be valid even when this particular method cannot cover it. */
+struct xtx_guard_efi {
+	uint64_t base;
+	uint32_t bytes;
+	struct xtx_guard_plan display;
+};
+
+static inline enum xtx_guard_result
+xtx_guard_make_efi(const struct xtx_guard_state *state, const struct xtx_guard_memory *memory, struct xtx_guard_efi *out)
+{
+	static const struct xtx_guard_efi empty = { 0, 0, { 0, 0, 0, 0 } };
+	struct xtx_guard_plan display;
+	enum xtx_guard_result result;
+	uint64_t keep;
+
+	if (!out)
+		return (XTX_GUARD_BAD_INPUT);
+	*out = empty;
+	result = xtx_guard_make_plan(state, memory, &display);
+	if (result != XTX_GUARD_OK)
+		return (result);
+	keep = display.keep_bytes;
+	/* GMC 11 uses BAR0 on a discrete card. The EFI reader takes a 32-bit
+	 * end offset. amdgpu_gmc_get_vbios_allocations drops the reservation
+	 * when less than 8 MiB would remain free. Never shorten the prefix. */
+	if (keep && (memory->bar0 > UINT64_MAX - memory->bar0_bytes || keep > memory->bar0_bytes ||
+	    keep > UINT32_MAX || keep > memory->vram_bytes || memory->vram_bytes - keep < (8ULL << 20)))
+		return (XTX_GUARD_EFI_RANGE);
+	out->base = keep ? memory->bar0 : 0;
+	out->bytes = (uint32_t)keep;
+	out->display = display;
+	return (XTX_GUARD_OK);
+}
+
 /* 1 when both samples show the same picture and cursor from the same memory; an idle pipe's leftovers don't matter, nor do those of a
  * cursor that is off */
 static inline int
@@ -297,6 +367,8 @@ xtx_guard_same(const struct xtx_guard_state *a, const struct xtx_guard_state *b)
 		const struct xtx_guard_pipe *p = &a->pipe[n], *q = &b->pipe[n];
 
 		if (p->blank != q->blank || p->running != q->running)
+			return (0);
+		if (!p->blank && p->running && p->timing != q->timing)
 			return (0);
 		if (!p->blank && (p->config != q->config || p->tiling != q->tiling || p->start != q->start ||
 		    p->size != q->size || p->pitch != q->pitch || p->control != q->control || p->address != q->address))

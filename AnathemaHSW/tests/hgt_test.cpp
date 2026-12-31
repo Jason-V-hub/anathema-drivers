@@ -29,6 +29,7 @@ int main(int argc, char **)
 	{   // bring-up, the ring's own store, and nothing left behind
 		Rig r(v);
 		CHECK(!r.rc);
+		CHECK(!hgtLeftovers(r.h.get()));                          // nor of the start's own client: its entries would lead to memory given back
 		uint32_t dw[] = {MI(OP_STORE_DW, 2) | MI_GLOBAL_GTT, 0, hgtHwsGGTT(r.h.get()) + HGT_HWS_TEST * 4, 0x600df00d};
 		CHECK(!hgtRunRing(r.h.get(), dw, 4));
 		CHECK(hgtHwsRead(r.h.get(), HGT_HWS_TEST) == 0x600df00d);

@@ -14,4 +14,5 @@ flags=(-Wall -Wextra -Werror -pedantic)
 if [[ -n "${ASIC_REG:-}" ]]; then
     "${CC:-cc}" -std=gnu11 -Wall -Wextra -Werror -I"$ASIC_REG" xtx_guard_regs.c -o "$tmp/check"
     "$tmp/check"
+    echo "Navi 31 display guard matches the AMD headers"
 fi

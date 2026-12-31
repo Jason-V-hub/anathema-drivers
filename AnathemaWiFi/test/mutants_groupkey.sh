@@ -55,5 +55,12 @@ try 'the new key'\''s start counts for its own number only' "$low" 'bool low = f
 try 'the start itself is above the start' "$low" "${low/<=/<}"
 try 'the old key'\''s frames wait for ever' $'\tif (fresh && keyId == gtkNew)\n\t\tgtkNew = 0;\n' ''
 try 'the start counts only once the chip has answered' $'\t\tgtkNew = idx; ' $'\t\tif (0) gtkNew = idx; '
+early=$'the answer goes all the same */\n\tif (ev & ANX_WPA_EV_INSTALL_GTK) {'
+try 'the access point has its answer before the key is in' "$early" $'the answer goes all the same */\n\tif (ev & ANX_WPA_EV_SEND) { sendEapol(out, outLen, !anx_clear4_tx(&clear4, out, outLen)); ev &= ~ANX_WPA_EV_SEND; }\n\tif (ev & ANX_WPA_EV_INSTALL_GTK) {'
+try 'a refused key swallows the answer' 'LOG("group key %d from the AP (%s)", wpa.gtk_idx, r ? "not installed" : "installed");
+	}
+	/* message 4' 'if (r) return;
+	}
+	/* message 4'
 [ $bad = 0 ] && echo "mutants_groupkey: $n of $n caught"
 exit $bad

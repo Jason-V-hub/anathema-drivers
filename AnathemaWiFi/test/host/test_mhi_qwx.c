@@ -28,6 +28,7 @@ static uint32_t *ctrl;
 void qwx_os_delay(uint32_t us) { if (ctrl) *ctrl &= ~MHI_CTRL_RESET_MASK; }	/* the card's reset is over */
 int qwx_os_tsleep(void *o, void *chan, const char *w, uint64_t ns) { return EWOULDBLOCK; }
 void qwx_os_wakeup(void *chan) { }
+bool qwx_os_dma_room(size_t n) { return true; }
 struct qwx_dmamem *qwx_dmamem_alloc(bus_dma_tag_t t, bus_size_t size, bus_size_t align) { return NULL; }
 int qwx_loadfirmware(struct qwx_softc *s, int w, const char *n, u_char **d, size_t *l) { return EIO; }
 void *qwx_os_malloc(size_t n, int zero) { return NULL; }

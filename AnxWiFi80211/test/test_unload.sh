@@ -43,7 +43,7 @@ data pipe not released|s/\tOSSafeReleaseNULL\(dp\);\n//
 wrapper not released|s/\tOSSafeReleaseNULL\(wrapper\);\n//
 work queue not released|s/\tOSSafeReleaseNULL\(q\);\n//
 family's pipes left as they are|s/\t\tterminatePipes\(this\);[^\n]*\n//
-family's pipes ended after its stop|s/(\t\tterminatePipes\(this\);[^\n]*\n)(\t\tsuper::stop\(provider\);\n)/$2$1/
+family's pipes ended after its stop|s/(\t\tterminatePipes\(this\);[^\n]*\n)((?:[^\n]*\n)*?\t\tsuper::stop\(provider\);\n)/$2$1/
 agent keeps the log stream|s/\t\t\tanx_IO80211RNGAgent_freeResources\(rng\);\n//
 no wait before the family's pipes end|s/\t\tanxSleepOpen\(wq, kPipeNotifyMs \+ 200\);\n(\t\tterminatePipes)/$1/
 the wait is shorter than the timer|s/kPipeNotifyMs \+ 200/kPipeNotifyMs - 200/g
@@ -54,6 +54,9 @@ glue reference not given back|I:s/\tglue->release\(\);\n//
 sleeps with the gate closed|O:s/IOCommandGate \*gate = wl && wl->inGate\(\) \?/IOCommandGate *gate = false ?/
 does not wait for the marker|O:s/\(\(IOInterruptEventSource \*\)marker\)->interruptOccurred\(nullptr, nullptr, 0\);/(void)marker;/
 gate source left on the loop|O:s/\tif \(g\)\n\t\twl->removeEventSource\(gate\);\n//
+the timer of an asked move not switched off first|s/lqmTimer, moveTimer \}/lqmTimer }/
+the timer of an asked move left on the queue|s/\t\twq->removeEventSource\(moveTimer\);\n//
+the timer of an asked move not released|s/\t\tOSSafeReleaseNULL\(moveTimer\);\n//
 log pipe released twice|s/\tOSSafeReleaseNULL\(lp\);\n/\tlp->release();\n\tOSSafeReleaseNULL(lp);\n/
 M
 	echo "unload mutants: $i tried, $missed missed"; exit $((missed != 0))
@@ -71,7 +74,7 @@ grep -v '^#' "$osrc" > "$t/sleep_open.inc"
   body "$src" 'IO80211FaultReporter *AnxWiFiController::getFaultReporterFromDriver('
   body "$src" 'bool AnxWiFiController::start(' | sed '/^	evSource = IOInterruptEventSource/,$d'; printf '\treturn true;\n}\n'
   body "$src" 'IOReturn AnxWiFiController::quietGated(' || true
-  body "$src" 'void AnxWiFiController::teardown('; } > "$t/unload.inc"
+  body "$src" 'bool AnxWiFiController::teardown('; } > "$t/unload.inc"
 only=; for f in "$@"; do [ "$f" = -DBUILD_ONLY ] && only=1; done
 ${CXX:-clang++} -std=gnu++17 -Wall -Werror -g "$@" -I"$t" test_unload.cpp -o "$t/test_unload"
 [ -n "$only" ] || "$t/test_unload"

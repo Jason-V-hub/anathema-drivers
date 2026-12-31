@@ -92,7 +92,11 @@ struct IOInterruptEventSource : Source {
 	void enable() {} void interruptOccurred(void *, void *, int) { posted = true; }
 	void fire() override { act(owner, this, 1); }
 };
-struct IOTimerEventSource : Source { IOTimerEventSource() : Source("timer") {} void cancelTimeout() {} void disable() {} };
+struct IOTimerEventSource : Source {
+	bool ours = false, off = false;                                  /* ours: the driver's, which must be off before anything is taken down */
+	IOTimerEventSource() : Source("timer") {}
+	void cancelTimeout() { CHECK(!ours || off); } void disable() { off = true; }
+};
 #include "sleep_open.inc"
 struct IO80211WorkQueue : IOWorkLoop { IO80211WorkQueue() : IOWorkLoop("queue") {} };
 struct IOService : Obj {
@@ -273,7 +277,7 @@ static bool anx_CCPipe_startPipe(CCPipe *p) {
 
 typedef unsigned IOOptionBits;
 struct AnxWiFiBus : IOService {
-	IOPCIDevice *pci; IO80211WorkQueue *wq = new IO80211WorkQueue;
+	IOPCIDevice *pci; IOService *usb = nullptr; IO80211WorkQueue *wq = new IO80211WorkQueue;
 	explicit AnxWiFiBus(IOPCIDevice *p) : IOService("bus"), pci(p) { p->retain(); attach(p); registerService(); }
 	IOWorkLoop *getWorkLoop() override { return wq; }
 	void free() override { OSSafeReleaseNULL(wq); OSSafeReleaseNULL(pci); IOService::free(); }
@@ -371,7 +375,7 @@ struct AnxWiFiController : IO80211Controller {
 	bool useMock = false, baseStarted = false;
 	bool ifaceStarted = false, ifaceInFamily = false, ifaceAttached = false, going = false;
 	Backend *be = nullptr; Iface *iface = nullptr;
-	Timer *nameTimer = nullptr, *repostTimer = nullptr, *joinTimer = nullptr, *testTimer = nullptr, *restartTimer = nullptr, *lqmTimer = nullptr, *evSource = nullptr;
+	Timer *nameTimer = nullptr, *repostTimer = nullptr, *joinTimer = nullptr, *testTimer = nullptr, *restartTimer = nullptr, *lqmTimer = nullptr, *moveTimer = nullptr, *evSource = nullptr;
 	void detachInterface(Iface *i, bool) { if (i->provider) i->terminate(true); }
 	CCStream *getLogger() override { return logStream; }
 	IOWorkLoop *getWorkLoop() override { return wq; }
@@ -379,8 +383,11 @@ struct AnxWiFiController : IO80211Controller {
 	IO80211FaultReporter *getFaultReporterFromDriver() override;
 	bool createWorkQueue(), createCoreCapture(), start(IOService *) override;
 	IOReturn quietGated();
-	void teardown(IOService *), free() override;
-	void stop(IOService *p) override { teardown(p); }
+	bool isInactive() { return false; }
+	bool rngStopped = false;
+	bool teardown(IOService *, bool failedStart);
+	void free() override;
+	void stop(IOService *p) override { teardown(p, false); }
 };
 #define super std::remove_reference_t<decltype(*this)>::super
 #include "unload.inc"
@@ -400,7 +407,8 @@ static bool match(AnxWiFiBus *bus, bool lateFailure)
 		i->glue = new Glue(s); s->release(); p->release(); i->registerService(); if (holdLate) { i->retain(); lateUser = i; }
 		c->ifaceAttached = c->ifaceInFamily = c->ifaceStarted = true;
 	}
-	if (ok && lateFailure) { c->teardown(bus); ok = false; }         /* start()'s own way out after the base start */
+	if (ok) { c->moveTimer = new Timer; c->moveTimer->ours = true; c->wq->addEventSource(c->moveTimer); }
+	if (ok && lateFailure) { c->teardown(bus, true); ok = false; }         /* start()'s own way out after the base start */
 	if (ok) c->registerService(); else c->detach(bus);
 	c->release();
 	IOService::worker();

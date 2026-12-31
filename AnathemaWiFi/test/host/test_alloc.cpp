@@ -43,6 +43,7 @@ static int one(const FakeCard &c, long fail, long *calls)
 		b->addDataQueue();
 	}
 	if (!complete(b)) { printf("%s, request %ld refused: blocks missing after the second start\n", c.name, fail); return 1; }
+	if (kitUnnamed) { printf("%s, request %ld refused: no line names the %llu bytes\n", c.name, fail, (unsigned long long)kitUnnamed); return 1; }
 	if (calls) { *calls = kitDmaCalls; printf("%s: %ld requests, %ld of them at attach\n", c.name, kitDmaCalls, atAttach); }
 	b->ctlRunning = false; delete b;
 	if (kitDmaLive) { printf("%s, request %ld refused: %ld DMA blocks never freed\n", c.name, fail, kitDmaLive); return 1; }

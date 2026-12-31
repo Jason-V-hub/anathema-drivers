@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /* scanout/xtx_guard.h on a synthetic register BAR and made-up addresses. Builds as C and as C++. */
 #include "../scanout/xtx_guard.h"
+#include "../scanout/xtx_console.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -33,18 +34,27 @@ rd(void *context, uint32_t dword, uint32_t *value)
 static uint32_t *hubp(uint32_t n, uint32_t reg) { return (&bar[DCN + reg + n * XTX_HUBP_STRIDE]); }
 static uint32_t *otg(uint32_t n) { return (&bar[DCN + XTX_OTG_CONTROL + n * XTX_OTG_STRIDE]); }
 
+/* Construct a settled primary. Tests below also change each copy separately. */
+static void
+settle(uint32_t n)
+{
+	*hubp(n, XTX_EARLIEST) = *hubp(n, XTX_INUSE) = *hubp(n, XTX_SURFACE_ADDR);
+	*hubp(n, XTX_EARLIEST_HIGH) = *hubp(n, XTX_INUSE_HIGH) = *hubp(n, XTX_SURFACE_ADDR_HIGH);
+}
+
 static void
 light(uint32_t n, uint32_t width, uint32_t height, uint32_t pitch, uint64_t offset)
 {
 	const uint64_t address = ((uint64_t)0x8000 << 24) + offset;
 
-	*hubp(n, XTX_HUBP_CNTL) = 0;
+	*hubp(n, XTX_HUBP_CNTL) = n << 4;
 	*otg(n) = 1;
 	*hubp(n, XTX_SURFACE_CONFIG) = 8;
 	*hubp(n, XTX_VIEWPORT_SIZE) = height << 16 | width;
 	*hubp(n, XTX_SURFACE_PITCH) = pitch - 1;
 	*hubp(n, XTX_SURFACE_ADDR) = (uint32_t)address;
 	*hubp(n, XTX_SURFACE_ADDR_HIGH) = (uint32_t)(address >> 32);
+	settle(n);
 }
 
 /* 24 GiB behind a 256 MiB BAR0, the boot picture at its start and on pipe 0 */
@@ -75,9 +85,9 @@ card(uint64_t bar0)
 static enum xtx_guard_result
 run(void)
 {
-	static const struct xtx_guard_state zero_state = { 0, 0, 0, { { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
-	    { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
-	    { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 } } };
+	static const struct xtx_guard_state zero_state = { 0, 0, 0, { { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+	    { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+	    { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 } } };
 	enum xtx_guard_result r;
 
 	memset(&state, 0xa5, sizeof(state));
@@ -186,6 +196,7 @@ surfaces(void)
 	light(0, 1024, 1024, 1024, 24576 * MIB - 4 * MIB);
 	assert(kept(24576 * MIB, 1, 1));
 	*hubp(0, XTX_SURFACE_ADDR) += 256;
+	settle(0);
 	assert(run() == XTX_GUARD_OUTSIDE_VRAM);
 	light(0, 1024, 1024, 1024, 24576 * MIB);
 	assert(run() == XTX_GUARD_OUTSIDE_VRAM);
@@ -193,6 +204,7 @@ surfaces(void)
 	assert(run() == XTX_GUARD_OUTSIDE_VRAM);
 	*hubp(0, XTX_SURFACE_ADDR) = 0x1000;	/* system memory */
 	*hubp(0, XTX_SURFACE_ADDR_HIGH) = 0;
+	settle(0);
 	assert(run() == XTX_GUARD_OUTSIDE_VRAM);
 }
 
@@ -230,6 +242,87 @@ training(void)
 	assert(run() == XTX_GUARD_OK && !plan.training_overlap);
 	memory.boot_fb = bar0 + memory.vram_bytes;
 	assert(run() == XTX_GUARD_PARTIAL_BOOT_FB);
+}
+
+/* A generous allocation hides changes to the first pixel, pitch and dimensions from the reservation. */
+static void
+console_picture(void)
+{
+	const struct xtx_guard_console c = { 4096, 1920, 1080, 8192, 32 };
+	struct xtx_guard_console other;
+	uint32_t n;
+	const uint64_t start = 40 * MIB, pixel = start + c.offset, span = 10 * MIB;
+
+	for (n = 0; n < XTX_PIPES; n++) {
+		card(HIGH_BAR);
+		*hubp(0, XTX_HUBP_CNTL) = 1;
+		*otg(0) = 0;
+		if (n & 1)
+			memory.bar0_bytes = 32 * 1024 * MIB;
+		memory.boot_fb += start;
+		memory.boot_fb_bytes = span;
+		light(n, 1920, 1080, 2048, pixel);
+		assert(kept(start + span, 1, 1));
+		assert(xtx_guard_matches_console(&state, &memory, &c));
+		other = c;
+		other.offset += 4;
+		assert(!xtx_guard_matches_console(&state, &memory, &other));
+		other = c;
+		other.width += (uint64_t)1 << 32;
+		assert(!xtx_guard_matches_console(&state, &memory, &other));
+		other = c;
+		other.depth = 24;
+		assert(!xtx_guard_matches_console(&state, &memory, &other));
+		light(n, 1920, 1080, 2048, pixel - 4);
+		assert(kept(start + span, 1, 1) && !xtx_guard_matches_console(&state, &memory, &c));
+		light(n, 1920, 1080, 1920, pixel);
+		assert(kept(start + span, 1, 1) && !xtx_guard_matches_console(&state, &memory, &c));
+		light(n, 1919, 1080, 2048, pixel);
+		assert(kept(start + span, 1, 1) && !xtx_guard_matches_console(&state, &memory, &c));
+		light(n, 1920, 1079, 2048, pixel);
+		assert(kept(start + span, 1, 1) && !xtx_guard_matches_console(&state, &memory, &c));
+		light(n, 1920, 1080, 2048, pixel);
+		*hubp(n, XTX_SURFACE_CONFIG) = 10;	/* same bytes per pixel, different format */
+		assert(kept(start + span, 1, 1) && !xtx_guard_matches_console(&state, &memory, &c));
+		*hubp(n, XTX_SURFACE_CONFIG) = 8;
+		memory.boot_fb_bytes = c.offset + c.row_bytes * c.height;
+		assert(run() == XTX_GUARD_OK && xtx_guard_matches_console(&state, &memory, &c));
+		memory.boot_fb_bytes--;
+		assert(run() == XTX_GUARD_OK && !xtx_guard_matches_console(&state, &memory, &c));
+	}
+	/* Tight, unpadded console. No picture and two identical pictures are both ambiguous. */
+	card(LOW_BAR);
+	other = c;
+	other.offset = 0;
+	other.row_bytes = 7680;
+	memory.boot_fb_bytes = other.row_bytes * other.height;
+	light(0, 1920, 1080, 1920, 0);
+	assert(run() == XTX_GUARD_OK && xtx_guard_matches_console(&state, &memory, &other));
+	point(0, 1, 0, 32, 32, 128 * MIB);
+	assert(run() == XTX_GUARD_OK && !xtx_guard_matches_console(&state, &memory, &other));
+	*hubp(0, XTX_CURSOR_CONTROL) = 0;
+	light(1, 1920, 1080, 1920, 0);
+	assert(run() == XTX_GUARD_OK && plan.lit == 2 && !xtx_guard_matches_console(&state, &memory, &other));
+	*hubp(1, XTX_HUBP_CNTL) = 1;
+	assert(run() == XTX_GUARD_OK && plan.lit == 1 && !xtx_guard_matches_console(&state, &memory, &other));
+	*otg(0) = *otg(1) = 0;
+	*hubp(0, XTX_HUBP_CNTL) = 1;
+	assert(run() == XTX_GUARD_OK && !plan.lit && !xtx_guard_matches_console(&state, &memory, &other));
+	/* Same relative offset, but the CPU allocation lies beyond the current BAR0. */
+	memory.boot_fb += 300 * MIB;
+	light(0, 1920, 1080, 1920, 300 * MIB);
+	assert(run() == XTX_GUARD_OK && !plan.boot_fb_here && !xtx_guard_matches_console(&state, &memory, &other));
+	/* At 14 bits, 16383 is a width and 16383 encodes a pitch of 16384 pixels. */
+	card(HIGH_BAR);
+	memory.bar0_bytes = 32 * 1024 * MIB;
+	other.width = other.height = 16383;
+	other.row_bytes = 65536;
+	memory.boot_fb_bytes = other.row_bytes * other.height;
+	light(0, 16383, 16383, 16384, 0);
+	assert(run() == XTX_GUARD_OK && xtx_guard_matches_console(&state, &memory, &other));
+	assert(!xtx_guard_matches_console(NULL, &memory, &c));
+	assert(!xtx_guard_matches_console(&state, NULL, &c));
+	assert(!xtx_guard_matches_console(&state, &memory, NULL));
 }
 
 static void
@@ -312,6 +405,7 @@ cursors(void)
 static void
 pairing(void)
 {
+	struct xtx_guard_state before;
 	uint32_t n, m, k;
 
 	for (n = 0; n < XTX_PIPES; n++)
@@ -333,8 +427,20 @@ pairing(void)
 			/* two pairs are two pictures; a blanked pipe under a running generator shows nothing */
 			light(m, 1920, 2160, 3840, 64 * MIB);
 			assert(kept(64 * MIB + UHD, 2, 1));
+			before = state;
+			/* Both generators keep running. A different selection can be another live generator or out of range. */
+			for (k = 0; k < 16; k++) {
+				if (k == m)
+					continue;
+				*hubp(m, XTX_HUBP_CNTL) = k << 4;
+				assert(run() == XTX_GUARD_UNPAIRED_PIPE);
+				assert(!xtx_guard_same(&before, &state));
+			}
 			*hubp(m, XTX_HUBP_CNTL) = 1;
 			assert(kept(UHD, 1, 1));
+			before = state;
+			*hubp(m, XTX_HUBP_CNTL) |= 15 << 4;
+			assert(kept(UHD, 1, 1) && xtx_guard_same(&before, &state));
 		}
 	/* all idle: blanked, reset or with leftovers. Only the boot framebuffer counts */
 	for (k = 0; k < 3; k++) {
@@ -353,6 +459,56 @@ pairing(void)
 }
 
 static void
+flips(void)
+{
+	static const struct { uint32_t reg, mask; } checks[] = {
+		{ XTX_FLIP_CONTROL, 0x100 }, { XTX_VMID, 0xf },
+		{ XTX_EARLIEST, UINT32_MAX }, { XTX_EARLIEST_HIGH, 0xf000ffff },
+		{ XTX_INUSE, UINT32_MAX }, { XTX_INUSE_HIGH, 0xf000ffff }
+	};
+	uint32_t n, i, b;
+
+	for (n = 0; n < XTX_PIPES; n++) {
+		card(HIGH_BAR);
+		light(n, 1024, 768, 1280, 8192 * MIB + 0x12000);
+		assert(run() == XTX_GUARD_OK && plan.keep_bytes < 12288 * MIB);
+		for (i = 0; i < sizeof(checks) / sizeof(checks[0]); i++) {
+			uint32_t *word = hubp(n, checks[i].reg), was = *word;
+
+			for (b = 0; b < 32; b++) {
+				uint32_t bit = 1u << b;
+
+				*word = was ^ bit;
+				assert(run() == ((checks[i].mask & bit) ? XTX_GUARD_BAD_SURFACE : XTX_GUARD_OK));
+			}
+			*word = UINT32_MAX;
+			assert(run() == XTX_GUARD_UNREADABLE);
+			*word = was;
+		}
+		/* The old surface is outside the requested reservation. Both in-use words agree with
+		 * each other and flip pending is clear, but they still disagree with the request. */
+		*hubp(n, XTX_INUSE_HIGH) += 1;
+		*hubp(n, XTX_EARLIEST_HIGH) += 1;
+		assert(run() == XTX_GUARD_BAD_SURFACE);
+		/* Even matching addresses in the same nonzero context are outside this model. */
+		for (i = 1; i <= 15; i++) {
+			*hubp(n, XTX_VMID) = i;
+			*hubp(n, XTX_INUSE_HIGH) = *hubp(n, XTX_EARLIEST_HIGH) = *hubp(n, XTX_SURFACE_ADDR_HIGH) | (i << 28);
+			assert(run() == XTX_GUARD_BAD_SURFACE);
+		}
+		*hubp(n, XTX_VMID) = 0;
+		settle(n);
+		assert(run() == XTX_GUARD_OK);
+		*hubp(n, XTX_HUBP_CNTL) |= 1;
+		for (i = 0; i < sizeof(checks) / sizeof(checks[0]); i++)
+			*hubp(n, checks[i].reg) = UINT32_MAX;
+		assert(run() == XTX_GUARD_OK);
+		*otg(n) = 0;
+		assert(run() == XTX_GUARD_OK);
+	}
+}
+
+static void
 unreadable(void)
 {
 	static const uint32_t surface[] = { XTX_SURFACE_CONFIG, XTX_TILING_CONFIG, XTX_VIEWPORT_START, XTX_VIEWPORT_SIZE,
@@ -362,7 +518,7 @@ unreadable(void)
 	card(LOW_BAR);
 	assert(run() == XTX_GUARD_OK);
 	total = reads;
-	assert(total == 3 + XTX_PIPES * 14);
+	assert(total == 3 + XTX_PIPES * 14 + 6);	/* one lit pipe */
 	for (n = 1; n <= total; n++) {	/* each read failing in turn */
 		reads = 0;
 		fail_at = n;
@@ -461,9 +617,74 @@ comparison(void)
 	change[7] = hubp(2, XTX_SURFACE_ADDR);	/* blanked: no change */
 	for (i = 0; i < 8; i++) {
 		*change[i] ^= 1;
+		if (i == 0) settle(0);
 		assert(xtx_guard_sample(&io, &state) == XTX_GUARD_OK && xtx_guard_same(&before, &state) == (i == 7));
 		*change[i] ^= 1;
+		if (i == 0) settle(0);
 	}
+}
+
+static void
+efi(void)
+{
+	struct xtx_guard_efi hint;
+	const uint64_t limit = (uint64_t)1 << 32;
+
+	card(LOW_BAR);
+	bar[HUB + XTX_FB_OFFSET] = 0;
+	memory.boot_fb += 224 * MIB;
+	memory.boot_fb_bytes = 32 * MIB;
+	assert(run() == XTX_GUARD_OK);
+	assert(xtx_guard_make_efi(&state, &memory, &hint) == XTX_GUARD_OK);
+	assert(hint.base == LOW_BAR && hint.bytes == 256 * MIB);
+	assert(hint.display.lit == 1 && hint.display.boot_fb_here && hint.display.training_overlap);
+
+	/* A valid surface can be out of reach of the small CPU window. */
+	light(0, 1024, 768, 1024, 256 * MIB);
+	assert(kept(259 * MIB, 1, 1));
+	assert(xtx_guard_make_efi(&state, &memory, &hint) == XTX_GUARD_EFI_RANGE);
+	assert(!hint.base && !hint.bytes && !hint.display.keep_bytes && !hint.display.lit &&
+	    !hint.display.boot_fb_here && !hint.display.training_overlap);
+
+	/* The cursor alone can extend a prefix one page beyond BAR0. */
+	card(LOW_BAR);
+	point(0, 1, 0, 32, 16, 256 * MIB);
+	assert(kept(256 * MIB + 4096, 1, 1));
+	assert(xtx_guard_make_efi(&state, &memory, &hint) == XTX_GUARD_EFI_RANGE && !hint.bytes);
+	memory.bar0 = HIGH_BAR;
+	memory.bar0_bytes = 32768 * MIB;
+	memory.boot_fb = 0;
+	memory.boot_fb_bytes = 0;
+	assert(xtx_guard_make_efi(&state, &memory, &hint) == XTX_GUARD_OK);
+	assert(hint.base == HIGH_BAR && hint.bytes == 256 * MIB + 4096 && !hint.display.boot_fb_here);
+	memory.bar0 = UINT64_MAX - memory.bar0_bytes + 1;
+	assert(xtx_guard_make_efi(&state, &memory, &hint) == XTX_GUARD_EFI_RANGE && !hint.base && !hint.bytes);
+
+	card(HIGH_BAR);
+	memory.bar0_bytes = 32768 * MIB;
+	light(0, 1024, 768, 1024, limit - 3 * MIB - 4096);
+	assert(kept(limit - 4096, 1, 1));
+	assert(xtx_guard_make_efi(&state, &memory, &hint) == XTX_GUARD_OK);
+	assert(hint.base == HIGH_BAR && hint.bytes == limit - 4096);
+	light(0, 1024, 768, 1024, limit - 3 * MIB);
+	assert(kept(limit, 1, 1));
+	assert(xtx_guard_make_efi(&state, &memory, &hint) == XTX_GUARD_EFI_RANGE && !hint.bytes);
+
+	card(LOW_BAR);
+	memory.vram_bytes = 64 * MIB;
+	light(0, 1024, 768, 1024, 53 * MIB);
+	assert(kept(56 * MIB, 1, 1));
+	assert(xtx_guard_make_efi(&state, &memory, &hint) == XTX_GUARD_OK && hint.bytes == 56 * MIB);
+	memory.vram_bytes -= 4096;
+	assert(xtx_guard_make_efi(&state, &memory, &hint) == XTX_GUARD_EFI_RANGE && !hint.bytes);
+	memory.boot_fb = 0;
+	assert(xtx_guard_make_efi(&state, &memory, &hint) == XTX_GUARD_BAD_INPUT && !hint.base && !hint.bytes);
+	memory.boot_fb_bytes = 0;
+	state.pipe[0].blank = 1;
+	assert(xtx_guard_make_efi(&state, &memory, &hint) == XTX_GUARD_OK && !hint.base && !hint.bytes);
+	assert(xtx_guard_make_efi(&state, &memory, NULL) == XTX_GUARD_BAD_INPUT);
+	assert(xtx_guard_make_efi(NULL, &memory, &hint) == XTX_GUARD_BAD_INPUT && !hint.bytes);
+	assert(xtx_guard_make_efi(&state, NULL, &hint) == XTX_GUARD_BAD_INPUT && !hint.bytes);
 }
 
 int
@@ -471,13 +692,16 @@ main(void)
 {
 	boot_fb(LOW_BAR);
 	boot_fb(HIGH_BAR);
+	console_picture();
 	surfaces();
 	cursors();
 	training();
 	pairing();
+	flips();
 	unreadable();
 	inputs();
 	comparison();
+	efi();
 	puts("Standalone Navi 31 display guard passed");
 	return (0);
 }

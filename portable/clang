@@ -38,6 +38,10 @@ fi
 # the SDK's trap macro needs a fix only LLVM clang needs (see xnu_trap.h); not for -print-resource-dir and the like
 # and static destructors go in __mod_term_func as with Apple's clang: upstream LLVM lowers them to __cxa_atexit calls
 # on Mach-O even with -fapple-kext, and the kernel has no __cxa_atexit
-case " ${args[*]} " in *" -c "*) args=(-include "$(dirname "$(readlink -f "$0")")/xnu_trap.h"
-	-mllvm -disable-atexit-based-global-dtor-lowering "${args[@]}") ;; esac
+# no folder of this computer in __FILE__ or debug names (the later map wins: the kext tree over the home folder)
+here=$(dirname "$(readlink -f "$0")")
+maps=("-ffile-prefix-map=${here%/*}=kext")
+case ${HOME:-/} in /) ;; *) maps=("-ffile-prefix-map=$HOME=home" "${maps[@]}") ;; esac
+case " ${args[*]} " in *" -c "*) args=(-include "$here/xnu_trap.h"
+	-mllvm -disable-atexit-based-global-dtor-lowering "${maps[@]}" "${args[@]}") ;; esac
 exec "$real" "${args[@]}"

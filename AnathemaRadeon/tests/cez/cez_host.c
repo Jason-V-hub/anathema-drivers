@@ -13,6 +13,7 @@
 #define xb_mem_bytes	theirs_mem_bytes
 #define xb_acpi_table	theirs_acpi_table
 #define AcpiGetTable	theirs_AcpiGetTable
+#define xb_boot_console	theirs_boot_console
 #define xb_boot_fb	theirs_boot_fb
 #define xb_pci_info(d, i)	theirs_pci_info(d, i)
 #define xb_pci_enable	theirs_pci_enable
@@ -39,6 +40,7 @@
 #undef xb_mem_bytes
 #undef xb_acpi_table
 #undef AcpiGetTable
+#undef xb_boot_console
 #undef xb_boot_fb
 #undef xb_pci_info
 #undef xb_pci_enable
@@ -716,12 +718,22 @@ fixed(uint64_t at, size_t len, int prot, int fd)
 	return (p);
 }
 
+/* which chip it says it is: CEZ_DEVICE=15e7 for Barcelo, in whose place amdgpu does everything as on Cezanne (1638, the default) */
+static uint16_t
+chip_id(const char *env, uint16_t otherwise)
+{
+	const char *v = getenv(env);
+
+	return (v != NULL ? (uint16_t)strtol(v, NULL, 16) : otherwise);
+}
+
 void
 cez_host_start(void)
 {
 	static const struct cez_ops ops = { chip_dma, chip_irq, chip_error, chip_kick, chip_now };
 	struct sigaction sa = { .sa_sigaction = trap, .sa_flags = SA_SIGINFO | SA_NODEFER };
 	pthread_t t;
+	uint16_t id;
 	uint8_t *cfg = xb_host_pci.cfg;
 
 	ram_fd = memfd_create("ram", 0);
@@ -740,7 +752,9 @@ cez_host_start(void)
 	sigaction(SIGABRT, &sa, NULL);	/* the C library found its heap damaged: who freed it */
 	pthread_create(&t, NULL, chip_thread, NULL);
 	pthread_create(&t, NULL, irq_thread, NULL);
-	memcpy(cfg, "\x02\x10\x38\x16", 4);
+	id = chip_id("CEZ_DEVICE", 0x1638);
+	memcpy(cfg, "\x02\x10", 2);
+	memcpy(cfg + 2, &id, 2);
 	cfg[0x08] = 0xc4;
 	cfg[0x0b] = 0x03;
 	memcpy(cfg + 0x2c, "\x43\x10\x7f\x10", 4);
@@ -799,14 +813,32 @@ xb_boot_fb(uint64_t *phys, uint64_t *size, uint32_t *w, uint32_t *h, uint32_t *r
 	return (0);
 }
 
-/* the BIOS tables: cez_vbios.c makes an own small image, no AMD data */
-const void *cez_vfct(uint32_t *len);
+int
+xb_boot_console(struct xb_boot_snapshot *out)
+{
+	uint32_t w, h, row, depth;
+	int r;
+
+	/* The simulated console starts at the first byte of BAR0. */
+	memset(out, 0, sizeof(*out));
+	r = xb_boot_fb(&out->phys, &out->size, &w, &h, &row, &depth);
+	if (r == 0) {
+		out->width = w;
+		out->height = h;
+		out->rowbytes = row;
+		out->depth = depth;
+	}
+	return (r);
+}
+
+/* the BIOS tables: cez_vbios.c makes an own small image, no AMD data. CEZ_VFCT: a BIOS that names another chip than the PCI device */
+const void *cez_vfct(uint16_t device, uint32_t *len);
 int
 xb_acpi_table(const char *sig, uint32_t instance, const void **table, uint32_t *len)
 {
 	if (memcmp(sig, "VFCT", 4) != 0 || instance > 1)
 		return (-1);
-	*table = cez_vfct(len);
+	*table = cez_vfct(chip_id("CEZ_VFCT", chip_id("CEZ_DEVICE", 0x1638)), len);
 	return (0);
 }
 

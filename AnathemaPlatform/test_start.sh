@@ -19,6 +19,10 @@ while IFS= read -r line; do
     build "$O/wrong.cpp" "$O/w"
     if timeout 60 "$O/w" >/dev/null 2>&1; then echo "NOT NOTICED: $line"; exit 1; fi
 done <<'M'
+queryPeriod = ec_query_period(given, ms) => queryPeriod = given ? ms : 0
+        startQueries(); =>
+if (!queryPeriod) { => if (0) {
+            ec->runQuery(query); =>
         loop = IOWorkLoop::workLoop();\n =>        PMinit();\n        loop = IOWorkLoop::workLoop();\n
         OSSafeReleaseNULL(made); =>
         if (lock) IOLockFree(lock); =>
@@ -26,7 +30,7 @@ done <<'M'
         OSSafeReleaseNULL(output); =>
 {linearKey, value}, {askKey, asked}, {answerKey, asked} => 
 if (name == askKey) { => if (name == askKey) { set(v);
-levels[i] < least) continue; => false) continue;
+s.levels[i] < least) continue; => false) continue;
 || !macSets => 
             panel->release();\n =>
 { OSSafeReleaseNULL(panel); return false; } => return false;
@@ -59,11 +63,34 @@ if (chosen) return kIOReturnBusy; =>
 v < kBrightnessAtLogin ? (uint32_t)kBrightnessAtLogin : v => v
         messageClients(kIOMessageServicePropertyChange); =>
         OSSafeReleaseNULL(light); =>
-if (firmware || => if (
+        if (timer) loop->removeEventSource(timer);\n =>
+        OSSafeReleaseNULL(timer); =>
+if (!self->open) return; =>
+        self->set(self->asked);\n => 
+        self->open = false;\n => 
+        self->macSets = true; =>
+if (timer && !open) { open = true; => if (timer) { open = false;
+if (v == asked) open = false; =>
+if (v == asked) open = false; => open = false;
+        if (!open) asked = v; =>
+if (!open) asked = v; => asked = v;
+        is((uint32_t)(((now => value = ((uint32_t)(((now
+if (firmware) return startLending(provider); =>
+if (!apple) return false; =>
+if (!moves && IOService => if (IOService
+moves(l, max, before) || moves => moves
+ || moves(l, other, before); => ;
+if (levels[i] < max && levels[i] <= (min + max) / 2 && => if (
+else if (known) firmwareSet(was); =>
+if (yes) apply(); => if (yes) firmwareSet(was);
+if (chosen) apply();\n        else read(); => read();
+        if (lent) lent->backlight->lend(nullptr); =>
+                lent->backlight->lend(provider); =>
 if (!ok) provider->release();\n        else ok = => ok =
 if (power == kIODisplayPowerStateOff) best = kPanelLightOff; =>
 if (light && power == kIODisplayPowerStateOn) read(); =>
-            if (ask(kPanelLightGet, 0, &l) != kIOReturnSuccess) return; =>
+        OSSafeReleaseNULL(keys);\n        if (lock) IOLockFree(lock); =>        OSSafeReleaseNULL(keys);
+if (!said || => if (
 i < 2 ? 100 : i - 2 => i
                 product->setProperty("builtin-battery", &yes, sizeof(yes)); =>
                 product->release(); =>

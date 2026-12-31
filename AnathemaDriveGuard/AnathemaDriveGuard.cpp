@@ -11,6 +11,9 @@
 // so is one in a dock that calls itself removable. USB sticks and external drives without a mark stay as they are.
 // Why a drive is read-only, and what to do about it: ioreg -w0 -rd1 -k AnathemaReadOnlyBecause | grep Because
 // Boot argument andriveguard=SERIAL (or several, with commas between them): not for these drives. andriveguard=0: off, for every drive.
+// Boot argument antrim=SERIAL (or several), antrim=0 for every drive: macOS doesn't tell these drives which blocks are free ("TRIM").
+// At each start APFS tells a drive about all its free space, and the start waits for that: a minute and more on some drives that are
+// slow at it. macOS has no setting for it. Without the argument nothing changes. What it costs: noTrim().
 // SPDX-License-Identifier: MIT
 #include <IOKit/IOService.h>
 #include <IOKit/IOLib.h>
@@ -24,7 +27,7 @@
 #define LOG(fmt, ...) IOLog("AnathemaDriveGuard: " fmt "\n", ##__VA_ARGS__)
 static const char kMount[] = "autodiskmount", kWhose[] = "AnathemaRAIDMember", kBootMedia[] = "boot-uuid-media";
 static const char kLocked[] = "AnathemaRAIDReadOnly", kFine[] = "AnathemaRAIDNoMark", kUnread[] = "unknown: it can't be read", kBecause[] = "AnathemaReadOnlyBecause";
-static char gArgument[256];                   // andriveguard, read in probe()
+static char gArgument[256], gNoTrim[256];     // andriveguard and antrim, read in probe()
 
 static IOLock *gLock;                         // for early and rootKnown
 static OSArray *early;                        // marked drives that may still turn out to be the start drive
@@ -145,6 +148,23 @@ static void settle(IOMedia *drive)
 	if (OSObject *w = drive->copyProperty(kWhose)) { lockDrive(drive); w->release(); }
 }
 
+// APFS asks the drive for its features and sends no unmap to one that doesn't have it. It asks upwards from the volume, and the nearest
+// answer counts: so the drive gets a copy of its driver's list without that entry. The driver's own list stays as it is. The cost: the
+// drive takes deleted files for data still in use, which can make it write more slowly and wear sooner as it fills up.
+static void noTrim(IOMedia *drive)
+{
+	OSObject *o = drive->copyProperty(kIOStorageFeaturesKey, gIOServicePlane, kIORegistryIterateRecursively | kIORegistryIterateParents);
+	OSDictionary *has = OSDynamicCast(OSDictionary, o);
+	if (has && has->getObject(kIOStorageFeatureUnmap)) {
+		OSDictionary *d = OSDictionary::withDictionary(has);
+		if (d) d->removeObject(kIOStorageFeatureUnmap);
+		if (d && drive->setProperty(kIOStorageFeaturesKey, d)) LOG("%s: antrim names it: it isn't told about free space (no TRIM)", drive->getName());
+		else LOG("%s: no memory: antrim has no effect", drive->getName());
+		OSSafeReleaseNULL(d);
+	}
+	OSSafeReleaseNULL(o);
+}
+
 // CDs, whose driver says so itself, and disk images, which are files on a drive that was looked at. Nobody's RAID
 static bool neverMember(IOMedia *m)
 {
@@ -224,6 +244,11 @@ public:
 			// a partition, or a disk that APFS makes up out of one
 			if (OSObject *o = media->copyProperty(kLocked, gIOServicePlane, kIORegistryIterateRecursively | kIORegistryIterateParents)) { lockOne(media); o->release(); }
 			return nullptr;
+		}
+		if (media && PE_parse_boot_arg_str("antrim", gNoTrim, sizeof gNoTrim) && gNoTrim[0]) {
+			char serial[128];
+			serialOf(media, serial, sizeof serial);
+			if (!strcmp(gNoTrim, "0") || serialListed(gNoTrim, serial)) noTrim(media);
 		}
 		if (!strcmp(gArgument, "0") || !media || !media->getSize() || neverMember(media)) return nullptr;
 		const char *whose = look();

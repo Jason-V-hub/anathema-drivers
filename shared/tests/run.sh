@@ -45,9 +45,15 @@ rows = [(q["idVendor"], "AnathemaMediaTek" in q, "AnathemaQualcomm" in q) for q 
 assert len(rows) == len(set(rows)), "two rows for one vendor and maker"
 one = [(q["idVendor"], i) for q in p if "idVendor" in q for i in q.get("idProductArray") or [q["idProduct"]]]
 assert len(one) == len(set(one)), "an id for two makers"
-usb = [i for c in d["cards"] for i in c.get("usb", [])]
+usb = [i for c in d["cards"] if "AnathemaBTFirmware" in c["kexts"] for i in c.get("usb", [])]
 ids = {f"{q['idVendor']:04x}:{i:04x}" for q in p if "idVendor" in q for i in q.get("idProductArray") or [q["idProduct"]]} | ({"0bda:0000-ffff", "0e8d:0000-ffff"} if any("AnathemaOwnIdsOnly" in q for q in p) else set())
 assert len(usb) == len(set(usb)) and ids == set(usb), ids ^ set(usb)
-print("ok,", len(have), "cards,", len(usb), "USB ids,", len(files), "files")
+# Wi-Fi sticks: AnxWiFi80211 alone takes them. The same maker's Bluetooth is told apart by its kind of device, so an id may not stand for both
+w = plistlib.load(open("../../AnxWiFi80211/Info.plist", "rb"))["IOKitPersonalities"].values()
+one = [f"{q['idVendor']:04x}:{i:04x}" for q in w if "idVendor" in q for i in q.get("idProductArray") or [q["idProduct"]]]
+sticks = [i for c in d["cards"] if "AnxWiFi80211" in c["kexts"] for i in c.get("usb", [])]
+assert len(one) == len(set(one)) and len(sticks) == len(set(sticks)) and set(one) == set(sticks), set(one) ^ set(sticks)
+assert not set(sticks) & set(usb), "an id for Wi-Fi and Bluetooth"
+print("ok,", len(have), "cards,", len(usb), "USB ids of Bluetooth,", len(sticks), "of Wi-Fi,", len(files), "files")
 P
 bash fw_file_test.sh "$t/file"

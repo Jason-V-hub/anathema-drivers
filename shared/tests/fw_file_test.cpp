@@ -82,6 +82,7 @@ struct IOService : OSObject {
 	void removeProperty(const char *) { std::lock_guard<std::mutex> g(m); OSSafeReleaseNULL(prop); }
 	void setProperty(const char *, OSObject *o) { std::lock_guard<std::mutex> g(m); o->retain(); OSSafeReleaseNULL(prop); prop = o; }
 	virtual void registerService() { registered++; }
+	virtual bool open(IOService *) { return true; } virtual void close(IOService *) {}
 	bool start(IOService *) { return true; } void stop(IOService *) {} void free() {}        /* for ../../AnxWiFi80211/test/test_offer_again.cpp */
 };
 typedef int wait_result_t; typedef void *thread_t; static thread_local char me;
