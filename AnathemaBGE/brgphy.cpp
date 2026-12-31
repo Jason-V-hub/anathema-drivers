@@ -71,9 +71,9 @@
 
 /*
  * AnathemaBGE: the copper paths of brgphy(4) that bge(4) takes for the
- * BCM57765 family's internal PHY (brgphy_reset_bge() returns early for the
- * BCM57765 model, so no DSP fixups apply), with the ifmedia words replaced
- * by enum bge_media in struct bge_softc. MIIF_DOPAUSE is set, as bge(4)
+ * internal PHYs of the PCI Express chips without an APE (their workarounds in
+ * brgphy_reset_bge(); it returns early for the BCM57765 family), with the
+ * ifmedia words replaced by enum bge_media in struct bge_softc. MIIF_DOPAUSE is set, as bge(4)
  * attaches its PHY with it; MIIF_NOISOLATE as brgphy_attach() sets it.
  */
 
@@ -285,11 +285,79 @@ brgphy_loop(struct bge_softc *sc)
 	}
 }
 
+static void
+brgphy_ber_bug(struct bge_softc *sc)
+{
+	static const struct {
+		int		reg;
+		uint16_t	val;
+	} dspcode[] = {
+		{ BRGPHY_MII_AUXCTL,		0x0c00 },
+		{ BRGPHY_MII_DSP_ADDR_REG,	0x000a },
+		{ BRGPHY_MII_DSP_RW_PORT,	0x310b },
+		{ BRGPHY_MII_DSP_ADDR_REG,	0x201f },
+		{ BRGPHY_MII_DSP_RW_PORT,	0x9506 },
+		{ BRGPHY_MII_DSP_ADDR_REG,	0x401f },
+		{ BRGPHY_MII_DSP_RW_PORT,	0x14e2 },
+		{ BRGPHY_MII_AUXCTL,		0x0400 },
+		{ 0,				0 },
+	};
+	int i;
+
+	for (i = 0; dspcode[i].reg != 0; i++)
+		PHY_WRITE(sc, dspcode[i].reg, dspcode[i].val);
+}
+
+static void
+brgphy_eth_wirespeed(struct bge_softc *sc)
+{
+	uint16_t val;
+
+	/* Enable Ethernet@Wirespeed */
+	PHY_WRITE(sc, BRGPHY_MII_AUXCTL, BRGPHY_AUXCTL_SHADOW_MISC |
+	    BRGPHY_AUXCTL_SHADOW_MISC << BRGPHY_AUXCTL_MISC_READ_SHIFT);
+	val = PHY_READ(sc, BRGPHY_MII_AUXCTL) & BRGPHY_AUXCTL_MISC_DATA_MASK;
+	val |= BRGPHY_AUXCTL_MISC_WIRESPEED_EN;
+	PHY_WRITE(sc, BRGPHY_MII_AUXCTL, BRGPHY_AUXCTL_MISC_WRITE_EN |
+	    BRGPHY_AUXCTL_SHADOW_MISC | val);
+}
+
+static void
+brgphy_reset_bge(struct bge_softc *sc)
+{
+	if (sc->bge_flags & BGE_FIBER_MII)
+		return;
+
+	/* the BCM57765 PHY; OpenBSD asks the PHY's own model number */
+	if (BGE_IS_5717_PLUS(sc))
+		return;
+
+	if (sc->bge_phy_flags & BGE_PHY_BER_BUG)
+		brgphy_ber_bug(sc);
+	else if (sc->bge_phy_flags & BGE_PHY_JITTER_BUG) {
+		PHY_WRITE(sc, BRGPHY_MII_AUXCTL, 0x0c00);
+		PHY_WRITE(sc, BRGPHY_MII_DSP_ADDR_REG, 0x000a);
+
+		if (sc->bge_phy_flags & BGE_PHY_ADJUST_TRIM) {
+			PHY_WRITE(sc, BRGPHY_MII_DSP_RW_PORT, 0x110b);
+			PHY_WRITE(sc, BRGPHY_TEST1, BRGPHY_TEST1_TRIM_EN |
+			    0x4);
+		} else
+			PHY_WRITE(sc, BRGPHY_MII_DSP_RW_PORT, 0x010b);
+
+		PHY_WRITE(sc, BRGPHY_MII_AUXCTL, 0x0400);
+	}
+
+	/* Enable Ethernet@Wirespeed */
+	if (!(sc->bge_phy_flags & BGE_PHY_NO_WIRESPEED))
+		brgphy_eth_wirespeed(sc);
+}
+
 void
 brgphy_reset(struct bge_softc *sc)
 {
 	mii_phy_reset(sc);
-	/* brgphy_reset_bge(): nothing to do for the BCM57765 PHY */
+	brgphy_reset_bge(sc);
 }
 
 void

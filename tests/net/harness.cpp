@@ -415,8 +415,8 @@ int main(int argc, char **argv) {
 		check(logged - lines == 1, "anx_off=%s: one line in the log (%u)", bootArg, unsigned(logged - lines)); bootArg = "x" DRIVER "," DRIVER "x";   // the start below must not mind these
 		check(drv->probe(nub, &s), "anx_off=%s: another driver's name", bootArg);
 		drv->release(); drv = NULL; bootArg = NULL; }
-	if (getenv("REFUSE")) {   // an id this driver must leave alone although it matches
-		regHits = cfgWrites = 0; drv = fakeDriver(); drv->init(); SInt32 s = 0; check(!(drv->probe(nub, &s) && drv->start(nub)), "start() refuses this card"); check(!regHits && !cfgWrites && !nub->isopen, "the card is left alone, only its configuration read (%u register accesses, %u configuration writes)", regHits, cfgWrites);
+	if (getenv("REFUSE")) {   // an id this driver must leave alone although it matches; "late": it has to ask the chip first
+		regHits = cfgWrites = 0; drv = fakeDriver(); drv->init(); SInt32 s = 0; check(!(drv->probe(nub, &s) && drv->start(nub)), "start() refuses this card"); check(((!regHits && !cfgWrites) || !strcmp(getenv("REFUSE"), "late")) && !nub->isopen, "the card is left alone, only its configuration read (%u register accesses, %u configuration writes)", regHits, cfgWrites);
 		printf("%s: %d checks, %d failed\n", bad ? "FAILED" : "passed", checks, bad); return bad ? 1 : 0; }
 	phase = "start"; T("start"); if (!up1()) return 1;
 	if (const char *m = getenv("FASTEST")) { uint64_t top = 0; for (unsigned i = 0; i < IONetworkMedium::offers; i++) top = std::max(top, IONetworkMedium::offered[i]->speed);

@@ -19,6 +19,19 @@ MODELS = {
     "vmxnet3": ("VMX", "", "vmx"), "vmxnet3-tap": ("VMX", "", "vmx"),   # -tap: on a tap device in a network namespace of our own, so that QEMU offers large receive and checked sums
     # ids no model shows by itself; FAKE_CFG changes what the driver reads from the configuration space, FASTEST and REFUSE are what must come of it
     "bcm57766-57791": ("BGE", "device-id=0x16b4", "bge", {"FAKE_CFG": "2=0x16b2", "FASTEST": "100"}), "bcm57766-57795": ("BGE", "device-id=0x16b4", "bge", {"FAKE_CFG": "2=0x16b6", "FASTEST": "100"}), "bcm57766-57765": ("BGE", "device-id=0x16b4", "bge", {"FASTEST": "1000"}),
+    # the older PCI Express Broadcoms: their number on the BCM57766's model, so only the driver's own ways through its code, not the chips
+    "bcm57766-5750a1": ("BGE", "", "bge", {"FAKE_CFG": "2=0x1677 0x6a=0x4001", "FASTEST": "1000"}),
+    "bcm57766-5751f": ("BGE", "", "bge", {"FAKE_CFG": "2=0x167e 0x6a=0x4201", "FASTEST": "100"}),
+    "bcm57766-5752": ("BGE", "", "bge", {"FAKE_CFG": "2=0x1600 0x6a=0x6002", "FASTEST": "1000"}),
+    "bcm57766-5755m": ("BGE", "", "bge", {"FAKE_CFG": "2=0x1673 0x6a=0xa002", "FASTEST": "1000"}),
+    "bcm57766-5722": ("BGE", "", "bge", {"FAKE_CFG": "2=0x165a 0x6a=0xa200", "FASTEST": "1000"}),
+    "bcm57766-5787": ("BGE", "", "bge", {"FAKE_CFG": "2=0x169b 0x6a=0xb002", "FASTEST": "1000"}),
+    "bcm57766-5906": ("BGE", "", "bge", {"FAKE_CFG": "2=0x1712 0x6a=0xc002", "REFUSE": "late"}),
+    "bcm57766-5784": ("BGE", "", "bge", {"FAKE_CFG": "2=0x1698 0x6a=0xf000 0xbc=0x4100 0xbe=0x578", "FASTEST": "1000"}),
+    "bcm57766-5785": ("BGE", "", "bge", {"FAKE_CFG": "2=0x1699 0x6a=0xf000 0xbc=0x5100 0xbe=0x578", "FASTEST": "1000"}),
+    "bcm57766-57780": ("BGE", "", "bge", {"FAKE_CFG": "2=0x1692 0x6a=0xf000 0xbc=0x1 0xbe=0x5778", "FASTEST": "1000"}),
+    "bcm57766-57790": ("BGE", "", "bge", {"FAKE_CFG": "2=0x1694 0x6a=0xf000 0xbc=0x1 0xbe=0x5778", "FASTEST": "100"}),
+    "bcm57766-5720": ("BGE", "", "bge", {"FAKE_CFG": "2=0x1684 0x6a=0xf000 0xbc=0x0000 0xbe=0x0572", "REFUSE": "late"}),
     "rtl8168-tg3468": ("RE", "", "re", {"FAKE_CFG": "0=0x10ff"}), "rtl8168-eg1032": ("RE", "", "re", {"FAKE_CFG": "0=0x1737 2=0x1032 0x2e=0x24"}),
     "rtl8168-eg1032r2": ("RE", "", "re", {"FAKE_CFG": "0=0x1737 2=0x1032 0x2e=0x15", "REFUSE": "1"}), "yukon-dge560sx": ("MSK", "", "msk", {"FAKE_CFG": "0=0x1186 2=0x4002"}),
 }
