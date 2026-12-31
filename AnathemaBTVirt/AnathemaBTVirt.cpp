@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: MIT
+// AnathemaBTVirt.cpp: matches once on the PC itself and publishes our Bluetooth adapter. Off unless the boot argument anbtvirt=1 is there
+// (a test build with the file always_on beside build.sh is always on). anbtlook=1 chooses the look with which macOS advertises (file: maker_on).
+#include "mid.h"
+#include <pexpert/pexpert.h>
+
+class AnathemaBTVirt : public IOService {
+	OSDeclareDefaultStructors(AnathemaBTVirt)
+public:
+	IOService *probe(IOService *p, SInt32 *score) override;
+	bool start(IOService *p) override;
+	void stop(IOService *p) override;
+};
+OSDefineMetaClassAndStructors(AnathemaBTVirt, IOService)
+
+bool virtWanted()
+{
+	uint32_t on = 0;
+#ifdef VIRT_ALWAYS
+	on = 1;
+#endif
+	PE_parse_boot_argn("anbtvirt", &on, sizeof on);
+	return on != 0;
+}
+bool virtMaker()
+{
+	uint32_t look = 0;
+#ifdef VIRT_MAKER
+	look = 1;
+#endif
+	PE_parse_boot_argn("anbtlook", &look, sizeof look);
+	return look == 1;
+}
+IOService *AnathemaBTVirt::probe(IOService *p, SInt32 *score) { return virtWanted() ? IOService::probe(p, score) : nullptr; }
+bool AnathemaBTVirt::start(IOService *p)
+{
+	if (!IOService::start(p))
+		return false;
+	LOG("started, built " __DATE__ " " __TIME__ "%s", virtMaker() ? ", in the look that advertises" : "");
+	if (!gMid.up(this)) {
+		IOService::stop(p);
+		return false;
+	}
+	registerService();
+	return true;
+}
+void AnathemaBTVirt::stop(IOService *p)
+{
+	gMid.down();            /* the device macOS saw has ended before us, as our client */
+	IOService::stop(p);
+}

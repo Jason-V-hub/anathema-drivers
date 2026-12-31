@@ -1,0 +1,121 @@
+/* SPDX-License-Identifier: MIT */
+/*
+ * btv: between the Bluetooth service and whatever chip is there. The service talks to an adapter that is always there and
+ * always answers; behind it chips come, go, get reset, and have their oddities. Bytes in, bytes out: no kernel call, no
+ * allocation, no lock. Written from the Bluetooth Core specification (Vol 4 Parts A, B and E).
+ *
+ * All calls under ONE lock. The ops only queue: they never fail, block, or call back into btv_*. Pointers are good during the
+ * call only. `now` is in ms, monotonic, and stands still while the PC sleeps.
+ */
+#ifndef ANX_BTV_H
+#define ANX_BTV_H
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+enum btv_kind { BTV_COMMAND = 1, BTV_ACL = 2, BTV_SCO = 3, BTV_EVENT = 4 };
+
+/* note(): numbers only, never a name, an address or a key */
+enum btv_note {
+	BTV_N_READY = 1,        /* the chip is set up; value: ms it took */
+	BTV_N_LOST,             /* it went; value: connections ended with it */
+	BTV_N_SILENT,           /* no answer; value: opcode */
+	BTV_N_CHIP_ERROR,       /* it reported a Hardware Error; value: its code */
+	BTV_N_NONSENSE,         /* bytes no chip should send; value: event code, or 0x100 | kind */
+	BTV_N_UNASKED,          /* an answer nobody waits for; value: opcode */
+	BTV_N_FLOOD,            /* too many events in a second; value: event code */
+	BTV_N_OWN_ADDRESS,      /* the chip gets a random address of ours; value: opcode */
+	BTV_N_SETTING,          /* the chip refused a setting it got from us; value: status << 16 | opcode */
+	BTV_N_OTHER_CHIP,       /* another one than the service was told about */
+	BTV_N_FULL,             /* a setting or command more than we can keep; value: opcode */
+	BTV_N_TOLD,             /* the service was sent a Hardware Error; value: its code */
+	BTV_N_RESTART,          /* restart() was asked for; value: ms until the next try */
+};
+
+struct btv_ops {
+	void (*to_host)(void *ctx, int kind, const uint8_t *bytes, size_t len);  /* one whole event or packet */
+	void (*to_chip)(void *ctx, int kind, const uint8_t *bytes, size_t len);  /* one whole command or packet */
+	void (*restart)(void *ctx);     /* the chip is of no use as it is: USB reset, btv_bring_up(), btv_chip_ready() */
+	void (*random)(void *ctx, uint8_t *bytes, size_t len);
+	void (*note)(void *ctx, int code, uint32_t value);      /* may be NULL */
+};
+
+#define BTV_CMD         258     /* a command: opcode, length, up to 255 */
+#define BTV_EVT         257
+#define BTV_DATA        4100    /* an ACL packet */
+#define BTV_QUEUE       8       /* commands the service may have waiting */
+#define BTV_CONNS       24
+#define BTV_PENDS       8
+#define BTV_MUTE        8
+#define BTV_ADVERTS     8       /* adverts the service may have in the maker look */
+
+struct btv_store { uint8_t *b; uint32_t cap, n; };
+struct btv_asm { uint8_t *b; uint32_t cap, n; uint64_t at; };
+
+struct btv {
+	const struct btv_ops *ops;
+	void *ctx;
+	uint64_t now, up_at, ready_at, restart_at, credit_at, second_at, bad_at;
+	uint64_t addr_at, set_at[64];   /* when the chip was given a random address of ours, and each advertising set (0: never) */
+	uint32_t vendor;                /* vendor << 16 | product */
+	uint32_t backoff, events, reports, bads;
+	uint8_t state, phase, page;
+	uint16_t step;
+	uint8_t credit;                 /* the chip takes a command */
+	uint8_t open, told;             /* the service has us; it has asked something since */
+	uint8_t changed, unkept, refused;/* why it has to start over once the chip is there */
+	uint8_t fetch;                  /* the constant answers have to be asked for */
+	uint8_t addr_set, own;          /* the chip was given a random address of ours; the next step of doing so, or 0 */
+	uint8_t known;
+	uint16_t silent, mute[BTV_MUTE]; uint8_t mute_at;       /* the command it fell silent over last; those that are not sent any more */
+	uint64_t clean_at;              /* its last reset, when it was told nothing since that a reset would undo (0: it was) */
+	uint64_t doubt;                 /* it left a command without an answer and showed no life since: when to ask it (0: no doubt) */
+	uint8_t air;                    /* searches that are on at the chip, whoever asked: 1 200c, 2 2042, 4 0401 */
+	struct { uint8_t event, addr[6]; } said[4]; uint8_t said_at;    /* questions of a pairing that were answered */
+	uint32_t rp;                    /* where the replay is in `set` */
+	struct { uint8_t cmd[BTV_CMD]; uint16_t n; uint8_t mine, ended, again; uint64_t until; } fl;   /* sent, not answered */
+	struct { uint8_t cmd[BTV_CMD]; uint16_t n; uint64_t at; } q[BTV_QUEUE];
+	uint8_t qat, qn;
+	struct btv_conn { uint16_t handle; uint8_t type, addr[6]; uint16_t out; } conn[BTV_CONNS];
+	struct btv_pend { uint16_t op; uint8_t addr[6], type, real; uint64_t at, until; } pend[BTV_PENDS];
+	uint8_t le_create[BTV_CMD];     /* the LE connection asked for, to ask a chip that comes back again */
+	uint16_t le_create_n;
+	struct btv_store set, told_c;   /* what the service set; what does not change in a chip */
+	struct btv_asm ev, up_acl, up_sco, dn_acl, dn_sco;
+	uint8_t set_b[12288], told_b[2048], ev_b[BTV_EVT], ua_b[BTV_DATA], us_b[258], da_b[BTV_DATA], ds_b[258];
+	/* the maker look: what the service wants on the air, see btv_maker() */
+	struct btv_advert { uint8_t on, params[6], len, data[31]; } advert[BTV_ADVERTS], was;
+	uint8_t maker, ours;            /* that look; the old advertiser is on, or there are sets, and by us */
+	uint8_t shown, busy, busy_st, hold;     /* the one the old advertiser shows; the service's command is being done, see advert_done(); why nothing may be on the air */
+	uint64_t turn_at, advert_at;    /* when the next one gets its turn; not before this after the chip refused (0: now) */
+	uint64_t no_at;                 /* the next start waits until then: the chip refused the last ones, noes of them in a row */
+	uint8_t noes;
+	uint8_t out[BTV_CMD], ret[260]; /* scratch: a kernel's stack is small */
+};
+
+void btv_init(struct btv *v, const struct btv_ops *ops, void *ctx);
+/* The look of the maker whose own commands Apple's service has uses for: with it the service advertises through them, and they become standard
+ * commands here. The USB side has to show that maker's numbers and names too. Before btv_host_open(), and never changed while it is open */
+void btv_maker(struct btv *v, bool on);
+/* the service took our device, or let it go. After close nothing goes to_host, and nothing from before shows after open */
+void btv_host_open(struct btv *v, uint64_t now);
+void btv_host_close(struct btv *v, uint64_t now);
+void btv_host(struct btv *v, int kind, const uint8_t *bytes, size_t len, uint64_t now);
+/* one USB transfer each, empty ones too */
+void btv_chip(struct btv *v, int kind, const uint8_t *bytes, size_t len, uint64_t now);
+/* there is a chip that speaks standard HCI, its firmware loaded */
+void btv_chip_ready(struct btv *v, uint16_t vendor, uint16_t product, uint64_t now);
+void btv_chip_lost(struct btv *v, uint64_t now);        /* unplugged, asleep, reset: whatever the reason; twice is fine */
+/* ms until it wants to be called again. Ask after every other call too, or call it every 200 ms */
+uint32_t btv_tick(struct btv *v, uint64_t now);
+/* a chip has told who it is, so there is something to answer the service with: show the adapter from now on */
+bool btv_known(const struct btv *v);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

@@ -1,0 +1,302 @@
+// SPDX-License-Identifier: MIT
+#include "mid.h"
+#include "real.h"
+#include "../AnathemaBTFirmware/btname.h"
+#include "anx_off.h"
+#include <IOKit/pwr_mgt/RootDomain.h>
+#include <IOKit/IODeviceTreeSupport.h>
+extern "C" { void read_random(void *, u_int); }
+
+/* the board's name for the service (btboard.h): the small way's code, under class names of our own */
+#define AnathemaBTBoard AnathemaBTVBoard
+#define AnathemaBTBoardOver AnathemaBTVBoardOver
+#include "../AnathemaBTFirmware/btboard_root.h"
+/* without the mark on it: for Anathema's Bluetooth job (btstub.c) the mark says "ready for the service", and that is only our own device */
+void virtBoard(IOUSBHostDevice *d)
+{
+	if (boardOn(d))
+		d->removeProperty(kBoard);
+}
+
+Middle gMid;
+
+/* btname.h says why. Ours to give and to take back: the name is only a property of our own node */
+static const char *const kNames[2] = { "USB Product Name", "kUSBProductString" };
+static bool stored(unsigned i)          /* only whether it is there */
+{
+	IORegistryEntry *o = IORegistryEntry::fromPath("/options", gIODTPlane);
+	OSObject *v = o ? o->copyProperty(btname_values[i]) : nullptr;
+	bool is = v != nullptr;
+	OSSafeReleaseNULL(v);
+	OSSafeReleaseNULL(o);
+	return is;
+}
+
+/* test builds: the first commands of every start with the answer's status, never what they carry */
+#ifdef VIRT_ALWAYS
+static uint32_t told;
+static void tell(const char *w, int kind, const uint8_t *p, size_t len)
+{
+	if (told > 160)
+		return;
+	if (kind == BTV_COMMAND && len >= 3)
+		LOG("%s %02x%02x", w, p[1], p[0]);
+	else if (kind == BTV_EVENT && len >= 6 && (p[0] == 0x0e || p[0] == 0x0f))
+		LOG("%s %02x%02x = %02x", w, p[0] == 0x0e ? p[4] : p[5], p[0] == 0x0e ? p[3] : p[4], p[0] == 0x0e ? p[5] : p[2]);
+	else
+		return;
+	told++;
+}
+#else
+[[maybe_unused]] static uint32_t told;
+static void tell(const char *, int, const uint8_t *, size_t) {}
+#endif
+
+static void toHost(void *c, int kind, const uint8_t *p, size_t len)
+{
+	auto *m = (Middle *)c;
+	tell("answer", kind, p, len);
+	if (m->dev)
+		m->dev->toHost(kind == BTV_EVENT ? EP_EVT : kind == BTV_ACL ? EP_AIN : EP_SIN, p, (uint32_t)len);
+}
+static void toChip(void *c, int kind, const uint8_t *p, size_t len)
+{
+	auto *m = (Middle *)c;
+	if (m->real && m->there)
+		m->real->send(kind, p, (uint32_t)len);
+}
+static void restart(void *c)
+{
+	auto *m = (Middle *)c;
+	if (m->real)
+		m->real->restart();
+}
+static void randomBytes(void *, uint8_t *b, size_t len) { read_random(b, (u_int)len); }
+static void note(void *, int code, uint32_t value) { LOG("note %d: %x", code, value); }
+static const struct btv_ops kOps = { toHost, toChip, restart, randomBytes, note };
+
+bool Middle::up(IOService *o)
+{
+	lock = IOLockAlloc();
+	if (!gBoardLock)
+		gBoardLock = IOLockAlloc();
+	v = (struct btv *)IOMalloc(sizeof *v);
+	ticker = thread_call_allocate([](void *m, void *) { ((Middle *)m)->tick(); }, this);
+	shower = thread_call_allocate([](void *m, void *) { ((Middle *)m)->show(); }, this);
+	owner = o;
+	if (!lock || !v || !ticker || !shower) {
+		down();
+		return false;
+	}
+	btv_init(v, &kOps, this);
+	btv_maker(v, virtMaker());
+	gLook = &btvLooks[virtMaker()];
+	on = true;
+	/* with the priority clients: by then programs and the service had their turn, and the sleep can't be called off */
+	power = registerPrioritySleepWakeInterest([](void *m, void *, UInt32 type, IOService *, void *arg, vm_size_t) -> IOReturn {
+		if (type != kIOMessageSystemWillSleep && type != kIOMessageSystemHasPoweredOn && type != kIOMessageSystemWillNotSleep)
+			return kIOReturnUnsupported;
+		((Middle *)m)->sleep(type == kIOMessageSystemWillSleep);
+		if (type == kIOMessageSystemWillSleep && arg)
+			((IOPowerStateChangeNotification *)arg)->returnValue = 0;       /* done already */
+		return kIOReturnSuccess;
+	}, this);
+	return true;
+}
+void Middle::down()
+{
+	if (lock) {
+		IOLockLock(lock);
+		on = false;
+		IOLockUnlock(lock);
+	}
+	if (power) { power->remove(); power = nullptr; }
+	if (ticker) { thread_call_cancel_wait(ticker); thread_call_free(ticker); ticker = nullptr; }
+	if (shower) { thread_call_cancel_wait(shower); thread_call_free(shower); shower = nullptr; }
+	boardStays(true);
+	OSSafeReleaseNULL(dev);
+	if (v) { IOFree(v, sizeof *v); v = nullptr; }
+	/* the lock stays with a real adapter that is not gone yet; on is false, nobody goes further */
+}
+void Middle::arm()
+{
+	uint32_t ms = btv_tick(v, virtMs());
+	uint64_t at;
+	clock_interval_to_deadline(ms < 5 ? 5 : ms > 1000 ? 1000 : ms, kMillisecondScale, &at);
+	thread_call_enter_delayed(ticker, at);
+}
+void Middle::tick()
+{
+	IOLockLock(lock);
+	if (on)
+		arm();
+	IOLockUnlock(lock);
+}
+void Middle::open()
+{
+	LOG("the service has the adapter");
+	told = 0;
+	IOLockLock(lock);
+	if (!openedAt)
+		openedAt = virtMs();
+	if (on) { btv_host_open(v, virtMs()); arm(); }
+	IOLockUnlock(lock);
+}
+void Middle::close()
+{
+	LOG("the service let the adapter go");
+	IOLockLock(lock);
+	if (on) { btv_host_close(v, virtMs()); arm(); }
+	IOLockUnlock(lock);
+}
+void Middle::host(int kind, const uint8_t *p, uint32_t len)
+{
+	tell("asked", kind, p, len);
+	IOLockLock(lock);
+	if (on) { btv_host(v, kind, p, len, virtMs()); arm(); }
+	IOLockUnlock(lock);
+}
+void Middle::alt(uint8_t a)
+{
+	IOLockLock(lock);
+	setting = a;
+	if (real)
+		real->sound(a);
+	IOLockUnlock(lock);
+}
+bool Middle::take(AnathemaBTVReal *r)
+{
+	if (!lock)
+		return false;
+	IOLockLock(lock);
+	bool ok = on && !real;
+	if (ok)
+		real = r;
+	IOLockUnlock(lock);
+	return ok;
+}
+void Middle::ready(AnathemaBTVReal *r, uint16_t vendor, uint16_t product)
+{
+	IOLockLock(lock);
+	if (on && real == r) {
+		there = true;
+		btv_chip_ready(v, vendor, product, virtMs());
+		r->sound(setting);
+		if (!dev && btv_known(v))
+			thread_call_enter(shower);
+		arm();
+	}
+	IOLockUnlock(lock);
+}
+void Middle::chip(AnathemaBTVReal *r, int kind, const uint8_t *p, uint32_t len)
+{
+	IOLockLock(lock);
+	if (on && real == r && there) {
+		btv_chip(v, kind, p, len, virtMs());
+		if (!dev && btv_known(v))
+			thread_call_enter(shower);
+		arm();
+	}
+	IOLockUnlock(lock);
+}
+void Middle::lost(AnathemaBTVReal *r)
+{
+	IOLockLock(lock);
+	if (on && real == r && there) {
+		there = false;
+		btv_chip_lost(v, virtMs());
+		arm();
+	}
+	IOLockUnlock(lock);
+}
+uint32_t Middle::pause()
+{
+	uint64_t now = virtMs();
+	if (now - lastReset > 60000)
+		resets = 0;
+	lastReset = now;
+	uint32_t n = resets++;
+	return n < 2 ? 0 : n < 8 ? 250u << n : 60000;
+}
+struct btv_past *Middle::past(uint32_t place, uint32_t ids)
+{
+	static_assert(sizeof(struct btv_past) == sizeof pastRoom, "room for it");
+	if (place != pastPlace || ids != pastIds)
+		bzero(pastRoom, sizeof pastRoom);
+	pastPlace = place;
+	pastIds = ids;
+	return (struct btv_past *)pastRoom;
+}
+void Middle::sleep(bool down)
+{
+	IOLockLock(lock);
+	AnathemaBTVReal *r = on ? real : nullptr;
+	if (r)
+		r->retain();
+	IOLockUnlock(lock);
+	if (r) {
+		r->sleep(down);
+		r->release();
+	}
+}
+void Middle::drop(AnathemaBTVReal *r)
+{
+	lost(r);
+	IOLockLock(lock);
+	if (real == r)
+		real = nullptr;
+	IOLockUnlock(lock);
+}
+/* once: from then on the adapter stays for macOS, whatever the real one does. Not under our lock: IOKit takes its own */
+void Middle::show()
+{
+	AnathemaBTVDevice *d;
+	IOLockLock(lock);
+	bool go = on && !dev, look = on && dev && named;
+	uint64_t seen = openedAt;
+	IOLockUnlock(lock);
+	if (look)
+		nameBack(seen ? virtMs() - seen : 0);
+	if (!go || !(d = AnathemaBTVDevice::make(this)))
+		return;
+	if (!d->attach(owner)) {
+		d->release();
+		return;
+	}
+	if (!d->start(owner)) {
+		d->detach(owner);
+		d->release();
+		return;
+	}
+	bool shown = !virtMaker() && btname_wanted(false, stored(0), stored(1));
+	for (unsigned i = 0; shown && i < 2; i++)
+		d->setProperty(kNames[i], BTNAME_SHOWN);
+	IOLockLock(lock);
+	dev = d;
+	named = shown;
+	IOLockUnlock(lock);
+	boardOn(d);
+	d->registerService(kIOServiceAsynchronous);
+	if (shown) {
+		LOG("the service's stored values are missing: named \"%s\" until it has written them", BTNAME_SHOWN);
+		nameBack(0);
+	}
+}
+/* on `shower`, which is the only one that uses the name after the start; `ms`: since the service first opened us */
+void Middle::nameBack(uint64_t ms)
+{
+	enum btname_next n = btname_next(false, stored(0), stored(1), ms);
+	if (n == BTNAME_WAIT) {
+		uint64_t at;
+		clock_interval_to_deadline(500, kMillisecondScale, &at);
+		IOLockLock(lock);
+		if (on)
+			thread_call_enter_delayed(shower, at);
+		IOLockUnlock(lock);
+		return;
+	}
+	for (unsigned i = 0; i < 2; i++)
+		dev->setProperty(kNames[i], gLook->name);
+	named = false;
+	LOG("own name again: the values are %s", n == BTNAME_BACK_WRITTEN ? "there" : "still missing");
+}
