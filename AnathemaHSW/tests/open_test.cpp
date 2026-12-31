@@ -369,8 +369,9 @@ static int how(Conn &c, uint64_t s, uint64_t point, uint64_t ns)
 static void told()
 {
 	std::atomic<bool> stop{false}; int asked = 0, wrong = 0;
-	std::thread v([&] { program = (task_t)3; test_uid = 88; Conn d; CHECK(d.ready()); d.store(); const uint64_t s = d.sync(); for (uint64_t k = 1; !stop; k++) { if (d.exec(s, k)) { wrong++; break; } asked++; wrong += how(d, s, k, 20000000000ull) != 0; usleep(2000); } });
+	std::atomic<bool> in{false}; std::thread v([&] { program = (task_t)3; test_uid = 88; Conn d; CHECK(d.ready()); in = true; d.store(); const uint64_t s = d.sync(); for (uint64_t k = 1; !stop; k++) { if (d.exec(s, k)) { wrong++; break; } asked++; wrong += how(d, s, k, 20000000000ull) != 0; usleep(2000); } });
 	{
+		while (!in) usleep(100);                                                  // test_uid is one for all threads: one program opens after the other
 		program = (task_t)2; test_uid = 501; Conn a; CHECK(a.ready()); const uint64_t s = a.sync(); int got[5];
 		a.store(); CHECK(!a.exec(s, 1)); got[0] = how(a, s, 1, 5000000000ull);
 		a.spin(60000000); CHECK(!a.exec(s, 2)); CHECK(!a.exec(s, 3)); CHECK(!a.exec(s, 4));
@@ -392,8 +393,9 @@ static void siblings(bool hang)
 {
 	enum { EACH = 3, JOBS = 3 * EACH, BATCH = 2048, DATA = 3072 };
 	std::atomic<bool> stop{false}; int wrong = 0, early = 0, good = 0, says = 0, lies = 0, cut = 0; char line[JOBS + 1] = {};
-	std::thread v([&] { program = (task_t)3; test_uid = 88; Conn d; CHECK(d.ready()); d.store(); const uint64_t s = d.sync(); for (uint64_t k = 1; !stop; k++) { if (d.exec(s, k)) { wrong++; break; } wrong += how(d, s, k, 20000000000ull) != 0; usleep(2000); } });
+	std::atomic<bool> in{false}; std::thread v([&] { program = (task_t)3; test_uid = 88; Conn d; CHECK(d.ready()); in = true; d.store(); const uint64_t s = d.sync(); for (uint64_t k = 1; !stop; k++) { if (d.exec(s, k)) { wrong++; break; } wrong += how(d, s, k, 20000000000ull) != 0; usleep(2000); } });
 	{
+		while (!in) usleep(100);                                                  // test_uid is one for all threads: one program opens after the other
 		program = (task_t)2; test_uid = 501; Conn a, b; CHECK(a.ready() && b.ready());
 		const uint32_t first = a.ch; CHECK(a.channel() && a.ch != first);
 		const uint32_t ch[3] = {first, a.ch, b.ch}; Conn *const c[3] = {&a, &a, &b}; uint64_t s[3]; for (int i = 0; i < 3; i++) s[i] = c[i]->sync();
