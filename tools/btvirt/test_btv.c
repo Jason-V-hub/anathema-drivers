@@ -1457,6 +1457,12 @@ static void t_call(void)
 		}
 		loop = false;
 	}
+	/* a call ends in the middle of a packet: sound is never sent again, so that says nothing about the chip, and the next call is whole */
+	for (int i = 0; i < 12; i++) {
+		if (!i) call_begin(true, "calls that end in the middle of a packet");
+		uint32_t n = notes[BTV_N_NONSENSE], r = restarts; call_up(0x47, 0, 3); loop = true; CHECK(speak(0x47, 40) > 7000 && notes[BTV_N_NONSENSE] == n && restarts == r && !v.call.n_odd);
+		uint8_t half[9] = { 0x47, 0, 24, 1, 8, 0xad }; BTV(btv_chip(&v, BTV_SCO, half, 9, now)); ends(0x47); run(250); loop = false;
+	}
 	/* anything for sound, in any pieces */
 	call_begin(true, "a call full of rubbish"); call_up(0x47, 0, 3);
 	for (int i = 0; i < 3000; i++) { uint8_t b[258] = { 0x47, (uint8_t)(rnd(4) << 4), (uint8_t)rnd(256) }; for (int k = 3; k < 258; k++) b[k] = (uint8_t)rnd(256); if (rnd(2)) BTV(btv_chip(&v, BTV_SCO, b, 3u + b[2], now)); else BTV(btv_host(&v, BTV_SCO, b, 3u + b[2], now)); run(rnd(9)); }

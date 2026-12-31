@@ -156,6 +156,7 @@ M += [
 	("16 kHz for every voice link", "if (!p[0] && v->maker && p[16] == 3)", "if (!p[0] && v->maker)"),
 	("raw samples to the chip", "		if (k->wide == 1)\n			msbc_down(&v->call, b + 3, n - 3, v->now);\n		else if (!k->wide)", ""),
 	("coded bytes to the service", "		if (k->wide == 1)\n			msbc_up(&v->call, b + 3, n - 3, b[1] >> 4 & 3, v->now);\n		else if (!k->wide)", ""),
+	("a call that ends inside a packet is held against the chip", "		if (up && kind != BTV_SCO)", "		if (up)"),
 	("two calls in one coder", "	k->wide = btv_wide(v) ? 2 : 1;", "	k->wide = 1;"),
 	("a second call is noise", "	k->wide = btv_wide(v) ? 2 : 1;\n	if (k->wide == 2)", "	k->wide = btv_wide(v) ? 0 : 1;\n	if (k->wide == 0)"),
 	("our packets counted as the service's", "				m = k->out;             /*", "				;             /*"),

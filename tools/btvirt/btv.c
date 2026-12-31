@@ -1740,7 +1740,7 @@ static void feed(struct btv *v, int kind, bool up, struct btv_asm *a, const uint
 	uint32_t head = kind == BTV_EVENT ? 2 : kind == BTV_SCO ? 3 : 4;
 	if (a->n && v->now - a->at > PIECE_MS) {        /* its rest never came */
 		a->n = 0;
-		if (up)
+		if (up && kind != BTV_SCO)              /* a call may end anywhere, and sound is not sent again */
 			bad(v, 0x100u | (unsigned)kind);
 	}
 	a->at = v->now;
