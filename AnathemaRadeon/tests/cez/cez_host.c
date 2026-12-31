@@ -84,6 +84,8 @@ static pthread_mutex_t irq_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct cez *chip;
 static uintptr_t at_pc, at_bp;		/* the driver's code at the registers now, for the reports */
 static int kicked, irq_pending, irq_on, verbose;
+static int parked;
+static pthread_cond_t idle_cv = PTHREAD_COND_INITIALIZER;
 static unsigned int nerr;
 static void (*irq_fn)(void *);
 static void *irq_arg;
@@ -564,8 +566,12 @@ chip_thread(void *arg)
 
 	pthread_mutex_lock(&chip_lock);
 	for (;;) {
-		if (r == 0 && !kicked)
+		if (r == 0 && !kicked) {
+			parked = 1;
+			pthread_cond_signal(&idle_cv);
 			pthread_cond_wait(&chip_cv, &chip_lock);
+			parked = 0;
+		}
 		kicked = 0;
 		r = cez_run(chip);
 		if (r != 0) {		/* let the processor at the registers in between */
@@ -697,6 +703,23 @@ where(int sig, siginfo_t *si, void *uc)
 	(void)me;
 	if (write(2, s, strlen(s)) < 0)
 		_exit(4);
+}
+
+/* A completed job may still have padding behind it. Wait for the worker to
+ * sleep between jobs, not for the brief unlock between two turns of cez_run.
+ * A new kick can arrive while the worker is still waking up. */
+int
+cez_host_wait_idle(void)
+{
+	struct timespec until;
+
+	if (clock_gettime(CLOCK_MONOTONIC, &until) != 0)
+		return (0);
+	until.tv_sec += 2;
+	while (!parked || kicked)
+		if (pthread_cond_clockwait(&idle_cv, &chip_lock, CLOCK_MONOTONIC, &until) != 0)
+			return (parked && !kicked);
+	return (1);
 }
 
 void cez_host_lock(void) { pthread_mutex_lock(&chip_lock); }

@@ -64,8 +64,21 @@ main(int argc, char **argv)
 	}
 	if (argc > 2)
 		bad += cez_test(argv[2]);
+	/* The two prog reports are compared line for line. Other tests can
+	 * deliberately leave work waiting or hung and need the live snapshot. */
+	cez_host_lock();
+	if (!r && !bad && argc > 2 && strcmp(argv[2], "prog") == 0) {
+		if (!cez_host_wait_idle()) {
+			printf("prog: chip did not go idle before the report\n");
+			bad = 1;
+		} else if (cez_stats(cez_host_chip())->hung) {
+			printf("prog: a queue is hung\n");
+			bad = 1;
+		}
+	}
 	report();
 	bad += cez_host_errors() != 0;
+	cez_host_unlock();
 	if (cez_host_software() != xkpi_gpu_is_lost()) {	/* software drawing exactly when the card is lost, and said once */
 		printf("lost: %d, sent back to software: %d times\n", xkpi_gpu_is_lost(), cez_host_software());
 		bad = 1;

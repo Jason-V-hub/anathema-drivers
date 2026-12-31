@@ -8,6 +8,7 @@ void cez_host_start(void);
 struct cez *cez_host_chip(void);
 void cez_host_lock(void);
 void cez_host_unlock(void);
+int cez_host_wait_idle(void);	/* with the chip locked, returns with it still locked */
 void *cez_host_pci(void);
 unsigned int cez_host_errors(void);
 int cez_host_software(void);		/* 1: the desktop was sent back to software drawing */

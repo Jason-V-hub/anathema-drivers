@@ -93,8 +93,9 @@ two GPUs to share a guard.
 For optional register layout tests, set ASIC_REG to the
 [AMD asic_reg directory in Linux v6.12](https://github.com/torvalds/linux/tree/v6.12/drivers/gpu/drm/amd/include/asic_reg)
 and run `bash tests/run_desktop_regs.sh`. Only AMD's MIT DCN offset and mask
-headers and MMHUB offset headers are used. The checks cover four candidate
-DCN revisions and two MMHUB layouts. These are layout comparisons only.
+headers and MMHUB offset headers are used. The checks cover DCN 2.1.0 with MMHUB
+1.0, DCN 3.1.4 through 3.1.6 with MMHUB 2.3.0 and DCN 3.2.0 with MMHUB
+3.0.0. These are layout comparisons only.
 They cannot select the correct revision or establish a safe live display
 route. No register headers are redistributed here.
 
@@ -117,9 +118,34 @@ requires separate nonzero CPU ranges for the APU carve-out and BAR0.
 Exactly one pipe must be enabled and unblanked. All others must be
 disabled and blanked. A refusal clears the result.
 
+As in `AnathemaFB/adisp.cpp`, compare the console stride with the decoded
+pitch rounded down to a whole group of 64 pixels. Some firmware writes
+the pixel count directly. For a 1920-pixel row, both 0x77f and 0x780
+then give 7680 bytes. The guard still reserves the full decoded span
+and checks the original pitch when comparing samples.
+
 This checks geometry only. Verify the adapter, timing selection, complete
 display route, uncompressed layout, viewport origin and in-use surface
 independently. The helper performs no device access, allocation or copy.
+
+For a stronger host comparison, `matchApuPrimary` in `apu_primary.h`
+takes the same inputs plus both controls on all four pipes and the
+named pipe’s surface words. Mark only successfully observed words as
+present. A missing or all-ones word refuses the whole comparison.
+
+The sole unblanked pipe must select its own running timing generator.
+The check requires a linear, unrotated, unmirrored primary at origin
+zero with compression and cursor disabled. The requested VMID must be
+zero, no flip may be pending and the earliest in-use address must match
+the requested address. Read both INUSE words. Two zeros mean the current
+address was not reported, as on one Cezanne firmware screen before any
+flip. Otherwise the current address must also agree. DCN 2.1.0 defines
+no VMID fields in the two in-use high words. The comparison still
+refuses a nonzero top nibble.
+
+The decoded picture must match the guard and console. This comparison
+alone cannot establish which picture is on screen. Verify the adapter,
+revision, complete unscaled route and stability separately.
 
 ## XTX boot framebuffer handoff
 

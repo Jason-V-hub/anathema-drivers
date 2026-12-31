@@ -48,8 +48,12 @@ inline bool matchApuConsole(const xkpi_fbguard_in &in, const ApuConsole &c, ApuP
     for (unsigned i=0; i<XKPI_FBGUARD_PIPES; ++i) {
         const xkpi_pipe &p = in.pipe[i];
         if (p.hubp_blank == 1 && !p.otg_enabled) continue;
+        // As in AnathemaFB/adisp.cpp, linear rows are whole groups of 64
+        // pixels. Firmware can leave pitch instead of pitch - 1. Keep the
+        // original decoded pitch for the guard and its reservation.
+        const uint32_t pitch = p.pitch & ~63u;
         if (p.hubp_blank || p.otg_enabled != 1 || p.format != 8 ||
-            p.width != c.width || p.height != c.height || uint64_t(p.pitch)*4 != c.rowBytes ||
+            p.width != c.width || p.height != c.height || uint64_t(pitch)*4 != c.rowBytes ||
             p.addr < in.fb_base_mc || p.addr-in.fb_base_mc != pixel) return false;
         pipe = i;
     }
