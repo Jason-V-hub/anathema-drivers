@@ -30,6 +30,12 @@ and rejection of stale or cross-adapter bindings. For a tightly packed
 1024 × 768 frame backed by 768 consecutive 4 KiB mappings, one packet now
 covers all 3 MiB. A caller already passing a single span sees no change.
 
+The [Radeon PCI layer](../lkpi/lx_pci.c) currently attaches one adapter at a
+time. The [user library](../user/andrm_iokit.c) asks for one matching service.
+[The host test](../tests/andrm_test.c) supplies two mock connections to check
+which adapter each descriptor reports. Two opens can refer to the same card.
+Passing both synthetic profiles leaves simultaneous operation untested.
+
 This code registers no framebuffer and submits no packets. Firmware, queues,
 residency management and a real display backend remain separate work.
 
