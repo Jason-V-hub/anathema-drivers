@@ -46,6 +46,9 @@ $CC -Wall -Werror $SAN -I"$R/user" -pthread -o "$out/andrm_test" andrm_test.c "$
 echo "== the layer's self-tests"
 python3 -I "$R/build.py" --host-test "$out/layer"
 
+echo "== CPU frame copies with the SDMA 5.2 and 6.0 writers"
+python3 -I "$R/build.py" --present-test "$out/chip"
+
 echo "== amdgpu on the pretend Cezanne"
 python3 -I "$R/build.py" --chip-test "$out/chip"
 

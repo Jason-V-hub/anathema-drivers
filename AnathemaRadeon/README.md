@@ -181,6 +181,15 @@ For just the layer self-tests on x86-64 Linux, get the same drm-kmod and sparse 
 as CI, without fetching or checking AMD firmware. Use a fresh output directory for each build.
 The host test uses Clang, LLVM tools, `nm` and glibc.
 
+For a CPU frame copy test, set the two source paths below and run
+`python3 -I build.py --present-test FRAME_OUT`. This exercises the driver's presentation path
+with the SDMA 5.2 and 6.0 copy writers.
+It checks a 4 MiB frame and a padded 1920×1080 frame, filling all three hidden screens twice
+and comparing every byte after each copy. The CPU replays the commands using a page table
+in RAM. The fixture supplies the screen and queue state. It models translation cache
+invalidation, low-level unbinding, job allocation, submission and completion.
+It does not select, initialize or run a GPU.
+
     tests/fetch_sources.sh --sources-only SRC
     export DRMKMOD="$PWD/SRC/drm-kmod" FBSD_SYS="$PWD/SRC/freebsd-src/sys"
     python3 -I build.py --host-test HOST_OUT
