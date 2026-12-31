@@ -14,7 +14,13 @@
 /* dword offsets: DCN's from discovery segment 2, MMHUB's from segment 0. Pipe n's are n strides on. */
 enum {
 	XTX_PIPES = 4,
+	XTX_DOMAIN_PG_CONFIG = 0x80,
 	XTX_DOMAIN_PG_STATUS = 0x81,
+	XTX_IP_REQUEST = 0x95,
+	XTX_PIPE_DIS = 0xca,
+	XTX_DPP_CONTROL = 0xcc5,
+	XTX_DPP_STRIDE = 0x16b,
+	XTX_DPP_CLOCK_ENABLE = 0x10,
 	XTX_DOMAIN_STRIDE = 2,
 	XTX_DOMAIN_DESIRED_SHIFT = 28,
 	XTX_DOMAIN_STATUS_SHIFT = 30,

@@ -296,18 +296,26 @@ build declines both dedicated arguments. Never load both probes together.
 Inspect Result and OffscreenGuard on AnathemaRadeonP0. Only
 offscreen-observed-only with idle-samples-only means both samples passed.
 
-On a `blank-status-only` refusal, `BlankingSnapshot` records the refusing
-sample number and the four HUBP and OTG control words in pipe order.
-The probe reuses complete reads. A refusal on sample 1 ends the check
-immediately. A refusal on sample 2 reports the second values. Partial
-reads produce no snapshot. The snapshot establishes neither clock state
-nor ownership of the device.
+In both display modes the probe checks the four-pipe DCN configuration
+before and after the display reads. The observed profile has all four
+pipes available, DC_IP_REQUEST_CNTL equal to 1, PG_CONFIG equal to zero
+and PG_STATUS equal to 0x10000000 in each HUBP domain. Missing or
+unexpected values give `dcn-power-unconfirmed` or `dcn-power-changed`.
+The probe never requests power. Matching reads cannot rule out a
+transition between samples.
 
-The optional host clock test replays three matching XTX snapshots. All
-four HUBP clock control words were 0x00500000. DISPCLK_R and DCFCLK_R
-reported on, DPPCLK_G and DCFCLK_G reported off, and CLOCK_ENABLE was
-clear. None of these bits substitutes for BLANK_EN. The host replay does
-not add clock reads to the guest probe.
+On a `blank-status-only` refusal, `BlankingSnapshot` records the sample
+number and the four HUBP and OTG control words in pipe order. For that
+sample only, `DisplayClocks` adds per-pipe masks (bit zero is pipe 0).
+`hubp_en` and `dpp_en` come from HUBP_CLK_CNTL and DPP_CONTROL.
+The other four masks report HUBP clock activity. Incomplete clock reads
+give `clock-unreadable`. A final power check must still match before
+either property is published. A refusal on sample 1 ends the check.
+
+In three read-only WideLab observations, all HUBP clock control words
+were 0x00500000 and all DPP controls were 0x70000000. Both enables
+were clear. DISPCLK_R and DCFCLK_R reported on, DPPCLK_G and DCFCLK_G
+reported off. None establishes actual clock delivery or BLANK_EN.
 
 A separate WideLab host observation sampled DOMAIN0 through DOMAIN3
 PG_STATUS three times. Each time, BAR0 discovery identified a single
