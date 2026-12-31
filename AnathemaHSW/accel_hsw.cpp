@@ -1,5 +1,5 @@
 // The AnathemaGPU user client's backend (NVClean/src/accel.h) on hgt. A connection is a client of hgt with an address space of
-// its own; memory is system memory; a channel is a place in the client's queue: all channels of a connection run in order.
+// its own, from VM_INIT on; memory is system memory; a channel is a place in the client's queue: all channels of a connection run in order.
 // An EXEC's pushes are batches at 8-byte aligned addresses, each with its own MI_BATCH_BUFFER_END. SPDX-License-Identifier: MIT
 #include "accel_hsw.h"
 #ifndef AGPU_LEAVES
@@ -7,7 +7,7 @@
 #endif
 #include "../NVClean/src/accel.h"
 
-struct nvc_accel_conn { HgtSpace *s; uint32_t gen; bool vm; };
+struct nvc_accel_conn { HgtSpace *s; uint32_t gen; bool left; HgtOwner who; };     // s: from VM_INIT on; who: opened it
 struct nvc_accel_bo { uint64_t n; uint64_t page[1]; };
 struct nvc_accel_chan { nvc_accel_conn *c; };
 
@@ -86,7 +86,10 @@ int nvc_accel_open(nvc_accel_conn **out)
 	if (!H) return AGPU_ENODEV;
 	nvc_accel_conn *c = (nvc_accel_conn *)hswAlloc(sizeof *c);
 	if (!c) return AGPU_ENOMEM;
-	if (!(c->s = hgtOpen(H, &e, hswSelf()))) { hswFree(c, sizeof *c); return err(e); }
+	// No address space yet: a Vulkan driver keeps a connection for each instance that only asks what the chip is, and the engine has few places.
+	// How many connections there may be is the user client's to count (AGPU_CONNECTIONS)
+	c->who = hswSelf();
+	if ((e = hgtMayOpen(H, c->who))) { hswFree(c, sizeof *c); return err(e); }
 	c->gen = gen;
 	*out = c;
 	return AGPU_OK;
@@ -111,8 +114,15 @@ void nvc_accel_close(nvc_accel_conn *c)
 	if (HgtSpace *s = quiet(c, 0)) hgtClose(H, s);
 	hswFree(c, sizeof *c);
 }
-void nvc_accel_leave(nvc_accel_conn *c) { Locked l; if (HgtSpace *s = space(c)) hgtLeave(H, s); }
-int nvc_accel_vm_init(nvc_accel_conn *c, uint64_t, uint64_t) { Locked l; if (!space(c)) return AGPU_ENODEV; c->vm = true; return AGPU_OK; }     // the kernel needs nothing there
+void nvc_accel_leave(nvc_accel_conn *c) { Locked l; c->left = true; if (HgtSpace *s = space(c)) hgtLeave(H, s); }
+int nvc_accel_vm_init(nvc_accel_conn *c, uint64_t, uint64_t)     // the range for the kernel: it needs nothing there
+{
+	Locked l;
+	int e;
+	if (!H || c->gen != gen || c->left) return AGPU_ENODEV;
+	if (c->s) return AGPU_EINVAL;
+	return (c->s = hgtOpen(H, &e, c->who)) ? AGPU_OK : err(e);
+}
 
 int nvc_accel_bo_vram(nvc_accel_conn *, uint64_t, uint64_t, uint32_t, nvc_accel_bo **) { return AGPU_ENOSPC; }         // there is none: system memory instead
 uint64_t nvc_accel_vram_takes(uint64_t) { return 0; }
@@ -176,6 +186,7 @@ int nvc_accel_sparse(nvc_accel_conn *, uint64_t, uint64_t, int) { return AGPU_EN
 int nvc_accel_chan_alloc(nvc_accel_conn *c, uint32_t runlist, const uint32_t *, const uint32_t *, uint32_t, int, nvc_accel_chan **out)
 {
 	if (runlist != AGPU_ENGINE_RUNLIST_GR) return AGPU_ENOSYS;
+	if (!c->s) return AGPU_EINVAL;                          // no VM_INIT yet
 	nvc_accel_chan *ch = (nvc_accel_chan *)hswAlloc(sizeof *ch);
 	if (!ch) return AGPU_ENOMEM;
 	ch->c = c;

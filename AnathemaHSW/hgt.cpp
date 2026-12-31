@@ -1550,15 +1550,13 @@ static HgtUser *userOf(Hgt *h, const HgtOwner &o)          // nobody's programs 
 	return u;
 }
 
-HgtSpace *hgtOpen(Hgt *h, int *err, const HgtOwner &owner)
+int hgtMayOpen(Hgt *h, const HgtOwner &owner)
 {
-	*err = h->lost || !h->up ? HGT_ELOST : HGT_EFULL;
-	if (*err == HGT_ELOST) return nullptr;
+	if (h->lost || !h->up) return HGT_ELOST;
 #if HGT_GEN == 8
 	if (!h->roGood) {                                       // the checked copies of its commands would be a client's to change
 		if (h->st.refused++ < 50) LOG(h, "program %u refused: read-only pages aren't shown to hold on this chip", owner.pid);
-		*err = HGT_EREFUSED;
-		return nullptr;
+		return HGT_EREFUSED;
 	}
 #endif
 #if HGT_GEN == 8 && !HGT_CLEAR_PROVEN && !defined(HGT_MARKS_TEST_NEVER_SHIP)
@@ -1567,10 +1565,16 @@ HgtSpace *hgtOpen(Hgt *h, int *err, const HgtOwner &owner)
 	// the same program by the same user that happens to get the same number gets in too. And a new start of the driver, which only root can cause, forgets the first: what was left on the chip then isn't cleared either
 	if (h->taken && (!owner.pid || h->only.pid != owner.pid || h->only.uid != owner.uid || __builtin_memcmp(h->only.code, owner.code, sizeof owner.code))) {
 		if (h->st.refused++ < 50) LOG(h, "program %u refused: the engine is program %u's until the driver starts anew (what clears it between two hasn't been proven on this chip)", owner.pid, h->only.pid);
-		*err = HGT_EREFUSED;
-		return nullptr;
+		return HGT_EREFUSED;
 	}
 #endif
+	return HGT_OK;
+}
+
+HgtSpace *hgtOpen(Hgt *h, int *err, const HgtOwner &owner)
+{
+	if ((*err = hgtMayOpen(h, owner))) return nullptr;
+	*err = HGT_EFULL;
 	uint32_t mine = 0, users = 0;
 	HgtProgram *p = nullptr, *none = nullptr;
 	for (HgtProgram &x : h->program) {

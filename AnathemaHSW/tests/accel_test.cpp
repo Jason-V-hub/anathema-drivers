@@ -79,6 +79,18 @@ int main()
 		// a call puts its job on the ring itself only if the engine is its client's: a change takes 0.1 ms under the lock, that is for the worker, which is told at once
 		{ pump = false; const HgtSpace *had = h->cur; CHECK(had && had->idx && hgtIdle(h)); Prog &own = a, &other = b;        // a had the last job above
 		  works = 0; CHECK(!own.store(31) && h->cur == had && h->issued != h->done && works); own.wait(); works = 0; CHECK(!other.store(32) && h->cur == had && h->issued == h->done && h->put != h->done && works == 1); pump = true; hswWork(); other.wait(); CHECK(own.p()[1024] == 31 && other.p()[1024] == 32); }
+		// a connection takes one of the engine's places only once it asks for an address space: a Vulkan program keeps one more for each instance, just to ask what the chip is
+		{ auto places = [] { int n = 0; for (uint32_t i = 1; i < HGT_SPACES; i++) n += h->space[i].open; return n; }; const int had = places(); const HgtOwner other = self; self = {70, 501, {7}};
+		  std::vector<nvc_accel_conn *> v(40); for (auto &c : v) { agpu_device_info i; uint64_t q; CHECK(!nvc_accel_open(&c) && !nvc_accel_device_info(c, &i) && !nvc_accel_getparam(c, AGPU_PARAM_VA_BITS, &q)); } CHECK(places() == had);
+		  nvc_accel_chan *ch; if (v[0]) CHECK(nvc_accel_chan_alloc(v[0], AGPU_ENGINE_RUNLIST_GR, nullptr, nullptr, 0, 0, &ch) && nvc_accel_map(v[0], a.b, 0, 0x10000, 8192, 0) && !nvc_accel_unmap(v[0], 0x10000, 8192));
+		  int got = 0; for (auto c : v) if (c) { const int e = nvc_accel_vm_init(c, 0, 0); if (!e) got++; else CHECK(e == AGPU_ENOSPC); } CHECK(got == HGT_OWN_SPACES && places() == had + HGT_OWN_SPACES);      // the engine's own limits are what they were
+		  self = {88, 88, {8}}; { Prog desk; CHECK(!desk.store(50)); desk.wait(); CHECK(desk.p()[1024] == 50); }
+		  if (v[0]) CHECK(nvc_accel_vm_init(v[0], 0, 0) == AGPU_EINVAL);                                                                // one each
+		  // it counts for who opened the connection, whoever asks
+		  nvc_accel_close(v[0]); CHECK(v[39] && !nvc_accel_vm_init(v[39], 0, 0) && places() == had + HGT_OWN_SPACES); int mine = 0; for (auto &x : h->space) mine += x.open && x.owner.pid == 70; CHECK(mine == HGT_OWN_SPACES);
+		  nvc_accel_close(v[1]); if (v[20]) { nvc_accel_leave(v[20]); CHECK(nvc_accel_vm_init(v[20], 0, 0) == AGPU_ENODEV); }                    // its program ends: nothing new for it
+		  for (int i = 2; i < 40; i++) { if (v[i]) nvc_accel_close(v[i]); }
+		  CHECK(places() == had); self = other; }
 		// a full queue: 512 pushes from each of six, while nothing is looked at in between
 		{ std::vector<std::unique_ptr<Prog>> v; for (int i = 0; i < 6; i++) v.emplace_back(new Prog());
 		  pump = false; for (int i = 0; i < 6; i++) for (int k = 0; k < 3; k++) CHECK(!v[i]->store(100 + i, 512));
@@ -134,8 +146,12 @@ int main()
 		// a start in stages that draws the desktop has its answer within WindowServer's 30 s; one that is only watched keeps its pauses
 		CHECK(hswFirstWaitS(true) * 1000 + 7 * hswStagePauseMs(true) < 15000 && hswFirstWaitS(false) == 120 && hswStagePauseMs(false) == 3000);
 		// the driver stops while both are connected
+		nvc_accel_conn *early; CHECK(!nvc_accel_open(&early));
 		hswLock(); hswAccelUse(nullptr, 0); hgtStop(h); hswUnlock(); h = nullptr;
 		CHECK(a.store(12) == AGPU_ENODEV && nvc_accel_chan_error(a.ch) && !nvc_accel_keep_pages());
+		// nor does a connection from before get an address space, now or from the engine started anew
+		CHECK(nvc_accel_vm_init(early, 0, 0) == AGPU_ENODEV); { HgtOps o2 = s->ops(); std::unique_ptr<Hgt> two(new Hgt()); h = two.get(); CHECK(!hgtStart(h, &o2, (uint64_t)BORDER << 12)); hswAccelUse(h, 0x412);
+		  CHECK(nvc_accel_vm_init(early, 0, 0) == AGPU_ENODEV); nvc_accel_close(early); { Prog c; CHECK(!c.store(13)); c.wait(); CHECK(c.p()[1024] == 13); } hswLock(); hswAccelUse(nullptr, 0); hgtStop(h); hswUnlock(); h = nullptr; }
 	}
 	CHECK(!s->allocs && !s->violations && !locked);
 	printf("%s\n", fails ? "accel: FAILED" : "accel: all passed");

@@ -261,6 +261,7 @@ void hgtIrq(Hgt *h, bool on);                           // GTIMR, GTIER, GTIIR a
 bool hgtIdle(const Hgt *h);
 uint32_t hgtNextLook(const Hgt *h, uint64_t now, bool irqs);   // us until the worker should pump again if nobody wakes it
 
+int hgtMayOpen(Hgt *h, const HgtOwner &owner);          // HGT_OK, or why this program gets no address space whether there is room or not
 HgtSpace *hgtOpen(Hgt *h, int *err, const HgtOwner &owner = {});
 bool hgtClose(Hgt *h, HgtSpace *s);                     // drops what waits, waits for what runs (or resets the engine); returns as hgtQuiesce
 int hgtMap(Hgt *h, HgtSpace *s, uint64_t va, const uint64_t *bus, uint32_t pages);
