@@ -73,8 +73,10 @@ static int anx_g_vnode_check_readlink(kauth_cred_t c, struct vnode *vp, void *l)
     ANX_ASK(vp, 27);
     return 0;
 }
-/* access(2)'s bits (sys/unistd.h): R_OK 4, W_OK 2, X_OK 1, and the extended ones from bit 9 */
+/* access(2)'s bits (sys/unistd.h): R_OK 4, W_OK 2, X_OK 1, and the extended ones from bit 9. The MAC framework hands them over
+ * moved up by 6 (ACCESS_MODE_TO_VNODE_MASK in the published security/mac_vfs.c), whatever mac_policy.h says of the argument. */
 ANX_GF(vnode_check_access, (kauth_cred_t c, struct vnode *vp, void *l, int m), (U(c), U(vp), U(l), U(m), 0, 0),
+       m = (int)((unsigned)m >> 6);
        if (m & (4 | 1 << 9)) ANX_ASK(vp, 26);
        if (m & (2 | 1 << 10 | 1 << 13)) ANX_ASK(vp, 37);
        if (m & (1 | 1 << 11)) ANX_ASK(vp, 125);
@@ -240,7 +242,8 @@ static int anx_g_system_check_sysctlbyname(kauth_cred_t c, const char *n, int *m
     static const int rd[] = { 168 }, wr[] = { 169 };
     struct anx_sbq q = { 0 };
     q.name = n, q.nlen = n ? (uint32_t)strlen(n) : 0, q.name_id = 0x26;
-    int w = nw || nl, e = w ? anx_given_ask(&q, wr, 1, n ? n : "?", 0) : 0;
+    /* a name's number is looked up by "writing" the name to sysctl.name2oid: sysctlbyname(3) does it, and it sets nothing */
+    int w = (nw || nl) && !(n && anx_streq0(n, "sysctl.name2oid")), e = w ? anx_given_ask(&q, wr, 1, n ? n : "?", 0) : 0;
     return e || (w && !old && !ol) ? e : anx_given_ask(&q, rd, 1, n ? n : "?", 0);
 }
 #undef U

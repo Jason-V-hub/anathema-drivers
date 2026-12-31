@@ -846,7 +846,11 @@ static inline int anx_sb_filter(const struct anx_sbp *p, const struct anx_sbq *q
         if (a->state == ANX_SBA_OTHER) return 0;
         if (!o || a->state == ANX_SBA_UNREAD) return ANX_FERR(22);
         uint16_t port = anx_le16(p->b + o + 2);
-        return (p->b[o] & a->state) && (p->b[o] & (id == 8 ? 4 : 8)) && (!p->b[o + 1] || a->here) && (!port || port == a->port);
+        /* 1 IPv4, 2 IPv6, 4 TCP, 8 UDP (neither: any protocol). Read off what 27.3's own compiler writes: "ip" 03, "tcp" 07, the same
+         * for local and remote, so the side is only in the filter's number. */
+        int pr = p->b[o] & 0xc, tcp = q->stype == 1, udp = q->stype == 2 && (!q->proto || q->proto == 17); /* SOCK_STREAM, SOCK_DGRAM, IPPROTO_UDP */
+        if (pr && !((pr & 4) && tcp) && !((pr & 8) && udp)) return 0;
+        return (p->b[o] & a->state) && (!p->b[o + 1] || a->here) && (!port || port == a->port);
     }
     if (k == 'T' && !q->target_rel) return 0;
     if (id == 3) { /* xattr */

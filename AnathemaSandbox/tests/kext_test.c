@@ -742,6 +742,15 @@ static struct proc *given(void) {
     assert(!apply(p, 0));
     return p;
 }
+static void trusted_launchd(int on) { struct proc *i = proc_find(1); if (!i) i = mkproc("launchd", 0), i->pid = 1, i->refs++; i->tc = on; proc_rele(i); }
+/* an app launchd put under the same profile: held by the old hooks, and the new ones have no business with it */
+static struct proc *boxed(void) {
+    struct proc *p = mkproc("app", 501);
+    trusted_launchd(1);
+    assert(!apply(p, 0));
+    trusted_launchd(0);
+    return p;
+}
 /* by its slot, so a wrong one fails; integers and pointers go in the same places with and without the ... on x86-64 */
 #define HOOK(slot, ...) (((int (*)(kauth_cred_t, ...))(uintptr_t)anx_ops[slot])(__VA_ARGS__))
 #define AS(p, expr) ({ struct proc *o_ = cur; cur = (p); int e_ = (expr); cur = o_; assert(!locked); for (int i_ = 0; i_ < nproc_; i_++) assert(P[i_].pid == 1 || !P[i_].refs); e_; })
@@ -756,9 +765,10 @@ static int file_case(int k) {
     case 1: return HOOK(270, (kauth_cred_t)0, G_f, (void *)0);
     case 2: return HOOK(259, (kauth_cred_t)0, G_f, (void *)0, &mode, (uint64_t)0);
     case 3: return HOOK(265, (kauth_cred_t)0, G_f, (void *)0);
-    case 4: return HOOK(252, (kauth_cred_t)0, G_f, (void *)0, 4);
-    case 5: return HOOK(252, (kauth_cred_t)0, G_f, (void *)0, 2);
-    case 6: return HOOK(252, (kauth_cred_t)0, G_f, (void *)0, 1);
+    /* access(2): the MAC framework hands the policy the mode moved up by 6 (ACCESS_MODE_TO_VNODE_MASK, security/mac_vfs.c) */
+    case 4: return HOOK(252, (kauth_cred_t)0, G_f, (void *)0, 4 << 6);
+    case 5: return HOOK(252, (kauth_cred_t)0, G_f, (void *)0, 2 << 6);
+    case 6: return HOOK(252, (kauth_cred_t)0, G_f, (void *)0, 1 << 6);
     case 7: return HOOK(260, (kauth_cred_t)0, G_f, (void *)0, "user.a", (void *)0);
     case 8: return HOOK(276, (kauth_cred_t)0, G_f, (void *)0, "user.a", (void *)0);
     case 9: return HOOK(256, (kauth_cred_t)0, G_f, (void *)0, "user.a");
@@ -805,7 +815,9 @@ static void test_given_files(void) {
             mkops(one, 0, 0, 0, 0, 5, 0);
             p = given();
             if (AS(p, file_case(k)) != EPERM) fprintf(stderr, "file hook case %d doesn't ask %d\n", k, want[k][j]), abort();
-            assert(!AS(app, file_case(k))); /* somebody else, while it runs */
+            struct proc *box = boxed();
+            assert(!AS(app, file_case(k)) && !AS(box, file_case(k))); /* somebody else, while it runs */
+            exits(box);
             exits(p);
             anx_enforce_own = 3; /* the way back: attached, reported by the old hooks alone */
             p = given();
@@ -843,7 +855,9 @@ static void test_given_sockets(void) {
     struct proc *p = given();
     assert(CON(t4, sa(AF_INET, lo, 80)) == EPERM && SND(t4, sa(AF_INET, far, 80)) == EPERM && FLO(138, sa(AF_INET, far, 80)) == EPERM);
     assert(!CON(un, sa(AF_INET, lo, 80)) && !BND(t4, sa(AF_INET, any, 80)) && !LSN(t4) && !RCV(t4) && !FLO(139, sa(AF_INET, any, 80)));
-    assert(!AS(app, HOOK(176, (kauth_cred_t)0, &t4, (void *)0, sa(AF_INET, far, 80))));
+    struct proc *box = boxed();
+    assert(!AS(app, HOOK(176, (kauth_cred_t)0, &t4, (void *)0, sa(AF_INET, far, 80))) && !AS(box, HOOK(176, (kauth_cred_t)0, &t4, (void *)0, sa(AF_INET, far, 80))));
+    exits(box);
     assert(CON(bad, sa(AF_INET, lo, 80)) == EPERM);
     exits(p);
     mkops(in, 0, 0, 0, 0, 5, 0), p = given();
@@ -853,7 +867,9 @@ static void test_given_sockets(void) {
     assert(BND(t4, sa(AF_INET, any, 80)) == EPERM && FLO(139, sa(AF_INET, any, 80)) == EPERM && !LSN(t4));
     exits(p);
     /* only to this computer: (allow network-outbound (remote ip "localhost:*")) */
-    mkops(out, 1, 9, 0, 0, 5, 0), netdata(0xb, 1, 0), p = given();
+    struct fsock u4 = { AF_INET, 2, 17 }, i4 = { AF_INET, 2, 1 };
+    mkops(out, 1, 9, 0, 0, 5, 0), netdata(0x3, 1, 0), p = given(); /* 03 01 00 00: what 27.3's compiler writes for it */
+    assert(!CON(u4, sa(AF_INET, lo, 80)) && !CON(i4, sa(AF_INET, lo, 0)));
     assert(!CON(t4, sa(AF_INET, lo, 80)) && !CON(t4, sa(AF_INET, me, 80)) && !CON(t4, sa(AF_INET, any, 80)) && CON(t4, sa(AF_INET, far, 80)) == EPERM);
     assert(!CON(t6, sa(AF_INET6, lo6, 80)) && !CON(t6, sa(AF_INET6, me6, 80)) && !CON(t6, sa(AF_INET6, map_lo, 80)) && CON(t6, sa(AF_INET6, far6, 80)) == EPERM && CON(t6, sa(AF_INET6, map_far, 80)) == EPERM);
     /* connected: the address isn't given again, the peer's counts; not connected and cut short: refused */
@@ -865,12 +881,19 @@ static void test_given_sockets(void) {
     cut->sa_len = 4;
     assert(CON(t4, cut) && !ifrefs);
     exits(p);
+    /* (remote tcp "*:9") is 07 00 09 00, (remote udp "*:9") 0b 00 09 00: TCP only, UDP only */
+    mkops(out, 1, 9, 0, 0, 5, 0), netdata(0x7, 0, 9), p = given();
+    assert(!CON(t4, sa(AF_INET, far, 9)) && !CON(t6, sa(AF_INET6, far6, 9)) && CON(t4, sa(AF_INET, far, 10)) == EPERM && CON(u4, sa(AF_INET, far, 9)) == EPERM);
+    exits(p);
+    mkops(out, 1, 9, 0, 0, 5, 0), netdata(0xb, 0, 9), p = given();
+    assert(!CON(u4, sa(AF_INET, far, 9)) && CON(t4, sa(AF_INET, far, 9)) == EPERM && CON(i4, sa(AF_INET, far, 9)) == EPERM);
+    exits(p);
     /* one port, IPv4 only */
-    mkops(out, 1, 9, 0, 0, 5, 0), netdata(0x9, 0, 443), p = given();
+    mkops(out, 1, 9, 0, 0, 5, 0), netdata(0x1, 0, 443), p = given();
     assert(!CON(t4, sa(AF_INET, far, 443)) && CON(t4, sa(AF_INET, far, 80)) == EPERM && CON(t6, sa(AF_INET6, far6, 443)) == EPERM);
     exits(p);
     /* a listener on every address isn't "localhost" */
-    mkops(bind_, 1, 8, 0, 0, 5, 0), netdata(0x7, 1, 0), p = given();
+    mkops(bind_, 1, 8, 0, 0, 5, 0), netdata(0x3, 1, 0), p = given();
     assert(!BND(t4, sa(AF_INET, lo, 80)) && BND(t4, sa(AF_INET, any, 80)) == EPERM);
     exits(p);
     /* the ordinary domains aren't asked at creation, the others are, by domain */
@@ -912,10 +935,12 @@ static void test_given_calls(void) {
     exits(p);
 #define CTL(name, o, n) AS(p, HOOK(118, (kauth_cred_t)0, name, (int *)0, (size_t)0, (user_addr_t)(o), (size_t)(o), (user_addr_t)(n), (size_t)(n)))
     mkops(rd, 1, 0x26, "\x46hw.ncpu\x0f\x0a", 0, 5, 0), p = given();
-    assert(!CTL("hw.ncpu", 8, 0) && CTL("kern.osversion", 8, 0) == EPERM && !CTL("kern.x", 0, 8) && CTL("kern.x", 8, 8) == EPERM);
+    assert(!CTL("hw.ncpu", 8, 0) && CTL("kern.osversion", 8, 0) == EPERM && CTL("sysctl.name2oid", 8, 8) == EPERM && !CTL("kern.x", 0, 8) && CTL("kern.x", 8, 8) == EPERM);
     exits(p);
     mkops(wr, 0, 0, 0, 0, 5, 0), p = given();
     assert(!CTL("kern.x", 8, 0) && CTL("kern.x", 0, 8) == EPERM);
+    /* looking up a name's number passes the name as the new value and sets nothing: a read */
+    assert(!CTL("sysctl.name2oid", 8, 8) && CTL("sysctl.name2oidx", 8, 8) == EPERM);
     exits(p), exits(other);
 }
 #define OK(e) ((e) == 0)
@@ -983,7 +1008,6 @@ static void test_given_open(void) {
     assert(!anx_P.given);
 }
 /* launchd as platform code: the trust list is there, so ansb_enforce_own holds somebody */
-static void trusted_launchd(int on) { struct proc *i = proc_find(1); if (!i) i = mkproc("launchd", 0), i->pid = 1, i->refs++; i->tc = on; proc_rele(i); }
 /* a library may be mapped as code only from where the profile says so; as data, or when nothing is held, from anywhere */
 static void test_map(void) {
     struct vnode *in = mkfile("/lib", VREG), *out = mkfile("/evil", VREG);
