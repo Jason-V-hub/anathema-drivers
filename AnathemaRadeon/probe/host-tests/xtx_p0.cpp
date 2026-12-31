@@ -1,0 +1,411 @@
+// SPDX-License-Identifier: MIT
+#include <initializer_list>
+// Exercise the real XTX-only P0 start path against synthetic IORegistry and BARs.
+#include <assert.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <stdio.h>
+#include <string.h>
+extern "C" {
+#include "radeon_probe.h"
+}
+using UInt32 = uint32_t;
+#define OSDeclareDefaultStructors(x)
+#define OSDefineMetaClassAndStructors(x,y)
+#define OSDynamicCast(t,x) static_cast<t *>(x)
+static const char *boot;
+static void PE_parse_boot_argn(const char *, char *out, size_t n) { snprintf(out,n,"%s",boot); }
+static unsigned sleeps, allocs, frees, fail, mapped, released;
+struct PE_Video { uint64_t v_baseAddr, v_rowBytes, v_height, v_length, v_offset, v_width, v_depth; };
+static PE_Video console{0x90000001,7680,1080,0,0,1920,32};
+static int PE_current_console(PE_Video *v) { *v=console; return 0; }
+static uint32_t *flip;
+static void IOSleep(unsigned n) { sleeps+=n; if (flip && n==20) *flip ^= 1; }
+static void *IOMalloc(size_t n) { return ++allocs==fail ? nullptr : malloc(n); }
+static void IOFree(void *p, size_t) { ++frees; free(p); }
+enum {kernel_task=0, kIOMapAnywhere=1, kIOMapInhibitCache=2, kIOMapReadOnly=4};
+struct OSData {
+    UInt32 v, n=4;
+    size_t getLength() { return n; }
+    void *getBytesNoCopy() { return &v; }
+};
+static uint64_t expectedOffset=0x5ffff0000ULL;
+static uint32_t *changeOnRelease;
+struct IOMemoryMap {
+    void *p; size_t n;
+    uintptr_t getVirtualAddress() { return (uintptr_t)p; }
+    size_t getLength() { return n; }
+    void release() { ++released; if (changeOnRelease) { *changeOnRelease ^= 1; changeOnRelease=nullptr; } }
+};
+struct IODeviceMemory {
+    UInt32 tag; uint64_t size; IOMemoryMap map;
+    unsigned calls=0; bool reject=false;
+    uint64_t address=0xf000000000ULL;
+    uint64_t getPhysicalAddress() { return address; }
+    UInt32 getTag() { return tag; }
+    uint64_t getLength() { return size; }
+    IOMemoryMap *createMappingInTask(int,int,int flags,uint64_t pos,size_t n) {
+        ++calls;
+        assert(flags==7 && pos<=size && n<=size-pos);
+        if (tag==0x10) assert(pos==expectedOffset && n==RP_DISCOVERY_TMR_SIZE);
+        else assert(tag==0x24 && !pos && n==4*((!strcmp(boot,"xtx-dark") || !strcmp(boot,"xtx-vga"))?0x1a8ee:RP_mmMP0_SMN_C2PMSG_33+1));
+        if (reject) return nullptr;
+        ++mapped;
+        return &map;
+    }
+};
+struct IOService;
+static IOService *apu;
+static unsigned apus=1;
+static bool validRegistry=true;
+struct Registry {
+    unsigned index=0;
+    IOService *getNextObject() { return index++<apus ? apu : nullptr; }
+    void release() { delete this; }
+    bool isValid() { return validRegistry; }
+};
+struct IOService {
+    UInt32 revision=0x030000c8, subsystem=0x79011eae;
+    UInt32 lo=0xc, hi=0xf0, bar5=0xdd800000, command=2;
+    UInt32 configRead32(unsigned offset) {
+        switch(offset) {
+        case 0: return props[0].v | props[1].v<<16;
+        case 4: return command;
+        case 8: return revision;
+        case 0x2c: return subsystem;
+        case 0x10: return lo;
+        case 0x14: return hi;
+        case 0x24: return bar5;
+        default: assert(false); return 0;
+        }
+    }
+    static Registry *serviceMatching(const char *) { return new Registry; }
+    static Registry *getMatchingServices(Registry *) { return new Registry; }
+    OSData props[8]={{0x1002},{0x744c},{0xc8},{0x1eae},{0x7901},{0x30000},{0x30000,120},{0,0}};
+    IODeviceMemory *bars[3]={}; unsigned count=2;
+    char result[128]={}, parent[128]={};
+    bool published=false;
+    char versions[256]={}, source[16]={}, summary[256]={};
+    unsigned enumerations=0, blocks=0, dies=0, version=0;
+    char guard[40]={};
+    char issue[32]={}; unsigned failedId=0;
+    char harvestTable[16]={};
+    char primary[80]={}, secondary[80]={};
+    virtual bool start(IOService *) { return true; }
+    OSData *getProperty(const char *s) {
+        const char *keys[]={"vendor-id","device-id","revision-id","subsystem-vendor-id",
+                            "subsystem-id","class-code","reg","iommu-parent"};
+        for (unsigned i=0;i<8;i++) if (!strcmp(keys[i],s)) return props[i].n ? &props[i] : nullptr;
+        return nullptr;
+    }
+    void setProperty(const char *key,const char *value) {
+        if (!strcmp(key,"OffscreenGuard")) snprintf(guard,sizeof guard,"%s",value);
+        if (!strcmp(key,"ProfileIssue")) snprintf(issue,sizeof issue,"%s",value);
+        if (!strcmp(key,"HarvestTable")) snprintf(harvestTable,sizeof harvestTable,"%s",value);
+        if (!strcmp(key,"SDMA0Discovery")) snprintf(primary,sizeof primary,"%s",value);
+        if (!strcmp(key,"SDMA1Discovery")) snprintf(secondary,sizeof secondary,"%s",value);
+        if (!strcmp(key,"Versions")) snprintf(versions,sizeof versions,"%s",value);
+        if (!strcmp(key,"DiscoverySource")) snprintf(source,sizeof source,"%s",value);
+        if (!strcmp(key,"IPSummary")) snprintf(summary,sizeof summary,"%s",value);
+        if (!strcmp(key,"Result")) snprintf(result,sizeof result,"%s",value);
+        if (!strcmp(key,"IOMMUParentProperty")) snprintf(parent,sizeof parent,"%s",value);
+    }
+    void setProperty(const char *key,uint64_t value,unsigned bits) {
+        if (!strcmp(key,"ProfileHWID")) { assert(bits==32); failedId=value; }
+        if (!strcmp(key,"DiscoveryTableVersion")) { assert(bits==32); version=value; }
+        if (!strcmp(key,"DiscoveryDies")) { assert(bits==32); dies=value; }
+        if (!strcmp(key,"DiscoveryBlocks")) { assert(bits==32); blocks=value; }
+    }
+    unsigned getDeviceMemoryCount() { ++enumerations; return count; }
+    IODeviceMemory *getDeviceMemoryWithIndex(unsigned i) { return bars[i]; }
+    void registerService() { published=true; }
+};
+using IOPCIDevice = IOService;
+#include "p0.inc"
+
+static uint32_t regs[xtxGuardWords];
+alignas(4) static uint8_t table[RP_DISCOVERY_TMR_SIZE];
+static void put(uint8_t *p,unsigned x) { p[0]=x; p[1]=x>>8; }
+static unsigned sum(const uint8_t *p,size_t n) { unsigned s=0; while(n--) s+=*p++; return s; }
+static void fixture(unsigned hubMinor=0) {
+    memset(table,0,sizeof(table));
+    auto b=table, ip=b+96, die=ip+80;
+    put(b,0x1407); put(b+2,0x2821); put(b+4,1); put(b+10,252);
+    put(b+12,96); put(b+16,156);
+    put(ip,0x5049); put(ip+2,0x5344); put(ip+4,3); put(ip+6,156);
+    put(ip+12,1); put(ip+16,176); put(die+2,6);
+    const unsigned ids[]={11,42,255,1,271,34}, majors[]={11,6,13,13,3,3};
+    for (unsigned i=0;i<6;i++) {
+        auto e=die+4+i*12;
+        put(e,ids[i]); e[3]=1; e[4]=majors[i]; e[5]=i==4?2:i==5?hubMinor:0; e[9]=i+1;
+    }
+    put(b+14,sum(ip,156)); put(b+8,sum(b+10,242));
+}
+// Model the seven revisions and base counts reported by the Fedora XTX.
+// The table layout and base values are invented. No register contents are used.
+static void boardFixture(unsigned dmaRevision, bool segments=false) {
+    memset(table,0,sizeof(table));
+    auto b=table, ip=b+96, die=ip+80, e=die+4;
+    const struct { unsigned id, major, minor, bases; } blocks[]={
+        {11,11,0,4},{42,6,0,4},{43,6,0,4},{255,13,0,5},
+        {1,13,0,5},{271,3,2,5},{34,3,0,2}
+    };
+    put(b,0x1407); put(b+2,0x2821); put(b+4,1); put(b+12,96);
+    put(ip,0x5049); put(ip+2,0x5344); put(ip+4,3);
+    put(ip+12,1); put(ip+16,176); put(die+2,sizeof blocks/sizeof *blocks);
+    for (auto block:blocks) {
+        put(e,block.id); e[3]=block.bases; e[4]=block.major; e[5]=block.minor;
+        if (block.id==42) e[6]=dmaRevision;
+        for (unsigned j=0;j<block.bases;++j) put(e+8+4*j,32*block.id+j);
+        if (segments && block.id==271) put(e+16,0x34c0);
+        if (segments && block.id==34) { put(e+8,0xa000); put(e+10,1); }
+        e+=8+4*block.bases;
+    }
+    put(b+10,e-b); put(b+16,e-ip); put(ip+6,e-ip);
+    put(b+14,sum(ip,e-ip)); put(b+8,sum(b+10,e-b-10));
+}
+// Append an optional v3 harvest table with independent entries for both engines.
+static void exclusions(unsigned mask, unsigned instance) {
+    unsigned n=table[10]+256*table[11];
+    constexpr unsigned bytes=8+32*4;
+    assert(n+bytes<=sizeof(table));
+    auto h=table+n;
+    memset(h,0,bytes);
+    memcpy(h,"HARV",4); put(h+4,1);
+    for (unsigned k=0;k<2;k++) if (mask & (1u<<k)) {
+        put(h+8+4*k,42+k); h[10+4*k]=instance;
+    }
+    put(table+28,n); put(table+30,sum(h,bytes)); put(table+32,bytes);
+    put(table+10,n+bytes); put(table+8,sum(table+10,n+bytes-10));
+}
+int main() {
+    IODeviceMemory zero{0x10,256ULL<<20,{table,sizeof table}}, five{0x24,524288,{regs,4*(RP_mmMP0_SMN_C2PMSG_33+1)}};
+    IOService pci;
+    pci.bars[0]=&zero; pci.bars[1]=&five;
+    unsigned checks=0, marked=0;
+    bool withTable=false;
+    rp_result duplicate{};
+    duplicate.count=2;
+    duplicate.block[0].hw_id=duplicate.block[1].hw_id=SDMA1_HWID;
+    IOService report;
+    xtxCopyBlock(&report,duplicate,SDMA1_HWID,"SDMA1Discovery");
+    assert(!strcmp(report.secondary,"ambiguous"));
+    const char *guard="";
+    auto check=[&](const char *want,const char *arg="xtx") {
+        pci.enumerations=0; ++checks; boot=arg; allocs=frees=mapped=released=sleeps=zero.calls=five.calls=0;
+        AnathemaRadeonP0 p;
+        bool ok=p.start(&pci);
+        assert(!strcmp(guard,p.guard));
+        assert(ok==!!want && ok==p.published);
+        if (want) {
+            assert(p.result[0] && !strcmp(want,p.result));
+            if (!strcmp(want,"profile-mismatch")) {
+                assert(p.failedId==(p.blocks==6?34:42));
+                assert(!strcmp(p.issue,withTable?"harvested":"version"));
+            } else assert(!p.failedId && !p.issue[0]);
+            assert(!strcmp(p.parent,pci.props[7].n?"present":"absent"));
+            if (p.blocks) {
+                assert(p.version==3 && p.dies==1);
+                assert(!strcmp(p.harvestTable,withTable?"parsed":"none"));
+                if (withTable) {
+                    assert(!strcmp(p.primary,(marked&1)?"6.0.0 bases 4 harvest 1":"6.0.0 bases 4 harvest 0"));
+                    assert(!strcmp(p.secondary,(marked&2)?"6.0.0 bases 4 harvest 1":"6.0.0 bases 4 harvest 0"));
+                    printf("REPORT %u | %s | %s | %s\n",marked,p.primary,p.secondary,p.result);
+                }
+            } else assert(!p.version && !p.dies && !p.harvestTable[0]);
+            if (!strcmp(want,"profile-match-only")) {
+                assert(!strcmp(p.source,"BAR0"));
+                if (p.blocks==6) {
+                    assert(!strcmp(p.primary,"6.0.0 bases 1 harvest 0") && !strcmp(p.secondary,"absent"));
+                } else {
+                    assert(p.blocks==7);
+                    if (!withTable) assert(!strcmp(p.primary,"6.0.0 bases 4 harvest 0") && !strcmp(p.secondary,"6.0.0 bases 4 harvest 0"));
+                }
+                assert(strstr(p.versions,"SDMA 6.0.0") && strstr(p.versions,"GC 11.0.0"));
+                assert(strstr(p.versions,"MMHUB 3.0.0") && p.summary[0]);
+            }
+            if (!strcmp(want,"outside-bar0")) assert(!strcmp(p.source,"none") && !p.versions[0]);
+        } else assert(!pci.enumerations && !five.calls && !zero.calls);
+        assert(mapped==released && frees+(fail && fail<=allocs)==allocs);
+    };
+    const char *args[]={"","off","mp0","bar2","mmindex","xtx-extra"};
+    for(auto a:args) check(nullptr,a);
+    pci.props[1].v=0x13c0;
+    for (auto a:args) check(nullptr,a);
+    check(nullptr);
+    pci.props[1].v=0x744c;
+    for(unsigned i=0;i<7;i++) {
+        OSData old=pci.props[i];
+        pci.props[i].n=0; check(nullptr);
+        pci.props[i].n=3; check(nullptr);
+        pci.props[i]=old; pci.props[i].v^=i==6?256:1; check(nullptr);
+        pci.props[i]=old;
+    }
+    pci.count=3; pci.bars[2]=&zero; check("duplicate-bar0");
+    pci.bars[2]=&five; check("duplicate-bar5"); pci.count=2;
+    pci.bars[0]=nullptr; check("missing-bar0"); pci.bars[0]=&zero;
+    pci.bars[1]=nullptr; check("short-or-missing-bar5"); pci.bars[1]=&five;
+    five.reject=true; check("bar5-map-failed"); five.reject=false;
+    five.map.n--; check("invalid-bar5-map"); five.map.n++;
+    fail=1; check("no-memory"); fail=2; check("no-memory"); fail=0;
+    auto &mb=regs[RP_mmRCC_CONFIG_MEMSIZE], &msg=regs[RP_mmMP0_SMN_C2PMSG_33];
+    msg=0x80000000; mb=24576;
+    check("outside-bar0"); assert(!zero.calls);
+    zero.size=expectedOffset+sizeof(table)-1; check("outside-bar0"); assert(!zero.calls);
+    zero.size++; pci.props[7].n=4;
+    msg=~0u; check("status-unreadable"); assert(!zero.calls);
+    msg=0; check("firmware-timeout"); assert(sleeps==1000 && !zero.calls);
+    msg=0x80000000; mb=256; check("unexpected-vram"); assert(!zero.calls);
+    mb=24576; zero.reject=true; check("aperture-failed"); zero.reject=false;
+    zero.map.n--; check("aperture-failed"); zero.map.n++;
+    fixture(); changeOnRelease=&msg; check("unstable-status"); msg=0x80000000;
+    changeOnRelease=&mb; check("unstable-status"); mb=24576;
+    fixture();
+    rp_result parsed{};
+    assert(!rp_parse_discovery(table,sizeof table,&parsed,nullptr,0));
+    auto mismatch=[&](const char *why,unsigned expected) {
+        unsigned id=999;
+        const char *issue=xtxProfileIssue(parsed,id);
+        assert(issue && !strcmp(issue,why) && id==expected);
+    };
+    parsed.num_dies=2; mismatch("table-shape",0); parsed.num_dies=1;
+    parsed.block[1].instance=1; mismatch("absent",42); parsed.block[1].instance=0;
+    parsed.block[1].die=1; mismatch("wrong-die",42); parsed.block[1].die=0;
+    parsed.block[1].num_base=0; mismatch("missing-base",42); parsed.block[1].num_base=1;
+    parsed.block[2]=parsed.block[1]; mismatch("duplicate",42);
+    fixture(1); check("profile-mismatch");
+    fixture(); check("profile-match-only"); assert(zero.calls==1);
+    table[225]^=1; check("invalid-table");
+    // A valid outer checksum must not extend the checked IP payload.
+    const unsigned truncated[]={8,78,80,84,92,155};
+    for (auto n:truncated) {
+        fixture(); put(table+102,n); put(table+16,n);
+        put(table+14,sum(table+96,n)); put(table+8,sum(table+10,242));
+        check("invalid-table");
+    }
+    fixture();
+    const unsigned rejected[]={24496,24511,24513,24559,24575,24577,24592};
+    for (unsigned v : rejected) {
+        mb=v; check("unexpected-vram"); assert(!zero.calls);
+    }
+    for (unsigned v=24512;v<=24576;v+=16) {
+        mb=v; expectedOffset=uint64_t(v)*1048576-65536;
+        if (v==24560) assert(expectedOffset==0x5feff0000ULL);
+        zero.size=256ULL<<20; check("outside-bar0"); assert(!zero.calls);
+        zero.size=expectedOffset+sizeof(table)-1; check("outside-bar0"); assert(!zero.calls);
+        ++zero.size; check("profile-match-only"); assert(zero.calls==1);
+    }
+    mb=24560; expectedOffset=0x5feff0000ULL; zero.size=32ULL<<30;
+    boardFixture(0); check("profile-match-only"); assert(zero.calls==1);
+    withTable=true;
+    for (unsigned instance=0;instance<2;instance++) for (unsigned mask=0;mask<4;mask++) {
+        boardFixture(0);
+        exclusions(mask,instance);
+        marked=instance?0:mask;
+        check(marked&1?"profile-mismatch":"profile-match-only");
+    }
+    withTable=false;
+    boardFixture(1); check("profile-mismatch"); assert(zero.calls==1);
+    boardFixture(0); pci.props[1].v=0x13c0; check(nullptr);
+    pci.props[1].v=0x744c; check("profile-match-only"); assert(zero.calls==1);
+    check(nullptr,"off"); check(nullptr,"mmindex");
+    IOService desktop;
+    IODeviceMemory igpu{0x10,256ULL<<20,{nullptr,0}};
+    igpu.address=0x90000000;
+    desktop.props[1].v=0x13c0;
+    desktop.bars[0]=&igpu; desktop.count=1; apu=&desktop;
+    five.address=pci.bar5;
+    desktop.lo=0x9000000c; desktop.hi=0;
+    five.map.n=sizeof regs;
+    auto dark=[&](const char *expected) {
+        guard=expected;
+        check(!strcmp(expected,"idle-samples-only")?"offscreen-observed-only":"offscreen-refused","xtx-dark");
+        guard="";
+    };
+    dark("unexpected-dcn");
+    boardFixture(0,true);
+    regs[xtxHub+XTX_FB_BASE]=0x8000;
+    regs[xtxHub+XTX_FB_TOP]=0x85ff;
+    for(unsigned n=0;n<4;++n) regs[xtxDcn+XTX_HUBP_CNTL+n*XTX_HUBP_STRIDE]=1;
+    pci.revision++; check("xtx-bar-stale","xtx-dark"); assert(!five.calls); pci.revision--;
+    pci.subsystem++; check("xtx-bar-stale","xtx-dark"); assert(!five.calls); pci.subsystem--;
+    pci.command=0; check("xtx-bar-stale","xtx-dark"); assert(!five.calls && !zero.calls); pci.command=2;
+    pci.hi++; check("xtx-bar-stale","xtx-dark"); assert(!five.calls); pci.hi--;
+    pci.bar5+=4096; check("xtx-bar-stale","xtx-dark"); assert(!five.calls); pci.bar5-=4096;
+    flip=&pci.hi; dark("board-changed"); flip=nullptr; pci.hi=0xf0;
+    flip=&desktop.hi; dark("apu-bar-stale"); flip=nullptr; desktop.hi=0;
+    dark("idle-samples-only"); assert(sleeps==20);
+    apus=0; dark("apu-absent"); apus=2; dark("apu-ambiguous"); apus=1;
+    validRegistry=false; dark("registry-changed"); validRegistry=true;
+    igpu.size=7680*1080-1; dark("picture-outside-apu"); igpu.size=256ULL<<20;
+    desktop.props[1].v=0x744c; dark("apu-absent"); desktop.props[1].v=0x13c0;
+    flip=&regs[xtxDcn+XTX_OTG_CONTROL]; dark("display-active");
+    *flip=~0u; flip=nullptr; dark("display-unreadable");
+    regs[xtxDcn+XTX_OTG_CONTROL]=0;
+    flip=&regs[xtxHub+XTX_FB_OFFSET]; dark("changed");
+    flip=&pci.props[1].v; dark("board-changed"); pci.props[1].v=0x744c;
+    flip=&msg; dark("status-changed"); flip=nullptr; msg=0x80000000;
+    console.v_baseAddr=zero.getPhysicalAddress()|1; dark("picture-outside-apu");
+    igpu.address=zero.getPhysicalAddress(); desktop.hi=0xf0; desktop.lo=0xc;
+    dark("bars-overlap"); igpu.address=0x90000000; desktop.hi=0; desktop.lo=0x9000000c;
+    auto vga=[&](const char *expected) {
+        guard=expected;
+        check(!strcmp(expected,"idle-samples-only")?"offscreen-observed-only":"offscreen-refused","xtx-vga");
+        guard="";
+    };
+    vga("vga-absent");
+    desktop.props[0].v=0x1234; desktop.props[1].v=0x1111;
+    desktop.lo=0x80000008; igpu.address=0x80000000; igpu.size=16ULL<<20;
+    console.v_baseAddr=0x80000001;
+    dark("apu-absent");
+    vga("idle-samples-only"); assert(sleeps==20);
+    regs[xtxDcn+XTX_OTG_CONTROL]=1; vga("display-active");
+    regs[xtxDcn+XTX_OTG_CONTROL]=0;
+    regs[xtxDcn+XTX_HUBP_CNTL]=0; vga("display-active");
+    regs[xtxDcn+XTX_HUBP_CNTL]=1;
+    console.v_baseAddr=zero.getPhysicalAddress()|1; vga("picture-outside-vga");
+    console.v_baseAddr=0x80000001;
+    console.v_length=igpu.size; vga("idle-samples-only");
+    ++console.v_length; vga("picture-outside-vga"); console.v_length=0;
+    for (unsigned timing : {0u, 0x300u}) {
+        for (unsigned mask=0;mask<16;mask++) {
+            for (unsigned n=0;n<4;n++) {
+                regs[xtxDcn+XTX_HUBP_CNTL+n*XTX_HUBP_STRIDE]=!(mask&(1u<<n));
+                regs[xtxDcn+XTX_OTG_CONTROL+n*XTX_OTG_STRIDE]=timing;
+            }
+            vga(mask ? "display-active" : "idle-samples-only");
+        }
+    }
+    // WideLab physical XTX readback. Queue status alone cannot admit the device.
+    for (unsigned n=0;n<4;n++) {
+        regs[xtxDcn+XTX_HUBP_CNTL+n*XTX_HUBP_STRIDE]=0xf000a+(n<<4);
+        regs[xtxDcn+XTX_OTG_CONTROL+n*XTX_OTG_STRIDE]=0x300;
+    }
+    vga("blank-status-only");
+    for (unsigned n=0;n<4;n++) {
+        auto &h=regs[xtxDcn+XTX_HUBP_CNTL+n*XTX_HUBP_STRIDE];
+        for (unsigned bit : {1u,3u,16u,17u,18u,19u}) {
+            h ^= 1u<<bit; vga("display-active"); h ^= 1u<<bit;
+        }
+        h=1;
+    }
+    for (unsigned n=0;n<4;n++) {
+        auto &t=regs[xtxDcn+XTX_OTG_CONTROL+n*XTX_OTG_STRIDE];
+        t=0x10300; vga("display-active"); t=0;
+    }
+    vga("idle-samples-only");
+    apus=2; vga("vga-ambiguous"); apus=1;
+    desktop.command=0; vga("vga-bar-stale"); desktop.command=2;
+    desktop.lo|=4; vga("vga-bar-stale"); desktop.lo=0x80000008;
+    igpu.size*=2; vga("vga-bar-stale"); igpu.size/=2;
+    flip=&desktop.lo; vga("vga-bar-stale"); flip=nullptr; desktop.lo=0x80000008;
+    console.v_baseAddr=0x80fff001; vga("picture-outside-vga");
+    desktop.props[0].v=0x1002; desktop.props[1].v=0x13c0;
+    desktop.lo=0x9000000c; igpu.address=0x90000000; igpu.size=256ULL<<20;
+    console.v_baseAddr=0; dark("console-unknown");
+    console.v_baseAddr=0xffff800000000001ULL; dark("console-unknown");
+    console.v_baseAddr=0x90000001; console.v_offset=UINT64_MAX; dark("console-unknown");
+    five.size=sizeof regs-1; check("short-or-missing-bar5","xtx-dark");
+    pci.props[1].v=0x13c0; check(nullptr,"xtx-dark");
+    printf("XTX P0 diagnostic passed %u simulated start cases\n",checks);
+}

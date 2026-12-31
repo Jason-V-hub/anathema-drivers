@@ -79,7 +79,7 @@ P0 of the Radeon plan: reads what amdgpu reads before any initialisation and log
 class display (`IOPCIClassMatch 0x03000000&0xff000000`, `IOPCIMatch 0x00001002&0x0000ffff`) with its own
 IOMatchCategory, so it does not get in the way of other display drivers.
 
-- PCI IDs from the nub's properties, BARs by tag (no IOPCIDevice virtuals).
+- PCI IDs from the nub's properties, BARs by tag. Only the dedicated xtx-dark and xtx-vga modes also use IOPCIDevice configuration reads.
 - BAR5 (registers) mapped **read-only**: `RCC_CONFIG_MEMSIZE`, `MP0_SMN_C2PMSG_33`, `IP_DISCOVERY_VERSION`.
 - The 64 KiB IP discovery table below the end of VRAM: through the BAR0 window when it lies there; otherwise only with
   `radeonprobe=mmindex`, through MM_INDEX/MM_DATA like `amdgpu_device_mm_access` (two index registers, restored after).
@@ -238,3 +238,73 @@ limits, thresholds below the hotspot limit and offsets that push the
 alert outside the modeled 1–254 range. No board-specific safe temperature
 has been established. These checks do not arm a thermal alert, authorize
 memory training, load firmware or start a graphics queue.
+
+## Dedicated Navi 31 diagnostic
+
+Build with `RADEON_P0_XTX_ONLY=1` and the usual XNU, IOKit and linker paths.
+The separate build-xtx output forces aperture-only discovery. It requires
+1002:744c revision c8, subsystem 1eae:7901 and function zero. A normal P0
+build declines both dedicated arguments. Never load both probes together.
+
+* `radeonprobe=xtx` reports discovery only. A profile mismatch records
+  ProfileIssue and the failing ProfileHWID when applicable.
+* `radeonprobe=xtx-dark` additionally checks DCN 3.2 segment 2 and MMHUB
+  3.0 segment 0 against the board observations before reading display
+  registers via a bounded read-only BAR5 mapping. Each of two observations
+  20 ms apart requires the boot picture to fit inside one 1002:13c0
+  BAR0. The XTX must have a full aperture, all four planes blank and
+  all timing generators stopped.
+
+* `radeonprobe=xtx-vga` selects the WideLab guest layout explicitly. It requires
+  one QEMU standard VGA device (1234:1111) with a 16 MiB prefetchable 32-bit
+  BAR0 at 0x80000000. The boot framebuffer must fit entirely in that BAR.
+  The guest cannot attest that the host uses its integrated GPU. Verify
+  the host separately. Neither mode falls back to the other. If firmware
+  left memory decoding disabled the read-only build refuses the device.
+
+Inspect Result and OffscreenGuard on AnathemaRadeonP0. Only
+offscreen-observed-only with idle-samples-only means both samples passed.
+A `blank-status-only` refusal means the timing request and current timing
+state are off on all four pipes. Every HUBP reports in-blank, no outstanding
+requests and all four XRQ empty bits, but at least one blank request is clear.
+This is a snapshot, not proof that the device will remain idle. The guard
+still requires an explicit blank request on every plane. Either a current or
+a requested running timing generator prevents a pass.
+An absent APU may mean it has not yet published. Refusals do not establish
+which GPU is active. The probe compares the IOKit addresses against PCI
+configuration for XTX BAR0 and BAR5 and the selected console BAR0. It checks memory
+decoding and the XTX revision and subsystem without writing configuration.
+It does not probe BAR sizes, establish a reset epoch or prove ongoing
+ownership. A stale address stops the observation.
+The probe never starts a ring or authorizes a write. Keep the normal
+driver match unchanged. Recheck fresh hardware and display state around
+each future driver stage.
+
+Host checks use synthetic registers and no devices. Run
+`bash host-tests/run_xtx_p0.sh` and `bash host-tests/run_xtx_manifest.sh`
+from this directory.
+
+### WideLab observation on the C8 board
+
+A separate local Anthem 0.3.0 experiment exposed the XTX and its audio
+function to a Q35 guest while Fedora kept the 610M. The desktop used QEMU
+standard VGA. The local boot image had the paired 32 GiB PCI aperture
+changes, a memory-decode step for this exact guest layout and an additional
+observation after VGA registration. None of those private boot changes
+ships here. This read-only build needs memory decoding already enabled.
+
+* Guest IORegistry and QEMU agreed on BAR0 (32 GiB), BAR2 (256 MiB) and
+  BAR5 (1 MiB). VRAM was 24,560 MiB. Both SDMA discovery records reported
+  6.0.0, four bases and harvest zero.
+* The boot-time check sometimes ran before the VGA device was published.
+  A fixed six-second delay also saw an unknown console. Treat either as
+  inconclusive. On the final run both observations returned
+  `blank-status-only`. Separate host observations saw OTG control 0x300 on
+  all pipes and HUBP controls 0xf000a, 0xf001a, 0xf002a, 0xf003a.
+* The local instrumentation sampled the two queue 0 ring and indirect
+  buffer control pairs. All four reads returned zero twice. This cannot
+  distinguish disabled queues from a block that does not respond reliably.
+  The callback helper in xtx_sdma_status.h is exercised only in host tests
+  in this tree. No new queue reads run in the public probe.
+
+No bus mastering, physical ring initialization or GPU copy was attempted.

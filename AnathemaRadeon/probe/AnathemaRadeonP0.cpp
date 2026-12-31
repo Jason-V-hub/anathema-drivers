@@ -7,7 +7,10 @@
 // Writes: none by default. BAR5 is mapped read-only and the table is read through the BAR0 aperture when it lies inside.
 // boot-arg radeonprobe=mmindex additionally allows the MM_INDEX/MM_DATA window (two index registers, restored
 // afterwards), which is how amdgpu itself reads the table (amdgpu_device_mm_access); radeonprobe=off skips everything.
-// Only IOService/IORegistry calls, no IOPCIDevice virtuals: the ids come from the nub's properties, the BARs by tag.
+// The dedicated xtx-dark observation also compares live PCI configuration with the nub's BAR records.
+#ifdef RADEON_P0_XTX_ONLY
+#include <IOKit/pci/IOPCIDevice.h>
+#endif
 #include <IOKit/IOService.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
@@ -47,6 +50,7 @@ struct Regs {
 	IODeviceMemory *bar0mem;  // not mapped as a whole; aper() maps the one window it needs
 };
 
+#ifndef RADEON_P0_XTX_ONLY
 UInt32 prop32(IOService *s, const char *key)
 {
 	OSData *d = OSDynamicCast(OSData, s->getProperty(key));
@@ -55,6 +59,7 @@ UInt32 prop32(IOService *s, const char *key)
 	return v;
 }
 
+#endif
 uint32_t rd(void *c, uint32_t reg)
 {
 	Regs *r = (Regs *)c;
@@ -89,6 +94,12 @@ int aper(void *c, uint64_t pos, uint8_t *buf, size_t len)
 	return 0;
 }
 
+#ifdef RADEON_P0_XTX_ONLY
+#if RADEON_P0_XTX_ONLY != 1 || !defined(RADEON_P0_APERTURE_ONLY) || RADEON_P0_APERTURE_ONLY != 1
+#error "XTX P0 requires the aperture-only build"
+#endif
+#include "xtx_probe.inc"
+#else
 // Select both descriptors before mapping either. A missing BAR0 is allowed,
 // but a repeated tag must never select an aperture by list order.
 UInt8 discoveryBars(IOService *pci, UInt8 reg, IODeviceMemory *&bar0, IODeviceMemory *&mmio)
@@ -137,6 +148,7 @@ void fwOne(void *c, const char *block, const char *file)
 	}
 	(void)block;
 }
+#endif
 } // namespace
 
 bool AnathemaRadeonP0::start(IOService *provider)
@@ -144,7 +156,17 @@ bool AnathemaRadeonP0::start(IOService *provider)
 	if (!IOService::start(provider)) return false;
 	char arg[16] = "";
 	PE_parse_boot_argn("radeonprobe", arg, sizeof(arg));
-	if (!strncmp(arg, "off", sizeof(arg))) return false;
+#ifdef RADEON_P0_XTX_ONLY
+	bool vga = !strncmp(arg, "xtx-vga", sizeof(arg));
+	bool dark = vga || !strncmp(arg, "xtx-dark", sizeof(arg));
+	if ((!dark && strncmp(arg, "xtx", sizeof(arg))) || !xtxBoard(provider)) return false;
+	setProperty("ProbeMode", "xtx-read-only");
+	setProperty("Result", xtxInspect(this, provider, dark, vga));
+	registerService();
+	return true;
+#else
+	if (!strncmp(arg, "off", sizeof(arg)) || !strncmp(arg, "xtx", sizeof(arg)) ||
+	    !strncmp(arg, "xtx-dark", sizeof(arg)) || !strncmp(arg, "xtx-vga", sizeof(arg))) return false;
 #ifdef RADEON_P0_APERTURE_ONLY
 	constexpr bool allowIndex = false, bar2 = false;
 	constexpr auto writeReg = nullptr;
@@ -271,4 +293,5 @@ bool AnathemaRadeonP0::start(IOService *provider)
 	setProperty("Result", src > 0 && !r ? "ok" : err);
 	registerService();
 	return true;
+#endif
 }
