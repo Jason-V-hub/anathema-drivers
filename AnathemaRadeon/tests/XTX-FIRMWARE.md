@@ -66,7 +66,7 @@ To test the checker with temporary synthetic files and Python 3, run
 Loading is synchronous. Directory discovery can wait up to 180 seconds.
 This deadline does not bound individual provider callbacks. Run the load on
 a sleepable worker that other startup or shutdown work does not depend on.
-There is no cancellation API. Unload can return busy during load. Stop new
+The default load has no cancellation hook. Unload can return busy. Stop new
 requests and join the worker before exclusive finalization. Keep the bridge,
 callbacks and provider context alive until finalization succeeds.
 
