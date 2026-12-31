@@ -369,7 +369,8 @@ static bool intelWithOurScreen(IOService *pci, uint32_t waitMs)
 		}
 		ours = ours && !starting;
 		if (ours || other || t >= waitMs) {
-			if (!ours) IOLog("anathema-ga: %s on %s\n", anaScreenWaitEnded(other, starting), pci->getName());
+			if (!ours) IOLog("anathema-ga: %s on %s, provider 0x%llx\n", anaScreenWaitEnded(other, starting),
+			                 pci->getName(), pci->getRegistryEntryID());
 			return ours;
 		}
 		IOSleep(50);
@@ -384,9 +385,11 @@ static uintptr_t startOn(void *self, uintptr_t provider)
 #endif
 	AnathemaGA *ga = (AnathemaGA *)self;
 	GAState &st = ga->st;
-	IOLog("anathema-ga: start on %s\n", ((IOService *)provider)->getName());
+	// Two cards can share a PCI ID and their logs can interleave. The registry ID identifies the provider in this boot.
+	const uint64_t providerID = ((IOService *)provider)->getRegistryEntryID();
+	IOLog("anathema-ga: start on %s, provider 0x%llx\n", ((IOService *)provider)->getName(), providerID);
 	if (!familySizesFit()) {
-		IOLog("anathema-ga: IOAcceleratorFamily2 differs from the one this build was made for: no accelerator\n");
+		IOLog("anathema-ga: IOAcceleratorFamily2 differs from the one this build was made for: no accelerator, provider 0x%llx\n", providerID);
 		return false;
 	}
 	// The Metal layer is offered by default where the device has a working 3D side, anametal=0 off (metal_policy.h);
@@ -403,7 +406,7 @@ static uintptr_t startOn(void *self, uintptr_t provider)
 	const bool render = nvidia && pci->getProperty(kAnaRenderKey);
 	const bool nouveau = nvidia && !render && anathemaNouveauCard((IOService *)provider, 60000);
 	if (nvidia && !nouveau && !render) {
-		IOLog("anathema-ga: NVIDIA %08x is not an AnathemaNouveau card: no accelerator from us\n", pciID);
+		IOLog("anathema-ga: NVIDIA %08x is not an AnathemaNouveau card: no accelerator from us, provider 0x%llx\n", pciID, providerID);
 		return false;
 	}
 	// Intel Xe-LP (AnathemaXe drives the GPU), experimental: only with anametal and AnathemaXe there
@@ -412,7 +415,7 @@ static uintptr_t startOn(void *self, uintptr_t provider)
 	const bool intelXe = xeOn(pciID & 0xffff, pciID >> 16, hasMetal ? anametal : 0);
 	const bool intel = (pciID & 0xffff) == 0x8086 && !intelXe;
 	if (intel && !(pci->getProperty(kAnaIntelKey) && intelWithOurScreen(pci, 10000))) {
-		IOLog("anathema-ga: no Intel accelerator for PCI %08x\n", pciID);
+		IOLog("anathema-ga: no Intel accelerator for PCI %08x, provider 0x%llx\n", pciID, providerID);
 		return false;
 	}
 	// a Radeon whose programs may use it (radeonapps=1): on a chip whose panel AnathemaFB can show only with that picture, on any other without pipes
@@ -433,8 +436,8 @@ static uintptr_t startOn(void *self, uintptr_t provider)
 	// anametal works on every display-path GPU without a 3D check, as it did on virtio-gpu before metal_policy.h
 	const AnaMetalWay way = anaMetalWay(hasMetal, anametal, has3D, path);
 	const bool metal = anaMetalOn(way);
-	IOLog("anathema-ga: Metal %s (PCI %08x%s, 3D side %s, anametal %s%u)\n", anaMetalWhy(way), pciID,
-	      nouveau ? ", AnathemaNouveau" : "", way == kAnaMetalOff ? "not checked" : has3D ? "yes" : "no", hasMetal ? "" : "unset ", anametal);
+	IOLog("anathema-ga: Metal %s (PCI %08x%s, 3D side %s, anametal %s%u), provider 0x%llx\n", anaMetalWhy(way), pciID,
+	      nouveau ? ", AnathemaNouveau" : "", way == kAnaMetalOff ? "not checked" : has3D ? "yes" : "no", hasMetal ? "" : "unset ", anametal, providerID);
 	if (way == kAnaMetalNoAccel || ((render || intel || radeon || vmware) && !metal)) return false;     // nothing to accelerate but Metal's work
 	// AnathemaFB takes WindowServer's accelerated state by this mark (metalOn)
 	if (pci) pci->setProperty("AnathemaMetal", metal);
@@ -448,12 +451,12 @@ static uintptr_t startOn(void *self, uintptr_t provider)
 	st.pipes = anaPipesOn(metal, virtio || intel || (radeon && radeonPanel) || vmware || (nouveau && pci->getProperty(kAnaPipesKey)), hasIop, anaiop) || (metal && (nouveau || xePipes) && hasIop && anaiop);
 	st.vblPeriodNS = 16666667;
 	gaRegister(ga);     // before the family's start: its display machine looks the accelerator up per framebuffer
-	IOLog("anathema-ga: display pipes %s (PCI %08x%s, Metal %s, anaiop %s%u)\n",
+	IOLog("anathema-ga: display pipes %s (PCI %08x%s, Metal %s, anaiop %s%u), provider 0x%llx\n",
 	      pipesOn(ga) ? "on" : "off", pciID,
-	      nouveau ? ", AnathemaNouveau" : "", metal ? "on" : "off", hasIop ? "" : "unset ", anaiop);
+	      nouveau ? ", AnathemaNouveau" : "", metal ? "on" : "off", hasIop ? "" : "unset ", anaiop, providerID);
 	bool ok = ((start_fn)gaVT.family[2 + 184])(self, (IOService *)provider);
-	IOLog("anathema-ga: IOGraphicsAccelerator2::start -> %d, IOAccelIndex %s\n", ok,
-	      ((IOService *)self)->getProperty("IOAccelIndex") ? "set" : "missing");
+	IOLog("anathema-ga: IOGraphicsAccelerator2::start -> %d, IOAccelIndex %s, provider 0x%llx\n", ok,
+	      ((IOService *)self)->getProperty("IOAccelIndex") ? "set" : "missing", providerID);
 	if (ok) {
 		if (!pipesOffered(ga)) ((IOService *)self)->removeProperty("IOAccelDisplayPipeCapabilities");
 		// GPUWrangler pairs a GPU with its accelerator through IOAccelIndex on a registered IOAccelerator
