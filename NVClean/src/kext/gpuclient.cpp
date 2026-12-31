@@ -716,13 +716,14 @@ static void shareThread(void *)
                 bool first = on < 0 && holdFrom;
                 if (first) for (Chan *x = liveChans; x; x = x->nextLive)
                     if (x != c && x->uid != kWindowServer && !x->cut && nvc_accel_chan_inside(x->nv) && nvc_accel_chan_since(x->nv) < nvc_accel_chan_since(c->nv)) first = false;
-                // At work, or its job is just ending and says so itself then
-                // Seen in time only between two waits of WindowServer's, which are few ms apart when it draws at once: else by the job it is still at
-                const bool again = !holdFrom || ((atWork || first) && samePiecesLocked(c, now));
-                if ((atWork || first || (on < 0 && !holdFrom)) && (!again || now < heldTill + 20 * kMsec)) { c->runAt = now + 5 * kMsec; continue; }
+                // At work, or its job is just ending and says so itself then. Several pieces only when others were on the card in between and it is
+                // still at the same job, also before WindowServer has waited long: RM asked about one piece without end answers when that is over,
+                // with its locks held, and meanwhile nobody would be seen on the card
+                const bool there = atWork || first || (on < 0 && !holdFrom), again = there && samePiecesLocked(c, now);
+                if (there && (!again || now < heldTill + 20 * kMsec)) { c->runAt = now + 5 * kMsec; continue; }
                 // Neither: it waits behind the one at work, and goes. With nobody at work it has only to tell that it's done
                 if (!on && !holdFrom) { c->runAt = now + 5 * kMsec; continue; }
-                if ((atWork || on < 0) && again) c->pieces = true;
+                if (again) c->pieces = true;
             }
             if (!shareAsk(c, !off)) { c->cut = off; if (off) c->cutAt = mk_now_ns(); }
             else c->runAt = mk_now_ns() + 100 * kMsec;      // RM refused: the others first, or none behind it came back
