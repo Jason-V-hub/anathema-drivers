@@ -75,9 +75,9 @@ static int framebuffer(int apu)
 	return 0;
 }
 
-int amd_discovery_test(const uint8_t *input, size_t n, unsigned int gc, unsigned int sdma, int apu)
+int amd_discovery_test(const uint8_t *input, size_t n, unsigned int gc, unsigned int sdma, int apu, unsigned int slot)
 {
-	struct amdgpu_ip_block *copy = &gpu.ip_blocks[6];
+	struct amdgpu_ip_block *copy = &gpu.ip_blocks[6], *selected;
 
 	CHECK(n == DISCOVERY_TMR_SIZE);
 	table = input;
@@ -93,6 +93,8 @@ int amd_discovery_test(const uint8_t *input, size_t n, unsigned int gc, unsigned
 
 	/* Slots used by the stage masks. Descriptor versions can differ from IP revisions. */
 	CHECK(gpu.num_ip_blocks == (apu ? 9 : 10));
+	CHECK(gpu.ip_blocks[3].version->type == AMD_IP_BLOCK_TYPE_PSP);
+	CHECK(gpu.ip_blocks[4].version->type == AMD_IP_BLOCK_TYPE_SMC);
 	CHECK(gpu.ip_blocks[5].version->type == AMD_IP_BLOCK_TYPE_GFX);
 	CHECK(!strcmp(gpu.ip_blocks[5].version->funcs->name, apu ? "gfx_v10_0" : "gfx_v11_0"));
 	CHECK(copy->version->type == AMD_IP_BLOCK_TYPE_SDMA);
@@ -101,12 +103,15 @@ int amd_discovery_test(const uint8_t *input, size_t n, unsigned int gc, unsigned
 
 	CHECK(!framebuffer(apu));
 
-	/* Call the selected SDMA block's early_init. The host checks the name and supplies no file. */
-	CHECK(!discovery_requests);
-	CHECK(copy->version->funcs->early_init != NULL);
-	CHECK(copy->version->funcs->early_init(copy) == -ENODEV);
-	CHECK(discovery_requests == 1);
-	CHECK(!gpu.sdma.instance[0].fw && !copy->status.sw && !copy->status.hw);
+	/* One firmware trial per process. The APU SMU requests no image. */
+	CHECK(slot < gpu.num_ip_blocks && ((slot >= 3 && slot <= 6) || slot == 9));
+	selected = &gpu.ip_blocks[slot];
+	CHECK(!discovery_requests && selected->adev == &gpu && selected->version->funcs->early_init);
+	const int no_file = apu && selected->version->type == AMD_IP_BLOCK_TYPE_SMC;
+	CHECK(selected->version->funcs->early_init(selected) == (no_file ? 0 : -ENODEV));
+	CHECK(!selected->status.sw && !selected->status.hw);
+	CHECK(!gpu.psp.toc_fw && !gpu.psp.sos_fw && !gpu.gfx.pfp_fw && !gpu.pm.fw);
+	CHECK(!gpu.sdma.instance[0].fw && !gpu.mes.fw[AMDGPU_MES_SCHED_PIPE]);
 	CHECK(ready == 1 && size_reads == 1 && copies == 1 && fb_reads == (apu ? 2 : 1) && !unexpected);
 	return 0;
 }
