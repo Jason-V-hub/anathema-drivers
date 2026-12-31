@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Anathema contributors <anathema@localhost>
+Date: Thu, 31 Dec 2026 05:00:00 -0700
+Subject: [PATCH] nvk: a lost channel loses the device
+
+Mesa's runtime calls check_status after every wait and before every submission
+and expects the driver to ask the kernel there whether the device still lives
+(vk_device.h); ANV does.  NVK only looked at its shader prints, so a wait for a
+job that was cut off, or never ran, said VK_SUCCESS: the kernel signals the
+points of a dead channel.  Ask for each queue's channel, and lose the device if
+one is gone.  Vulkan allows VK_SUCCESS there, too, but then nobody hears of the
+loss before the next submission.  How each job ended is still for
+vk_icdAnathemaJobStatus to say, on a lost device, too.
+
+License: MIT
+---
+ src/nouveau/vulkan/nvk_device.c                   | 13 +++++++++++++
+ .../vulkan/nvkmd/anathema/nvkmd_anathema.h        |  5 +++++
+ .../vulkan/nvkmd/anathema/nvkmd_anathema_ctx.c    | 21 +++++++++++++++++++++
+ 3 files changed, 39 insertions(+)
+
+diff --git a/src/nouveau/vulkan/nvk_device.c b/src/nouveau/vulkan/nvk_device.c
+index e05b504..08e8f8d 100644
+--- a/src/nouveau/vulkan/nvk_device.c
++++ b/src/nouveau/vulkan/nvk_device.c
+@@ -68,6 +68,19 @@ nvk_device_check_status(struct vk_device *vk_dev)
+    if (NAK_CAN_PRINTF)
+       status = vk_check_printf_status(&dev->vk, &dev->printf);
+ 
++#if NVK_ANATHEMA
++   /* The syncs of a lost channel are signalled, so that nobody waits for ever.
++    * Whoever has waited must hear here that the work may not have been done.
++    */
++   vk_foreach_queue(vk_queue, &dev->vk) {
++      struct nvk_queue *queue = container_of(vk_queue, struct nvk_queue, vk);
++
++      if (status == VK_SUCCESS && queue->exec_ctx != NULL &&
++          !nvkmd_anathema_exec_ctx_is_alive(queue->exec_ctx))
++         status = vk_device_set_lost(&dev->vk, "the kernel lost a queue's channel");
++   }
++#endif
++
+    return status;
+ }
+ 
+diff --git a/src/nouveau/vulkan/nvkmd/anathema/nvkmd_anathema.h b/src/nouveau/vulkan/nvkmd/anathema/nvkmd_anathema.h
+index eb890cf..8a02be1 100644
+--- a/src/nouveau/vulkan/nvkmd/anathema/nvkmd_anathema.h
++++ b/src/nouveau/vulkan/nvkmd/anathema/nvkmd_anathema.h
+@@ -188,6 +188,11 @@ VkResult nvkmd_anathema_create_ctx(struct nvkmd_dev *dev,
+                                    enum nvkmd_engines engines,
+                                    struct nvkmd_ctx **ctx_out);
+ 
++/** False once the kernel has lost the channel of an exec context.  Doesn't
++ * sleep, whatever the channel is doing, and may be called from any thread.
++ */
++bool nvkmd_anathema_exec_ctx_is_alive(struct nvkmd_ctx *ctx);
++
+ /*
+  * Sync objects (nvkmd_anathema_sync.c)
+  */
+diff --git a/src/nouveau/vulkan/nvkmd/anathema/nvkmd_anathema_ctx.c b/src/nouveau/vulkan/nvkmd/anathema/nvkmd_anathema_ctx.c
+index afcb6eb..563fd69 100644
+--- a/src/nouveau/vulkan/nvkmd/anathema/nvkmd_anathema_ctx.c
++++ b/src/nouveau/vulkan/nvkmd/anathema/nvkmd_anathema_ctx.c
+@@ -375,6 +375,27 @@ nvkmd_anathema_exec_ctx_sync(struct nvkmd_ctx *_ctx,
+    return VK_SUCCESS;
+ }
+ 
++bool
++nvkmd_anathema_exec_ctx_is_alive(struct nvkmd_ctx *_ctx)
++{
++   struct nvkmd_anathema_exec_ctx *ctx = nvkmd_anathema_exec_ctx(_ctx);
++   struct nvkmd_anathema_dev *dev = nvkmd_anathema_dev(ctx->base.dev);
++
++   /* EXEC looks at the channel first and at its arguments after that, so one
++    * that can't be accepted, for its push of no bytes, only asks: -ENODEV from
++    * a lost channel, -EINVAL from any other.  An empty one like sync()'s would
++    * go into the ring, and wait for room there or for the channel's turn.
++    */
++   const struct agpu_exec_push no_bytes = { .va_len = 0 };
++   const struct agpu_exec exec = {
++      .channel = ctx->channel,
++      .push_count = 1,
++      .push_ptr = (uintptr_t)&no_bytes,
++   };
++
++   return anathema_gpu_write(dev->conn, AGPU_EXEC, &exec, sizeof(exec)) != -ENODEV;
++}
++
+ const struct nvkmd_ctx_ops nvkmd_anathema_exec_ctx_ops = {
+    .destroy = nvkmd_anathema_exec_ctx_destroy,
+    .wait = nvkmd_anathema_exec_ctx_wait,
+-- 
+2.52.0
