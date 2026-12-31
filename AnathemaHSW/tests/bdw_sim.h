@@ -384,9 +384,9 @@ struct Sim {
 		switch (r) {
 		case FORCEWAKE_MT: 
 			masked(r, v);
-			if (reg[r] & 1) { if (!up && !upAt) { if (wakeNever) acted++; else upAt = t + wakeUs * 1000ull; } return; }
+			if (reg[r] & 1) { if (!up && !upAt) { if (wakeNever) acted++; else { upAt = t + wakeUs * 1000ull; if (wakeUs > 20) acted++; } } return; }
 			if (reg[RING_CTL] & 1 && (reg[RING_HEAD] & HEAD_ADDR) != reg[RING_TAIL]) bad("let sleep with work on the ring");
-			if (up && reg[0xa090] & RC6_ENABLE && reg[0xa090] & RC_HW_ENABLE) { naps++; if (forgets) for (uint32_t x : {RING_CTL, RING_HEAD, RING_TAIL, RING_START}) reg[x] = 0; }
+			if (up && reg[0xa090] & RC6_ENABLE && reg[0xa090] & RC_HW_ENABLE) { naps++; acted += forgets; if (forgets) for (uint32_t x : {RING_CTL, RING_HEAD, RING_TAIL, RING_START}) reg[x] = 0; }
 			up = false; upAt = 0; clearAt = t + clearUs * 1000ull;
 			return;
 		case RESET_CTL: masked(r, v & ~(RESET_READY << 16)); if (v == mEn(RESET_REQUEST)) { if (never) acted++; else reg[r] |= RESET_READY; } if (v == mDis(RESET_REQUEST)) reg[r] &= ~RESET_READY; return;
