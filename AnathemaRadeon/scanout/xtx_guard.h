@@ -14,6 +14,10 @@
 /* dword offsets: DCN's from discovery segment 2, MMHUB's from segment 0. Pipe n's are n strides on. */
 enum {
 	XTX_PIPES = 4,
+	XTX_DOMAIN_PG_STATUS = 0x81,
+	XTX_DOMAIN_STRIDE = 2,
+	XTX_DOMAIN_DESIRED_SHIFT = 28,
+	XTX_DOMAIN_STATUS_SHIFT = 30,
 	XTX_HUBP_STRIDE = 0xdc,
 	XTX_OTG_STRIDE = 0x80,
 
@@ -22,6 +26,7 @@ enum {
 	XTX_VIEWPORT_START = 0x5e9,	/* 13:0 x, 29:16 y */
 	XTX_VIEWPORT_SIZE = 0x5ea,	/* 13:0 width, 29:16 height */
 	XTX_HUBP_CNTL = 0x5f3,		/* 0 blank, 7:4 timing generator */
+	XTX_HUBP_CLK_CNTL = 0x5f4,
 	XTX_SURFACE_PITCH = 0x607,	/* 13:0 pixels - 1 */
 	XTX_SURFACE_ADDR = 0x60a,
 	XTX_SURFACE_ADDR_HIGH = 0x60b,	/* 15:0 */
@@ -105,6 +110,66 @@ xtx_guard_read1(const struct xtx_guard_regs *io, uint32_t base, uint32_t offset,
 	return (dword <= UINT32_MAX && dword < io->bar_bytes / 4 && io->read(io->context, (uint32_t)dword, value));
 }
 
+/* Host diagnostic only. Preserve the two-bit PGFSM status independently
+ * of the desired bit. Neither field establishes that a clock is running,
+ * that a pipe is blank or that any register may be changed. */
+struct xtx_power_sample {
+	uint32_t raw[XTX_PIPES];
+	uint32_t desired, code_zero, code_two, unknown;
+};
+
+static inline int
+xtx_power_observe(const struct xtx_guard_regs *io, struct xtx_power_sample *out)
+{
+	struct xtx_power_sample s = { { 0 }, 0, 0, 0, 0 };
+	if (!out) return 0;
+	*out = s;
+	if (!io || !io->read || io->dcn_base != 0x34c0 ||
+	    io->bar_bytes / 4 <= io->dcn_base + XTX_DOMAIN_PG_STATUS + (XTX_PIPES - 1) * XTX_DOMAIN_STRIDE)
+		return 0;
+	for (unsigned n = 0; n < XTX_PIPES; ++n) {
+		uint32_t v;
+		if (!xtx_guard_read1(io, io->dcn_base, XTX_DOMAIN_PG_STATUS + n * XTX_DOMAIN_STRIDE, &v) ||
+		    v == UINT32_MAX) return 0;
+		s.raw[n] = v;
+		s.desired |= ((v >> XTX_DOMAIN_DESIRED_SHIFT) & 1u) << n;
+		switch (v >> XTX_DOMAIN_STATUS_SHIFT) {
+		case 0: s.code_zero |= 1u << n; break;
+		case 2: s.code_two |= 1u << n; break;
+		default: s.unknown |= 1u << n; break;
+		}
+	}
+	*out = s;
+	return 1;
+}
+
+/* Optional diagnostic, independent of the display plan. Requested clocks
+ * and reported clock activity can disagree. Neither proves blanking. */
+struct xtx_clock_sample {
+	uint32_t enabled, disp_r, dpp_g, dcf_r, dcf_g;
+};
+
+static inline int
+xtx_clock_observe(const struct xtx_guard_regs *io, struct xtx_clock_sample *out)
+{
+	struct xtx_clock_sample s = {0, 0, 0, 0, 0};
+	if (!out) return 0;
+	*out = s;
+	if (!io || !io->read || !io->dcn_base) return 0;
+	for (unsigned n = 0; n < XTX_PIPES; ++n) {
+		uint32_t v;
+		if (!xtx_guard_read1(io, io->dcn_base, XTX_HUBP_CLK_CNTL + n * XTX_HUBP_STRIDE, &v) ||
+		    v == UINT32_MAX) return 0;
+		s.enabled |= (v & 1u) << n;
+		s.disp_r |= ((v >> 20) & 1u) << n;
+		s.dpp_g |= ((v >> 21) & 1u) << n;
+		s.dcf_r |= ((v >> 22) & 1u) << n;
+		s.dcf_g |= ((v >> 23) & 1u) << n;
+	}
+	*out = s;
+	return 1;
+}
+
 /* This planner only handles direct VRAM addresses. A virtual address in
  * another context can have the same low 48 bits as the requested picture. */
 static inline int
@@ -117,7 +182,9 @@ xtx_guard_in_use(uint64_t requested, uint32_t lo, uint32_t hi)
  * The display planner still uses the programmed state, never these hints. */
 enum {
 	XTX_HUBP_NO_REQ = 0x2, XTX_HUBP_IN_BLANK = 0x8,
-	XTX_HUBP_XRQ_EMPTY = 0xf0000, XTX_OTG_CURRENT = 0x10000
+	XTX_HUBP_XRQ_EMPTY = 0xf0000, XTX_OTG_CURRENT = 0x10000,
+	XTX_HUBP_RESET = 0x4, XTX_HUBP_SEG_ERR = 0x800,
+	XTX_HUBP_TIMEOUT = 0xf00000, XTX_HUBP_UNDERFLOW = 0x70000000
 };
 struct xtx_pipe_controls {
 	uint32_t hubp[XTX_PIPES], otg[XTX_PIPES];

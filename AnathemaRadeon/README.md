@@ -228,6 +228,14 @@ to try that block instead. The discrete profile also accepts `mes`. Run one bloc
 For example, `CHIP_OUT/discovery dgpu mes` checks that the scheduler tries a second filename
 when the first is missing. The two names are alternatives.
 
+The discrete `smu` trial also exercises the linked SMU 13.0.0 power-table
+setup callback with a separate synthetic device. A host wrapper simulates a
+failed PMFW fetch and then returns an invented combo table. The test checks
+that the secure path keeps the board data in that reply. The other path
+must propagate a missing VBIOS table and, on success, replace only the
+board data with the simulated SMC DPM record. The test does not send a
+mailbox request, read an actual ROM or determine the physical security mode.
+
 The host compares the requested names with the candidates P0 lists for that block and returns
 no file. Missing-image messages are expected. The integrated SMU requests nothing here.
 The list of candidates does not give the request order. These trials do not identify every

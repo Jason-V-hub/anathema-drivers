@@ -61,7 +61,29 @@ or access the GPU.
 To test the checker with temporary synthetic files and Python 3, run
 `python3 -IB tests/test_xtx_c8_pins.py`. This test needs no firmware.
 
+## Cooperative shutdown during C8 loading
+
+The original load functions wait synchronously. For a cancellable worker,
+call `xtx_c8_bridge_load_until` with a predicate that reads a synchronized
+stop flag from the provider context. The loader checks before directory
+polls, between files and before publishing the completed set. A detected
+request returns `XTX_FILES_CANCELLED` and frees the partial set before
+returning to idle. A fresh load can then retry.
+
+A pending provider callback or poll sleep must return before cancellation
+can take effect. A request after the final check can race with successful
+publication. Stop new users, request cancellation, join the loading worker,
+inspect its result, and drain any loans before exclusive finalization.
+Keep the bridge, provider context and operations alive throughout.
+
 ## C8 firmware bridge on the host
+
+Loading is synchronous. Directory discovery can wait up to 180 seconds.
+This deadline does not bound individual provider callbacks. Run the load on
+a sleepable worker that other startup or shutdown work does not depend on.
+The default load has no cancellation hook. Unload can return busy. Stop new
+requests and join the worker before exclusive finalization. Keep the bridge,
+callbacks and provider context alive until finalization succeeds.
 
 Run the C11 and C++17 synthetic loan tests with no firmware files.
 
@@ -85,3 +107,12 @@ with its original name, address and size. The interface cannot distinguish
 a stale release after an address has been reused. The test covers the
 pinned set only. It cannot establish that the driver requests precisely
 these files or that PSP accepted them.
+
+The local test also holds simultaneous SOS and SMU loans while replaying
+a synthetic in-place LOAD_TOC reply. It checks the C8 TOC descriptor
+(ID 4, 2304 bytes), checks that the returned TMR size fits without touching
+the command, fence, ring or staging allocation, and compares the hashes
+again before release. The standalone probe suite repeats the layout checks
+with synthetic images, including stale fences, truncated replies and
+overlapping ranges. The mock addresses and 19 MiB example are test inputs.
+This does not reserve memory, establish a reset epoch or submit a command.

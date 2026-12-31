@@ -177,6 +177,7 @@ static void assert_safe_error(const struct xtx_vbios_info *info,
 	CHECK(info->bootup_mclk_khz == 0u);
 	CHECK(info->bootup_mclk_10khz == 0u);
 	CHECK(info->firmware_capability == 0u);
+	CHECK(info->pptable_id == 0u);
 }
 
 static void test_clock_helpers(void)
@@ -298,6 +299,12 @@ static void test_supported_and_unsupported_versions(void)
 		CHECK(info.fwinfo_frev == 3u);
 		CHECK(info.fwinfo_crev == ok_versions[i].crev);
 		CHECK(info.fwinfo_size == ok_versions[i].size);
+		CHECK(info.pptable_id == 0);
+		// Nonzero reserved bytes must not select a table on old revisions.
+		w32(img, s.fwinfo_off + 0x3c, 0x12345678u);
+		poison_info(&info);
+		CHECK(xtx_vbios_parse_image(img, s.image_size, &info) == XTX_VBIOS_OK);
+		CHECK(info.pptable_id == (s.fwinfo_crev >= 3u ? 0x12345678u : 0u));
 		CHECK(info.bootup_mclk_valid == 1);
 		CHECK(info.bootup_mclk_10khz == s.bootup_mclk_10khz);
 		CHECK(info.mem_training == ((i & 1u) ? XTX_VBIOS_SET : XTX_VBIOS_CLEAR));
@@ -614,6 +621,7 @@ static void test_vfct_mixed_and_identity(void)
 		s_xfx.fw_capability = 0u;
 		s_xfx.bootup_mclk_10khz = 124900u;
 		build_bios(img_xfx, sizeof(img_xfx), &s_xfx);
+		w32(img_xfx, s_xfx.fwinfo_off + 0x3c, 3900); // measured selector in a synthetic ROM
 
 		struct synth_bios_spec s_asus = default_xtx_spec();
 		s_asus.ssvid = 0x1043u; s_asus.ssid = 0x8877u;
@@ -640,6 +648,36 @@ static void test_vfct_mixed_and_identity(void)
 		CHECK(info.mem_training == XTX_VBIOS_CLEAR);
 		CHECK(info.bootup_mclk_valid == 1 && info.bootup_mclk_10khz == 124900u);
 		CHECK(info.rom_subsystem_vendor_id == 0x1eaeu && info.rom_subsystem_id == 0x7901u);
+		CHECK(info.pptable_id == 3900);
+
+		// The same device ID on another slot must never inherit the selector.
+		q_xfx.dev = 1;
+		CHECK(xtx_vbios_parse_vfct(vfct, vlen, &q_xfx, &info, NULL) == XTX_VBIOS_ERR_NOT_FOUND);
+		assert_safe_error(&info, XTX_VBIOS_ERR_NOT_FOUND);
+		q_xfx.dev = 0;
+
+		// Host VFCT omits subsystem IDs. Its revision is not the PCI revision.
+		recs[1].ssvid = recs[1].ssid = 0;
+		recs[1].revision = 1;
+		vlen = build_vfct(vfct, sizeof(vfct), recs, 2u);
+		CHECK(xtx_vbios_parse_vfct(vfct, vlen, &q_xfx, &info, &meta) ==
+		      XTX_VBIOS_ERR_IDENTITY_MISMATCH);
+		assert_safe_error(&info, XTX_VBIOS_ERR_IDENTITY_MISMATCH);
+		struct xtx_vfct_query diagnostic = q_xfx;
+		diagnostic.check_subsys = diagnostic.check_revision = 0;
+		CHECK(xtx_vbios_parse_vfct(vfct, vlen, &diagnostic, &info, &meta) == XTX_VBIOS_OK);
+		CHECK(!meta.ssvid && !meta.ssid && meta.revision == 1);
+		CHECK(info.rom_subsystem_vendor_id == q_xfx.ssvid && info.rom_subsystem_id == q_xfx.ssid);
+		CHECK(info.pptable_id == 3900);
+		recs[1] = r_xfx;
+
+		// Only the ROM subsystem vendor differs. The VFCT record still matches.
+		w16(img_xfx, s_xfx.rom_off + XTX_VBIOS_ROM_SSVID_OFF, 0x1043);
+		vlen = build_vfct(vfct, sizeof(vfct), recs, 2u);
+		poison_info(&info);
+		CHECK(xtx_vbios_parse_vfct(vfct, vlen, &q_xfx, &info, NULL) ==
+		      XTX_VBIOS_ERR_IDENTITY_MISMATCH);
+		assert_safe_error(&info, XTX_VBIOS_ERR_IDENTITY_MISMATCH);
 	}
 
 	// Twin XTX on different bus (04:00.0 vs 03:00.0) disambiguates cleanly.
@@ -724,6 +762,9 @@ static void test_vfct_mixed_and_identity(void)
 		struct synth_vfct_rec mismatch_rom = rec_xtx;
 		mismatch_rom.img = img_twin; // ROM SSID is 0x0e3b, VFCT header claims 0x0e3a
 		mismatch_rom.imglen = (uint32_t)s_twin.image_size;
+		w32(img_twin, s_twin.fwinfo_off + 0x3c, 36641);
+		CHECK(xtx_vbios_parse_image(img_twin, s_twin.image_size, &info) == XTX_VBIOS_OK);
+		CHECK(info.pptable_id == 36641);
 		vlen = build_vfct(vfct, sizeof(vfct), &mismatch_rom, 1u);
 		q_strict.revision = 0xc8u;
 		poison_info(&info);

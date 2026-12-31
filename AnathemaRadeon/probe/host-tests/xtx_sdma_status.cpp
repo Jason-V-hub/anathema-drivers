@@ -16,10 +16,16 @@ static_assert(regSDMA##n##_QUEUE0_RB_CNTL_BASE_IDX == 0 && regSDMA##n##_QUEUE0_I
 static_assert(SDMA##n##_QUEUE0_RB_CNTL__RB_ENABLE_MASK == 1 && SDMA##n##_QUEUE0_IB_CNTL__IB_ENABLE_MASK == 1)
 CHECK_QUEUE(0);
 CHECK_QUEUE(1);
+static_assert(regSDMA0_STATUS_REG==xtx_sdma::status0 && regSDMA1_STATUS_REG==xtx_sdma::status0+xtx_sdma::stride);
+static_assert(regSDMA0_STATUS_REG_BASE_IDX==0 && regSDMA1_STATUS_REG_BASE_IDX==0);
+static_assert(SDMA0_STATUS_REG__IDLE_MASK==1 && SDMA1_STATUS_REG__IDLE_MASK==1);
+static_assert(regSDMA0_F32_CNTL==xtx_sdma::f32 && regSDMA1_F32_CNTL==xtx_sdma::f32+xtx_sdma::hyp_stride);
+static_assert(regSDMA0_F32_CNTL_BASE_IDX==1 && regSDMA1_F32_CNTL_BASE_IDX==1);
+static_assert(SDMA0_F32_CNTL__HALT_MASK==1 && SDMA1_F32_CNTL__HALT_MASK==1);
 #endif
 // Build valid v3 bytes even for the negative cases. The observation
 // gate must reject the parsed layout before asking for any register.
-static rp_result parsed(unsigned base1, unsigned harvested)
+static rp_result parsed(unsigned sdma1_base0, unsigned harvested)
 {
     const ipdef ips[] = {
         {11,0,11,0,0,0,0,4}, {42,0,6,0,0,0,0,4}, {43,0,6,0,0,0,0,4}
@@ -28,7 +34,8 @@ static rp_result parsed(unsigned base1, unsigned harvested)
     assert(n==0xfc);
     w32(0xbc,0x1260);
     w32(0xd4,0x1260);
-    w32(0xec,base1);
+    w32(0xec,sdma1_base0);
+    w32(0xc0,0xa000); w32(0xd8,0xa000); w32(0xf0,0xa000);
     w16(14,sum(0x60,n-0x60));
 
     constexpr unsigned bytes=8+32*4;
@@ -43,14 +50,64 @@ static rp_result parsed(unsigned base1, unsigned harvested)
     rp_result r{};
     assert(!rp_parse_discovery(bin,n,&r,nullptr,0));
     assert(r.count==3 && r.block[0].hw_id==11);
+    for(unsigned i=0;i<3;++i) assert(r.block[i].base1==0xa000);
     assert(r.block[1].hw_id==42 && r.block[2].hw_id==43);
-    assert(r.block[1].base0==0x1260 && r.block[2].base0==base1);
+    assert(r.block[1].base0==0x1260 && r.block[2].base0==sdma1_base0);
     assert(!!r.block[1].harvest==(harvested==42));
     assert(!!r.block[2].harvest==(harvested==43));
     return r;
 }
 
+static void engine_pair(xtx_sdma::Field field, unsigned first, unsigned last)
+{
+    using namespace xtx_sdma;
+    rp_result r=parsed(0x1260,0);
+    unsigned checks=0, reads=0, lost=0, bad=0;
+    Pair p{};
+    auto current=[&] {return ++checks!=lost;};
+    auto read=[&](unsigned index) {
+        assert(reads<2 && index==(reads ? last : first));
+        return ++reads==bad ? ~0u : reads;
+    };
+    auto run=[&](unsigned words) {
+        checks=reads=0;
+        p={{7,7}};
+        bool ok=sample_pair(r,field,words,current,read,p);
+        if (!ok) assert(!p.raw[0] && !p.raw[1]);
+        return ok;
+    };
+    assert(run(last+1) && reads==2 && checks==3);
+    assert(bit0(p,0)==Indication::set && bit0(p,1)==Indication::clear);
+    assert(bit0(p,2)==Indication::unknown);
+    assert(!run(last) && !checks && !reads);
+    for (lost=1;lost<=3;lost++) assert(!run(last+1) && reads==lost-1);
+    lost=0;
+    for (bad=1;bad<=2;bad++) assert(!run(last+1) && reads==bad);
+    bad=0;
+    r.has_harvest_table=0;
+    assert(!run(last+1) && !checks && !reads);
+    r.has_harvest_table=1;
+    for (unsigned i=0;i<3;++i) {
+        r.block[i].harvest=1;
+        assert(!run(last+1) && !reads);
+        r.block[i].harvest=0;
+        r.block[3]=r.block[i]; r.count=4;
+        assert(!run(last+1) && !reads);
+        r.count=3;
+        if (field==Field::f32) {
+            r.block[i].base1=0x1260;
+            assert(!run(last+1) && !checks && !reads);
+            r.block[i].base1=0xa000;
+        }
+    }
+}
+
 int main() {
+    engine_pair(xtx_sdma::Field::status,0x1285,0x1885);
+    engine_pair(xtx_sdma::Field::f32,0xf89a,0xf8ba);
+    // WideLab STATUS_REG reads from both engines. No live F32 sample.
+    const xtx_sdma::Pair idle={{0,0}};
+    for (unsigned n=0;n<2;++n) assert(bit0(idle,n)==xtx_sdma::Indication::unknown);
     using xtx_sdma::Observation;
     xtx_sdma::Snapshot recorded{};
     assert(classify(recorded,0)==Observation::unknown);
@@ -97,6 +154,12 @@ int main() {
     bad=0;
     for(unsigned i=0;i<3;i++) {
         auto &b=r.block[i];
+        // A plausible block count must not hide a missing GC or SDMA engine.
+        const auto id=b.hw_id;
+        assert(run() && reads==4);
+        b.hw_id=99;
+        assert(!run() && !checks && !reads);
+        b.hw_id=id;
 #define FAULT(x) ++b.x; assert(!run() && !reads); --b.x
         FAULT(instance); FAULT(die); FAULT(harvest); FAULT(major);
         FAULT(minor); FAULT(revision); FAULT(num_base); FAULT(base0);

@@ -53,4 +53,49 @@ bool sample(const rp_result &r, unsigned dwords, Current current, Read read, Sna
     out = s;
     return true;
 }
+
+#ifdef RADEON_P0_XTX_ONLY
+// Replay each register class separately. A caller must independently verify
+// power and firmware state before providing any live read callback.
+enum class Field { status, f32 };
+struct Pair { uint32_t raw[2]; };
+enum class Indication { unknown, clear, set };
+inline Indication bit0(const Pair &p, unsigned engine)
+{
+    if (engine>=2 || !p.raw[engine] || p.raw[engine]==~0u) return Indication::unknown;
+    return p.raw[engine]&1 ? Indication::set : Indication::clear;
+}
+
+constexpr unsigned status0=0x25, hyp=0xa000, f32=0x589a, hyp_stride=0x20;
+template<class Current, class Read>
+bool sample_pair(const rp_result &r, Field field, unsigned dwords, Current current, Read read, Pair &out)
+{
+    out = {};
+    if (!layout(r) || !r.has_harvest_table) return false;
+    unsigned first, step;
+    switch (field) {
+    case Field::status:
+        first=gc+status0; step=stride;
+        break;
+    case Field::f32:
+        for (int i=0;i<r.count;++i) {
+            const auto &b=r.block[i];
+            if ((b.hw_id==11 || b.hw_id==42 || b.hw_id==43) && b.base1!=hyp) return false;
+        }
+        first=hyp+f32; step=hyp_stride;
+        break;
+    default: return false;
+    }
+    if (dwords<=first+step) return false;
+    Pair temp{};
+    for (unsigned n=0;n<2;++n) {
+        if (!current()) return false;
+        temp.raw[n]=read(first+n*step);
+        if (temp.raw[n]==~0u) return false;
+    }
+    if (!current()) return false;
+    out=temp;
+    return true;
+}
+#endif
 }

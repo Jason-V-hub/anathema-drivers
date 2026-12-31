@@ -41,6 +41,7 @@ enum xtx_files_why {
 	XTX_FILES_HASH,
 	XTX_FILES_LAYOUT,	// the right bytes, but xtx_c8_set.h does not like them
 	XTX_FILES_MEMORY,
+	XTX_FILES_CANCELLED,
 	XTX_FILES_WHYS
 };
 
@@ -52,7 +53,7 @@ static inline const char *xtx_files_text(int why)
 		"not owned by root", "group or others may write", "an access control list gives rights away",
 		"more than one hard link", "wrong size", "cannot be opened", "cannot be examined", "read error",
 		"shorter than its size", "longer than its size", "changed while it was read", "wrong SHA-256",
-		"unexpected layout", "no memory",
+		"unexpected layout", "no memory", "cancelled",
 	};
 	return why >= 0 && why < XTX_FILES_WHYS ? text[why] : "?";
 }
@@ -160,11 +161,16 @@ static inline int xtx_files_walk(const struct xtx_files_ops *o, char path[sizeof
 	return XTX_FILES_OK;
 }
 
-static inline int xtx_files_wait(const struct xtx_files_ops *o, char path[sizeof(XTX_FILES_DIR)])
+/* Optional predicate runs on the loading thread with the provider context.
+ * A request from another thread needs synchronization supplied by the caller. */
+typedef int (*xtx_files_cancel_fn)(void *);
+static inline int xtx_files_wait(const struct xtx_files_ops *o, char path[sizeof(XTX_FILES_DIR)],
+    xtx_files_cancel_fn cancel)
 {
 	const uint64_t start = o->now_ns(o->context);
 	// a sleep takes at least its time; the count ends it even with a clock that stands still
 	for (uint64_t polls = 0;; ++polls) {
+		if (cancel && cancel(o->context)) return XTX_FILES_CANCELLED;
 		int why = XTX_FILES_NO_ROOT;
 		if (o->root_ready(o->context)) why = xtx_files_walk(o, path);
 		if (why != XTX_FILES_NO_ROOT && why != XTX_FILES_NO_DIR) return why;
@@ -242,11 +248,13 @@ static inline int xtx_files_one(struct xtx_files *s, const struct xtx_fw_pin *pi
 // ---- what the provider calls ----
 
 // Waits, so not on a thread that anything else needs. 0, or an xtx_files_why with nothing kept; then it may be tried again.
-static inline int xtx_files_load(struct xtx_files *s, const struct xtx_files_ops *o)
+static inline int xtx_files_load_until(struct xtx_files *s, const struct xtx_files_ops *o,
+    xtx_files_cancel_fn cancel)
 {
 	int idle = XTX_FILES_IDLE;
 	if (!s || !o || !o->root_ready || !o->now_ns || !o->sleep_ns || !o->open || !o->stat || !o->read || !o->close ||
 	    !o->allocate || !o->discard || !o->sha256 || !o->log) return XTX_FILES_BAD_CALL;
+	if (__atomic_load_n(&s->lost, __ATOMIC_SEQ_CST)) return XTX_FILES_BUSY;
 	if (!__atomic_compare_exchange_n(&s->state, &idle, XTX_FILES_CLOSED, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
 		o->log(o->context, "set", xtx_files_text(XTX_FILES_BUSY));
 		return XTX_FILES_BUSY;		// the set that is there stays as it is
@@ -254,11 +262,13 @@ static inline int xtx_files_load(struct xtx_files *s, const struct xtx_files_ops
 	char path[sizeof(XTX_FILES_DIR)] = "/";
 	const char *name = path;
 	s->ops = o;
-	int why = xtx_files_wait(o, path);
+	int why = xtx_files_wait(o, path, cancel);
 	for (size_t i = 0; !why && i < XTX_C8_COUNT; ++i) {
+		if (cancel && cancel(o->context)) { why = XTX_FILES_CANCELLED; break; }
 		name = xtx_c8_pins[i].name;
 		why = xtx_files_one(s, &xtx_c8_pins[i]);
 	}
+	if (!why && cancel && cancel(o->context)) why = XTX_FILES_CANCELLED;
 	if (why) {
 		xtx_c8_clear(&s->set);
 		o->log(o->context, name, xtx_files_text(why));
@@ -267,6 +277,11 @@ static inline int xtx_files_load(struct xtx_files *s, const struct xtx_files_ops
 	}
 	__atomic_store_n(&s->state, why ? XTX_FILES_IDLE : XTX_FILES_READY, __ATOMIC_SEQ_CST);
 	return why;
+}
+
+static inline int xtx_files_load(struct xtx_files *s, const struct xtx_files_ops *o)
+{
+	return xtx_files_load_until(s, o, NULL);
 }
 
 static inline int xtx_files_ready(const struct xtx_files *s)

@@ -124,7 +124,7 @@ const char *xtxRead(IOService *service, Regs &regs, uint8_t *bytes, rp_result &r
 		return "profile-mismatch";
 	}
 	if (guardProvider) {
-		const char *guard = xtxDark(regs, res, mb, msg, *guardProvider);
+		const char *guard = xtxDark(service, regs, res, mb, msg, *guardProvider);
 		service->setProperty("OffscreenGuard", guard);
 		return !strcmp(guard, "idle-samples-only") ? "offscreen-observed-only" : "offscreen-refused";
 	}

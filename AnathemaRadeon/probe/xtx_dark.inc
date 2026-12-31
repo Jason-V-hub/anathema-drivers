@@ -125,7 +125,22 @@ const char *xtxSample(Regs &regs, const xtx_guard_regs &io, uint32_t mb, xtx_off
 	return xtx_offscreen_issue(&s, &io, &mem);
 }
 
-const char *xtxDark(Regs &regs, const rp_result &res, uint32_t mb, uint32_t msg, const XtxRanges &ranges)
+// Publish only a complete control set from the sample that refused blanking.
+// No additional register reads and no inference about clocks or reset epoch.
+const char *xtxReportGuard(IOService *service, const char *issue, const xtx_offscreen_sample &sample, unsigned pass)
+{
+	if (!strcmp(issue, "blank-status-only")) {
+		const auto &c = sample.controls;
+		char text[128];
+		snprintf(text, sizeof(text), "sample=%u hubp=%08x,%08x,%08x,%08x otg=%08x,%08x,%08x,%08x",
+		         pass, c.hubp[0], c.hubp[1], c.hubp[2], c.hubp[3],
+		         c.otg[0], c.otg[1], c.otg[2], c.otg[3]);
+		service->setProperty("BlankingSnapshot", text);
+	}
+	return issue;
+}
+
+const char *xtxDark(IOService *service, Regs &regs, const rp_result &res, uint32_t mb, uint32_t msg, const XtxRanges &ranges)
 {
 	// Require independently observed segment bases before the first display read.
 	unsigned dcn = 0, hub = 0;
@@ -141,12 +156,14 @@ const char *xtxDark(Regs &regs, const rp_result &res, uint32_t mb, uint32_t msg,
 	xtx_offscreen_sample a{}, b{};
 	XtxDesktop first{}, last{};
 	if (!ranges.current() || regs.bar0mem->getPhysicalAddress() != ranges.aperture) return "board-changed";
-	if (const char *issue = xtxSample(regs, io, mb, a, first, ranges.vga)) return issue;
+	if (const char *issue = xtxSample(regs, io, mb, a, first, ranges.vga))
+		return xtxReportGuard(service, issue, a, 1);
 	IOSleep(20);
 	if (!ranges.current() || regs.bar0mem->getPhysicalAddress() != ranges.aperture) return "board-changed";
 	if (rd(&regs, RP_mmRCC_CONFIG_MEMSIZE) != mb || rd(&regs, RP_mmMP0_SMN_C2PMSG_33) != msg)
 		return "status-changed";
-	if (const char *issue = xtxSample(regs, io, mb, b, last, ranges.vga)) return issue;
+	if (const char *issue = xtxSample(regs, io, mb, b, last, ranges.vga))
+		return xtxReportGuard(service, issue, b, 2);
 	if (rd(&regs, RP_mmRCC_CONFIG_MEMSIZE) != mb || rd(&regs, RP_mmMP0_SMN_C2PMSG_33) != msg ||
 	    first.base != last.base || first.bytes != last.bytes || first.row != last.row ||
 	    first.height != last.height || first.width != last.width || first.depth != last.depth ||

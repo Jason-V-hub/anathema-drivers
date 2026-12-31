@@ -7,7 +7,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "../../shared/fw_file.h"
-#include "../probe/xtx_firmware.h"
+#include "../probe/host-tests/xtx_toc_replay.h"
 const char anx_fw_dir[] = "";
 const struct anx_fw_pin anx_fw_pins[] = {{0, 0, {0}}};
 #endif
@@ -18,7 +18,9 @@ const struct anx_fw_pin anx_fw_pins[] = {{0, 0, {0}}};
 #include <stdlib.h>
 
 static struct xtx_c8_bridge bridge;
-static int allocations, locks, fail_alloc, fail_digest;
+static int allocations, locks, fail_alloc, fail_digest, fail_lock;
+static struct release_try *before_lock;
+static void *release_once(void *arg);
 static char directory;
 static const char *const image = "amdgpu/sdma_6_0_0.bin";
 #ifdef __cplusplus
@@ -29,6 +31,7 @@ static _Thread_local int held;
 
 void *xb_spin_new(void)
 {
+    if (fail_lock) return NULL;
     pthread_mutex_t *m = (pthread_mutex_t *)malloc(sizeof(*m));
     assert(m && !pthread_mutex_init(m, NULL));
     ++locks;
@@ -42,6 +45,12 @@ void xb_spin_free(void *m)
 }
 unsigned long xb_spin_lock(void *m)
 {
+    /* Single-threaded interleaving before any pthread workers start. */
+    if (before_lock) {
+        struct release_try *pending = before_lock;
+        before_lock = NULL;
+        release_once(pending);
+    }
     assert(!held && !pthread_mutex_lock((pthread_mutex_t *)m));
     held = 1;
     return 17;
@@ -132,6 +141,36 @@ static int digest_double(void *c, const void *p, size_t n, uint8_t out[32])
 static void message(void *c, const char *a, const char *b) { (void)c; (void)a; (void)b; }
 static const struct xtx_files_ops ops = {NULL, ready, now, sleep_mock, open_mock, stat_mock,
     read_mock, close_mock, allocate, discard, digest_double, message};
+
+struct cancel_test { int sleeps, after; };
+static int no_root(void *ctx) { (void)ctx; return 0; }
+static void poll_sleep(void *ctx, uint64_t ns)
+{
+    assert(ns == XTX_FILES_POLL_NS && xtx_c8_bridge_unload(&bridge) == XTX_FILES_BUSY);
+    assert(++((struct cancel_test *)ctx)->sleeps == 1);
+}
+static int cancelled(void *ctx)
+{
+    const struct cancel_test *t = (const struct cancel_test *)ctx;
+    return t->sleeps || allocations == t->after;
+}
+static void cancel_cases(void)
+{
+    struct xtx_files_ops trial = ops;
+    struct cancel_test t = {0, -1};
+    trial.context = &t;
+    trial.root_ready = no_root;
+    trial.sleep_ns = poll_sleep;
+    assert(xtx_c8_bridge_load_until(&bridge, &trial, cancelled) == XTX_FILES_CANCELLED);
+    assert(t.sleeps == 1 && !allocations && bridge.files.state == XTX_FILES_IDLE);
+    trial.root_ready = ready;
+    t.sleeps = 0;
+    for (t.after = 0; t.after <= (int)XTX_C8_COUNT; ++t.after) {
+        assert(xtx_c8_bridge_load_until(&bridge, &trial, cancelled) == XTX_FILES_CANCELLED);
+        assert(!allocations && !t.sleeps && bridge.files.state == XTX_FILES_IDLE);
+        assert(!xtx_c8_bridge_count(&bridge));
+    }
+}
 
 static void miss(const char *name)
 {
@@ -241,6 +280,23 @@ static int check_local(const char *path)
         }
         assert(!xtx_c8_bridge_release(&bridge, pin->name, p, n));
     }
+    {
+        const char *sos = "amdgpu/psp_13_0_0_sos.bin", *smu = "amdgpu/smu_13_0_0.bin";
+        const void *a, *b;
+        size_t na, nb;
+        uint8_t before[2][32], after[32];
+        assert(!xtx_c8_bridge_lookup(&bridge,sos,&a,&na));
+        assert(!xtx_c8_bridge_lookup(&bridge,smu,&b,&nb) && a != b);
+        anx_fw_sha256(a,na,before[0]); anx_fw_sha256(b,nb,before[1]);
+        check_transition(a,na,b,nb);
+        assert(xtx_c8_bridge_unload(&bridge) == XTX_FILES_BUSY);
+        anx_fw_sha256(a,na,after); assert(!memcmp(before[0],after,32));
+        assert(!xtx_c8_bridge_release(&bridge,sos,a,na));
+        assert(xtx_c8_bridge_unload(&bridge) == XTX_FILES_BUSY);
+        anx_fw_sha256(b,nb,after); assert(!memcmp(before[1],after,32));
+        assert(!xtx_c8_bridge_release(&bridge,smu,b,nb));
+        puts("Host-only C8 transition: pinned SOS and SMU, simulated TOC reply, no submission");
+    }
     assert(!xtx_c8_bridge_unload(&bridge) && !allocations);
     for (changed = 0; changed < XTX_C8_COUNT; ++changed) {
         assert(xtx_c8_bridge_load(&bridge, &real) == XTX_FILES_HASH);
@@ -272,13 +328,28 @@ int main(void)
     char name[64];
     strcpy(name, image);
     miss(image);
+    assert(xtx_c8_bridge_load(&bridge, &ops) == XTX_FILES_BAD_CALL);
+    const size_t limit = SIZE_MAX - sizeof(struct xtx_c8_extra);
+    assert(xtx_c8_extra_bytes(limit) == SIZE_MAX);
+    assert(!xtx_c8_extra_bytes(limit + 1) && !xtx_c8_extra_bytes(SIZE_MAX));
+    fail_lock = 1;
+    assert(xtx_c8_bridge_init(&bridge) && !bridge.lock && !locks && !allocations);
+    assert(xtx_c8_bridge_load(&bridge, &ops) == XTX_FILES_BAD_CALL);
+    fail_lock = 0;
     assert(!xtx_c8_bridge_init(&bridge) && xtx_c8_bridge_init(&bridge));
+    /* Inject the permanent refusal into an isolated fixture, never clear it. */
+    struct xtx_c8_bridge lost;
+    memset(&lost, 0, sizeof lost);
+    lost.lock = bridge.lock;
+    lost.files.lost = 1;
+    assert(xtx_c8_bridge_load(&lost, &ops) == XTX_FILES_BUSY && !allocations);
     assert(!xtx_c8_bridge_count(&bridge));
     miss(image);
     fail_digest = 1;
     assert(xtx_c8_bridge_load(&bridge, &ops) == XTX_FILES_HASH && !allocations);
     miss(image);
     fail_digest = 0;
+    cancel_cases();
     assert(!xtx_c8_bridge_load(&bridge, &ops));
     assert(xtx_c8_bridge_count(&bridge) == XTX_C8_COUNT && allocations == XTX_C8_COUNT);
     miss(NULL);
@@ -306,6 +377,14 @@ int main(void)
     assert(xtx_c8_bridge_release(&bridge, xtx_c8_pins[0].name, q, xtx_c8_pins[0].size));
     assert(xtx_c8_bridge_release(&bridge, NULL, p, n));
     assert(xtx_c8_bridge_release(&bridge, image, NULL, n));
+    assert(bridge.files.state == XTX_FILES_READY + 3);
+    /* Another release wins immediately before the outer one acquires the
+     * lock. A match cached before locking would consume two references. */
+    struct release_try inner = {name, p, n, 99};
+    before_lock = &inner;
+    assert(xtx_c8_bridge_release(&bridge, name, p, n) == -1);
+    assert(!before_lock && !inner.result && bridge.files.state == XTX_FILES_READY + 2);
+    assert(!xtx_c8_bridge_lookup(&bridge, image, &p, &n));
     assert(bridge.files.state == XTX_FILES_READY + 3);
     pthread_t threads[4];
     struct release_try tries[2] = {{name, p, n, 0}, {name, p, n, 0}};

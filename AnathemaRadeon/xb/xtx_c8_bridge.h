@@ -29,11 +29,17 @@ static inline int xtx_c8_bridge_init(struct xtx_c8_bridge *b)
     return b->lock ? 0 : -1;
 }
 
-static inline int xtx_c8_bridge_load(struct xtx_c8_bridge *b, const struct xtx_files_ops *ops)
+static inline int xtx_c8_bridge_load_until(struct xtx_c8_bridge *b, const struct xtx_files_ops *ops,
+                                            xtx_files_cancel_fn cancel)
 {
     if (!b || !b->lock) return XTX_FILES_BAD_CALL;
     if (__atomic_load_n(&b->files.lost, __ATOMIC_SEQ_CST)) return XTX_FILES_BUSY;
-    return xtx_files_load(&b->files, ops);
+    return xtx_files_load_until(&b->files, ops, cancel);
+}
+
+static inline int xtx_c8_bridge_load(struct xtx_c8_bridge *b, const struct xtx_files_ops *ops)
+{
+    return xtx_c8_bridge_load_until(b, ops, NULL);
 }
 
 static inline int xtx_c8_bridge_unload(struct xtx_c8_bridge *b)
@@ -71,6 +77,12 @@ static inline int xtx_c8_bridge_count(struct xtx_c8_bridge *b)
     return XTX_C8_COUNT;
 }
 
+static inline size_t xtx_c8_extra_bytes(size_t n)
+{
+    if (n > SIZE_MAX - sizeof(struct xtx_c8_extra)) return 0;
+    return sizeof(struct xtx_c8_extra) + n;
+}
+
 static inline int xtx_c8_bridge_lookup(struct xtx_c8_bridge *b, const char *name,
                                         const void **data, size_t *size)
 {
@@ -91,8 +103,8 @@ static inline int xtx_c8_bridge_lookup(struct xtx_c8_bridge *b, const char *name
     } else {
         xb_spin_unlock(b->lock, irq);
         struct xtx_c8_extra *x = NULL;
-        if (n <= SIZE_MAX - sizeof(*x))
-            x = (struct xtx_c8_extra *)xb_alloc(sizeof(*x) + n, 0);
+        size_t bytes = xtx_c8_extra_bytes(n);
+        if (bytes) x = (struct xtx_c8_extra *)xb_alloc(bytes, 0);
         if (!x) {
             xtx_files_put(&b->files);
             return -1;
