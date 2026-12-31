@@ -232,6 +232,22 @@ omit the subsystem IDs. Strict matching rejects such records. For diagnostic
 lookups without strict matching, compare the ROM subsystem IDs independently
 with the PCI device before attributing the result to a board.
 
+FirmwareInfo 3.4 tables of at least 88 bytes also report the little-endian
+reservation at byte 84 in KiB. A recorded zero is distinct from an absent
+field. `xtx_vram.h` compares it with the observed 24,560 MiB profile in
+an offline test that assumes equal reported and usable VRAM. It preserves
+the low 32 MiB for possible long training. It requires the top reservation
+to cover both the runtime directory and discovery. This conservative
+comparison rejects a zero or missing reservation and any byte count that
+would overflow the linked reader's signed 32-bit result.
+
+With the two-stage capability set, the 4 KiB PSP-to-CPU page lies inside
+the final 64 KiB discovery read window. The CPU-to-PSP page must fit below
+the reservation after alignment. These offsets describe possible overlap.
+They cannot establish which pages are free or which training operations
+are safe. Run `bash host-tests/run_xtx_vbios.sh` from this directory to
+check the parser and range arithmetic in C11 and C++17.
+
 The offline ATOM decoder reports an external power-table ID only on
 FirmwareInfo 3.3 and 3.4. Zero means no external ID was established.
 The SMU directory helper requires a nonzero exact match and validates

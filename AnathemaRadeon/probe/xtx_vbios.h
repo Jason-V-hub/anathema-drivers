@@ -49,6 +49,8 @@
 #define XTX_VBIOS_FWINFO_OFF_CAPABILITY  0x10u
 // atom_firmware_info_v3_3 and v3_4 only, checked against atomfirmware.h.
 #define XTX_VBIOS_FWINFO_OFF_PPTABLE_ID  0x3cu
+// v3.4 only, fw_reserved_size_in_kb follows the USB power limit at +0x50.
+#define XTX_VBIOS_FWINFO_OFF_FW_RESERVED 0x54u
 // Minimum bytes covering header + revision + clocks + firmware_capability.
 #define XTX_VBIOS_FWINFO_CORE_SIZE       0x14u
 // Minimum structuresize enforced for v3.1..v3.4 (72 bytes, matching upstream
@@ -122,6 +124,8 @@ struct xtx_vbios_info {
 	uint8_t fwinfo_crev;
 	uint16_t fwinfo_size;
 	int rom_header_mota;
+	uint32_t fw_reserved_kib; // Raw fw_reserved_size_in_kb, in KiB.
+	uint8_t fw_reserved_present; // 1 when the full field exists, even if zero.
 };
 
 struct xtx_vfct_query {
@@ -221,6 +225,8 @@ static inline void xtx_vbios_info_reset(struct xtx_vbios_info *out,
 	out->firmware_revision = 0;
 	out->firmware_capability = 0;
 	out->pptable_id = 0;
+	out->fw_reserved_kib = 0;
+	out->fw_reserved_present = 0;
 	out->bootup_sclk_10khz = 0;
 	out->bootup_mclk_10khz = 0;
 	out->bootup_mclk_khz = 0;
@@ -420,6 +426,11 @@ static inline enum xtx_vbios_status xtx_vbios_parse_image(
 	// minimum above covers this field for both supported later versions.
 	if (out->fwinfo_crev >= 3u)
 		out->pptable_id = xtx_vbios_rd32(fwi + XTX_VBIOS_FWINFO_OFF_PPTABLE_ID);
+	if (out->fwinfo_crev == 4u &&
+	    fwinfo_size >= XTX_VBIOS_FWINFO_OFF_FW_RESERVED + sizeof(uint32_t)) {
+		out->fw_reserved_kib = xtx_vbios_rd32(fwi + XTX_VBIOS_FWINFO_OFF_FW_RESERVED);
+		out->fw_reserved_present = 1;
+	}
 	out->mem_training =
 		(out->firmware_capability & XTX_VBIOS_CAP_2STAGE_MEM_TRAINING)
 			? XTX_VBIOS_SET
@@ -595,6 +606,8 @@ static inline enum xtx_vbios_status xtx_vbios_parse_vfct(
 		out->firmware_revision = 0;
 		out->firmware_capability = 0;
 		out->pptable_id = 0;
+		out->fw_reserved_kib = 0;
+		out->fw_reserved_present = 0;
 		out->bootup_sclk_10khz = 0;
 		out->bootup_mclk_10khz = 0;
 		out->bootup_mclk_khz = 0;

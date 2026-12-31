@@ -4,6 +4,7 @@
 // atombios.h / atomfirmware.h layouts (no real firmware dump or hardware I/O).
 // Compiles cleanly as both C11 and C++17.
 #include "../xtx_vbios.h"
+#include "../xtx_vram.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -65,7 +66,7 @@ static struct synth_bios_spec default_xtx_spec(void)
 	s.data_frev = 2u;
 	s.data_crev = 1u;
 	s.fwinfo_off = 0x300u;
-	s.fwinfo_size = 0x5cu; // atom_firmware_info_v3_4 full size (92 bytes)
+	s.fwinfo_size = 0x5cu; // Synthetic 92-byte prefix of FirmwareInfo 3.4
 	s.fwinfo_frev = 3u;
 	s.fwinfo_crev = 4u;
 	s.fw_revision = 0x00220304u;
@@ -178,6 +179,8 @@ static void assert_safe_error(const struct xtx_vbios_info *info,
 	CHECK(info->bootup_mclk_10khz == 0u);
 	CHECK(info->firmware_capability == 0u);
 	CHECK(info->pptable_id == 0u);
+	CHECK(info->fw_reserved_kib == 0u);
+	CHECK(info->fw_reserved_present == 0u);
 }
 
 static void test_clock_helpers(void)
@@ -272,18 +275,21 @@ static void test_supported_and_unsupported_versions(void)
 	uint8_t img[4096];
 	struct xtx_vbios_info info;
 
-	// Supported v3.1..v3.4 with exact 72-byte (0x48) minimum and 88/92/108-byte v3.4 sizes.
+	// Only v3.4 tables covering all four bytes at +84 carry fw_reserved_size_in_kb.
 	const struct {
 		uint8_t crev;
 		uint16_t size;
+		uint8_t reserved_present;
 	} ok_versions[] = {
-		{ 1u, 0x48u },
-		{ 2u, 0x48u },
-		{ 3u, 0x48u },
-		{ 4u, 0x48u },
-		{ 4u, 0x58u },
-		{ 4u, 0x5cu },
-		{ 4u, 0x6cu }
+		{ 1u,  72u, 0u },
+		{ 2u,  72u, 0u },
+		{ 3u,  72u, 0u },
+		{ 3u, 108u, 0u },
+		{ 4u,  72u, 0u },
+		{ 4u,  87u, 0u },
+		{ 4u,  88u, 1u },
+		{ 4u,  92u, 1u },
+		{ 4u, 108u, 1u }
 	};
 
 	for (size_t i = 0; i < sizeof(ok_versions) / sizeof(ok_versions[0]); ++i) {
@@ -294,17 +300,24 @@ static void test_supported_and_unsupported_versions(void)
 		s.bootup_mclk_10khz = 96000u + (uint32_t)i * 100u;
 		s.fw_capability = (i & 1u) ? XTX_VBIOS_CAP_2STAGE_MEM_TRAINING : 0u;
 		build_bios(img, sizeof(img), &s);
+		w32(img, s.fwinfo_off + 80u, 0x11223344u); // USB power limit decoy
 		poison_info(&info);
 		CHECK(xtx_vbios_parse_image(img, s.image_size, &info) == XTX_VBIOS_OK);
 		CHECK(info.fwinfo_frev == 3u);
 		CHECK(info.fwinfo_crev == ok_versions[i].crev);
 		CHECK(info.fwinfo_size == ok_versions[i].size);
 		CHECK(info.pptable_id == 0);
+		CHECK(info.fw_reserved_present == ok_versions[i].reserved_present);
+		CHECK(info.fw_reserved_kib == 0u);
 		// Nonzero reserved bytes must not select a table on old revisions.
 		w32(img, s.fwinfo_off + 0x3c, 0x12345678u);
+		// Leave the full word in the image even for short declared tables.
+		w32(img, s.fwinfo_off + 84u, 0x89abcdefu);
 		poison_info(&info);
 		CHECK(xtx_vbios_parse_image(img, s.image_size, &info) == XTX_VBIOS_OK);
 		CHECK(info.pptable_id == (s.fwinfo_crev >= 3u ? 0x12345678u : 0u));
+		CHECK(info.fw_reserved_present == ok_versions[i].reserved_present);
+		CHECK(info.fw_reserved_kib == (ok_versions[i].reserved_present ? 0x89abcdefu : 0u));
 		CHECK(info.bootup_mclk_valid == 1);
 		CHECK(info.bootup_mclk_10khz == s.bootup_mclk_10khz);
 		CHECK(info.mem_training == ((i & 1u) ? XTX_VBIOS_SET : XTX_VBIOS_CLEAR));
@@ -362,6 +375,7 @@ static void test_supported_and_unsupported_versions(void)
 		s.fw_capability = XTX_VBIOS_CAP_2STAGE_MEM_TRAINING; // must NOT be read
 		s.bootup_mclk_10khz = 124900u;                       // must NOT be read
 		build_bios(img, sizeof(img), &s);
+		w32(img, s.fwinfo_off + 84u, 0x89abcdefu);
 		poison_info(&info);
 		CHECK(xtx_vbios_parse_image(img, s.image_size, &info) ==
 		      XTX_VBIOS_ERR_UNSUPPORTED_VERSION);
@@ -622,6 +636,7 @@ static void test_vfct_mixed_and_identity(void)
 		s_xfx.bootup_mclk_10khz = 124900u;
 		build_bios(img_xfx, sizeof(img_xfx), &s_xfx);
 		w32(img_xfx, s_xfx.fwinfo_off + 0x3c, 3900); // measured selector in a synthetic ROM
+		w32(img_xfx, s_xfx.fwinfo_off + 84u, 0x1234u);
 
 		struct synth_bios_spec s_asus = default_xtx_spec();
 		s_asus.ssvid = 0x1043u; s_asus.ssid = 0x8877u;
@@ -649,6 +664,12 @@ static void test_vfct_mixed_and_identity(void)
 		CHECK(info.bootup_mclk_valid == 1 && info.bootup_mclk_10khz == 124900u);
 		CHECK(info.rom_subsystem_vendor_id == 0x1eaeu && info.rom_subsystem_id == 0x7901u);
 		CHECK(info.pptable_id == 3900);
+		CHECK(info.fw_reserved_present == 1u && info.fw_reserved_kib == 0x1234u);
+
+		struct xtx_vram_map ranges;
+		CHECK(xtx_vram_layout(&info, 24560ULL << 20, &ranges));
+		CHECK(ranges.reserved_start == (24560ULL << 20) - 0x48d000ULL);
+		CHECK(!ranges.c2p_start && !ranges.p2c_start && !ranges.training_bytes);
 
 		// The same device ID on another slot must never inherit the selector.
 		q_xfx.dev = 1;
@@ -669,15 +690,18 @@ static void test_vfct_mixed_and_identity(void)
 		CHECK(!meta.ssvid && !meta.ssid && meta.revision == 1);
 		CHECK(info.rom_subsystem_vendor_id == q_xfx.ssvid && info.rom_subsystem_id == q_xfx.ssid);
 		CHECK(info.pptable_id == 3900);
+		CHECK(info.fw_reserved_present && info.fw_reserved_kib == 0x1234u);
 		recs[1] = r_xfx;
 
 		// Only the ROM subsystem vendor differs. The VFCT record still matches.
 		w16(img_xfx, s_xfx.rom_off + XTX_VBIOS_ROM_SSVID_OFF, 0x1043);
 		vlen = build_vfct(vfct, sizeof(vfct), recs, 2u);
-		poison_info(&info);
+		// Reuse the previous success to check for stale firmware fields.
 		CHECK(xtx_vbios_parse_vfct(vfct, vlen, &q_xfx, &info, NULL) ==
 		      XTX_VBIOS_ERR_IDENTITY_MISMATCH);
 		assert_safe_error(&info, XTX_VBIOS_ERR_IDENTITY_MISMATCH);
+		CHECK(!xtx_vram_layout(&info, 24560ULL << 20, &ranges));
+		CHECK(!ranges.reserved_start && !ranges.discovery_start && !ranges.runtime_start);
 	}
 
 	// Twin XTX on different bus (04:00.0 vs 03:00.0) disambiguates cleanly.
@@ -918,6 +942,16 @@ static void test_truncation_every_layer(void)
 			assert_safe_error(&info, XTX_VBIOS_ERR_TRUNCATED);
 		}
 	}
+
+	// A declared 88-byte v3.4 table ends exactly at the image boundary.
+	// Reuse the successful result when the last byte is missing.
+	w16(img, s.fwinfo_off, 88u);
+	w32(img, s.fwinfo_off + 84u, UINT32_MAX);
+	CHECK(xtx_vbios_parse_image(img, (size_t)s.fwinfo_off + 88u, &info) == XTX_VBIOS_OK);
+	CHECK(info.fw_reserved_present == 1u && info.fw_reserved_kib == UINT32_MAX);
+	CHECK(xtx_vbios_parse_image(img, (size_t)s.fwinfo_off + 87u, &info) ==
+	      XTX_VBIOS_ERR_TRUNCATED);
+	assert_safe_error(&info, XTX_VBIOS_ERR_TRUNCATED);
 }
 
 static void test_invalid_offsets_and_wraparound(void)
