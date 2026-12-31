@@ -369,7 +369,7 @@ def report_bad(out, name, bad):
 
 def host_test(out, chip=False):
     """The layer and its self-tests as a Linux program on xb_host.c (pthreads), run once. chip: with amdgpu itself, on the
-    pretend Cezanne (tests/cez/); the program is only built, tests/cez/README.md says how to run it."""
+    pretend Cezanne (built only, see tests/cez/README.md), or run the CPU frame test when chip is 'present'."""
     drm, sysdir, obj_root, base = setup(out)
     hdir = os.path.join(out, 'host')
     os.makedirs(hdir, exist_ok=True)
@@ -409,6 +409,8 @@ def host_test(out, chip=False):
         hobjs.append(r)
     stub_o, stubs = make_stubs(hobjs, False, hdir, [x for x in hbase if x != '-w'] + ['-c'])
     hobjs.insert(-1, stub_o)  # before lset_end
+    if chip == 'present':
+        return link_present(out, hdir, hbase, cjobs, ren, hobjs)
     if chip:
         return link_chip(out, hdir, drm, hobjs, len(stubs))
     exe = os.path.join(hdir, 'selftest')
@@ -434,6 +436,33 @@ def link_chip(out, hdir, drm, hobjs, nstubs):
     if rc:
         sys.exit(txt)
     print(f'chip test: {exe}, {len(hobjs)} objects, {nstubs} panic stubs')
+
+
+def link_present(out, hdir, hbase, cjobs, ren, hobjs):
+    """Linux host only. Recompile the three translation units with test-local adapters."""
+    tests = os.path.join(HERE, 'tests', 'present')
+    linked = list(hobjs)
+    for src, fixture, args in [('sdma_v5_2.c', 'method.c', ['-DTEST_SDMA=52']),
+                               ('sdma_v6_0.c', 'method.c', ['-DTEST_SDMA=60']),
+                               ('xkpi_present.c', 'frame.c', [])]:
+        jobs = [j for j in cjobs if os.path.basename(j[0]) == src]
+        if len(jobs) != 1:
+            sys.exit(f'present: expected one compile job for {src}, got {len(jobs)}')
+        path, old, extra = jobs[0]
+        obj = os.path.join(hdir, 'present_' + src[:-2] + '.o')
+        subprocess.run(hbase + extra + args + ['-I' + os.path.dirname(path), '-I' + HERE,
+                                              os.path.join(tests, fixture), '-o', obj], check=True)
+        check_licences([obj])
+        subprocess.run(['llvm-objcopy', '--redefine-syms=' + ren, obj], check=True)
+        linked[linked.index(old[:-2] + '.r.o')] = obj
+    wrap = ['xkpi_guard_scanout', 'xkpi_desk_state', 'amdgpu_gart_invalidate_tlb', 'amdgpu_gart_unbind',
+            'amdgpu_job_alloc_with_ib', 'amdgpu_job_submit', 'dma_fence_wait_timeout']
+    exe = os.path.join(out, 'present')
+    subprocess.run(['clang', '-O1', '-g', '-fno-pic', '-no-pie', '-I' + HERE, '-o', exe,
+                    os.path.join(HERE, 'xb', 'xb_host.c'), os.path.join(tests, 'host.c')] + linked
+                   + ['-lpthread'] + ['-Wl,--wrap=' + f for f in wrap], check=True)
+    for writer in ('5.2', '6.0'):
+        subprocess.run([exe, writer], check=True, timeout=60)
 
 
 # the XNU side: IOKit class, kmod info, the bridge, and the kernel services it reuses
@@ -616,6 +645,8 @@ def link_kext(out, fbsd_objs, njobs):
 def main():
     if len(sys.argv) == 3 and sys.argv[1] == '--host-test':
         return host_test(os.path.abspath(sys.argv[2]))
+    if len(sys.argv) == 3 and sys.argv[1] == '--present-test':
+        return host_test(os.path.abspath(sys.argv[2]), chip='present')
     if len(sys.argv) == 3 and sys.argv[1] == '--chip-test':
         return host_test(os.path.abspath(sys.argv[2]), chip=True)
     out = os.path.abspath(sys.argv[1]) if len(sys.argv) == 2 else sys.exit('usage: build.py [--host-test] OUT')
