@@ -391,7 +391,9 @@ int main() {
     }
     for (unsigned n=0;n<4;n++) {
         auto &t=regs[xtxDcn+XTX_OTG_CONTROL+n*XTX_OTG_STRIDE];
-        t=0x10300; vga("display-active"); t=0;
+        t=0x10300; vga("display-active"); // current only
+        t=0x00301; vga("display-active"); // requested only, still blanked
+        t=0;
     }
     vga("idle-samples-only");
     apus=2; vga("vga-ambiguous"); apus=1;

@@ -320,4 +320,11 @@ ships here. This read-only build needs memory decoding already enabled.
   does not establish counter progress, SDMA firmware state or queue
   readiness. The delayed display check still reported `blank-status-only`.
 
+* Two read-only QEMU samples returned MMHUB framebuffer base 0x8000,
+  inclusive top 0x85ff and offset zero. At 16 MiB per unit the window
+  covers 24,576 MiB. The card reported 24,560 MiB. The difference does
+  not establish any free space. A host replay with these measurements
+  still refuses the recorded display controls. With simulated idle
+  pipes the same replay rejects a window even one page too small.
+
 No bus mastering, physical ring initialization or GPU copy was attempted.

@@ -2,6 +2,7 @@
 /* scanout/xtx_guard.h on a synthetic register BAR and made-up addresses. Builds as C and as C++. */
 #include "../scanout/xtx_guard.h"
 #include "../scanout/xtx_console.h"
+#include "../scanout/xtx_offscreen.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -657,6 +658,68 @@ inputs(void)
 	assert(run() == XTX_GUARD_BAD_FB_LOCATION);
 }
 
+/* Replay the C8 memory geometry independently of the display decision.
+ * The console here is synthetic and lives on a different adapter. */
+static void
+wide_window(void)
+{
+	struct xtx_offscreen_sample a, b;
+	const char *issue;
+	unsigned n;
+
+	card(0x2000000000ULL);
+	memory.bar0_bytes = 32768 * MIB;
+	memory.vram_bytes = 24560 * MIB;
+	memory.boot_fb = LOW_BAR;
+	for (n = 0; n < XTX_PIPES; ++n) {
+		*otg(n) = 0x300;
+		*hubp(n, XTX_HUBP_CNTL) = 1;
+	}
+	assert(kept(0, 0, 0));
+	assert(state.fb_base == 0x8000 && state.fb_top == 0x85ff && !state.fb_offset);
+	assert(xtx_offscreen_capture(&a, &io, &memory));
+
+	/* The top is inclusive, in 16 MiB units. A single page more
+	 * than an exact fit must fail even though BAR0 is much larger. */
+	bar[HUB + XTX_FB_TOP] = 0x85fe;
+	assert(kept(0, 0, 0));
+	assert(xtx_offscreen_capture(&b, &io, &memory));
+	assert(!xtx_offscreen_stable(&a, &b));
+	memory.vram_bytes += 4096;
+	assert(run() == XTX_GUARD_BAD_FB_LOCATION);
+	memory.vram_bytes -= 4096;
+	bar[HUB + XTX_FB_TOP] = 0x85fd;
+	assert(run() == XTX_GUARD_BAD_FB_LOCATION);
+	issue = xtx_offscreen_issue(&b, &io, &memory);
+	assert(issue && !strcmp(issue, "unsafe-memory") && !b.valid);
+
+	/* Actual pipe controls take precedence over a second memory
+	 * refusal. Restoring the measured window cannot clear that guard. */
+	for (n = 0; n < XTX_PIPES; ++n)
+		*hubp(n, XTX_HUBP_CNTL) = 0xf000a + (n << 4);
+	issue = xtx_offscreen_issue(&a, &io, &memory);
+	assert(issue && !strcmp(issue, "blank-status-only") && !a.valid);
+	assert(xtx_guard_make_plan(&a.state, &memory, &plan) == XTX_GUARD_BAD_FB_LOCATION);
+	bar[HUB + XTX_FB_TOP] = 0x85ff;
+	issue = xtx_offscreen_issue(&b, &io, &memory);
+	assert(issue && !strcmp(issue, "blank-status-only") && !b.valid);
+	assert(!xtx_offscreen_stable(&a, &b));
+
+	/* Check both endpoints with pipes blanked. A 24-bit top must
+	 * widen before byte conversion, even at the last address. */
+	for (n = 0; n < XTX_PIPES; ++n)
+		*hubp(n, XTX_HUBP_CNTL) = 1;
+	bar[HUB + XTX_FB_BASE] = 0x8001;
+	assert(kept(0, 0, 0));
+	bar[HUB + XTX_FB_BASE]++;
+	assert(run() == XTX_GUARD_BAD_FB_LOCATION);
+	bar[HUB + XTX_FB_BASE] = 0;
+	bar[HUB + XTX_FB_TOP] = 0xffffff;
+	assert(kept(0, 0, 0));
+	bar[HUB + XTX_FB_BASE] = 0xffffff;
+	assert(run() == XTX_GUARD_BAD_FB_LOCATION);
+}
+
 static void
 comparison(void)
 {
@@ -761,6 +824,7 @@ main(void)
 	flips();
 	unreadable();
 	inputs();
+	wide_window();
 	comparison();
 	efi();
 	puts("Standalone Navi 31 display guard passed");
