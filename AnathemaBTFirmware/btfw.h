@@ -16,12 +16,13 @@ extern "C" {
 
 enum btfw_state {
 	BTFW_RUNNING,           /* a standard controller already (or nothing we could improve): leave it alone */
-	BTFW_NEEDS,             /* wants the files in b->files, then btfw_load() */
+	BTFW_NEEDS,             /* wants the files in b->files, then btfw_load(): see btfw_files_there() */
 	BTFW_REFUSED,           /* no firmware we could load, and not usable without: keep other drivers away */
 	BTFW_FAILED,            /* it does not answer as expected */
 };
 
-enum btfw_maker { BTFW_INTEL, BTFW_REALTEK, BTFW_MEDIATEK, BTFW_QUALCOMM };
+enum btfw_maker { BTFW_INTEL, BTFW_REALTEK, BTFW_MEDIATEK, BTFW_QUALCOMM,
+	BTFW_ANY };              /* nobody has told us: the chip is asked, and may turn out to be Realtek's */
 
 /* What the core needs from outside. Numbers of bytes, or < 0 for an error; BTFW_TIMEOUT for that one.
  * event() returns one transfer of the interrupt endpoint, which can be a part of an event. */
@@ -43,6 +44,7 @@ struct btfw_ops {
 };
 
 #define BTFW_NAME_MAX   48
+#define BTFW_FILES_MAX  3
 
 struct btfw {
 	const struct btfw_ops *ops;
@@ -50,13 +52,15 @@ struct btfw {
 	enum btfw_maker maker;
 	bool reset_first;                       /* Intel 7260 class: see btfw_intel_identify() */
 	/* filled in by btfw_identify() */
-	char files[2][BTFW_NAME_MAX];           /* the firmware, then the settings that go with it */
+	char files[BTFW_FILES_MAX][BTFW_NAME_MAX];      /* the firmware, then the settings that go with it: Qualcomm's may be one of two */
 	unsigned nfiles;
 	int kind;                               /* for btfw_load() */
 	uint8_t hw_variant, sbe_type, rom_version;
 	uint16_t lmp_subversion;
 	uint32_t chip, sent;                    /* MediaTek; Qualcomm: the version of its ROM */
 	uint32_t build;                         /* Qualcomm: how new its ROM is */
+	bool stays;                             /* Qualcomm: runs on where it is once it has its files, needs no new start */
+	uint32_t patience;                      /* Qualcomm: ms it gets for an answer, more once it was late */
 	uint16_t release;                       /* Qualcomm: bcdDevice, to be filled in after btfw_init() */
 	/* the event being read */
 	uint8_t evt[2 + 255];
@@ -73,9 +77,14 @@ enum btfw_state btfw_identify(struct btfw *b);
 int btfw_settle(struct btfw *b);
 int btfw_settle_soon(struct btfw *b);   /* the same in 2.6 s at most, usually 10 ms */
 /* after BTFW_NEEDS, with all files there. 0: loaded; the device wants a USB reset now, MediaTek's must not get one,
- * and Qualcomm's starts anew by itself. BTFW_NOT_NEEDED: nothing sent, what the chip has is as new */
+ * and Qualcomm's starts anew by itself, or wants no reset either if b->stays. BTFW_NOT_NEEDED: nothing sent, what the chip has is as new */
 #define BTFW_NOT_NEEDED 1
+/* the chip has the first file, says now which other one it wants, and that isn't there yet: it is the only one in b->files.
+ * The chip waits, where it is and without a reset; btfw_identify() and btfw_load() again once the file came */
+#define BTFW_WAIT       2
 int btfw_load(struct btfw *b);
+/* enough of b->files is there for btfw_load(). Of Qualcomm's two kinds of settings one will do: if it is the wrong one, BTFW_WAIT */
+bool btfw_files_there(struct btfw *b);
 
 /* linux-firmware has several names for one file ("Link:" in its WHENCE): the name of the file itself */
 const char *btfw_real_name(const char *name);

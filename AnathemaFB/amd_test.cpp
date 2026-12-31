@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // Host test of hw_amd.cpp itself: a DCN pipe and the card's memory in plain memory, and as much of IOKit as it touches.
 #include <stdint.h>
 #include <string.h>
@@ -26,6 +27,9 @@ static void pass(uint64_t us)
 #include "amd_kit.h"
 class IOService;
 #include "hw_amd.cpp"
+#include "probe_policy.h"
+#include "../shared/radeon_sleep.h"
+#include "../AnathemaRadeon/lkpi/xkpi_screens.h"
 #ifdef AMD_TEST_OLD          // against the source before these four existed: what AnathemaFB.cpp did then
 static uint32_t amdLook(FBHW *) { return 200; }
 static void amdFlipPush(FBHW *) {}
@@ -135,6 +139,8 @@ static void stuckAgain()
 }
 // AnathemaRadeon with its copy engine, as strict as xkpi_present.c: one of the three screens, a whole frame, the panel's rows
 struct Engine : IOService {
+	uint32_t offset = 0, stride = W * 4, rows = H;
+	uint64_t first = OFF, room = ROOM;
 	uint32_t target = 0;
 	int asked = 0, copied = 0; IOReturn answer = 0; bool right = true, late = false;
 	OSObject *metaCast(const char *n) override { return strcmp(n, "AnathemaRadeon") ? nullptr : this; }
@@ -143,12 +149,13 @@ struct Engine : IOService {
 		const uint64_t to = (uint64_t)p3 >> 32, off = (uint64_t)p2;
 		target = (uint32_t)to;
 		asked++;
-		right &= n->s == "AnathemaRadeonPresent" && wait && p1 == surf && (uint32_t)(uint64_t)p3 == W * 4 && (uint64_t)p4 == ((uint64_t)H << 32 | W) &&
-		         (to == OFF || to == OFF + ROOM || to == OFF + 2 * ROOM) && surf->wired == 1 && (late || to != (((uint64_t)R(0x626) << 32 | R(0x625)) - VRAM));
+		right &= n->s == "AnathemaRadeonPresent" && wait && p1 == surf && off == offset &&
+		         (uint32_t)(uint64_t)p3 == stride && (uint64_t)p4 == ((uint64_t)rows << 32 | W) &&
+		         (to == first || to == first + room || to == first + 2 * room) && surf->wired == 1 && (late || to != (((uint64_t)R(0x626) << 32 | R(0x625)) - VRAM));
 		if (answer || !right) return answer;
 		copied++;
-		memcpy(mem.data() + to, surf->p + off, (size_t)W * 4 * H);
-		memcpy(mem.data() + to + W * 4 + 4, "byE", 4);              // whose copy it is
+		memcpy(mem.data() + to, surf->p + off, (size_t)stride * rows);
+		memcpy(mem.data() + to + stride + 4, "byE", 4);              // whose copy it is
 		return 0;
 	}
 };
@@ -215,6 +222,61 @@ static void lateWrite(IOReturn failure, int prior)
 	pci.radeon = nullptr;
 	down(); CHECK(e.refs == 1);
 }
+// The firmware can leave pixels rather than pixels - 1 in PITCH. The
+// reservation uses the decoded count, the panel uses whole groups of 64.
+// Exercise the real three-screen planner and an image starting inside its MD.
+static void pitched(uint32_t rows, uint32_t pitch, uint32_t reg)
+{
+	const uint32_t prefix = 4092, stride = pitch * 4;
+	const uint64_t bytes = (uint64_t)stride * rows;
+	const uint64_t end = round_page((uint64_t)(reg + 1) * 4 * rows);
+	xkpi_screens slots = {};
+	const bool fit = xkpi_screens_plan(&slots, end, 512ull << 20, reg + 1, rows) &&
+	                 slots.n == 3 && slots.room >= bytes && slots.off + slots.n * slots.room <= WIN;
+	CHECK(fit); if (!fit) return;
+
+	up(true); memset(mem.data(), 0x5a, mem.size());
+	R(0x5ea) = rows << 16 | W; R(0x607) = reg;
+	R(0x1b2f) = rows + 44; R(0x1b36) = 41 << 16 | (rows + 41);
+	Engine e;
+	e.offset = prefix; e.stride = stride; e.rows = rows;
+	e.first = slots.off; e.room = slots.room;
+	RadeonScreens s = {slots.off, slots.room, slots.n, kRadeonScreensVersion};
+	pci.screens->b.assign((uint8_t *)&s, (uint8_t *)(&s + 1));
+	pci.radeon = &e;
+	IOBufferMemoryDescriptor *saved = surf;
+	surf = IOBufferMemoryDescriptor::withOptions(0, prefix + bytes + 64, 4096);
+	CHECK(amdProbe(&h) && amdStart(&h) && h.stride == stride);
+	AnaScanoutFrame f = {};
+	f.w = W; f.h = rows; f.stride = stride; f.format = 'BGRA'; f.md = surf; f.mdOffset = prefix;
+	auto expected = mem;
+	for (uint32_t i = 0; i < 3; i++) {
+		const bool cpu = i == 2;        // engine declines the third frame
+		e.answer = cpu ? kIOReturnNotReady : kIOReturnSuccess;
+		memset(surf->p + prefix, 0xc0 + i, bytes);
+		for (uint32_t y = 0; y < rows; y++)
+			for (uint32_t x = 0; x < W * 4; x++) surf->p[prefix + y * stride + x] = (uint8_t)(i * 71 + y * 3 + x * 17);
+		const auto source = surf->v;
+		frameAt = ns;
+		const uint32_t before = R(0x625);
+		f.seq = 0;
+		CHECK(amdFlipShow(&h, &f) == 0 && f.seq && !amdFlipDone(&h, f.seq));
+		CHECK(R(0x625) == before && e.target != before);
+		CHECK(e.right && e.asked == (int)i + 1 && e.copied == (cpu ? 2 : (int)i + 1));
+		const bool ours = xkpi_screens_ours(&slots, 0, e.target);
+		CHECK(ours); if (!ours) break;
+		// The engine copies full rows. The CPU fallback touches only the pixels.
+		for (uint32_t y = 0; y < rows; y++)
+			memcpy(expected.data() + e.target + y * stride, source.data() + prefix + y * stride, cpu ? W * 4 : stride);
+		if (!cpu) memcpy(expected.data() + e.target + stride + 4, "byE", 4);   // Engine marker
+		pass(20000);
+		CHECK(amdFlipDone(&h, f.seq) && R(0x625) == e.target && R(0x626) == (VRAM >> 32));
+		CHECK(mem == expected && surf->v == source && !surf->wired);
+	}
+	down(); CHECK(e.refs == 1);
+	pci.radeon = nullptr; surf->release(); surf = saved;
+}
+
 static void engine()
 {
 	AnaScanoutFrame f;
@@ -249,6 +311,8 @@ int main()
 #ifndef AMD_TEST_OLD
 	stuckAgain();
 	engine();
+	pitched(1200, W, W);
+	pitched(H, W + 64, W + 63);
 	lateWrite(kIOReturnError, 0);
 	lateWrite(kIOReturnTimeout, 1);
 	lateWrite(kIOReturnError, 2);
@@ -256,7 +320,7 @@ int main()
 		const RadeonOffer o = radeonDeskOffer(have, l);
 		CHECK(o.screens == ((have & 1) && !l) && o.gpu == (have == 3 && !l));
 	}
-	// Barcelo shares the Cezanne display registers. It still needs its own panel test before taking the desktop.
+	// Barcelo shares the Cezanne display registers but never ran here: nobody takes it without radeonbarcelo=1, then everybody as Cezanne
 	const struct { uint16_t vendor, device; bool panel; } cases[] = {
 		{0x1002, 0x1638, true}, {0x1002, 0x15e7, false}, {0x1002, 0x1637, false}, {0x1002, 0x1114, false}, {0x8086, 0x1638, false},
 	};
@@ -270,6 +334,14 @@ int main()
 	// The 610M and RX 7900 XTX copy tests say nothing about the panel.
 	checkPanel(0x1002, 0x13c0, false);
 	checkPanel(0x1002, 0x744c, false);
+	CHECK(radeonLeftAlone(0x1002, 0x15e7) && !radeonLeftAlone(0x1002, 0x1638) && !radeonLeftAlone(0x1002, 0x1114) && !radeonLeftAlone(0x8086, 0x15e7));
+	CHECK(!radeonSleeps(0x1002, 0x15e7, 2, true) && fbProbeWay(0x1002, 0x15e7, false, 0) == kFBWayOptIn);
+	radeonBarceloAsked() = true;
+	for (auto c : cases) checkPanel(c.vendor, c.device, c.panel || (c.vendor == 0x1002 && c.device == 0x15e7));
+	checkPanel(0x8086, 0x15e7, false);
+	checkPanel(0x1002, 0x13c0, false);
+	CHECK(!radeonLeftAlone(0x1002, 0x15e7) && radeonSleeps(0x1002, 0x15e7, 2, true) && fbProbeWay(0x1002, 0x15e7, false, 0) == kFBWayDefault);
+	radeonBarceloAsked() = false;
 #endif
 
 	up(true);                                                   // the desktop, 60 frames, each read back from what the chip shows

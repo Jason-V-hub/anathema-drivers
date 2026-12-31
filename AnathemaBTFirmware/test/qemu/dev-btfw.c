@@ -33,6 +33,8 @@ struct BTFW {
     bool was_running, said, cut, composite, trace, held;
     Notifier suspend;
     uint64_t accept;
+    int64_t silent;                 /* drop: as long no answer to a vendor's request once it is back */
+    unsigned silent_ms, blocked;    /* and so many loads it doesn't begin */
     unsigned commands, pieces, last_reset;
 };
 
@@ -122,6 +124,8 @@ static void comes_back(void *opaque)
         return;
     }
     s->m.away = false;
+    s->silent = qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + s->silent_ms;
+    s->silent_ms = 0;
     s->desc.id.bcdDevice = s->m.running ? 2 : 1;
     say(s, "is back, release %u", s->desc.id.bcdDevice);
     usb_device_attach(&s->dev, &error_abort);
@@ -157,6 +161,12 @@ static void btfw_control(USBDevice *dev, USBPacket *p, int request, int value, i
     }
     if ((s->m.kind == M_MTK || s->m.kind == M_QCA) && (request >> 8 & 0x60) == 0x40) {
         now(s);
+        if (qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) < s->silent || (request == 0x4001 && s->m.kind == M_QCA && s->blocked)) {
+            s->blocked -= request == 0x4001 && s->blocked;
+            say(s, "request %04x gets no answer", request);
+            p->status = USB_RET_NAK;
+            return;
+        }
         if (s->trace && (request >> 8 & 0x1f)) {
             say(s, "register request %04x %04x %04x", request, value, index);
         }
@@ -232,6 +242,26 @@ static void btfw_data(USBDevice *dev, USBPacket *p)
     after(s);
 }
 
+/* qom-set drop=MS[:N], at any time: the chip loses its power for a moment, as an AR3012 did on 2026-12-29. It leaves the bus and is
+ * back in its ROM, silent for MS more, and doesn't take the first N files */
+static void drop(Object *o, const char *v, Error **errp)
+{
+    BTFW *s = USB_BTFW(o);
+    char *end;
+    unsigned ms = strtoul(v, &end, 10), n = *end == ':' ? strtoul(end + 1, &end, 10) : 0;
+    if (end == v || *end || !s->dev.attached || s->m.away) {
+        error_setg(errp, "usb-btfw: drop=MS[:N], and only while it is there");
+        return;
+    }
+    s->silent_ms = ms;
+    s->blocked = n;
+    say(s, "drop: loses its power (%s), then silent for %u ms, %u loads not taken", s->m.running ? "runs" : "in its ROM", ms, n);
+    model_power_off(&s->m);
+    s->m.away = true;
+    s->held = false;
+    comes_back(s);
+}
+
 static void btfw_realize(USBDevice *dev, Error **errp)
 {
     BTFW *s = USB_BTFW(dev);
@@ -282,7 +312,7 @@ static void btfw_realize(USBDevice *dev, Error **errp)
     s->high = s->full;
     s->high.bcdUSB = 0x0200;
     s->high.confs = &config_high;
-    s->desc = (USBDesc) { .id = { .idVendor = s->m.vid, .idProduct = s->m.pid, .bcdDevice = s->m.kind == M_QCA && s->m.running ? 2 : 1, .iManufacturer = 1, .iProduct = 2 },
+    s->desc = (USBDesc) { .id = { .idVendor = s->m.vid, .idProduct = s->m.pid, .bcdDevice = s->m.kind == M_QCA && !s->m.rome && s->m.running ? 2 : 1, .iManufacturer = 1, .iProduct = 2 },
                           .full = &s->full, .high = &s->high, .str = strings };
     dev->usb_desc = &s->desc;
     usb_desc_init(dev);
@@ -331,6 +361,7 @@ static void btfw_class_init(ObjectClass *klass, const void *data)
     dc->desc = "Intel, Realtek, MediaTek or Qualcomm Bluetooth controller waiting for its firmware";
     set_bit(DEVICE_CATEGORY_MISC, dc->categories);
     device_class_set_props(dc, props);
+    object_class_property_add_str(klass, "drop", NULL, drop);
 }
 
 static const TypeInfo info = { .name = TYPE_USB_BTFW, .parent = TYPE_USB_DEVICE, .instance_size = sizeof(BTFW), .class_init = btfw_class_init };

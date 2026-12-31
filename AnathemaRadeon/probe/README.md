@@ -12,6 +12,19 @@ for `aperture-only`. The probe reads status registers through BAR5. On a
 24 GiB GPU with a 256 MiB BAR0 the discovery table lies outside the aperture,
 so expect a diagnostic and no IP table. This mode never starts a render queue.
 
+## Register segments in the parser
+
+Each parsed block retains the first three register bases in dwords.
+Use `num_base` to distinguish a missing segment from a present zero.
+For example, the MMHUB 2.3 framebuffer layout uses segment 1, while
+the DCN 3.2 display layout uses segment 2. A segment number alone
+cannot identify a hardware revision or authorize a register read.
+
+Segment 1 is appended to preserve the offsets of the existing fields.
+This changes the in-memory `rp_block` layout. Rebuild the parser and
+its consumers together. The published `IPDiscovery` strings continue to
+show the first base and the number of bases.
+
 ## Reading the version report
 
 Keep each service's report with its own PCI device. For each hardware block,
@@ -37,6 +50,26 @@ IOMatchCategory, so it does not get in the way of other display drivers.
 - Log lines `AnathemaRadeonP0: ...`, properties `Versions`, `IPDiscovery`, `Firmware`, `VBIOS`, `VRAMMiB`, `Result`.
 - Boot args: `radeonprobe=off` (do nothing), `radeonprobe=mmindex` (table through MM_INDEX), `radeonprobe=bar2` (QEMU
   test with `-device ati-vga` only: registers from BAR2).
+
+`Versions` lists the display controller (`DCN`) and, when present, the memory hub
+(`MMHUB`) separately. The new field follows `NBIF` and uses the same die 0,
+instance 0 rule. Older probes omit it. Report these versions from the same
+adapter as GC and SDMA. They can help select the display headers to check
+without sharing the addresses in `IPDiscovery`. They do not establish which
+pipes are active or whether an engine can run.
+
+`IPSummary` is a separate optional string, for example
+`OSSSYS 6.1.0 VCN rows 2 marked 1`. The first value is the interrupt
+controller version at die 0, instance 0. `none` means that primary entry
+is missing. The counts cover all retained VCN rows and the subset with
+a nonzero harvest mark. They cannot tell you which row was marked or
+how many engines work. Older probes omit the property. Keep it with
+`Versions` from the same observation.
+
+`Firmware` lists candidate names from the version tables. For example,
+DCN 2.1.0 matches both `renoir_dmcub` and `green_sardine_dmcub`. The
+count includes both alternatives. P0 does not check which files a driver
+needs, whether they are present or whether any were loaded.
 
 Build: `XNU=... IOKIT_HEADERS=... probe/build.sh`. Tests: `host-tests/run.sh` (ASan/UBSan, hand-built tables, no device
 data). Linux comparison on the same machine: `sudo linux-ref.sh` (do not commit its output).

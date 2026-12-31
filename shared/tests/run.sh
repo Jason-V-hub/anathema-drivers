@@ -14,7 +14,7 @@ python3 -I ../fw_pins.py "$t/pins.c"
 ${CC:-cc} -Wall -Wextra -Werror -fsanitize=address,undefined -I.. fw_check_test.c ../fw_check.c "$t/pins.c" -o "$t/fw"
 # a kext gets the files of its own cards only, and not more than fw_file.cpp has places for
 for k in AnathemaWiFi AnxWiFi80211 AnathemaBTFirmware; do python3 -I ../fw_pins.py "$t/$k.c" $k; done
-[ "$(grep -c '{ "\(ibt-\|rtl\|BT_RAM_CODE_\|AthrBT_\|ramps_\)' "$t/AnathemaBTFirmware.c")" = "$(grep -c '{ "' "$t/AnathemaBTFirmware.c")" ]
+[ "$(grep -c '{ "\(ibt-\|rtl\|BT_RAM_CODE_\|AthrBT_\|ramps_\|qca2066-\|rampatch_usb_\|nvm_usb_\)' "$t/AnathemaBTFirmware.c")" = "$(grep -c '{ "' "$t/AnathemaBTFirmware.c")" ]
 ! grep -q '"ibt-' "$t/AnathemaWiFi.c" "$t/AnxWiFi80211.c"
 [ "$(sed -n 's/.*kMaxPins = \([0-9]*\).*/\1/p' ../fw_file.cpp)" = "$(sed -n 's/.*<= \([0-9]*\):.*kMaxPins/\1/p' ../fw_pins.py)" ]
 "$t/fw" $(python3 -I -c '
@@ -41,7 +41,7 @@ for k in ("AnathemaWiFi", "AnxWiFi80211"):
 # the Bluetooth driver: the same for USB; its class entry stands for all of Realtek's and MediaTek's own
 p = plistlib.load(open("../../AnathemaBTFirmware/Info.plist", "rb"))["IOKitPersonalities"].values()
 # one row for all ids of a vendor and maker: with one an id they filled the collection's description of its kexts, and there was no collection
-rows = [(q["idVendor"], "AnathemaMediaTek" in q, "AnathemaQualcomm" in q) for q in p if "idVendor" in q]
+rows = [(q["idVendor"], "AnathemaMediaTek" in q, "AnathemaQualcomm" in q, "AnathemaUntested" in q) for q in p if "idVendor" in q]
 assert len(rows) == len(set(rows)), "two rows for one vendor and maker"
 one = [(q["idVendor"], i) for q in p if "idVendor" in q for i in q.get("idProductArray") or [q["idProduct"]]]
 assert len(one) == len(set(one)), "an id for two makers"

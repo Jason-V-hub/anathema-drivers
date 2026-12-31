@@ -55,7 +55,7 @@ printf '%s\n' '// SPDX-License-Identifier: MIT' '#include <stdio.h>' '#include <
 "${CC:-cc}" -std=gnu11 "${flags[@]}" -c lkpi/fbguard.c -o "$tmp/fbguard.o"
 "${CC:-cc}" -std=gnu11 "${flags[@]}" tests/desktop_guard.c "$tmp/fbguard.o" -o "$tmp/test"
 "$tmp/test"
-sed -n '/^xb_boot_fb(/,/^}/p' xb/xb_xnu.cpp | sed 's/^xb_boot_fb(/int xb_boot_fb(/' > "$tmp/boot_console.inc"
+sed -n '/^xb_boot_console(/,/^}/p; /^xb_boot_fb(/,/^}/p' xb/xb_xnu.cpp | sed 's/^xb_boot_/int xb_boot_/' > "$tmp/boot_console.inc"
 "${CXX:-c++}" -std=gnu++17 "${flags[@]}" tests/boot_console.cpp "$tmp/fbguard.o" -o "$tmp/test"
 "$tmp/test"
 "${CC:-cc}" -std=gnu11 "${flags[@]}" tests/guard_read.c -o "$tmp/test"
@@ -70,6 +70,9 @@ sed -n '/^read_pipe_reg(/,/^}/p; /^read_pipes(/,/^}/p' xkpi_guard.c | sed 's/^re
 "${CXX:-c++}" -std=gnu++17 "${flags[@]}" tests/present_source_test.cpp -o "$tmp/test"
 "$tmp/test"
 "${CC:-cc}" -std=gnu11 "${flags[@]}" tests/read_pipes.c lkpi/fbguard.c -o "$tmp/test"
+"$tmp/test"
+
+"${CXX:-c++}" -std=gnu++17 "${flags[@]}" tests/apu_primary.cpp "$tmp/fbguard.o" -o "$tmp/test"
 "$tmp/test"
 
 # Run the XTX transport and identity checks with both P0 build configurations.

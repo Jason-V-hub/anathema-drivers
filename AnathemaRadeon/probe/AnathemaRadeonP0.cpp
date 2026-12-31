@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // AnathemaRadeonP0: first step towards an AMD Radeon driver (P0). Matches every AMD display-class
 // PCI function, reads what amdgpu reads before it initialises anything, logs it and publishes it as properties:
-// PCI ids, BARs, VRAM size, the IP discovery table (block versions), the firmware files amdgpu would request and the
+// PCI ids, BARs, VRAM size, the IP discovery table (block versions), candidate firmware names and the
 // VBIOS from ACPI VFCT. It never initialises the GPU and keeps no mapping after start().
 //
 // Writes: none by default. BAR5 is mapped read-only and the table is read through the BAR0 aperture when it lies inside.
@@ -28,6 +28,7 @@ uint32_t AcpiGetTable(char *signature, uint32_t instance, void **table);
 }
 
 #include "dcn32_log.h"
+#include "version_report.h"
 
 #define LOG(fmt, ...) IOLog("AnathemaRadeonP0: " fmt "\n", ##__VA_ARGS__)
 
@@ -219,23 +220,15 @@ bool AnathemaRadeonP0::start(IOService *provider)
 			}
 		}
 		if (ips) { setProperty("IPDiscovery", ips); ips->release(); }
-		static const struct { unsigned id; const char *n; } key[] = { {11, "GC"}, {271, "DCN"}, {255, "PSP"}, {1, "SMU"},
-		                                                              {42, "SDMA"}, {12, "VCN"}, {21, "VPE"}, {108, "NBIF"} };
-		int at = 0;
-		s[0] = 0;
-		for (auto &k : key) {
-			int v = rp_version(res, k.id);
-			if (v < 0) continue;
-			int written = snprintf(s + at, sizeof(s) - at, "%s %d.%d.%d ", k.n, v >> 16, (v >> 8) & 0xff, v & 0xff);
-			if (written < 0 || (size_t)written >= sizeof(s) - at) break;
-			at += written;
-		}
+		rp_format_versions(res, s, sizeof(s), snprintf);
 		LOG("versions: %s", s);
 		setProperty("Versions", s);
+		if (rp_format_ip_summary(res, s, sizeof(s), snprintf))
+			setProperty("IPSummary", s);
 		FwCtx f = { OSArray::withCapacity(16), "", 0 };
 		int n = rp_firmware(res, fwOne, &f);
 		if (f.at) LOG("  fw%s", f.line);
-		LOG("firmware: %d files amdgpu would request (gc/psp/smu/sdma/vcn/vpe by IP version, dcn by DMUB table)", n);
+		LOG("firmware: %d candidate names (IP version and DCN/DMUB table matches)", n);
 		if (f.list) { setProperty("Firmware", f.list); f.list->release(); }
 	}
 

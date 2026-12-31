@@ -15,6 +15,15 @@ export JOBS=${JOBS:-$(nproc)} DRMKMOD=$src/drm-kmod FBSD_SYS=$src/freebsd-src/sy
 export UBSAN_OPTIONS=print_stacktrace=1
 SAN="-fsanitize=address,undefined -fno-sanitize-recover=all -g"
 
+# The earlier scanout suite runs before the pinned AMD headers are fetched.
+echo "== desktop display register layouts"
+(
+  export CC CXX ASIC_REG="$DRMKMOD/drivers/gpu/drm/amd/include/asic_reg"
+  bash "$T/run_desktop_regs.sh"
+  bash "$T/run_xtx_guard.sh"
+  bash "$T/run_mes_gate.sh"
+)
+
 echo "== rules of single files"
 cd "$T"
 for t in screens_test gate_rules smu_rules; do
@@ -25,6 +34,9 @@ for t in test_edp_aux test_radeon_bl; do
   $CXX -std=gnu++17 -Wall -Werror $SAN -o "$out/$t" $t.cpp
   "$out/$t"
 done
+sed -n '/^AnathemaRadeon::probe/,/^}/p' "$R/AnathemaRadeon.cpp" >"$out/probe.inc"
+$CXX -std=gnu++17 -Wall -Werror $SAN -I"$out" -o "$out/probe_test" probe_test.cpp
+"$out/probe_test"
 $CC -Wall -Werror $SAN -I"$R/user" -pthread -o "$out/andrm_test" andrm_test.c "$R/user/andrm.c"
 "$out/andrm_test"
 
@@ -74,6 +86,7 @@ start nowalkreach CEZ_OPEN=1 "$P" sdma reach; start reusealias CEZ_REUSE=1 "$P" 
 start deskbeside CEZ_DESK=3 "$P" sdma apart; start deskalways CEZ_DESK=1000 "$P" sdma apart	# another program between a program's own two jobs; the second must fail: below
 start brimbeside CEZ_DESK=1 "$P" sdma brim; start brimkept CEZ_DESK=200 "$P" sdma brim; start brimswap CEZ_DESK=1 CEZ_SWAP=1 "$P" sdma brim	# a desktop makes buffers meanwhile; the second and third must fail: below
 start noreport radeonprivint=0 "$P" sdma reggfx
+start barcelo CEZ_DEVICE=15e7 "$P" sdma prog; start biosother CEZ_DEVICE=15e7 CEZ_VFCT=1638 "$P" sdma prog	# the sister chip; its BIOS tables for another chip: must fail
 for t in fuzz work; do start $t CEZ_SEED=1 CEZ_CALLS=2000 "$P" sdma $t; done
 wait
 start waits CEZ_SECS=10 "$P" sdma wait	# measures waiting times: alone
@@ -98,7 +111,7 @@ for n in nowipeleftover nowipeapart nowipeaparthung1 nowipeaparthung2 nowipeapar
   if [ -e "$out/$n.failed" ] && grep -q "524288 of 524288 words are the other's marks\|still runs: .* found: vector registers 131072 of" "$out/$n.log"; then rm "$out/$n.failed"; echo "ok      $n fails, as it must"
   else echo "$n.log: this run must find the other program's marks" >>"$out/$n.log"; touch "$out/$n.failed"; fi
 done
-for n in "nowalkreach FAILED.*vm_faults" "reusealias FAILED.*hit == 0" "deskalways FAILED.*rest == UNITWORDS" "brimkept FAILED.*i < 100" "brimswap FAILED.*round for ever"; do
+for n in "nowalkreach FAILED.*vm_faults" "reusealias FAILED.*hit == 0" "deskalways FAILED.*rest == UNITWORDS" "brimkept FAILED.*i < 100" "brimswap FAILED.*round for ever" "biosother Unable to locate a BIOS ROM"; do
   t=${n#* } n=${n%% *}
   if [ -e "$out/$n.failed" ] && grep -q "$t" "$out/$n.log"; then rm "$out/$n.failed"; echo "ok      $n fails, as it must"
   else echo "$n.log: this run must fail at '$t'" >>"$out/$n.log"; touch "$out/$n.failed"; fi
@@ -129,6 +142,11 @@ lines=$(grep -c "AnathemaRadeon: gate:" "$out/refused.log" || true)
 # eight threads fail the same way at the same time: each way is written down once
 twice=$(grep -o "gate: ioctl .* failed: .*" "$out/kinds.log" | sort | uniq -d)
 [ -z "$twice" ] || { echo "kinds.log: written down twice: $twice" >>"$out/kinds.log"; touch "$out/kinds.failed"; }
+# amdgpu does with Barcelo what it does with Cezanne: the same firmware, guard, power messages and register counts, line by line
+same() { sed -E 's/15e7|1638/ID/gI; s/Barcelo|Cezanne/CHIP/g; s/0x[0-9a-f]{9,}/ADDR/g' "$out/$1.log"; }
+if ! grep -q 1002:15e7 "$out/barcelo.log" || ! diff <(same prog) <(same barcelo) >"$out/barcelo.diff"; then
+  { echo "barcelo.log differs from prog.log by more than the chip's id and name:"; head -20 "$out/barcelo.diff"; } >>"$out/barcelo.log"; touch "$out/barcelo.failed"
+fi
 bad=0
 for n in "${runs[@]}"; do
   [ -e "$out/$n.failed" ] || continue

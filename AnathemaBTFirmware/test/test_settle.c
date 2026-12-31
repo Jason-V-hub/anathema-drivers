@@ -158,6 +158,12 @@ int main(void)
 	struct btfw_ops deaf = ops; deaf.control = 0;
 	extern int deaf_control(void *, const uint8_t *, uint32_t, uint32_t); deaf.control = deaf_control; b.ops = &deaf;
 	IS(btfw_identify(&b), BTFW_FAILED); IS(now < 30000, true);
+	/* what an unknown one had to say before we came is read away between the tries */
+	fresh("identify, any maker, odd events waiting");
+	btfw_init(&b, &ops, 0, BTFW_ANY, 1);
+	for (int i = 0; i < 4; i++)
+		tell((const uint8_t *)"\xff\1\2\3\4\5", 6);
+	IS(btfw_identify(&b), BTFW_RUNNING);
 	printf("settle: %d checks, %d failed (a service without it lost its way in %d of 300)\n", checks, fails, unsettled);
 	return fails != 0;
 }

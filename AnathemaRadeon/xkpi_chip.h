@@ -11,7 +11,7 @@
 struct xkpi_guard_regs {
 	const char *name;
 	struct {
-		uint32_t cntl, config, viewport, pitch, addr, addr_hi, otg;
+		uint32_t cntl, config, viewport, pitch, addr, addr_hi, otg, start;
 	} pipe[XKPI_PIPES];
 	int mmhub_seg;
 	uint32_t mmhub[8];	/* FB_LOCATION_BASE, _TOP, FB_OFFSET, AGP_BASE, _BOT, _TOP, SYSTEM_APERTURE_LOW, _HIGH */

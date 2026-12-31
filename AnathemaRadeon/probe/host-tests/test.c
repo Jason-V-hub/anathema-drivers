@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../radeon_probe.h"
+#include "../version_report.h"
 
 static uint8_t bin[RP_DISCOVERY_TMR_SIZE];
 static size_t at;
@@ -59,6 +60,35 @@ static size_t build(const struct ipdef *ips, int n, int iv, int wide)
 	w16(10, at);
 	w16(8, sum(10, at - 10));
 	return at;
+}
+
+// MMHUB 2.3 uses segment 1. Exercise absent and extra segments in all three encodings.
+static void test_segments(void)
+{
+	struct rp_result r;
+	char err[128];
+	memset(&r, 0xa5, sizeof(r));
+	for (int layout = 0; layout < 3; layout++) {
+		int wide = layout == 2;
+		for (int n = 4; n >= 0; n--) {
+			const struct ipdef hub = {34, 0, 2, 3, 0, 0, 0, (unsigned)n};
+			size_t size = build(&hub, 1, layout ? 4 : 3, wide);
+			// High bits belong to the base in narrow records. Wide records
+			// keep 30 bits. For n == 4 make the second base a present zero.
+			uint32_t middle = n == 4 ? (wide ? 0xc0000000 : 0) : 0xc0005678;
+			size_t stride = wide ? 8 : 4, first = size - n * stride;
+			if (n >= 1) w32(first, 0x40001000);
+			if (n >= 2) w32(first + stride, middle);
+			if (n >= 3) w32(first + 2 * stride, 0x80001002);
+			w16(14, sum(0x60, size - 0x60));
+			w16(8, sum(10, size - 10));
+			assert(rp_parse_discovery(bin, size, &r, err, sizeof(err)) == 0 && r.count == 1);
+			assert(r.block[0].num_base == n);
+			assert(r.block[0].base0 == (n < 1 ? 0 : wide ? 0x1000u : 0x40001000u));
+			assert(r.block[0].base1 == (n < 2 || n == 4 ? 0 : wide ? 0x5678u : 0xc0005678u));
+			assert(r.block[0].base2 == (n < 3 ? 0 : wide ? 0x1002u : 0x80001002u));
+		}
+	}
 }
 
 static char seen[512];
@@ -319,6 +349,7 @@ static void test_inventory(void)
 
 int main(void)
 {
+	test_segments();
 	test_primary_versions();
 	test_inventory();
 	test_mp0();
@@ -333,6 +364,45 @@ int main(void)
 	assert(rp_version(&r, 11) == RP_IP_VERSION(11, 5, 2));
 	assert(rp_version(&r, 12) == RP_IP_VERSION(4, 0, 5));  // VCN: en/decode bits gone
 	assert(rp_version(&r, 271) == RP_IP_VERSION(3, 5, 0));
+	char versions[200];
+	rp_format_versions(&r, versions, sizeof(versions), snprintf);
+	assert(!strcmp(versions, "GC 11.5.2 DCN 3.5.0 PSP 14.0.4 SMU 14.0.4 SDMA 6.1.2 "
+	                         "VCN 4.0.5 VPE 6.1.3 NBIF 7.11.3 MMHUB 3.3.1 "));
+	// A short destination never publishes part of the next version.
+	rp_format_versions(&r, versions, sizeof("GC 11.5.2 DCN"), snprintf);
+	assert(!strcmp(versions, "GC 11.5.2 "));
+	// A secondary MMHUB instance alone does not supply its primary version.
+	assert(r.block[8].hw_id == MMHUB_HWID);
+	r.block[8].instance = 1;
+	rp_format_versions(&r, versions, sizeof(versions), snprintf);
+	assert(!strcmp(versions, "GC 11.5.2 DCN 3.5.0 PSP 14.0.4 SMU 14.0.4 SDMA 6.1.2 "
+	                         "VCN 4.0.5 VPE 6.1.3 NBIF 7.11.3 "));
+	r.block[8].instance = 0;
+	// The primary interrupt version and video inventory do not change Versions.
+	assert(rp_format_ip_summary(&r, versions, sizeof(versions), snprintf));
+	assert(!strcmp(versions, "OSSSYS 6.1.0 VCN rows 1 marked 0"));
+	assert(!rp_format_ip_summary(&r, versions, strlen(versions), snprintf) && !versions[0]);
+	assert(r.block[9].hw_id == OSSSYS_HWID && r.block[5].hw_id == VCN_HWID);
+	r.block[9].instance = 1;
+	r.block[5].harvest = 2;
+	assert(rp_format_ip_summary(&r, versions, sizeof(versions), snprintf));
+	assert(!strcmp(versions, "OSSSYS none VCN rows 1 marked 1"));
+	// A second VCN row changes the total. Swapping the mark leaves both counts unchanged.
+	assert(r.count < RP_MAX_BLOCKS);
+	r.block[r.count] = r.block[5];
+	r.block[r.count].instance = 1;
+	r.block[r.count++].harvest = 0;
+	assert(rp_format_ip_summary(&r, versions, sizeof(versions), snprintf));
+	assert(!strcmp(versions, "OSSSYS none VCN rows 2 marked 1"));
+	r.block[5].harvest = 0;
+	r.block[r.count - 1].harvest = 1;
+	assert(rp_format_ip_summary(&r, versions, sizeof(versions), snprintf));
+	assert(!strcmp(versions, "OSSSYS none VCN rows 2 marked 1"));
+	--r.count;
+	r.block[9].instance = 0;
+	struct rp_result empty = {0};
+	assert(rp_format_ip_summary(&empty, versions, sizeof(versions), snprintf));
+	assert(!strcmp(versions, "OSSSYS none VCN rows 0 marked 0"));
 	assert(!r.block[0].base2 && r.block[1].base2==0x2002);
 	assert(r.block[0].base0 == 0x1000 && r.block[11].variant == 1 && r.block[11].subrev == 2);
 	seen[0] = 0;
@@ -359,6 +429,16 @@ int main(void)
 		                     "PSP:psp_14_0_0_ta", "SDMA:sdma_6_1_0", "VCN:vcn_4_0_5", "VPE:vpe_6_1_0", "DCN:dcn_3_5_dmcub" };
 		for (unsigned i = 0; i < sizeof(ws) / sizeof(ws[0]); i++) { if (!strstr(seen, ws[i])) printf("missing %s\n", ws[i]); assert(strstr(seen, ws[i])); }
 		assert(fws == 13 && !strstr(seen, "SMU:"));
+	}
+
+	// One DCN version can list alternatives. Count both names even without a GC version.
+	{
+		const struct ipdef dmu = {271, 0, 2, 1, 0, 0, 0, 3};
+		size_t len = build(&dmu, 1, 4, 0);
+		assert(rp_parse_discovery(bin, len, &r, err, sizeof(err)) == 0);
+		seen[0] = 0;
+		assert(rp_firmware(&r, collect, NULL) == 2);
+		assert(!strcmp(seen, "DCN:renoir_dmcub DCN:green_sardine_dmcub "));
 	}
 
 	// 2. version 3 and 64-bit bases (version 4 flag): base truncated to 30 bits like amdgpu

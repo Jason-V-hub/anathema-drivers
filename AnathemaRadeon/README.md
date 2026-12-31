@@ -91,10 +91,17 @@ sent it is out, the others go on (`xkpi_sched.c`). The whole GPU is never reset:
 **Tests without the chip**: `tests/cez/README.md`, amdgpu's own code on a pretend Cezanne, as a Linux program and in macOS.
 
 **Vega APUs** (Raven, Raven2, Picasso, Renoir, Lucienne, Cezanne, Barcelo) are in the chip table and compile; Cezanne has run on one laptop's chip in a virtual machine (desktop on the panel), the others never.
+**Barcelo** (1002:15e7) is off: without the boot argument `radeonbarcelo=1` this driver, AnathemaFB and AnathemaAccel leave it alone, whatever `radeon=` and `anfb=` say; with it they
+treat it exactly as Cezanne, screen and desktop included. amdgpu's sources know no difference between the two but the PCI id. So far only the pretend chip has run as Barcelo (`CEZ_DEVICE=15e7`).
 Their firmware: `fetch_firmware.py OUT green_sardine` (Cezanne and Barcelo), `renoir`, `picasso`, `raven`, `raven2`.
 
 **Licences.** The build fails when the compiler read a file that is GPL only (`check_licences` in build.py). Four such headers of
 drm-kmod are replaced by our own in `own/`, written from the code that uses them.
+
+The offsets and command numbers named in `probe/xtx_smu_plan.h` and `probe/README.md` come from
+[tinygrad](https://github.com/tinygrad/tinygrad/tree/a65049c3d2c8bb025b05ab706630c6c42f49cc06) (commit a65049c3), MIT
+licence ([LICENSE](https://github.com/tinygrad/tinygrad/blob/a65049c3d2c8bb025b05ab706630c6c42f49cc06/LICENSE)):
+"Copyright (c) 2024, the tiny corp".
 
 Who may connect with `radeonapps=1`: root, WindowServer's account (`_windowserver`, it composites on this GPU) and programs signed
 with the entitlement `net.summyt.anathema.radeon`. Everyone else gets `kIOReturnNotPrivileged`. `radeonapps=2` lets every local
@@ -127,7 +134,7 @@ The standalone Vulkan test above only checks the stages it runs.
 The [desktop test](https://github.com/destinal/anathema/blob/9a6a87ea8c69c104b7bc84593dc1ce4cbd04158f/PROGRESS.md#L86)
 used a real Cezanne GPU (`1002:1638`) passed through to a virtual machine, with the laptop's own panel.
 Bare metal and other panels still need testing. [Barcelo](xkpi_amdgpu.c) (`1002:15e7`) shares the GC9, DCN 2.1
-and SMU 12 entries with Cezanne. [The PCI match](Info.plist) has Cezanne and the 860M, and only Cezanne is in
+and SMU 12 entries with Cezanne. [The PCI match](Info.plist) has Cezanne, Barcelo and the 860M, and only Cezanne (and Barcelo with `radeonbarcelo=1`) is in
 [the panel and desktop defaults](../shared/radeon_desk.h). A chip table entry alone cannot enable the desktop.
 
 ## Sleep (`radeonsleep=<n>`, off by default)

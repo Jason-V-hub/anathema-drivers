@@ -654,7 +654,12 @@ t_queue(void)
 		xkpi_gate_close(b[i].cl);
 	}
 	printf("queue: of %d other programs %d lost a job and were told\n", OTHERS, told);
-	CHECK(told == 0 && cez_stats(cez_host_chip())->queue_resets == 1);
+	CHECK(told == 0);
+	/* in macOS (cez_mac.c) the chip can't be asked, its driver's log has the reset */
+	if (cez_host_chip() != NULL)
+		CHECK(cez_stats(cez_host_chip())->queue_resets == 1);
+	else
+		printf("queue: look for exactly one ring reset in the driver's log\n");
 	xkpi_gate_close(a.cl);
 }
 

@@ -35,6 +35,14 @@ static uint16_t sum16(const uint8_t *p, size_t n)
 static uint16_t rd16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
 static uint32_t rd32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
 
+// The parser has already checked the complete list. Wide entries use the low 30 bits.
+static uint32_t ip_base(const uint8_t *bases, unsigned count, unsigned segment, int wide)
+{
+	if (segment >= count) return 0;
+	uint32_t low = rd32(bases + segment * (wide ? 8 : 4));
+	return wide ? low & 0x3fffffff : low;
+}
+
 // one table from binary_header.table_list: offset 0 = absent; else signature/id at +0 and a checksum over `size`
 // bytes, where `size` is read at size_at (u16 or u32) unless fixed is set
 static int check_table(const uint8_t *bin, size_t len, const table_info *ti, uint32_t sig, int size_at, int size32,
@@ -103,8 +111,9 @@ int rp_parse_discovery(const uint8_t *bin, size_t len, struct rp_result *out, ch
 				b->subrev = ih->version >= 3 ? e->sub_revision : 0;
 				b->harvest = ih->version < 3 ? ((const struct ip *)e)->harvest : 0;
 				b->num_base = e->num_base_address;
-				b->base0 = !e->num_base_address ? 0 : wide ? (uint32_t)rd32(bin + at + 8) & 0x3FFFFFFF : rd32(bin + at + 8);
-				b->base2 = e->num_base_address < 3 ? 0 : wide ? rd32(bin + at + 24) & 0x3FFFFFFF : rd32(bin + at + 16);
+				b->base0 = ip_base(bin + at + 8, b->num_base, 0, wide);
+				b->base1 = ip_base(bin + at + 8, b->num_base, 1, wide);
+				b->base2 = ip_base(bin + at + 8, b->num_base, 2, wide);
 			}
 			at = next;
 		}

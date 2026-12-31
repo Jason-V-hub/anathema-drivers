@@ -187,6 +187,8 @@ AnathemaRadeon::probe(IOService *provider, SInt32 *score)
 	IOPCIDevice *pci = OSDynamicCast(IOPCIDevice, provider);
 	const bool ours = pci != NULL &&
 	    radeonDeskDefault(pci->configRead16(kIOPCIConfigVendorID), pci->configRead16(kIOPCIConfigDeviceID));
+	if (pci != NULL && radeonLeftAlone(pci->configRead16(kIOPCIConfigVendorID), pci->configRead16(kIOPCIConfigDeviceID)))
+		return NULL;
 	if (aks_boot_arg("radeon", mode, sizeof(mode)) <= 0) {
 		if (!ours)
 			return NULL;

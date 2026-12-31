@@ -33,6 +33,8 @@ invalidation, a ring entry read before it was written, a write pointer inside a 
 | `flood`, `maps` | jobs without end; mappings without end, and lists of sync objects |
 | `fuzz`, `work` | random calls, and calls that are nearly right (`CEZ_SEED`, `CEZ_CALLS`) |
 
+`CEZ_DEVICE=15e7`: the chip says it is Barcelo, Cezanne's sister (`CEZ_DEVICE=15e7 tests/run.sh SRC OUT`: the whole list on it); `CEZ_VFCT`: the chip its BIOS table is for.
+
 `CEZ_BREAK` (cez.h) sets from the start what the chip shall not do; 4 = the power controller never answers, 8 = the reset of the graphics block changes nothing.
 
 | File | |
