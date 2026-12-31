@@ -694,10 +694,13 @@ int model_gpu(void)
                 break;
             }
             if (rc == GM_WAIT) { ch->waiting = 1; break; }
-            if (((e[0] & ~3u) - (NvU32)(ch->gpfifo - CHAN_GPFIFO + CHAN_SLOTS)) % SLOT_SIZE == SLOT_END) ch->inside = 0;
+            const int last = ((e[0] & ~3u) - (NvU32)(ch->gpfifo - CHAN_GPFIFO + CHAN_SLOTS)) % SLOT_SIZE == SLOT_END;   /* of a job */
+            if (last) ch->inside = 0;
             ch->at = 0;
             ch->get = (ch->get + 1) % ch->entries;
             if (model_turing) userd[USERD_GP_GET / 4] = ch->get;
+            /* who saw that job end can have queued the next one by now: it's work that starts, too, and must not slip past the mark */
+            if (last && model_endless && ch->get != userd[USERD_GP_PUT / 4]) { model_endless = 0; stuckChan = i; stuckSince = modelMs(); break; }
         }
         if (stuckChan >= 0) break;
     }

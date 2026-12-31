@@ -1449,7 +1449,13 @@ static void levels(int)
     CHECK(model_interleaved == 1 && model_channels(2) == 1 && model_channels(0) == 2);
     for (Party *p : { &ws, &a, &b }) { CHECK(turn(*p, 1000) < 1000); CHECK(!IOServiceClose(p->c)); }
 }
-static void onCard(void) { for (int i = 0; i < 2000 * patience() && __atomic_load_n(&model_endless, __ATOMIC_ACQUIRE); i++) usleep(1000); }       // the endless job has begun
+// The endless job has begun. If not, the mark is still there for whatever starts next, a harmless program's job for one: that is no test any more
+static void onCard(void)
+{
+    const uint64_t t0 = msNow();
+    while (__atomic_load_n(&model_endless, __ATOMIC_ACQUIRE) && msNow() - t0 < 30000) usleep(1000);
+    CHECK(!__atomic_load_n(&model_endless, __ATOMIC_ACQUIRE));
+}
 static void endlessDraw(int)
 {
     ruleArg();
