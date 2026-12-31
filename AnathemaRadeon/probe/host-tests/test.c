@@ -8,15 +8,8 @@
 #include <string.h>
 #include "../radeon_probe.h"
 #include "../version_report.h"
+#include "discovery_fixture.h"
 
-static uint8_t bin[RP_DISCOVERY_TMR_SIZE];
-static size_t at;
-static void w8(size_t o, unsigned v) { bin[o] = (uint8_t)v; }
-static void w16(size_t o, unsigned v) { w8(o, v); w8(o + 1, v >> 8); }
-static void w32(size_t o, uint32_t v) { w16(o, v); w16(o + 2, v >> 16); }
-static uint16_t sum(size_t o, size_t n) { uint16_t s = 0; while (n--) s += bin[o++]; return s; }
-
-struct ipdef { unsigned hw, inst, maj, min, rev, var, sub, nbase; };
 // GC 11.5.2, DCN 3.5.0 (DMU), PSP/SMU 14.0.4, SDMA 6.1.2, VCN 4.0.5 (revision with "encode disabled" bit 0x80 set,
 // amdgpu strips bits 7:6), VPE 6.1.3, NBIF, MMHUB, OSSSYS, HDP, a second VCN instance-less entry
 static const struct ipdef krackan[] = {
@@ -32,35 +25,6 @@ static const struct ipdef strix[] = {
 	{42, 0, 6, 1, 0, 0, 0, 1}, {12, 0, 4, 0, 5 | 0x80, 0, 0, 2}, {21, 0, 6, 1, 0, 0, 0, 1}, {108, 0, 7, 11, 0, 0, 0, 2},
 	{34, 0, 3, 3, 0, 0, 0, 1}, {40, 0, 6, 1, 0, 0, 0, 1}, {41, 0, 6, 1, 0, 0, 0, 1},
 };
-
-// binary_header, ip_discovery_header (version iv, 64-bit bases if wide), one die; returns binary size
-static size_t build(const struct ipdef *ips, int n, int iv, int wide)
-{
-	memset(bin, 0, sizeof(bin));
-	size_t ih = 0x60, die = ih + 0x50;  // header 0x34 bytes, ip header 0x4c; leave gaps like the real table
-	w32(ih, 0x53445049); w16(ih + 4, iv); w32(ih + 8, 0); w16(ih + 12, 1);
-	w16(ih + 14, 0); w16(ih + 16, die);  // die_info[0]
-	if (wide) w8(ih + 14 + 64, 1);       // base_addr_64_bit after die_info[16]
-	w16(die, 0); w16(die + 2, n);
-	at = die + 4;
-	for (int i = 0; i < n; i++) {
-		w16(at, ips[i].hw); w8(at + 2, ips[i].inst); w8(at + 3, ips[i].nbase);
-		w8(at + 4, ips[i].maj); w8(at + 5, ips[i].min); w8(at + 6, ips[i].rev); w8(at + 7, ips[i].sub | ips[i].var << 4);
-		at += 8;
-		for (unsigned k = 0; k < ips[i].nbase; k++) {
-			if (wide) { w32(at, 0x1000 * (i + 1) + k); w32(at + 4, 0xabc0); at += 8; }  // upper half: ASIC-specific bits
-			else { w32(at, 0x1000 * (i + 1) + k); at += 4; }
-		}
-	}
-	size_t ipsize = at - ih;
-	w16(ih + 6, ipsize);
-	// binary header: signature, version 1.0, checksum, size, table_list[IP_DISCOVERY]
-	w32(0, 0x28211407); w16(4, 1); w16(6, 0);
-	w16(12, ih); w16(14, sum(ih, ipsize)); w16(16, ipsize);
-	w16(10, at);
-	w16(8, sum(10, at - 10));
-	return at;
-}
 
 // MMHUB 2.3 uses segment 1. Exercise absent and extra segments in all three encodings.
 static void test_segments(void)

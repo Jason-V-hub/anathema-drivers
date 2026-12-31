@@ -198,6 +198,17 @@ The resulting kext lacks the firmware needed for hardware.
 
     python3 -I build.py KEXT_OUT
 
+On Linux, the simulated chip build also compares P0 and amdgpu on two synthetic discovery tables.
+
+    python3 -I build.py --chip-test CHIP_OUT
+    CHIP_OUT/discovery apu
+    CHIP_OUT/discovery dgpu
+
+These commands need only the two source trees above. Each process checks the selected graphics and
+copy blocks, then calls the SDMA block's `early_init` on its own. The host checks the requested filename
+against P0's prediction and deliberately returns no file. The missing-image message is expected.
+This tests neither PCI matching nor hardware initialization.
+
 The [full CI suite](../.github/workflows/radeon.yml) also needs firmware for the simulated Cezanne.
 Use the default fetch to add it to the same source directory.
 

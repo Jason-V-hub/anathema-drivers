@@ -410,6 +410,7 @@ def host_test(out, chip=False):
     stub_o, stubs = make_stubs(hobjs, False, hdir, [x for x in hbase if x != '-w'] + ['-c'])
     hobjs.insert(-1, stub_o)  # before lset_end
     if chip:
+        link_discovery(out, hdir, hbase, cjobs, ren, hobjs)
         return link_chip(out, hdir, drm, hobjs, len(stubs))
     exe = os.path.join(hdir, 'selftest')
     cc = ['clang', '-O1', '-g', '-fno-pic', '-no-pie', '-I' + os.path.join(HERE, 'xb')]
@@ -420,6 +421,22 @@ def host_test(out, chip=False):
     print(f'host: {len(objs)} objects, {len(clash)} names renamed, {len(stubs)} panic stubs; running {exe}')
     rc = subprocess.run([exe], timeout=300).returncode
     sys.exit(rc)
+
+
+def link_discovery(out, hdir, hbase, cjobs, ren, hobjs):
+    """Compare P0 with the linked amdgpu on Linux, using only in-memory fixtures."""
+    tests = os.path.join(HERE, 'tests')
+    src, amd_obj, extra = next(job for job in cjobs if os.path.basename(job[0]) == 'amdgpu_discovery.c')
+    obj = os.path.join(hdir, 'discovery_amd.o')
+    subprocess.run(hbase + extra + ['-I' + os.path.dirname(src), os.path.join(tests, 'discovery_amd.c'),
+                                    '-o', obj], check=True)
+    check_licences([amd_obj, obj])
+    subprocess.run(['llvm-objcopy', '--redefine-syms=' + ren, obj], check=True)
+    subprocess.run(['clang', '-O1', '-g', '-fno-pic', '-no-pie', '-I' + HERE, '-o', os.path.join(out, 'discovery'),
+                    os.path.join(HERE, 'xb', 'xb_host.c'), os.path.join(HERE, 'probe', 'radeon_probe.c'),
+                    os.path.join(tests, 'discovery_host.c'), obj] + hobjs +
+                   ['-lpthread', '-Wl,--wrap=amdgpu_device_rreg,--wrap=amdgpu_device_vram_access,--wrap=xb_firmware'],
+                   check=True)
 
 
 def link_chip(out, hdir, drm, hobjs, nstubs):
