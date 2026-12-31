@@ -42,7 +42,9 @@ What it measures while running is in `ioreg -l | grep AnathemaXe` (clock, job ti
 - one machine tested in full (a7ad). On a7a8 the start tests passed on one laptop (`anxeself=7`: copy engine 200 of 200, render engine 200 of 200,
   user client 60 jobs); no Vulkan, Metal or display part has run there. The list is `shared/xe_chips.h`; other Xe-LP chips are left out
   on purpose until somebody runs them
-- no interrupts: finished jobs are found by polling, and there is a wait of up to 0.4 ms between two jobs
+- no interrupts: finished jobs are found by polling. The next job waits until the GPU says that it has saved the last one's context
+  (`AnathemaXeSaves` in `ioreg` counts that), or for 0.4 ms after the job's end if it does not say so. Only the simulated chip has shown this
+  so far: whether the real one writes that sign, and how long a save takes there, is not measured yet
 - one job in flight per channel and per engine; no compute or video engine; no sleep and wake
 - the GPU is asked for its top clock all the time, which costs battery
 - a job that never ends holds the driver for 2 seconds before the engine is reset. If the engine does not come back from that, no more
