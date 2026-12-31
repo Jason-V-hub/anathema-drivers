@@ -33,7 +33,7 @@ enum { kHardwareCursorDescriptorMajorVersion = 1, kHardwareCursorInfoMajorVersio
 enum { kIDEvVblank = 1, kIDEvHotplug = 2, kIDEvStorm = 8, kIDEvGTStorm = 16, kANFBNoCursor = 4, kANFBSleep = 16 };
 // idisp.h
 static uint32_t idEvVblank(uint32_t num) { return num ? 32u << (num - 1) : 1u; }
-enum FBKind { kFBNone, kFBBochs, kFBIntelHSW, kFBIntelGen9, kFBVirtio, kFBSvga, kFBAmd };
+enum FBKind { kFBNone, kFBBochs, kFBIntelHSW, kFBIntelGen9, kFBVirtio, kFBSvga, kFBAmd, kFBIntelGen12 };
 #define FB_LOG(...) do { char b[256]; snprintf(b, sizeof b, __VA_ARGS__); } while (0)
 
 static thread_local bool spinLock;       // IOFramebuffer holds one around the cursor calls
@@ -100,6 +100,8 @@ static void svgaStop(FBHW *) { stops += 100; }
 static void bochsStop(FBHW *) {}
 static bool amdStart(FBHW *) { return false; }
 static void amdStop(FBHW *) {}
+static bool gen12Up = true;
+static bool gen12Start(FBHW *) { return gen12Up; }
 static uint32_t irqSays = kIDEvVblank, outputsN = 1;
 static uint32_t intelIrq(FBHW *) { return irqSays; }
 static int probes;
@@ -195,6 +197,8 @@ struct AnathemaFB : IOFramebuffer {
 	bool metal = false;
 	unsigned gammaWidth = 0, gammaCount = 0;
 	bool metalOn() const { return metal; }
+	int shadows = 0;
+	void gen12Shadow() { shadows++; }
 	void setProperty(const char *key, unsigned long long v, int = 0)
 	{
 		if (!strcmp(key, "IOAccelIndex")) accelIndex = (int)v;
@@ -295,6 +299,22 @@ static void testStartRefused()
 	vm.hw.kind = kFBSvga;
 	stops = 0;
 	CHECK(!vm.start(&pci) && stops == 100 && !lights);
+}
+
+// the memory for Metal's frames on Intel's Gen12: once, for a display that started, and for no other card
+static void testShadow()
+{
+	IOService pci;
+	for (int k = kFBNone; k <= kFBIntelGen12; k++) for (int up = 0; up < 2; up++) {
+		AnathemaFB fb;
+		fb.hw.kind = (FBKind)k;
+		gen12Up = up;
+		bool started = fb.start(&pci);
+		CHECK(fb.shadows == (k == kFBIntelGen12 && up));
+		if (k == kFBIntelGen12) CHECK(started == !!up);
+		free(fb.cursorPlane);
+	}
+	gen12Up = true;
 }
 
 // Two outputs on one card: each says its number, else macOS takes both monitors for the same one (unit 0) and forgets how they were arranged.
@@ -742,6 +762,7 @@ int main()
 	testClient();
 	testTakenOver();
 	testStartRefused();
+	testShadow();
 	testTwoOutputs();
 	testTwoIntel();
 	testMirrorEnd();

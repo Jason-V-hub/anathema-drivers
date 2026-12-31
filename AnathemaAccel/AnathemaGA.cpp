@@ -24,6 +24,7 @@
 #include "RuntimeVT.h"
 #include "metal_policy.h"
 #include "../shared/radeon_desk.h"
+#include "../shared/xe_chips.h"
 #include "copywindow.h"
 #include "dpframe.h"
 #include "AnaScanout.h"
@@ -405,17 +406,26 @@ static uintptr_t startOn(void *self, uintptr_t provider)
 		IOLog("anathema-ga: NVIDIA %08x is not an AnathemaNouveau card: no accelerator from us\n", pciID);
 		return false;
 	}
-	const bool intel = (pciID & 0xffff) == 0x8086;
+	// Intel Xe-LP (AnathemaXe drives the GPU), experimental: only with anametal
+	const bool intelXe = xeChip(pciID & 0xffff, pciID >> 16);
+	const bool intel = (pciID & 0xffff) == 0x8086 && !intelXe;
 	if (intel && !(pci->getProperty(kAnaIntelKey) && intelWithOurScreen(pci, 10000))) return false;
 	// a Radeon whose programs may use it (radeonapps=1): on a chip whose panel AnathemaFB can show only with that picture, on any other without pipes
 	const bool radeonPanel = radeonPanelChip(pciID & 0xffff, pciID >> 16);
 	const bool radeon = (pciID & 0xffff) == 0x1002 && pci->getProperty(kRadeonGPUKey) && (!radeonPanel || intelWithOurScreen(pci, 10000));
-	const bool path = virtio || nouveau;
+	const bool path = virtio || nouveau || intelXe;
 	uint32_t anametal = 0, anaiop = 0, anvgpu3d = 0, ansvga3d = 0;
 	// VMware's display: Metal for programs with ansvga3d=1, and the pipes AnathemaFB implements for it (svgaFlipShow); else no accelerator, as before
 	const bool vmware = pciID == kAnaVMwarePCI;
 	if (vmware && !anaVMware3D(pciID, PE_parse_boot_argn(kAnaVMwareArg, &ansvga3d, sizeof ansvga3d), ansvga3d)) return false;
 	const bool hasMetal = PE_parse_boot_argn("anametal", &anametal, sizeof anametal);
+	if (intelXe && !anametal) {
+		IOLog("anathema-ga: Intel %08x without anametal: no accelerator from us\n", pciID);
+		return false;
+	}
+	// where our display part never ran (no anxefb=1) the screen stays the firmware's: Metal for programs, no display pipe, whatever anaiop says
+	uint32_t anxefb = 0;
+	const bool xePipes = intelXe && xeScreen(pciID & 0xffff, pciID >> 16, anametal, PE_parse_boot_argn("anxefb", &anxefb, sizeof anxefb) ? anxefb : 0);
 	const bool hasIop = PE_parse_boot_argn("anaiop", &anaiop, sizeof anaiop);
 	// on virtio-gpu AnathemaFB publishes the 3D side unless anvgpu3d=0 (or anfb=0, which costs this wait)
 	const bool has3DArg = PE_parse_boot_argn("anvgpu3d", &anvgpu3d, sizeof anvgpu3d);
@@ -435,8 +445,8 @@ static uintptr_t startOn(void *self, uintptr_t provider)
 	st.intel = intel;
 	st.metal = metal;
 	// virtio-gpu, Intel, and a card whose driver asks for it (kAnaPipesKey, NVClean): per metal_policy.h (anaiop=0 off); an
-	// AnathemaNouveau card's pipes stay opt-in (anaiop non-zero)
-	st.pipes = anaPipesOn(metal, virtio || intel || (radeon && radeonPanel) || vmware || (nouveau && pci->getProperty(kAnaPipesKey)), hasIop, anaiop) || (metal && nouveau && hasIop && anaiop);
+	// AnathemaNouveau card's pipes and Intel Xe's stay opt-in (anaiop non-zero)
+	st.pipes = anaPipesOn(metal, virtio || intel || (radeon && radeonPanel) || vmware || (nouveau && pci->getProperty(kAnaPipesKey)), hasIop, anaiop) || (metal && (nouveau || xePipes) && hasIop && anaiop);
 	st.vblPeriodNS = 16666667;
 	gaRegister(ga);     // before the family's start: its display machine looks the accelerator up per framebuffer
 	IOLog("anathema-ga: display pipes %s (PCI %08x%s, Metal %s, anaiop %s%u)\n",
@@ -1508,7 +1518,7 @@ static void dp_show(void *self, void *sfc)         // the pipe's surface for pla
 // half-drawn or old picture on the screen. The transaction stays live meanwhile, so the family sends no other on this
 // pipe. The poll shows it as soon as it may go, and the family's isTransactionComplete if it asks first: an extra round
 // trip through the family before the flip cost time, and an interrupt signalled before any flip was sometimes lost
-// (300 ms completions, the family's watchdog). AnathemaFB on virtio-gpu and on VMware's card answers; other framebuffers
+// (300 ms completions, the family's watchdog). AnathemaFB on virtio-gpu, on VMware's card and with AnathemaXe answers; other framebuffers
 // are never busy (their Metal waits for the GPU before it says "scheduled").
 static const uint64_t kHoldMaxNs = 250000000ull;
 static const OSSymbol *gBusySym;
