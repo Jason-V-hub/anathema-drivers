@@ -262,7 +262,7 @@ IOService *AnathemaHSW::probe(IOService *provider, SInt32 *score)
 	const uint16_t device = d ? d->configRead16(kIOPCIConfigDeviceID) : 0;
 	uint32_t on = intelDeskDefault(device);
 	PE_parse_boot_argn(HSW_ARG, &on, sizeof on);
-	if (!d || !on || !hgtProbe(device) || anxOff(HSW_OFF) || !IOService::probe(provider, score)) return nullptr;
+	if (!d || !on || !hgtProbe(device) || HSW_LEFT_OUT || !IOService::probe(provider, score)) return nullptr;
 	hswByDefault = intelDeskDefault(device);
 	if (hswDesktopWanted()) d->setProperty(kIntelDeskWait, true);       // until the worker knows more; this early: intel_desk.h
 	return this;

@@ -435,7 +435,7 @@ static uint32_t broadwellArg(uint16_t vendor, uint16_t device)
 	uint32_t v = 0, on = 1;
 	const bool has = PE_parse_boot_argn("anfbbdw", &v, sizeof v);
 	PE_parse_boot_argn("anbdw3d", &on, sizeof on);
-	return fbBroadwellWay(vendor, device, has, v, on && !anxOff("bdw3d"));
+	return fbBroadwellWay(vendor, device, has, v, on && !anxOff("bdw"));
 }
 
 IOService *AnathemaFB::probe(IOService *provider, SInt32 *score)

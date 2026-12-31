@@ -9,9 +9,9 @@
 #define HSW_NAME "AnathemaBDW"
 #endif
 #define HSW_ARG "anbdw3d"
-#define HSW_OFF "bdw3d"
+#define HSW_LEFT_OUT anxOff("bdw")   // the end of the kext's id: the loader takes the name from a panic (panicloop.rs)
 #else
 #define HSW_NAME "AnathemaHSW"
 #define HSW_ARG "anhsw"
-#define HSW_OFF "hsw"
+#define HSW_LEFT_OUT anxOff("hsw")
 #endif
