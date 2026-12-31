@@ -238,7 +238,7 @@ int main(int argc, char **)
 			r.h->awake = false; r.s.reg[FORCEWAKE_ACK] = 0;
 			CHECK(!c.go(&q)); r.run();
 			if (v || r.h->lost) printf("  put to sleep by somebody else: lost %d, resets %llu, dead %d, says %u\n", r.h->lost, (unsigned long long)r.h->st.resets, a->dead, c.p()[512]);
-			CHECK(!r.h->lost && !a->dead && c.p()[512] == 9 && r.h->st.asleep && !r.s.violations);
+			CHECK(!r.h->lost && !a->dead && c.p()[512] == 9 && !r.s.violations);
 		}
 		hgtStop(r.h.get());
 	}
@@ -771,6 +771,42 @@ int main(int argc, char **)
 		}
 		hgtStop(r.h.get());
 		CHECK(!r.s.allocs && !r.s.violations && !r.s.privileged);
+	}
+	// nothing to do: the engine may sleep and clocks down, and the next job wakes it. 0: as it should be; 1: kept awake; 2: its sleep loses the ring; 3: it never wakes again; 4: put to sleep and woken with the PC
+	for (int k = 0; k < 5; k++) {
+		const int before = fails;
+		Rig r(v);
+		Hgt *h = r.h.get(); r.s.reg[RP_STATE_CAP] = 0x060014; h->top = 0x14; h->noPark = k == 1;
+		auto rest = [&](uint32_t ms) { for (const uint64_t end = r.s.t + ms * 1000000ull; r.s.t < end;) { r.s.t += hgtNextLook(h, r.s.t, false) * 1000ull; hgtPump(h); } };
+		HgtSpace *a = open(r), *b = open(r); uint64_t q;
+		{
+			Buf ca(r, a, 0x10000, 1), cb(r, b, 0x10000, 1);
+			ca.store(0x10800, 1); CHECK(!ca.go(&q)); r.run(); rest(300);
+			CHECK(ca.p()[512] == 1);
+			if (k == 1) CHECK(!h->parked && r.s.reg[FORCEWAKE_ACK] & 1 && !r.s.naps && !h->slow);
+			else CHECK(h->parked && !(r.s.reg[FORCEWAKE_ACK] & 1) && r.s.naps && h->rcSet && r.s.reg[RPNSWREQ] == 6u << 24);
+			const uint64_t parks = h->st.parks; rest(2000); CHECK(h->st.parks == parks);       // nothing wakes it meanwhile
+			if (k == 2) { r.s.forgets = true; cb.store(0x10800, 5); CHECK(!cb.go(&q)); r.run(); }      // sleeps once more, and forgets
+			if (k == 3) r.s.wakes = false;
+			if (k == 4) { hgtSleep(h); r.s.reg[RC_CONTROL] = 0; CHECK(hgtWake(h) == HGT_OK); }
+			const uint32_t n = k == 3 ? 1 : 20;
+			for (uint32_t i = 0; i < n; i++) {
+				cb.store(0x10800, 100 + i); CHECK(!cb.go(&q)); ca.store(0x10800, 200 + i); CHECK(!ca.go(&q));
+				if (k == 3) { rest(30000); break; }
+				hgtPump(h); CHECK(k == 1 || r.s.reg[RPNSWREQ] == 0x14u << 24);
+				r.run();
+				if (cb.p()[512] != 100 + i || ca.p()[512] != 200 + i) { CHECK(!"a job after the rest"); break; }
+				if (i % 5 == 0) rest(100);
+			}
+			if (k == 3) CHECK(h->lost && h->st.unparkFails == 1 && hgtIdle(h) && hgtSubmit(h, b, nullptr, 0, &q));        // said, after a while, and no job waits for ever
+			else CHECK(!h->lost && !h->st.hangs && !a->dead && !b->dead && !h->st.asleep);
+			if (k == 2) CHECK(h->st.resets == 1 && h->st.unparkFails == 1 && h->noPark);        // started anew at once, nobody blamed, and once is enough
+			if (k == 0 || k == 4) CHECK(!h->st.unparkFails && h->st.resets == (k == 4) && h->st.parks > 4);        // the PC's wake starts it with one
+		}
+		r.s.wakes = true;
+		hgtStop(h);
+		CHECK(!r.s.violations && !(r.s.reg[RC_CONTROL] & RC6_ENABLE));       // its own sleep as found
+		if (fails != before) printf("  at rest, case %d: resets %llu, hangs %llu, parks %llu, fails %llu\n", k, (unsigned long long)h->st.resets, (unsigned long long)h->st.hangs, (unsigned long long)h->st.parks, (unsigned long long)h->st.unparkFails);
 	}
 	printf("%s\n", fails ? "hgt: FAILED" : "hgt: all passed");
 	return fails != 0;

@@ -27,6 +27,7 @@ struct Sim {
 	uint64_t nextBus = 0x100000000ull, t = 0, busyUntil = 0;
 	bool busyMoves = false;                         // the job starts new threads meanwhile
 	int violations = 0, privileged = 0, allocs = 0;
+	uint32_t naps = 0; bool forgets = false;        // released with its own sleep allowed: so often; that sleep loses the ring's registers
 	uint32_t odd = 0;                               // so many of the next reads of the directory around a job say bit 0, too; with oddStays the register does
 	bool oddStays = false;
 	bool mute = false;                              // the chip's word on its directory at a change of client is lost
@@ -208,6 +209,10 @@ struct Sim {
 		if (r >= GSM) { if ((r - GSM) / 4 < BORDER + HGT_GUARD) bad("wrote a GGTT entry of the display"); else if (!v && reg[RING_CTL] & 1 && (r - GSM) / 4 == reg[RING_START] >> 12) bad("the addresses of a running engine taken away"); else gtt[(r - GSM) / 4] = v; return; }
 		if (r == FORCEWAKE_MT && !wakes) return;
 		if (!duped && r != FORCEWAKE_MT && r < GT_DOMAIN_END && (!(reg[FORCEWAKE_ACK] & 1) || resetting)) bad("register of a sleeping engine written");
+		if (r == FORCEWAKE_MT && v == mDis(1) && reg[FORCEWAKE_ACK] & 1) {
+			if (reg[RING_CTL] & 1 && !idle()) bad("let sleep with work on the ring");
+			if (reg[RC_CONTROL] & RC_HW_ENABLE && reg[RC_CONTROL] & RC6_ENABLE) { naps++; if (forgets) reg[RING_CTL] = reg[RING_HEAD] = reg[RING_TAIL] = reg[RING_START] = 0; }
+		}
 		if (r == FORCEWAKE_MT) { duped = false; reg[FORCEWAKE_ACK] = (reg[FORCEWAKE_ACK] & ~(v >> 16)) | (v & v >> 16); return; }
 		if (r >= 0x40000 && r < 0x80000 && (r < 0x44010 || r > 0x4401c)) bad("wrote a display register");
 		if (r == GDRST) {
