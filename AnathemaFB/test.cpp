@@ -61,6 +61,18 @@ int main()
 	const uint16_t relatives[] = {0x0416, 0x041a, 0x0a16, 0x0d12, 0x0402};
 	for (uint16_t d : relatives) assert(fbProbeWay(0x8086, d, false, 0) == kFBWayOptIn);
 	assert(fbProbeWay(0x10de, 0x0412, false, 0) == kFBWayOptIn);
+	// the HD 6000: taken by itself, with the flags it ran with in the MacBook Air; anbdw3d=0 (engine false) gives the display back, too
+	assert(fbProbeWay(0x8086, 0x1626, false, 0) == kFBWayDefault && fbProbeWay(0x8086, 0x1626, true, 5) == kFBWayArg && fbProbeWay(0x8086, 0x1626, true, 0) == kFBWayOff);
+	assert(fbFlagsOf(kFBWayDefault, 0x8086, 0x1626, 0) == 5 && fbFlagsOf(kFBWayArg, 0x8086, 0x1626, 5) == 5 && fbFlagsOf(kFBWayArg, 0x8086, 0x1626, 33) == 33);
+	assert(fbBroadwellWay(0x8086, 0x1626, false, 0, true) == 2 && fbBroadwellWay(0x8086, 0x1626, false, 0, false) == 0);
+	for (uint32_t arg = 0; arg < 5; arg++) for (int engine = 0; engine < 2; engine++)
+		assert(fbBroadwellWay(0x8086, 0x1626, true, arg, engine) == (arg == 1 || arg == 2 ? arg : 0));
+	// no other Broadwell (HD 5300 to Iris 6100) and no other maker's device of that number
+	for (uint32_t d = 0; d < 0x10000; d++) {
+		if (d != 0x1626) assert(!fbBroadwellWay(0x8086, (uint16_t)d, false, 0, true) && !fbBroadwellWay(0x8086, (uint16_t)d, true, 2, true));
+		if (d >= 0x1600 && d < 0x1640 && d != 0x1626) assert(fbProbeWay(0x8086, (uint16_t)d, false, 0) == kFBWayOptIn);
+	}
+	assert(!fbBroadwellWay(0x1002, 0x1626, false, 0, true) && fbProbeWay(0x10de, 0x1626, false, 0) == kFBWayOptIn);
 	assert(fbProbeTakes(kFBWayDefault) && fbProbeTakes(kFBWayArg));
 	assert(!fbProbeTakes(kFBWayOff) && !fbProbeTakes(kFBWayOptIn));
 	// virtio-gpu 3D: on where offered unless anvgpu3d=0; never where the device has no VIRGL

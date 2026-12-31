@@ -261,9 +261,6 @@ FBKind intelKind(uint16_t did)
 	return kFBNone;
 }
 
-// HD 6000 of the MacBookAir7,2. Only by boot-arg anfbbdw=1 (2: and the panel stays lit): without it the generic path keeps the firmware's picture
-bool intelBroadwell(uint16_t did) { return did == 0x1626; }
-
 // Pages of a surface whose entry isn't valid, or is the one of the page before: that is a filler page. Nothing says what is behind
 // them, and macOS's drawing would go there. Only read
 static uint32_t holesIn(FBHW *h, uint64_t from, uint64_t len, uint32_t *first)

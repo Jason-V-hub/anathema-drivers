@@ -42,8 +42,18 @@ static inline bool fbProbeTakes(FBProbeWay w) { return w == kFBWayDefault || w =
 static inline uint32_t fbFlagsOf(FBProbeWay way, uint16_t vendor, uint16_t device, uint32_t flags)
 {
 	const bool desk = vendor == 0x8086 && intelDeskDefault(device);
-	if (desk && (way == kFBWayDefault || flags == kFBArgInstalled)) return kFBIntelDesk;
+	if (desk && (way == kFBWayDefault || flags == kFBArgInstalled)) return intelBroadwell(device) ? kFBArgInstalled : kFBIntelDesk;     // the HD 6000 has run with 5 only
 	return way == kFBWayDefault ? 1 : flags;
+}
+
+// The HD 6000's own way through AnathemaFB. 0: none, macOS's driver keeps the firmware's picture. 1: the panel goes off and the Mac sleeps.
+// 2: the panel stays lit, as in every start of the real MacBook Air. Boot-arg anfbbdw says which; without it 2, or 0 where the engine's driver
+// is off (anbdw3d=0, or the loader's list), so that one word brings back everything as it was without the two
+static inline uint32_t fbBroadwellWay(uint16_t vendor, uint16_t device, bool hasArg, uint32_t arg, bool engine)
+{
+	if (vendor != 0x8086 || !intelBroadwell(device)) return 0;
+	if (hasArg) return arg == 1 || arg == 2 ? arg : 0;
+	return engine ? 2 : 0;
 }
 
 // Intel Xe-LP with AnathemaXe: only where boot-arg anametal asks for it, and anxefb=1 too on a chip this display part never ran on. anfb alone says nothing:

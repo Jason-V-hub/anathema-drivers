@@ -70,7 +70,7 @@ struct IOPCIDevice { uint64_t getRegistryEntryID() { return 1; } };
 struct FBHW {
 	FBKind kind;
 	uint16_t deviceID;
-	bool bdw = false;
+	bool bdw, staysLit = false;
 	IOPCIDevice *pci;
 	uint32_t head;
 	void *intel;
@@ -720,7 +720,7 @@ static void testShown()
 	CHECK(accel.probes == 1);
 }
 
-// who lets the machine sleep: the HD 4600 of desktop processors with modes of our own, the HD 6000 whose panel is switched
+// who lets the machine sleep: the HD 4600 of desktop processors with modes of our own, with anfbbdw=1 the HD 6000 whose panel is switched
 // here (and the monitors beside it), and else exactly who did before
 static void testSleep()
 {
@@ -752,13 +752,13 @@ static void testSleep()
 		CHECK(radeonSleeps(0x1002, 0x1638, arg, idle) == ((arg == 1 && idle) || arg == 2 || (arg == 3 && !idle)));
 		CHECK(!radeonSleeps(0x1002, 0x1636, arg, idle) && !radeonSleeps(0x8086, 0x1638, arg, idle));
 	}
-	for (int m = 0; m < 16; m++) {
+	for (int m = 0; m < 32; m++) {
 		AnathemaFB f;
 		f.hw.kind = kFBIntelHSW;
 		f.hw.deviceID = 0x1626;
 		f.hw.flags = 1;
-		f.hw.bdw = m & 1; panelOurs = m & 2; setsModes = m & 4; f.hw.head = m >> 3;
-		CHECK(f.restoresPicture() == ((m & 1) && (m & 6)));
+		f.hw.bdw = m & 1; panelOurs = m & 2; setsModes = m & 4; f.hw.head = m >> 3 & 1; f.hw.staysLit = m & 16;
+		CHECK(f.restoresPicture() == ((m & 1) && (m & 6) && !(m & 16)));
 	}
 	panelOurs = false;
 	setsModes = true;

@@ -2,9 +2,11 @@
 // desktop. Properties of the PCI device, and one call. SPDX-License-Identifier: MIT
 #pragma once
 #include <stdint.h>
-// Whose desktop is drawn on the chip without any boot argument: the HD 4600 of desktop processors, the only one that ran. The others
-// (0416, 041a, 0a16, 0d12) need anhsw=1 anhswclient=3 anfb=33. anfb=0 leaves the display to macOS's own driver, anhsw=0 the engine alone
-static inline bool intelDeskDefault(uint16_t device) { return device == 0x0412; }
+// Whose desktop is drawn on the chip without any boot argument: the HD 4600 of desktop processors and the HD 6000 (AnathemaBDW, seen in a
+// MacBook Air 7,2), the only ones that ran. The other Haswells (0416, 041a, 0a16, 0d12) need anhsw=1 anhswclient=3 anfb=33; there's no driver
+// for any other Broadwell. anfb=0 leaves the display to macOS's own driver, anhsw=0 the engine alone, anbdw3d=0 the HD 6000 with its display
+static inline bool intelBroadwell(uint16_t device) { return device == 0x1626; }
+static inline bool intelDeskDefault(uint16_t device) { return device == 0x0412 || intelBroadwell(device); }
 // AnathemaHSW: true while it is open whether this start draws the desktop on the chip. WindowServer's open waits for it, and so does
 // AnathemaAccel with any service of its own on this device (metal_policy.h). There from AnathemaHSW's probe on: every driver of a device
 // is probed before one is started, so a framebuffer is never there without it

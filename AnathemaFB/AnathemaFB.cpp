@@ -202,10 +202,10 @@ class AnathemaFB : public IOFramebuffer {
 	bool radeonMaySleep() { return hw.kind == kFBAmd && hw.pci && radeonSleepsHere(hw.pci->configRead16(kIOPCIConfigVendorID), hw.pci->configRead16(kIOPCIConfigDeviceID)); }
 	// the HD 4600: the picture after a sleep is this driver's own mode set, with the 3D driver running or not (anhsw=0, a failed
 	// start). Not where the firmware's mode stays (VGA, eDP, no usable EDID), and not on the other Intel chips: none of them was tried
-	bool hd4600Wakes() { return hw.kind == kFBIntelHSW && intelDeskDefault(hw.deviceID) && intelSetsModes(&hw); }
+	bool hd4600Wakes() { return hw.kind == kFBIntelHSW && !intelBroadwell(hw.deviceID) && intelDeskDefault(hw.deviceID) && intelSetsModes(&hw); }
 	// the HD 6000's own panel, switched by this driver (idisp_panel.cpp), and the monitors beside it: a laptop has to sleep.
-	// Seen on the simulated chip only
-	bool airWakes() { return hw.bdw && (intelPanel(&hw) || intelSetsModes(&hw)); }
+	// Seen on the simulated chip only, so not by itself: anfbbdw=1
+	bool airWakes() { return hw.bdw && !hw.staysLit && (intelPanel(&hw) || intelSetsModes(&hw)); }
 	bool metalOn() const { return (hw.kind == kFBVirtio || hw.kind == kFBIntelHSW || hw.kind == kFBAmd || hw.kind == kFBSvga || shadow) && hw.pci && hw.pci->getProperty("AnathemaMetal") == kOSBooleanTrue; }
 	// Intel Gen12 with anametal: the display pipe copies frames into these system pages (the family can wire them; the
 	// firmware surface is memory behind the aperture), and flush copies them to the screen
@@ -430,6 +430,14 @@ static uint32_t xeScreenArg()
 	return PE_parse_boot_argn("anxefb", &v, sizeof v) ? v : 0;
 }
 
+static uint32_t broadwellArg(uint16_t vendor, uint16_t device)
+{
+	uint32_t v = 0, on = 1;
+	const bool has = PE_parse_boot_argn("anfbbdw", &v, sizeof v);
+	PE_parse_boot_argn("anbdw3d", &on, sizeof on);
+	return fbBroadwellWay(vendor, device, has, v, on && !anxOff("bdw3d"));
+}
+
 IOService *AnathemaFB::probe(IOService *provider, SInt32 *score)
 {
 	IOPCIDevice *pci = OSDynamicCast(IOPCIDevice, provider);
@@ -458,7 +466,6 @@ IOService *AnathemaFB::probe(IOService *provider, SInt32 *score)
 	hw.flags = flags;
 	hw.deviceID = device;
 	hw.bdw = hw.staysLit = false;
-	uint32_t bdw = 0;
 	pci->setMemoryEnable(true);
 	bool ok = false;
 	if (vendor == 0x1234 && hw.deviceID == 0x1111) {
@@ -467,7 +474,7 @@ IOService *AnathemaFB::probe(IOService *provider, SInt32 *score)
 	} else if (fbIsGen12(vendor, hw.deviceID, metalArg(), xeScreenArg()) && xeOn(vendor, hw.deviceID, metalArg())) {
 		hw.kind = kFBIntelGen12;
 		ok = gen12Probe(&hw);
-	} else if (vendor == 0x8086 && PE_parse_boot_argn("anfbbdw", &bdw, sizeof bdw) && (bdw == 1 || bdw == 2) && intelBroadwell(hw.deviceID)) {
+	} else if (const uint32_t bdw = broadwellArg(vendor, hw.deviceID)) {
 		hw.kind = kFBIntelHSW;
 		hw.bdw = true;
 		hw.staysLit = bdw == 2;

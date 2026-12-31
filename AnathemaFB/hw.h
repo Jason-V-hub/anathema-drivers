@@ -28,8 +28,8 @@ enum FBKind { kFBNone = 0, kFBBochs, kFBIntelHSW, kFBIntelGen9, kFBVirtio, kFBSv
 
 struct FBHW {
 	FBKind kind;
-	bool bdw;                         // kind is kFBIntelHSW, but Broadwell (anfbbdw=1): 8-byte GTT entries, other clocks and interrupts
-	bool staysLit;                    // anfbbdw=2, for the first starts on a real one: the panel is never switched off, whatever macOS asks for
+	bool bdw;                         // kind is kFBIntelHSW, but Broadwell (the HD 6000, fbBroadwellWay): 8-byte GTT entries, other clocks and interrupts
+	bool staysLit;                    // anfbbdw=2, the default: the panel is never switched off, whatever macOS asks for, and the Mac doesn't sleep. Off and on again has been seen on the simulated chip only
 	IOPCIDevice *pci;
 	uint16_t deviceID;
 
@@ -199,7 +199,6 @@ uint32_t amdLook(FBHW *h);                                         // called aga
 
 // hw_intel.cpp
 FBKind intelKind(uint16_t did);
-bool intelBroadwell(uint16_t did);
 bool intelProbe(FBHW *h);          // reads what the firmware left running; false = leave it to IONDRV
 bool intelStart(FBHW *h);          // EDID, mode list, cursor buffer
 uint32_t intelHeads(FBHW *h);      // framebuffers this chip needs, known after the first one's intelStart
