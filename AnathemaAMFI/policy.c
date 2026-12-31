@@ -29,6 +29,7 @@
 #include <sys/sysctl.h>
 #include "trustcache.h"
 #include "devid.h"
+#include "taskport.h"
 
 struct proc;
 extern int copyin(const user_addr_t uaddr, void *kaddr, size_t len);
@@ -543,11 +544,64 @@ static int anx_vnode_check_signature(void *vp, void *label, int cpu_type, struct
 }
 #define ANX_SLOT_VNODE_CHECK_SIGNATURE (0x980 / 8)
 
+/* Whom a Mac would refuse another program's task port (taskport.c has the rules). LOG ONLY: always answers 0. Off unless
+ * the boot argument anx_taskport_log=1 or the sysctl of that name says so. */
+#define ANX_TASKPORT_LINES 8 /* a second, all callers together */
+static int anx_taskport_log, anx_taskport_seen, anx_taskport_quiet;
+SYSCTL_INT(_kern, OID_AUTO, anx_taskport_log, CTLFLAG_RW | CTLFLAG_LOCKED, &anx_taskport_log, 0, "log whom a Mac would refuse a task port; refuses nobody");
+SYSCTL_INT(_kern, OID_AUTO, anx_taskport_seen, CTLFLAG_RD | CTLFLAG_LOCKED, &anx_taskport_seen, 0, "task port requests a Mac would refuse");
+SYSCTL_INT(_kern, OID_AUTO, anx_taskport_quiet, CTLFLAG_RD | CTLFLAG_LOCKED, &anx_taskport_quiet, 0, "of those, not logged for the limit per second");
+struct proc_ident;
+extern struct proc *proc_find_ident(struct proc_ident *i);
+extern int proc_rele(struct proc *p);
+extern const char *proc_best_name(struct proc *p);
+extern int cs_restricted(struct proc *p);
+extern unsigned int kauth_cred_getuid(void *cred);
+extern void clock_get_uptime(uint64_t *t);
+extern void absolutetime_to_nanoseconds(uint64_t t, uint64_t *ns);
+extern int anx_ent_bool(struct proc *proc, const char *key);
+
+static int anx_proc_check_get_task(void *cred, struct proc_ident *target, unsigned int flavor) {
+    static const char *const flavors[] = {"control", "read", "inspect", "name"};
+    static unsigned int second, lines;
+    struct anx_tp_ask a = {0};
+    struct proc *p, *me;
+    struct cs_blob *b;
+    uint64_t t, ns;
+    enum anx_tp_rule r;
+    if (!anx_taskport_log || flavor >= ANX_TP_NAME || !(p = proc_find_ident(target))) return 0;
+    me = current_proc();
+    a.flavor = (int)flavor;
+    a.self = p == me;
+    a.root = kauth_cred_getuid(cred) == 0;
+    a.kernel = proc_pid(p) == 0;
+    if ((b = csproc_get_blob(p))) a.platform = csblob_get_platform_binary(b) != 0, a.flags = csblob_get_flags(b);
+    a.restricted = cs_restricted(p);
+    if ((b = csproc_get_blob(me))) a.held = anx_tp_identity(csblob_get_platform_binary(b), csblob_get_identity(b));
+    for (const struct anx_tp_key *k = anx_tp_keys; k->name; k++)
+        if (!anx_ent_bool(me, k->name)) a.held |= k->bit; /* 0: it holds the key */
+    r = anx_tp_judge(&a);
+    if (r != ANX_TP_ALLOWED) {
+        __atomic_fetch_add(&anx_taskport_seen, 1, __ATOMIC_RELAXED);
+        clock_get_uptime(&t);
+        absolutetime_to_nanoseconds(t, &ns);
+        /* two threads at once may print one line too many: only a log */
+        if (anx_tp_may_log((unsigned int)(ns / 1000000000u), &second, &lines, ANX_TASKPORT_LINES))
+            printf("AnathemaAMFI: task port log only: %s (pid %d, uid %u) asks the %s port of %s (pid %d); on a Mac: %s\n",
+                   proc_best_name(me), proc_pid(me), kauth_cred_getuid(cred), flavors[flavor], proc_best_name(p), proc_pid(p), anx_tp_says(r));
+        else
+            __atomic_fetch_add(&anx_taskport_quiet, 1, __ATOMIC_RELAXED);
+    }
+    proc_rele(p);
+    return 0;
+}
+
 /* Two tables, chosen once before registering: with anx_tc_platform=0 the signature hook is not even installed.
  * The two open hooks are screen.cpp's: slots 201 and 317 in the published mac_policy.h, whose order gives 27.3's slots 117, 122 and 304 too. */
 #define ANX_SLOT_IOKIT_CHECK_OPEN_SERVICE (0x648 / 8)
 #define ANX_SLOT_IOKIT_CHECK_OPEN (0x9e8 / 8)
 #define ANX_SLOT_FILE_CHECK_MMAP 36 /* where AnathemaSandbox has it too */
+#define ANX_SLOT_PROC_CHECK_GET_TASK 98 /* the same */
 extern int anx_screen_check_open_service(void *cred, void *service, unsigned int type), anx_screen_check_open(void *cred, void *client, unsigned int type);
 static const void *const anx_ops[512] = {
     [ANX_SLOT_POLICY_SYSCALL] = (const void *)anx_policy_syscall,
@@ -560,6 +614,7 @@ static const void *const anx_ops_platform[512] = {
     [ANX_SLOT_IOKIT_CHECK_OPEN] = (const void *)anx_screen_check_open,
     [ANX_SLOT_VNODE_CHECK_SIGNATURE] = (const void *)anx_vnode_check_signature,
     [ANX_SLOT_FILE_CHECK_MMAP] = (const void *)anx_file_check_mmap,
+    [ANX_SLOT_PROC_CHECK_GET_TASK] = (const void *)anx_proc_check_get_task,
 };
 static struct anx_policy_conf anx_conf = { "AMFI", "Anathema dyld policy and trust cache (AMFI stand-in)", 0, 0, anx_ops, 0, 0, 0, 0, 0 };
 static unsigned int anx_handle;
@@ -619,6 +674,9 @@ int anx_amfi_register(void) {
         v = 0;
         PE_parse_boot_argn("amfi_ready_to_roll", &v, sizeof v);
         anx_devid_ready_to_roll = v != 0;
+        v = 0;
+        PE_parse_boot_argn("anx_taskport_log", &v, sizeof v);
+        anx_taskport_log = v != 0;
         v = 1;
         PE_parse_boot_argn("anx_devid_refuse", &v, sizeof v);
         anx_devid_refuse = v != 0;
@@ -645,6 +703,9 @@ int anx_amfi_register(void) {
     sysctl_register_oid(&sysctl__kern_anx_apple);
     sysctl_register_oid(&sysctl__kern_anx_apple_marked);
     sysctl_register_oid(&sysctl__kern_anx_apple_maps_refused);
+    sysctl_register_oid(&sysctl__kern_anx_taskport_log);
+    sysctl_register_oid(&sysctl__kern_anx_taskport_seen);
+    sysctl_register_oid(&sysctl__kern_anx_taskport_quiet);
     sysctl_register_oid(&sysctl__kern_anx_devid);
     sysctl_register_oid(&sysctl__kern_anx_devid_verified);
     sysctl_register_oid(&sysctl__kern_anx_devid_refused);

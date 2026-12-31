@@ -20,7 +20,20 @@ const uint8_t *csblob_get_cdhash(struct cs_blob *b) { return b->len == 1 ? liste
 int csblob_get_platform_binary(struct cs_blob *b) { return !!(b->flags & 0x04000000u); }
 static struct cs_blob *self_blob, *file_blob;
 static uint64_t file_at;
-struct proc *current_proc(void) { return 0; }
+static struct proc *me;
+struct proc *current_proc(void) { return me; }
+static struct proc *tp_target;
+static int tp_rele, tp_restricted, tp_uid;
+static uint64_t tp_now;
+static const char *tp_key;
+struct proc *proc_find_ident(struct proc_ident *i) { (void)i; return tp_target; }
+int proc_rele(struct proc *p) { (void)p; return ++tp_rele; }
+const char *proc_best_name(struct proc *p) { (void)p; return "someone"; }
+int cs_restricted(struct proc *p) { (void)p; return tp_restricted; }
+unsigned int kauth_cred_getuid(void *c) { (void)c; return tp_uid; }
+void clock_get_uptime(uint64_t *t) { *t = tp_now; }
+void absolutetime_to_nanoseconds(uint64_t t, uint64_t *ns) { *ns = t; }
+int anx_ent_bool(struct proc *p, const char *key) { (void)p; return !(tp_key && !strcmp(key, tp_key)); }
 struct cs_blob *csproc_get_blob(struct proc *p) { (void)p; return self_blob; }
 struct cs_blob *csfg_get_csblob(struct fileglob *f, uint64_t at) { (void)f; return at == file_at ? file_blob : 0; }
 unsigned int csblob_get_flags(struct cs_blob *b) { return b->flags; }
@@ -254,6 +267,22 @@ int main(int argc, char **argv) {
     hook(dir, cases, "devid_private", 0, 0, 0);
     free(cases);
     free(r);
+    /* the task port hook decides nothing, whatever it sees; it counts only when switched on, and gives back the process */
+    {
+        static char procs[2];
+        static struct cs_blob sys = {.flags = 0x04000000u};
+        me = (struct proc *)&procs[0], tp_target = (struct proc *)&procs[1], self_blob = &sys;
+        CHECK(!anx_proc_check_get_task(0, 0, 0) && !anx_taskport_seen && !tp_rele, "switched off, but at work");
+        anx_taskport_log = 1;
+        for (int i = 0; i < 20; i++) CHECK(!anx_proc_check_get_task(0, 0, (unsigned)i % 3), "the log refused something");
+        CHECK(anx_taskport_seen == 20 && anx_taskport_quiet == 12 && tp_rele == 20, "seen %d, not logged %d, given back %d", anx_taskport_seen, anx_taskport_quiet, tp_rele);
+        CHECK(!anx_proc_check_get_task(0, 0, 3) && anx_taskport_seen == 20, "a name port counted");
+        tp_key = "com.apple.system-task-ports";
+        CHECK(!anx_proc_check_get_task(0, 0, 0) && anx_taskport_seen == 20 && tp_rele == 21, "the entitlement is not read");
+        tp_key = 0, tp_target = 0;
+        CHECK(!anx_proc_check_get_task(0, 0, 0) && anx_taskport_seen == 20 && tp_rele == 21, "a process that is gone");
+        anx_taskport_log = 0, self_blob = 0, me = 0;
+    }
     printf("policy: exec hook, %d failures\n", fails);
     return fails != 0;
 }
