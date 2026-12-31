@@ -83,7 +83,7 @@ M = [
     (T, 'r = m >= 1 && !state[0] ? 0 : -1;', 'r = -1;'),
     (T, 'a[7] != 4 || a[8] != 4 : a[6]', 'a[6] : a[6]'),
     (T, '\t\tsubsystem_reset(b);\n', '\t\tif (r == 12345)\n\t\t\tsubsystem_reset(b);\n'),
-    (C, 'b->maker == BTFW_INTEL || b->maker == BTFW_REALTEK) &&', '1) &&'),
+    (C, 'b->maker == BTFW_INTEL || b->maker == BTFW_REALTEK || b->maker == BTFW_ANY) &&', '1) &&'),
     (Q, 'b->release > 1', 'b->release > 2'),
     (Q, 'have && !memcmp(last, to, len)', 'have'),
     (Q, 'if (n != (int)len) {', 'if (n < 0) {'),

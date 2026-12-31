@@ -507,6 +507,8 @@ static void wcn(void)
 	wstart(); m.revision = 0x1234;                  /* a load that was cut short may have left its version */
 	if (btfw_le16(file[0].d + 20) >= 0x1234)
 		CHECK(load() == 0 && ready());
+	wstart(); m.revision = btfw_le16(file[0].d + 20);       /* the patch's own version: taken */
+	CHECK(load() == 0 && ready());
 	wstart(); m.revision = btfw_le16(file[0].d + 20) + 1u;
 	CHECK(load() == -1 && !m.traced && strstr(said, " is for "));
 
