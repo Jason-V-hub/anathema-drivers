@@ -7,6 +7,7 @@ macOS 27.3 desktop drawn by the GPU, through AnathemaMetal and Mesa's ANV. The v
 current AnathemaAccel and AnathemaFB, with stricter checks in the user client. A first state of this version ran there too (December 28,
 2026, a few minutes): the desktop and Discord on the GPU at the same time, no hang. **Since it was merged into the 0.2.0 branch
 (December 30) it has not run on a real chip.** macOS started with it in QEMU, without such a chip.
+The wait for a saved context (see "Known limits") is cured on the simulated chip only; the real laptop's run was made with the older state.
 
 Two later fixes come from the laptop's own build, where they ran: programs take turns on an engine (before, a second
 program's job could push the first one's off the engine, and that never ended), and the window server need not wait for the
@@ -63,7 +64,9 @@ What it measures while running is in `ioreg -l | grep AnathemaXe` (clock, job ti
   user client 60 jobs), and Knap's tester reported the desktop drawn by the GPU with an earlier state and Knap's own variant of
   AnathemaFB: two starts of 5 to 6 minutes, 24 to 28 frames a second, no crash (`anfb=7 anametal=2 anaiop=1 anxefb=1`). The list is
   `shared/xe_chips.h`; other Xe-LP chips are left out on purpose until somebody runs them
-- no interrupts: finished jobs are found by polling, and there is a wait of up to 0.4 ms between two jobs
+- no interrupts: finished jobs are found by polling. The next job waits until the GPU says that it has saved the last one's context
+  (`AnathemaXeSaves` in `ioreg` counts that), or for 0.4 ms after the job's end if it does not say so. Only the simulated chip has shown this
+  so far: whether the real one writes that sign, and how long a save takes there, is not measured yet
 - one job in flight per channel and per engine; no compute or video engine; no sleep and wake
 - the GPU is asked for its top clock all the time, which costs battery
 - a job that never ends holds the driver for 2 seconds before the engine is reset. If the engine does not come back from that, no more

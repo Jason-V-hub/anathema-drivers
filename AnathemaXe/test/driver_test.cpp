@@ -90,6 +90,7 @@ static struct Chip {
     std::map<uint32_t, uint32_t> r;
     uint32_t lrc[2], id[2]; bool run[2], save[2]; uint64_t end[2]; uint32_t head[2];
     uint64_t took;                                       // ns for a job
+    uint64_t saving = 100000; bool stamps = true;        // ns to save a context after it; the chip writes down when that is done
     unsigned writes, jobs, resets; std::set<uint32_t> ids; uint32_t lastId, lastInstance;
     uint8_t *page(uint32_t gg) {
         const uint32_t o = 0x800000 + (gg >> 12) * 8;
@@ -115,10 +116,11 @@ static struct Chip {
     }
     void tick() {
         for (int e = 0; e < 2; e++) {
-            if (run[e] && !stuck && !gone && clockNs >= end[e]) { ring(e); run[e] = false; save[e] = true; end[e] = clockNs + 100000; }
+            if (run[e] && !stuck && !gone && clockNs >= end[e]) { ring(e); run[e] = false; save[e] = true; end[e] = clockNs + saving; }
             if (save[e] && clockNs >= end[e]) {
                 save[e] = false;
                 if (uint32_t *h = page(lrc[e]) ? slot(e, 0x34) : nullptr) *h = head[e]; else CHECK(false, "the chip saves a context into memory that was given back");
+                if (uint32_t *st = (uint32_t *)page(lrc[e]); st && stamps) { st[22] = clockNs / 52; st[23] = clockNs / 52 >> 32; }   // "Context Save Finished Timestamp"
             }
         }
     }
@@ -267,6 +269,23 @@ int main(int argc, char **argv) {
             simDelay(300);
         }
         CHECK(f.c.ids.size() == 2047, "%zu different ids", f.c.ids.size()); }
+        unload(d);
+    }
+    SECTION("no context is loaded while the last one is saved: jobs of any length, one or several channels and programs");
+    for (int stamps = 1; stamps >= 0; stamps--) for (unsigned save : {30, 100, 350}) for (unsigned us : {20, 300, 390, 600, 3000}) for (int mix = 0; mix < 4; mix++) {
+        Fresh f; f.c.stamps = stamps; f.c.saving = save * 1000; f.c.took = us * 1000; const int before = bad; auto *d = load(); const unsigned first = f.c.jobs;
+        {   Program p(d), q(d); Program *who[] = {&p, &p, mix == 2 ? &q : &p}; int c[3]; uint32_t s[3];
+            for (Program *i : {&p, &q}) { i->vm(); i->bind(i->bo(4096), 0x10000, 4096); }
+            for (int i = 0; i < 3; i++) { c[i] = who[i]->channel(mix != 3 || i != 1); s[i] = who[i]->sync(); }     // 3: both engines
+            for (unsigned j = 1; j <= 24 && bad == before; j++) {
+                const int i = mix ? j % 3 : 0; CHECK(!who[i]->exec(c[i], s[i], j), "job %u", j);
+                if (j % 4 == 0) CHECK(!who[i]->wait(s[i], j, 1000000000), "job %u is not seen", j);
+                if (j % 8 == 0) simDelay(1000);          // the program does something else
+            }
+            simDelay(5000);
+        }
+        CHECK(f.c.jobs - first == 24, "%u of 24 jobs ran", f.c.jobs - first);
+        if (bad != before) printf("  jobs of %u us, saved in %u us, %s, mix %d\n", us, save, stamps ? "the chip says when" : "it does not say when", mix);
         unload(d);
     }
     SECTION("a program's own memory: what is taken, what is not, how much");
