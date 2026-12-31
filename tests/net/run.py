@@ -32,6 +32,14 @@ MODELS = {
     "bcm57766-57780": ("BGE", "", "bge", {"FAKE_CFG": "2=0x1692 0x6a=0xf000 0xbc=0x1 0xbe=0x5778", "FASTEST": "1000"}),
     "bcm57766-57790": ("BGE", "", "bge", {"FAKE_CFG": "2=0x1694 0x6a=0xf000 0xbc=0x1 0xbe=0x5778", "FASTEST": "100"}),
     "bcm57766-5720": ("BGE", "", "bge", {"FAKE_CFG": "2=0x1684 0x6a=0xf000 0xbc=0x0000 0xbe=0x0572", "REFUSE": "late"}),
+    # the older Atheros: their number on the AR8171's model, as above
+    "ar8171-8172": ("ALC", "", "alc", {"PHY100": "1", "FAKE_CFG": "2=0x10a0", "FASTEST": "100"}),
+    "ar8171-8131": ("ALC", "", "alc", {"FAKE_CFG": "2=0x1063", "FASTEST": "1000"}),
+    "ar8171-8132": ("ALC", "", "alc", {"PHY100": "1", "FAKE_CFG": "2=0x1062", "FASTEST": "100"}),
+    "ar8171-8151": ("ALC", "", "alc", {"FAKE_CFG": "2=0x1073", "FASTEST": "1000"}),
+    "ar8171-8151v2": ("ALC", "", "alc", {"FAKE_CFG": "2=0x1083", "FASTEST": "1000"}),
+    "ar8171-8152b": ("ALC", "", "alc", {"PHY100": "1", "FAKE_CFG": "2=0x2060", "FASTEST": "100"}),
+    "ar8171-8152b2": ("ALC", "", "alc", {"PHY100": "1", "FAKE_CFG": "2=0x2062", "FASTEST": "100"}),
     "rtl8168-tg3468": ("RE", "", "re", {"FAKE_CFG": "0=0x10ff"}), "rtl8168-eg1032": ("RE", "", "re", {"FAKE_CFG": "0=0x1737 2=0x1032 0x2e=0x24"}),
     "rtl8168-eg1032r2": ("RE", "", "re", {"FAKE_CFG": "0=0x1737 2=0x1032 0x2e=0x15", "REFUSE": "1"}), "yukon-dge560sx": ("MSK", "", "msk", {"FAKE_CFG": "0=0x1186 2=0x4002"}),
 }

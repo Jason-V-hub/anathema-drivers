@@ -135,7 +135,8 @@ static void onWrite(unsigned b, uint32_t off, int size, uint64_t v) {
 	if (nvmWrite(b, off, size, v)) return;
 	if (b == regs) {
 		told[off]++;
-		if (off == chip->bell) { bells++; if (atBell) atBell(); noted[off] = (uint32_t)v; if (bellStuck || pausedNow) return; }
+		// the older Atheros ring it with a wider write
+		if (off <= chip->bell && off + size > chip->bell) { bells++; if (atBell) atBell(); noted[chip->bell] = (uint32_t)(v >> 8 * (chip->bell - off)); if (bellStuck || pausedNow) return; }
 	}
 	mwr(barAt[b] + off, v, size);
 }
@@ -148,6 +149,8 @@ static uint64_t onRead(unsigned b, uint32_t off, int size) {
 	if (nvmAt && nvmReg(b, off) && !--nvmAt) return size == 4 ? nvmOdd : off & 2 ? nvmOdd >> 16 : nvmOdd & 0xffff;
 	if (b == regs && slowFw(off)) return off == 0x3040 ? 1u << 24 : 0;
 	if (fault != kFine) return mangle(b << 24 | off, (uint32_t)v, size);
+	// PHY100: the model has gigabit Atheros chips only; its PHY status (17, read through MDIO 0x1414) says 100 instead of 1000 Mbit/s for the fast ones
+	static const bool phy100 = getenv("PHY100"); if (phy100 && b == regs && off == 0x1414 && (v >> 16 & 31) == 17 && (v & 0xc000) == 0x8000) v ^= 0xc000;
 	if (b == regs && lieBits && off == lieAt) v |= lieBits;
 	if (seldom && rnd() % 50 == 0) return oddValue((uint32_t)v) & (size >= 4 ? ~0u : (1u << (8 * size)) - 1);
 	if (trace && getenv("READS")) fprintf(trace, "r%u %05x %d %llx\n", b, off, size, (unsigned long long)v);

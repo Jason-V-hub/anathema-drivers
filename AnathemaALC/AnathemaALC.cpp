@@ -46,8 +46,8 @@
  * (the same two conditions and disclaimer as above)
  *
  * Differences from FreeBSD, to keep the first version simple:
- * - the AR816x/AR817x family only (FreeBSD's alc(4) also drives the older AR813x/AR815x L1C/L2C parts, whose paths
- *   are left out here because nothing could test them)
+ * - the older AR813x/AR815x parts are here after FreeBSD's paths, but no real card and no model of one ran them: only
+ *   the AR8171's model with another device id
  * - frames are copied through preallocated, physically contiguous buffers (2 KB per descriptor) instead of mapping
  *   mbufs for DMA; received frames longer than one buffer are reassembled from the chip's RFD fragments as in alc_rxeof
  * - TX IPv4 header/TCP/UDP checksum offload as FreeBSD enables it for the AR816x; no TSO, no VLAN tag offload, no
@@ -109,10 +109,14 @@
 #define ALC_FLAG_JUMBO          0x0040
 #define ALC_FLAG_CMB_BUG        0x0100
 #define ALC_FLAG_SMB_BUG        0x0200
+#define ALC_FLAG_L0S            0x0400
+#define ALC_FLAG_L1S            0x0800
+#define ALC_FLAG_APS            0x1000
 #define ALC_FLAG_AR816X_FAMILY  0x2000
 #define ALC_FLAG_LINK_WAR       0x4000
 #define ALC_FLAG_E2X00          0x8000
 #define ALC_FLAG_LINK           0x10000
+#define ALC_FLAG_MT             0x20000
 
 #define ALC_RESET_TIMEOUT   100
 #define ALC_TIMEOUT         1000
@@ -149,6 +153,7 @@
 #define MII_100T2CR     0x09        /* 1000BASE-T control */
 #define  GTCR_ADV_1000TFDX  0x0200
 #define  GTCR_ADV_1000THDX  0x0100
+#define MII_EXTSR       0x0f        /* extended status */
 #define ATPHY_SCR       0x10
 #define  ATPHY_SCR_POLARITY_REVERSAL    0x0002
 #define  ATPHY_SCR_MAC_PDOWN            0x0008
@@ -162,10 +167,18 @@
 #define  ATPHY_SSR_100MBS               0x4000
 #define  ATPHY_SSR_1000MBS              0x8000
 
-/* PCI Express capability: device control (pcireg.h) */
+/* PCI Express capability: device control, link capabilities, link control (pcireg.h) */
 #define PCIER_DEVICE_CTL            0x08
 #define PCIEM_CTL_MAX_PAYLOAD       0x00e0
 #define PCIEM_CTL_MAX_READ_REQUEST  0x7000
+#define PCIER_LINK_CAP              0x0c
+#define PCIEM_LINK_CAP_ASPM         0x0c00
+#define PCIER_LINK_CTL              0x10
+#define PCIEM_LINK_CTL_ASPMC        0x0003
+#define PCIEM_LINK_CTL_ASPMC_L0S    0x0001
+#define PCIEM_LINK_CTL_ASPMC_L1     0x0002
+#define PCIEM_LINK_CTL_RCB          0x0008
+#define PCIEM_LINK_CTL_EXTENDED_SYNC    0x0080
 
 #define MII_ANEGTICKS       5
 #define MII_ANEGTICKS_GIGE  17
@@ -186,8 +199,14 @@ struct alc_ident {
     const char *name;
 };
 
-/* alc_ident_table, the AR816x/AR817x rows */
+/* alc_ident_table */
 static const struct alc_ident alc_ident_table[] = {
+    { DEVICEID_ATHEROS_AR8131, 9 * 1024, "Atheros AR8131 PCIe Gigabit Ethernet" },
+    { DEVICEID_ATHEROS_AR8132, 9 * 1024, "Atheros AR8132 PCIe Fast Ethernet" },
+    { DEVICEID_ATHEROS_AR8151, 6 * 1024, "Atheros AR8151 v1.0 PCIe Gigabit Ethernet" },
+    { DEVICEID_ATHEROS_AR8151_V2, 6 * 1024, "Atheros AR8151 v2.0 PCIe Gigabit Ethernet" },
+    { DEVICEID_ATHEROS_AR8152_B, 6 * 1024, "Atheros AR8152 v1.1 PCIe Fast Ethernet" },
+    { DEVICEID_ATHEROS_AR8152_B2, 6 * 1024, "Atheros AR8152 v2.0 PCIe Fast Ethernet" },
     { DEVICEID_ATHEROS_AR8161, 9 * 1024, "Atheros AR8161 PCIe Gigabit Ethernet" },
     { DEVICEID_ATHEROS_AR8162, 9 * 1024, "Atheros AR8162 PCIe Fast Ethernet" },
     { DEVICEID_ATHEROS_AR8171, 9 * 1024, "Atheros AR8171 PCIe Gigabit Ethernet" },
@@ -291,7 +310,52 @@ static bool alc_begin(struct alc_softc *sc, uint32_t ms) {
     return !sc->alc_card.gone;
 }
 
-/* PHY access: alc_mii_readreg_816x, alc_mii_writereg_816x, alc_miidbg_*, alc_miiext_* */
+/* PHY access: alc_mii_readreg_813x, alc_mii_writereg_813x, alc_mii_readreg_816x, alc_mii_writereg_816x, alc_miidbg_*,
+ * alc_miiext_* */
+
+static uint32_t alc_mii_readreg_813x(struct alc_softc *sc, int phy, int reg) {
+    uint32_t v = 0;
+    int i;
+
+    /*
+     * For AR8132 fast ethernet controller, do not report 1000baseT
+     * capability to mii(4). Even though AR8132 uses the same
+     * model/revision number of F1 gigabit PHY, the PHY has no
+     * ability to establish 1000baseT link.
+     */
+    if ((sc->alc_flags & ALC_FLAG_FASTETHER) != 0 && reg == MII_EXTSR)
+        return (0);
+
+    CSR_WRITE_4(sc, ALC_MDIO, MDIO_OP_EXECUTE | MDIO_OP_READ | MDIO_SUP_PREAMBLE | MDIO_CLK_25_4 | MDIO_REG_ADDR(reg));
+    for (i = ALC_PHY_TIMEOUT; i > 0; i = NEXT(i)) {
+        DELAY(5);
+        v = CSR_READ_4(sc, ALC_MDIO);
+        if ((v & (MDIO_OP_EXECUTE | MDIO_OP_BUSY)) == 0)
+            break;
+    }
+    if (i == 0) {
+        device_printf(sc, "phy read timeout : %d", reg);
+        return (0);
+    }
+    return ((v & MDIO_DATA_MASK) >> MDIO_DATA_SHIFT);
+}
+
+static uint32_t alc_mii_writereg_813x(struct alc_softc *sc, int phy, int reg, int val) {
+    uint32_t v;
+    int i;
+
+    CSR_WRITE_4(sc, ALC_MDIO, MDIO_OP_EXECUTE | MDIO_OP_WRITE | ((val & MDIO_DATA_MASK) << MDIO_DATA_SHIFT) |
+        MDIO_REG_ADDR(reg) | MDIO_SUP_PREAMBLE | MDIO_CLK_25_4);
+    for (i = ALC_PHY_TIMEOUT; i > 0; i = NEXT(i)) {
+        DELAY(5);
+        v = CSR_READ_4(sc, ALC_MDIO);
+        if ((v & (MDIO_OP_EXECUTE | MDIO_OP_BUSY)) == 0)
+            break;
+    }
+    if (i == 0)
+        device_printf(sc, "phy write timeout : %d", reg);
+    return (0);
+}
 
 static uint32_t alc_mii_readreg_816x(struct alc_softc *sc, int phy, int reg) {
     uint32_t clk, v = 0;
@@ -337,11 +401,12 @@ static uint32_t alc_mii_writereg_816x(struct alc_softc *sc, int phy, int reg, in
 }
 
 static int alc_miibus_readreg(struct alc_softc *sc, int phy, int reg) {
-    return ((int)alc_mii_readreg_816x(sc, phy, reg));
+    return ((int)((sc->alc_flags & ALC_FLAG_AR816X_FAMILY) != 0 ? alc_mii_readreg_816x(sc, phy, reg) : alc_mii_readreg_813x(sc, phy, reg)));
 }
 
 static int alc_miibus_writereg(struct alc_softc *sc, int phy, int reg, int val) {
-    return ((int)alc_mii_writereg_816x(sc, phy, reg, val));
+    return ((int)((sc->alc_flags & ALC_FLAG_AR816X_FAMILY) != 0 ? alc_mii_writereg_816x(sc, phy, reg, val) :
+                                                              alc_mii_writereg_813x(sc, phy, reg, val)));
 }
 
 #define PHY_READ(sc, reg)       alc_miibus_readreg((sc), (sc)->alc_phyaddr, (reg))
@@ -400,6 +465,76 @@ static uint32_t alc_miiext_writereg(struct alc_softc *sc, int devaddr, int reg, 
     if (i == 0)
         wait_failed(sc, "phy ext write timeout : %d, %d", devaddr, reg);
     return (0);
+}
+
+static void alc_dsp_fixup(struct alc_softc *sc, Media media) {
+    uint16_t agc, len, val;
+
+    if ((sc->alc_flags & ALC_FLAG_AR816X_FAMILY) != 0)
+        return;
+    if (AR816X_REV(sc->alc_rev) >= AR816X_REV_C0)
+        return;
+
+    /*
+     * Vendor PHY magic.
+     * 1000BT/AZ, wrong cable length
+     */
+    if ((sc->alc_flags & ALC_FLAG_LINK) != 0) {
+        len = alc_miiext_readreg(sc, MII_EXT_PCS, MII_EXT_CLDCTL6);
+        len = (len >> EXT_CLDCTL6_CAB_LEN_SHIFT) &
+            EXT_CLDCTL6_CAB_LEN_MASK;
+        agc = alc_miidbg_readreg(sc, MII_DBG_AGC);
+        agc = (agc >> DBG_AGC_2_VGA_SHIFT) & DBG_AGC_2_VGA_MASK;
+        if ((media == kMedia1000 && len > EXT_CLDCTL6_CAB_LEN_SHORT1G &&
+            agc > DBG_AGC_LONG1G_LIMT) ||
+            (media == kMedia100 && len > DBG_AGC_LONG100M_LIMT &&
+            agc > DBG_AGC_LONG1G_LIMT)) {
+            alc_miidbg_writereg(sc, MII_DBG_AZ_ANADECT,
+                DBG_AZ_ANADECT_LONG);
+            val = alc_miiext_readreg(sc, MII_EXT_ANEG,
+                MII_EXT_ANEG_AFE);
+            val |= ANEG_AFEE_10BT_100M_TH;
+            alc_miiext_writereg(sc, MII_EXT_ANEG, MII_EXT_ANEG_AFE,
+                val);
+        } else {
+            alc_miidbg_writereg(sc, MII_DBG_AZ_ANADECT,
+                DBG_AZ_ANADECT_DEFAULT);
+            val = alc_miiext_readreg(sc, MII_EXT_ANEG,
+                MII_EXT_ANEG_AFE);
+            val &= ~ANEG_AFEE_10BT_100M_TH;
+            alc_miiext_writereg(sc, MII_EXT_ANEG, MII_EXT_ANEG_AFE,
+                val);
+        }
+        if ((sc->alc_flags & ALC_FLAG_LINK_WAR) != 0 &&
+            AR816X_REV(sc->alc_rev) == AR816X_REV_B0) {
+            if (media == kMedia1000) {
+                /*
+                 * Giga link threshold, raise the tolerance of
+                 * noise 50%.
+                 */
+                val = alc_miidbg_readreg(sc, MII_DBG_MSE20DB);
+                val &= ~DBG_MSE20DB_TH_MASK;
+                val |= (DBG_MSE20DB_TH_HI <<
+                    DBG_MSE20DB_TH_SHIFT);
+                alc_miidbg_writereg(sc, MII_DBG_MSE20DB, val);
+            } else if (media == kMedia100)
+                alc_miidbg_writereg(sc, MII_DBG_MSE16DB,
+                    DBG_MSE16DB_UP);
+        }
+    } else {
+        val = alc_miiext_readreg(sc, MII_EXT_ANEG, MII_EXT_ANEG_AFE);
+        val &= ~ANEG_AFEE_10BT_100M_TH;
+        alc_miiext_writereg(sc, MII_EXT_ANEG, MII_EXT_ANEG_AFE, val);
+        if ((sc->alc_flags & ALC_FLAG_LINK_WAR) != 0 &&
+            AR816X_REV(sc->alc_rev) == AR816X_REV_B0) {
+            alc_miidbg_writereg(sc, MII_DBG_MSE16DB,
+                DBG_MSE16DB_DOWN);
+            val = alc_miidbg_readreg(sc, MII_DBG_MSE20DB);
+            val &= ~DBG_MSE20DB_TH_MASK;
+            val |= (DBG_MSE20DB_TH_DEFAULT << DBG_MSE20DB_TH_SHIFT);
+            alc_miidbg_writereg(sc, MII_DBG_MSE20DB, val);
+        }
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -530,7 +665,7 @@ static void atphy_status(struct alc_softc *sc) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Station address: alc_get_macaddr_816x, alc_get_macaddr_par */
+/* Station address: alc_get_macaddr_813x, alc_get_macaddr_816x, alc_get_macaddr_par */
 
 static void alc_get_macaddr_par(struct alc_softc *sc) {
     uint32_t ea[2];
@@ -543,6 +678,108 @@ static void alc_get_macaddr_par(struct alc_softc *sc) {
     sc->alc_eaddr[3] = (ea[0] >> 16) & 0xFF;
     sc->alc_eaddr[4] = (ea[0] >> 8) & 0xFF;
     sc->alc_eaddr[5] = (ea[0] >> 0) & 0xFF;
+}
+
+static void alc_get_macaddr_813x(struct alc_softc *sc) {
+    uint32_t opt, twsi;
+    uint16_t val;
+    int eeprom, i;
+
+    eeprom = 0;
+    opt = CSR_READ_4(sc, ALC_OPT_CFG);
+    /* what is written back below reaches the card's storage: only values that were read alike twice */
+    if ((CSR_READ_4(sc, ALC_MASTER_CFG) & MASTER_OTP_SEL) != 0 &&
+        (CSR_READ_4(sc, ALC_TWSI_DEBUG) & TWSI_DEBUG_DEV_EXIST) != 0 && STEADY(sc, ALC_OPT_CFG, &opt)) {
+        /*
+         * EEPROM found, let TWSI reload EEPROM configuration.
+         * This will set ethernet address of controller.
+         */
+        eeprom++;
+        switch (sc->alc_ident->deviceid) {
+        case DEVICEID_ATHEROS_AR8131:
+        case DEVICEID_ATHEROS_AR8132:
+            if ((opt & OPT_CFG_CLK_ENB) == 0) {
+                opt |= OPT_CFG_CLK_ENB;
+                CSR_WRITE_4(sc, ALC_OPT_CFG, opt);
+                CSR_READ_4(sc, ALC_OPT_CFG);
+                DELAY(1000);
+            }
+            break;
+        case DEVICEID_ATHEROS_AR8151:
+        case DEVICEID_ATHEROS_AR8151_V2:
+        case DEVICEID_ATHEROS_AR8152_B:
+        case DEVICEID_ATHEROS_AR8152_B2:
+            alc_miibus_writereg(sc, sc->alc_phyaddr,
+                ALC_MII_DBG_ADDR, 0x00);
+            val = alc_miibus_readreg(sc, sc->alc_phyaddr,
+                ALC_MII_DBG_DATA);
+            alc_miibus_writereg(sc, sc->alc_phyaddr,
+                ALC_MII_DBG_DATA, val & 0xFF7F);
+            alc_miibus_writereg(sc, sc->alc_phyaddr,
+                ALC_MII_DBG_ADDR, 0x3B);
+            val = alc_miibus_readreg(sc, sc->alc_phyaddr,
+                ALC_MII_DBG_DATA);
+            alc_miibus_writereg(sc, sc->alc_phyaddr,
+                ALC_MII_DBG_DATA, val | 0x0008);
+            DELAY(20);
+            break;
+        }
+
+        CSR_WRITE_4(sc, ALC_LTSSM_ID_CFG,
+            CSR_READ_4(sc, ALC_LTSSM_ID_CFG) & ~LTSSM_ID_WRO_ENB);
+        CSR_WRITE_4(sc, ALC_WOL_CFG, 0);
+        CSR_READ_4(sc, ALC_WOL_CFG);
+
+        i = 0;
+        if (STEADY(sc, ALC_TWSI_CFG, &twsi)) {
+            CSR_WRITE_4(sc, ALC_TWSI_CFG, twsi | TWSI_CFG_SW_LD_START);
+            i = 100;
+        }
+        for (; i > 0; i = NEXT(i)) {
+            DELAY(1000);
+            if ((CSR_READ_4(sc, ALC_TWSI_CFG) &
+                TWSI_CFG_SW_LD_START) == 0)
+                break;
+        }
+        if (i == 0)
+            device_printf(sc,
+                "reloading EEPROM timeout!");
+    } else {
+                device_printf(sc, "EEPROM not found!");
+    }
+    if (eeprom != 0) {
+        switch (sc->alc_ident->deviceid) {
+        case DEVICEID_ATHEROS_AR8131:
+        case DEVICEID_ATHEROS_AR8132:
+            if ((opt & OPT_CFG_CLK_ENB) != 0) {
+                opt &= ~OPT_CFG_CLK_ENB;
+                CSR_WRITE_4(sc, ALC_OPT_CFG, opt);
+                CSR_READ_4(sc, ALC_OPT_CFG);
+                DELAY(1000);
+            }
+            break;
+        case DEVICEID_ATHEROS_AR8151:
+        case DEVICEID_ATHEROS_AR8151_V2:
+        case DEVICEID_ATHEROS_AR8152_B:
+        case DEVICEID_ATHEROS_AR8152_B2:
+            alc_miibus_writereg(sc, sc->alc_phyaddr,
+                ALC_MII_DBG_ADDR, 0x00);
+            val = alc_miibus_readreg(sc, sc->alc_phyaddr,
+                ALC_MII_DBG_DATA);
+            alc_miibus_writereg(sc, sc->alc_phyaddr,
+                ALC_MII_DBG_DATA, val | 0x0080);
+            alc_miibus_writereg(sc, sc->alc_phyaddr,
+                ALC_MII_DBG_ADDR, 0x3B);
+            val = alc_miibus_readreg(sc, sc->alc_phyaddr,
+                ALC_MII_DBG_DATA);
+            alc_miibus_writereg(sc, sc->alc_phyaddr,
+                ALC_MII_DBG_DATA, val & 0xFFF7);
+            DELAY(20);
+            break;
+        }
+    }
+
+    alc_get_macaddr_par(sc);
 }
 
 static void alc_get_macaddr_816x(struct alc_softc *sc) {
@@ -597,8 +834,142 @@ static void alc_get_macaddr_816x(struct alc_softc *sc) {
     alc_get_macaddr_par(sc);
 }
 
+static void alc_get_macaddr(struct alc_softc *sc) {
+    if ((sc->alc_flags & ALC_FLAG_AR816X_FAMILY) != 0)
+        alc_get_macaddr_816x(sc);
+    else
+        alc_get_macaddr_813x(sc);
+}
+
 /* ------------------------------------------------------------------ */
-/* PHY reset, ASPM, PCIe: alc_phy_reset_816x, alc_phy_down, alc_aspm_816x, alc_init_pcie, alc_config_msi */
+/* PHY reset, ASPM, PCIe: alc_disable_l0s_l1, alc_phy_reset, alc_phy_down, alc_aspm, alc_init_pcie, alc_config_msi */
+
+static void alc_disable_l0s_l1(struct alc_softc *sc) {
+    uint32_t pmcfg;
+
+    if ((sc->alc_flags & ALC_FLAG_AR816X_FAMILY) == 0) {
+        /* Another magic from vendor. */
+        pmcfg = CSR_READ_4(sc, ALC_PM_CFG);
+        pmcfg &= ~(PM_CFG_L1_ENTRY_TIMER_MASK | PM_CFG_CLK_SWH_L1 |
+            PM_CFG_ASPM_L0S_ENB | PM_CFG_ASPM_L1_ENB |
+            PM_CFG_MAC_ASPM_CHK | PM_CFG_SERDES_PD_EX_L1);
+        pmcfg |= PM_CFG_SERDES_BUDS_RX_L1_ENB |
+            PM_CFG_SERDES_PLL_L1_ENB | PM_CFG_SERDES_L1_ENB;
+        CSR_WRITE_4(sc, ALC_PM_CFG, pmcfg);
+    }
+}
+
+static void alc_phy_reset_813x(struct alc_softc *sc) {
+    uint16_t data;
+
+    /* Reset magic from Linux. */
+    CSR_WRITE_2(sc, ALC_GPHY_CFG, GPHY_CFG_SEL_ANA_RESET);
+    CSR_READ_2(sc, ALC_GPHY_CFG);
+    DELAY(10 * 1000);
+
+    CSR_WRITE_2(sc, ALC_GPHY_CFG, GPHY_CFG_EXT_RESET |
+        GPHY_CFG_SEL_ANA_RESET);
+    CSR_READ_2(sc, ALC_GPHY_CFG);
+    DELAY(10 * 1000);
+
+    /* DSP fixup, Vendor magic. */
+    if (sc->alc_ident->deviceid == DEVICEID_ATHEROS_AR8152_B) {
+        alc_miibus_writereg(sc, sc->alc_phyaddr,
+            ALC_MII_DBG_ADDR, 0x000A);
+        data = alc_miibus_readreg(sc, sc->alc_phyaddr,
+            ALC_MII_DBG_DATA);
+        alc_miibus_writereg(sc, sc->alc_phyaddr,
+            ALC_MII_DBG_DATA, data & 0xDFFF);
+    }
+    if (sc->alc_ident->deviceid == DEVICEID_ATHEROS_AR8151 ||
+        sc->alc_ident->deviceid == DEVICEID_ATHEROS_AR8151_V2 ||
+        sc->alc_ident->deviceid == DEVICEID_ATHEROS_AR8152_B ||
+        sc->alc_ident->deviceid == DEVICEID_ATHEROS_AR8152_B2) {
+        alc_miibus_writereg(sc, sc->alc_phyaddr,
+            ALC_MII_DBG_ADDR, 0x003B);
+        data = alc_miibus_readreg(sc, sc->alc_phyaddr,
+            ALC_MII_DBG_DATA);
+        alc_miibus_writereg(sc, sc->alc_phyaddr,
+            ALC_MII_DBG_DATA, data & 0xFFF7);
+        DELAY(20 * 1000);
+    }
+    if (sc->alc_ident->deviceid == DEVICEID_ATHEROS_AR8151) {
+        alc_miibus_writereg(sc, sc->alc_phyaddr,
+            ALC_MII_DBG_ADDR, 0x0029);
+        alc_miibus_writereg(sc, sc->alc_phyaddr,
+            ALC_MII_DBG_DATA, 0x929D);
+    }
+    if (sc->alc_ident->deviceid == DEVICEID_ATHEROS_AR8131 ||
+        sc->alc_ident->deviceid == DEVICEID_ATHEROS_AR8132 ||
+        sc->alc_ident->deviceid == DEVICEID_ATHEROS_AR8151_V2 ||
+        sc->alc_ident->deviceid == DEVICEID_ATHEROS_AR8152_B2) {
+        alc_miibus_writereg(sc, sc->alc_phyaddr,
+            ALC_MII_DBG_ADDR, 0x0029);
+        alc_miibus_writereg(sc, sc->alc_phyaddr,
+            ALC_MII_DBG_DATA, 0xB6DD);
+    }
+
+    /* Load DSP codes, vendor magic. */
+    data = ANA_LOOP_SEL_10BT | ANA_EN_MASK_TB | ANA_EN_10BT_IDLE |
+        ((1 << ANA_INTERVAL_SEL_TIMER_SHIFT) & ANA_INTERVAL_SEL_TIMER_MASK);
+    alc_miibus_writereg(sc, sc->alc_phyaddr,
+        ALC_MII_DBG_ADDR, MII_ANA_CFG18);
+    alc_miibus_writereg(sc, sc->alc_phyaddr,
+        ALC_MII_DBG_DATA, data);
+
+    data = ((2 << ANA_SERDES_CDR_BW_SHIFT) & ANA_SERDES_CDR_BW_MASK) |
+        ANA_SERDES_EN_DEEM | ANA_SERDES_SEL_HSP | ANA_SERDES_EN_PLL |
+        ANA_SERDES_EN_LCKDT;
+    alc_miibus_writereg(sc, sc->alc_phyaddr,
+        ALC_MII_DBG_ADDR, MII_ANA_CFG5);
+    alc_miibus_writereg(sc, sc->alc_phyaddr,
+        ALC_MII_DBG_DATA, data);
+
+    data = ((44 << ANA_LONG_CABLE_TH_100_SHIFT) &
+        ANA_LONG_CABLE_TH_100_MASK) |
+        ((33 << ANA_SHORT_CABLE_TH_100_SHIFT) &
+        ANA_SHORT_CABLE_TH_100_SHIFT) |
+        ANA_BP_BAD_LINK_ACCUM | ANA_BP_SMALL_BW;
+    alc_miibus_writereg(sc, sc->alc_phyaddr,
+        ALC_MII_DBG_ADDR, MII_ANA_CFG54);
+    alc_miibus_writereg(sc, sc->alc_phyaddr,
+        ALC_MII_DBG_DATA, data);
+
+    data = ((11 << ANA_IECHO_ADJ_3_SHIFT) & ANA_IECHO_ADJ_3_MASK) |
+        ((11 << ANA_IECHO_ADJ_2_SHIFT) & ANA_IECHO_ADJ_2_MASK) |
+        ((8 << ANA_IECHO_ADJ_1_SHIFT) & ANA_IECHO_ADJ_1_MASK) |
+        ((8 << ANA_IECHO_ADJ_0_SHIFT) & ANA_IECHO_ADJ_0_MASK);
+    alc_miibus_writereg(sc, sc->alc_phyaddr,
+        ALC_MII_DBG_ADDR, MII_ANA_CFG4);
+    alc_miibus_writereg(sc, sc->alc_phyaddr,
+        ALC_MII_DBG_DATA, data);
+
+    data = ((7 & ANA_MANUL_SWICH_ON_SHIFT) & ANA_MANUL_SWICH_ON_MASK) |
+        ANA_RESTART_CAL | ANA_MAN_ENABLE | ANA_SEL_HSP | ANA_EN_HB |
+        ANA_OEN_125M;
+    alc_miibus_writereg(sc, sc->alc_phyaddr,
+        ALC_MII_DBG_ADDR, MII_ANA_CFG0);
+    alc_miibus_writereg(sc, sc->alc_phyaddr,
+        ALC_MII_DBG_DATA, data);
+    DELAY(1000);
+
+    /* Disable hibernation. */
+    alc_miibus_writereg(sc, sc->alc_phyaddr, ALC_MII_DBG_ADDR,
+        0x0029);
+    data = alc_miibus_readreg(sc, sc->alc_phyaddr,
+        ALC_MII_DBG_DATA);
+    data &= ~0x8000;
+    alc_miibus_writereg(sc, sc->alc_phyaddr, ALC_MII_DBG_DATA,
+        data);
+
+    alc_miibus_writereg(sc, sc->alc_phyaddr, ALC_MII_DBG_ADDR,
+        0x000B);
+    data = alc_miibus_readreg(sc, sc->alc_phyaddr,
+        ALC_MII_DBG_DATA);
+    data &= ~0x8000;
+    alc_miibus_writereg(sc, sc->alc_phyaddr, ALC_MII_DBG_DATA,
+        data);
+}
 
 static void alc_phy_reset_816x(struct alc_softc *sc) {
     uint32_t val;
@@ -655,14 +1026,151 @@ static void alc_phy_reset_816x(struct alc_softc *sc) {
     }
 }
 
+static void alc_phy_reset(struct alc_softc *sc) {
+    if ((sc->alc_flags & ALC_FLAG_AR816X_FAMILY) != 0)
+        alc_phy_reset_816x(sc);
+    else
+        alc_phy_reset_813x(sc);
+}
+
 static void alc_phy_down(struct alc_softc *sc) {
     uint32_t gphy;
 
+    switch (sc->alc_ident->deviceid) {
+    case DEVICEID_ATHEROS_AR8151:
+    case DEVICEID_ATHEROS_AR8151_V2:
+    case DEVICEID_ATHEROS_AR8152_B:
+    case DEVICEID_ATHEROS_AR8152_B2:
+        /*
+         * GPHY power down caused more problems on AR8151 v2.0.
+         * When driver is reloaded after GPHY power down,
+         * accesses to PHY/MAC registers hung the system. Only
+         * cold boot recovered from it.  I'm not sure whether
+         * AR8151 v1.0 also requires this one though.  I don't
+         * have AR8151 v1.0 controller in hand.
+         * The only option left is to isolate the PHY and
+         * initiates power down the PHY which in turn saves
+         * more power when driver is unloaded.
+         */
+        alc_miibus_writereg(sc, sc->alc_phyaddr, MII_BMCR, BMCR_ISO | BMCR_PDOWN);
+        return;
+    case DEVICEID_ATHEROS_AR8131:
+    case DEVICEID_ATHEROS_AR8132:
+        /* Force PHY down. */
+        CSR_WRITE_2(sc, ALC_GPHY_CFG, GPHY_CFG_EXT_RESET | GPHY_CFG_SEL_ANA_RESET | GPHY_CFG_PHY_IDDQ |
+            GPHY_CFG_PWDOWN_HW);
+        DELAY(1000);
+        return;
+    default:
+        break;
+    }
     gphy = CSR_READ_4(sc, ALC_GPHY_CFG);
     gphy &= ~(GPHY_CFG_EXT_RESET | GPHY_CFG_LED_MODE | GPHY_CFG_100AB_ENB | GPHY_CFG_PHY_PLL_ON);
     gphy |= GPHY_CFG_HIB_EN | GPHY_CFG_HIB_PULSE | GPHY_CFG_SEL_ANA_RESET;
     gphy |= GPHY_CFG_PHY_IDDQ | GPHY_CFG_PWDOWN_HW;
     CSR_WRITE_4(sc, ALC_GPHY_CFG, gphy);
+}
+
+/* alc_setwol without wake-on-LAN: the PHY is powered down when the driver goes away */
+static void alc_setwol(struct alc_softc *sc) {
+    if ((sc->alc_flags & ALC_FLAG_AR816X_FAMILY) != 0) {
+        alc_phy_down(sc);
+        return;
+    }
+    /* alc_setwol_813x */
+    alc_disable_l0s_l1(sc);
+    CSR_WRITE_4(sc, ALC_WOL_CFG, 0);
+    CSR_WRITE_4(sc, ALC_PCIE_PHYMISC, CSR_READ_4(sc, ALC_PCIE_PHYMISC) | PCIE_PHYMISC_FORCE_RCV_DET);
+    alc_phy_down(sc);
+    uint32_t master;
+    if (STEADY(sc, ALC_MASTER_CFG, &master))   /* it also has MASTER_OTP_SEL */
+        CSR_WRITE_4(sc, ALC_MASTER_CFG, master | MASTER_CLK_SEL_DIS);
+}
+
+static void alc_aspm_813x(struct alc_softc *sc, Media media) {
+    uint32_t pmcfg;
+    uint16_t linkcfg;
+
+    if ((sc->alc_flags & ALC_FLAG_LINK) == 0)
+        return;
+
+    pmcfg = CSR_READ_4(sc, ALC_PM_CFG);
+    if ((sc->alc_flags & (ALC_FLAG_APS | ALC_FLAG_PCIE)) ==
+        (ALC_FLAG_APS | ALC_FLAG_PCIE))
+        linkcfg = CSR_READ_2(sc, sc->alc_expcap +
+            PCIER_LINK_CTL);
+    else
+        linkcfg = 0;
+    pmcfg &= ~PM_CFG_SERDES_PD_EX_L1;
+    pmcfg &= ~(PM_CFG_L1_ENTRY_TIMER_MASK | PM_CFG_LCKDET_TIMER_MASK);
+    pmcfg |= PM_CFG_MAC_ASPM_CHK;
+    pmcfg |= (PM_CFG_LCKDET_TIMER_DEFAULT << PM_CFG_LCKDET_TIMER_SHIFT);
+    pmcfg &= ~(PM_CFG_ASPM_L1_ENB | PM_CFG_ASPM_L0S_ENB);
+
+    if ((sc->alc_flags & ALC_FLAG_APS) != 0) {
+        /* Disable extended sync except AR8152 B v1.0 */
+        linkcfg &= ~PCIEM_LINK_CTL_EXTENDED_SYNC;
+        if (sc->alc_ident->deviceid == DEVICEID_ATHEROS_AR8152_B &&
+            sc->alc_rev == ATHEROS_AR8152_B_V10)
+            linkcfg |= PCIEM_LINK_CTL_EXTENDED_SYNC;
+        CSR_WRITE_2(sc, sc->alc_expcap + PCIER_LINK_CTL,
+            linkcfg);
+        pmcfg &= ~(PM_CFG_EN_BUFS_RX_L0S | PM_CFG_SA_DLY_ENB |
+            PM_CFG_HOTRST);
+        pmcfg |= (PM_CFG_L1_ENTRY_TIMER_DEFAULT <<
+            PM_CFG_L1_ENTRY_TIMER_SHIFT);
+        pmcfg &= ~PM_CFG_PM_REQ_TIMER_MASK;
+        pmcfg |= (PM_CFG_PM_REQ_TIMER_DEFAULT <<
+            PM_CFG_PM_REQ_TIMER_SHIFT);
+        pmcfg |= PM_CFG_SERDES_PD_EX_L1 | PM_CFG_PCIE_RECV;
+    }
+
+    if ((sc->alc_flags & ALC_FLAG_LINK) != 0) {
+        if ((sc->alc_flags & ALC_FLAG_L0S) != 0)
+            pmcfg |= PM_CFG_ASPM_L0S_ENB;
+        if ((sc->alc_flags & ALC_FLAG_L1S) != 0)
+            pmcfg |= PM_CFG_ASPM_L1_ENB;
+        if ((sc->alc_flags & ALC_FLAG_APS) != 0) {
+            if (sc->alc_ident->deviceid ==
+                DEVICEID_ATHEROS_AR8152_B)
+                pmcfg &= ~PM_CFG_ASPM_L0S_ENB;
+            pmcfg &= ~(PM_CFG_SERDES_L1_ENB |
+                PM_CFG_SERDES_PLL_L1_ENB |
+                PM_CFG_SERDES_BUDS_RX_L1_ENB);
+            pmcfg |= PM_CFG_CLK_SWH_L1;
+            if (media == kMedia100 || media == kMedia1000) {
+                pmcfg &= ~PM_CFG_L1_ENTRY_TIMER_MASK;
+                switch (sc->alc_ident->deviceid) {
+                case DEVICEID_ATHEROS_AR8152_B:
+                    pmcfg |= (7 <<
+                        PM_CFG_L1_ENTRY_TIMER_SHIFT);
+                    break;
+                case DEVICEID_ATHEROS_AR8152_B2:
+                case DEVICEID_ATHEROS_AR8151_V2:
+                    pmcfg |= (4 <<
+                        PM_CFG_L1_ENTRY_TIMER_SHIFT);
+                    break;
+                default:
+                    pmcfg |= (15 <<
+                        PM_CFG_L1_ENTRY_TIMER_SHIFT);
+                    break;
+                }
+            }
+        } else {
+            pmcfg |= PM_CFG_SERDES_L1_ENB |
+                PM_CFG_SERDES_PLL_L1_ENB |
+                PM_CFG_SERDES_BUDS_RX_L1_ENB;
+            pmcfg &= ~(PM_CFG_CLK_SWH_L1 |
+                PM_CFG_ASPM_L1_ENB | PM_CFG_ASPM_L0S_ENB);
+        }
+    } else {
+        pmcfg &= ~(PM_CFG_SERDES_BUDS_RX_L1_ENB | PM_CFG_SERDES_L1_ENB |
+            PM_CFG_SERDES_PLL_L1_ENB);
+        pmcfg |= PM_CFG_CLK_SWH_L1;
+        if ((sc->alc_flags & ALC_FLAG_L1S) != 0)
+            pmcfg |= PM_CFG_ASPM_L1_ENB;
+    }
+    CSR_WRITE_4(sc, ALC_PM_CFG, pmcfg);
 }
 
 static void alc_aspm_816x(struct alc_softc *sc, int init) {
@@ -693,13 +1201,47 @@ static void alc_aspm_816x(struct alc_softc *sc, int init) {
     CSR_WRITE_4(sc, ALC_PM_CFG, pmcfg);
 }
 
+static void alc_aspm(struct alc_softc *sc, int init, Media media) {
+    if ((sc->alc_flags & ALC_FLAG_AR816X_FAMILY) != 0)
+        alc_aspm_816x(sc, init);
+    else
+        alc_aspm_813x(sc, media);
+}
+
 static void alc_init_pcie(struct alc_softc *sc) {
-    uint32_t val;
+    uint32_t cap, ctl, val;
+    int state;
 
     /* Clear data link and flow-control protocol error. */
     val = CSR_READ_4(sc, ALC_PEX_UNC_ERR_SEV);
     val &= ~(PEX_UNC_ERR_SEV_DLP | PEX_UNC_ERR_SEV_FCP);
     CSR_WRITE_4(sc, ALC_PEX_UNC_ERR_SEV, val);
+
+    if ((sc->alc_flags & ALC_FLAG_AR816X_FAMILY) == 0) {
+        CSR_WRITE_4(sc, ALC_LTSSM_ID_CFG, CSR_READ_4(sc, ALC_LTSSM_ID_CFG) & ~LTSSM_ID_WRO_ENB);
+        CSR_WRITE_4(sc, ALC_PCIE_PHYMISC, CSR_READ_4(sc, ALC_PCIE_PHYMISC) | PCIE_PHYMISC_FORCE_RCV_DET);
+        if (sc->alc_ident->deviceid == DEVICEID_ATHEROS_AR8152_B && sc->alc_rev == ATHEROS_AR8152_B_V10) {
+            val = CSR_READ_4(sc, ALC_PCIE_PHYMISC2);
+            val &= ~(PCIE_PHYMISC2_SERDES_CDR_MASK | PCIE_PHYMISC2_SERDES_TH_MASK);
+            val |= 3 << PCIE_PHYMISC2_SERDES_CDR_SHIFT;
+            val |= 3 << PCIE_PHYMISC2_SERDES_TH_SHIFT;
+            CSR_WRITE_4(sc, ALC_PCIE_PHYMISC2, val);
+        }
+        /* Disable ASPM L0S and L1. */
+        cap = CSR_READ_2(sc, sc->alc_expcap + PCIER_LINK_CAP);
+        if ((cap & PCIEM_LINK_CAP_ASPM) != 0) {
+            ctl = CSR_READ_2(sc, sc->alc_expcap + PCIER_LINK_CTL);
+            if ((ctl & PCIEM_LINK_CTL_RCB) != 0)
+                sc->alc_rcb = DMA_CFG_RCB_128;
+            state = ctl & PCIEM_LINK_CTL_ASPMC;
+            if (state & PCIEM_LINK_CTL_ASPMC_L0S)
+                sc->alc_flags |= ALC_FLAG_L0S;
+            if (state & PCIEM_LINK_CTL_ASPMC_L1)
+                sc->alc_flags |= ALC_FLAG_L1S;
+            alc_disable_l0s_l1(sc);
+        }
+        return;
+    }
 
     val = CSR_READ_4(sc, ALC_PDLL_TRNS1);
     val &= ~PDLL_TRNS1_D3PLLOFF_ENB;
@@ -723,6 +1265,9 @@ static void alc_init_pcie(struct alc_softc *sc) {
 
 static void alc_config_msi(struct alc_softc *sc) {
     uint32_t ctl, mod;
+
+    if ((sc->alc_flags & ALC_FLAG_AR816X_FAMILY) == 0)
+        return;
 
     /*
      * It seems interrupt moderation is controlled by
@@ -784,13 +1329,15 @@ static void alc_osc_reset(struct alc_softc *sc) {
 }
 
 static void alc_reset(struct alc_softc *sc) {
+    bool ar816x = (sc->alc_flags & ALC_FLAG_AR816X_FAMILY) != 0;
     uint32_t pmcfg, reg;
     int i;
 
     pmcfg = 0;
     /* Reset workaround. */
-    CSR_WRITE_4(sc, ALC_MBOX_RD0_PROD_IDX, 1);
-    if (AR816X_REV(sc->alc_rev) <= AR816X_REV_A1 && (sc->alc_rev & 0x01) != 0) {
+    if (ar816x)
+        CSR_WRITE_4(sc, ALC_MBOX_RD0_PROD_IDX, 1);
+    if (ar816x && AR816X_REV(sc->alc_rev) <= AR816X_REV_A1 && (sc->alc_rev & 0x01) != 0) {
         /* Disable L0s/L1s before reset. */
         pmcfg = CSR_READ_4(sc, ALC_PM_CFG);
         if ((pmcfg & (PM_CFG_ASPM_L0S_ENB | PM_CFG_ASPM_L1_ENB)) != 0) {
@@ -803,13 +1350,15 @@ static void alc_reset(struct alc_softc *sc) {
     reg |= MASTER_OOB_DIS_OFF | MASTER_RESET;
     CSR_WRITE_4(sc, ALC_MASTER_CFG, reg);
 
-    for (i = ALC_RESET_TIMEOUT; i > 0; i = NEXT(i)) {
-        DELAY(10);
-        if (CSR_READ_4(sc, ALC_MBOX_RD0_PROD_IDX) == 0)
-            break;
+    if (ar816x) {
+        for (i = ALC_RESET_TIMEOUT; i > 0; i = NEXT(i)) {
+            DELAY(10);
+            if (CSR_READ_4(sc, ALC_MBOX_RD0_PROD_IDX) == 0)
+                break;
+        }
+        if (i == 0)
+            device_printf(sc, "MAC reset timeout!");
     }
-    if (i == 0)
-        wait_failed(sc, "MAC reset timeout!");
     for (i = ALC_RESET_TIMEOUT; i > 0; i = NEXT(i)) {
         DELAY(10);
         if ((CSR_READ_4(sc, ALC_MASTER_CFG) & MASTER_RESET) == 0)
@@ -826,6 +1375,13 @@ static void alc_reset(struct alc_softc *sc) {
     }
     if (i == 0)
         wait_failed(sc, "reset timeout(0x%08x)!", reg);
+
+    if (!ar816x) {
+        if (sc->alc_ident->deviceid == DEVICEID_ATHEROS_AR8152_B || sc->alc_ident->deviceid == DEVICEID_ATHEROS_AR8151_V2)
+            CSR_WRITE_4(sc, ALC_SERDES_LOCK,
+                CSR_READ_4(sc, ALC_SERDES_LOCK) | SERDES_MAC_CLK_SLOWDOWN | SERDES_PHY_CLK_SLOWDOWN);
+        return;
+    }
 
     if (AR816X_REV(sc->alc_rev) <= AR816X_REV_A1 && (sc->alc_rev & 0x01) != 0) {
         if (STEADY(sc, ALC_MASTER_CFG, &reg))
@@ -851,13 +1407,13 @@ static void alc_reset(struct alc_softc *sc) {
 }
 
 static void alc_stop_queue(struct alc_softc *sc) {
-    uint32_t reg;
+    uint32_t reg, enb = (sc->alc_flags & ALC_FLAG_AR816X_FAMILY) != 0 ? RXQ_CFG_QUEUE0_ENB : RXQ_CFG_ENB;
     int i;
 
     /* Disable RxQ. */
     reg = CSR_READ_4(sc, ALC_RXQ_CFG);
-    if ((reg & RXQ_CFG_QUEUE0_ENB) != 0) {
-        reg &= ~RXQ_CFG_QUEUE0_ENB;
+    if ((reg & enb) != 0) {
+        reg &= ~enb;
         CSR_WRITE_4(sc, ALC_RXQ_CFG, reg);
     }
     /* Disable TxQ. */
@@ -882,6 +1438,8 @@ static void alc_start_queue(struct alc_softc *sc) {
 
     /* Enable RxQ. */
     cfg = CSR_READ_4(sc, ALC_RXQ_CFG);
+    if ((sc->alc_flags & ALC_FLAG_AR816X_FAMILY) == 0)
+        cfg &= ~RXQ_CFG_ENB;
     cfg |= RXQ_CFG_QUEUE0_ENB;
     CSR_WRITE_4(sc, ALC_RXQ_CFG, cfg);
     /* Enable TxQ. */
@@ -911,12 +1469,19 @@ static void alc_stop_mac(struct alc_softc *sc) {
         wait_failed(sc, "could not disable Rx/Tx MAC(0x%08x)!", reg);
 }
 
+/* the chips whose MAC has the CRC32 multicast hash and takes its speed from software */
+static bool alc_mac_sw_speed(struct alc_softc *sc) {
+    return (sc->alc_flags & ALC_FLAG_AR816X_FAMILY) != 0 || sc->alc_ident->deviceid == DEVICEID_ATHEROS_AR8151 ||
+        sc->alc_ident->deviceid == DEVICEID_ATHEROS_AR8151_V2 || sc->alc_ident->deviceid == DEVICEID_ATHEROS_AR8152_B2;
+}
+
 static void alc_mac_config(struct alc_softc *sc) {
     uint32_t reg;
 
     reg = CSR_READ_4(sc, ALC_MAC_CFG);
     reg &= ~(MAC_CFG_FULL_DUPLEX | MAC_CFG_TX_FC | MAC_CFG_RX_FC | MAC_CFG_SPEED_MASK);
-    reg |= MAC_CFG_HASH_ALG_CRC32 | MAC_CFG_SPEED_MODE_SW;
+    if (alc_mac_sw_speed(sc))
+        reg |= MAC_CFG_HASH_ALG_CRC32 | MAC_CFG_SPEED_MODE_SW;
     /* Reprogram MAC with resolved speed/duplex. */
     switch (sc->media_subtype) {
     case kMedia10:
@@ -973,8 +1538,8 @@ static void alc_miibus_statchg(struct alc_softc *sc) {
         reg |= MAC_CFG_TX_ENB | MAC_CFG_RX_ENB;
         CSR_WRITE_4(sc, ALC_MAC_CFG, reg);
     }
-    alc_aspm_816x(sc, 0);
-    /* alc_dsp_fixup returns at once for the AR816x family */
+    alc_aspm(sc, 0, sc->media_subtype);
+    alc_dsp_fixup(sc, sc->media_subtype);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1231,8 +1796,10 @@ bool AnathemaALC::takesWrites() {
     return takes && CSR_READ_4(sc, ALC_PAR0) == ((uint32_t)a[2] << 24 | (uint32_t)a[3] << 16 | (uint32_t)a[4] << 8 | a[5]);
 }
 
-/* alc_init_locked, the AR816x paths */
+/* alc_init_locked */
 bool AnathemaALC::alc_init_locked() {
+    bool ar816x = (sc->alc_flags & ALC_FLAG_AR816X_FAMILY) != 0;
+    uint16_t dev = sc->alc_ident->deviceid;
     uint64_t paddr;
     uint32_t reg;
 
@@ -1242,7 +1809,7 @@ bool AnathemaALC::alc_init_locked() {
     alc_stop();
     if (cold) {     /* all that start() set up besides */
         alc_init_pcie(sc);
-        alc_phy_reset_816x(sc);
+        alc_phy_reset(sc);
         alc_config_msi(sc);
     }
     /* Reset the chip to a known state. */
@@ -1256,9 +1823,9 @@ bool AnathemaALC::alc_init_locked() {
     bzero(smbBlk.va, ALC_SMB_SZ);       /* alc_init_smb */
 
     /* Enable all clocks. */
-    CSR_WRITE_4(sc, ALC_CLK_GATING_CFG, CLK_GATING_DMAW_ENB | CLK_GATING_DMAR_ENB | CLK_GATING_TXQ_ENB |
+    CSR_WRITE_4(sc, ALC_CLK_GATING_CFG, !ar816x ? 0 : CLK_GATING_DMAW_ENB | CLK_GATING_DMAR_ENB | CLK_GATING_TXQ_ENB |
         CLK_GATING_RXQ_ENB | CLK_GATING_TXMAC_ENB | CLK_GATING_RXMAC_ENB);
-    if (AR816X_REV(sc->alc_rev) >= AR816X_REV_B0)
+    if (ar816x && AR816X_REV(sc->alc_rev) >= AR816X_REV_B0)
         CSR_WRITE_4(sc, ALC_IDLE_DECISN_TIMER, IDLE_DECISN_TIMER_DEFAULT_1MS);
 
     /* Reprogram the station address. */
@@ -1287,6 +1854,12 @@ bool AnathemaALC::alc_init_locked() {
     paddr = sc->alc_rx_ring_paddr;
     CSR_WRITE_4(sc, ALC_RX_BASE_ADDR_HI, ALC_ADDR_HI(paddr));
     CSR_WRITE_4(sc, ALC_RD0_HEAD_ADDR_LO, ALC_ADDR_LO(paddr));
+    if (!ar816x) {
+        /* We use one Rx ring. */
+        CSR_WRITE_4(sc, ALC_RD1_HEAD_ADDR_LO, 0);
+        CSR_WRITE_4(sc, ALC_RD2_HEAD_ADDR_LO, 0);
+        CSR_WRITE_4(sc, ALC_RD3_HEAD_ADDR_LO, 0);
+    }
     /* Set Rx descriptor counter. */
     CSR_WRITE_4(sc, ALC_RD_RING_CNT, (ALC_RX_RING_CNT << RD_RING_CNT_SHIFT) & RD_RING_CNT_MASK);
 
@@ -1304,6 +1877,12 @@ bool AnathemaALC::alc_init_locked() {
     paddr = sc->alc_rr_ring_paddr;
     /* Set Rx return descriptor base addresses. */
     CSR_WRITE_4(sc, ALC_RRD0_HEAD_ADDR_LO, ALC_ADDR_LO(paddr));
+    if (!ar816x) {
+        /* We use one Rx return ring. */
+        CSR_WRITE_4(sc, ALC_RRD1_HEAD_ADDR_LO, 0);
+        CSR_WRITE_4(sc, ALC_RRD2_HEAD_ADDR_LO, 0);
+        CSR_WRITE_4(sc, ALC_RRD3_HEAD_ADDR_LO, 0);
+    }
     /* Set Rx return descriptor counter. */
     CSR_WRITE_4(sc, ALC_RRD_RING_CNT, (ALC_RR_RING_CNT << RRD_RING_CNT_SHIFT) & RRD_RING_CNT_MASK);
     paddr = sc->alc_cmb_paddr;
@@ -1312,6 +1891,18 @@ bool AnathemaALC::alc_init_locked() {
     CSR_WRITE_4(sc, ALC_SMB_BASE_ADDR_HI, ALC_ADDR_HI(paddr));
     CSR_WRITE_4(sc, ALC_SMB_BASE_ADDR_LO, ALC_ADDR_LO(paddr));
 
+    if (dev == DEVICEID_ATHEROS_AR8152_B) {
+        /* Reconfigure SRAM - Vendor magic. */
+        CSR_WRITE_4(sc, ALC_SRAM_RX_FIFO_LEN, 0x000002A0);
+        CSR_WRITE_4(sc, ALC_SRAM_TX_FIFO_LEN, 0x00000100);
+        CSR_WRITE_4(sc, ALC_SRAM_RX_FIFO_ADDR, 0x029F0000);
+        CSR_WRITE_4(sc, ALC_SRAM_RD0_ADDR, 0x02BF02A0);
+        CSR_WRITE_4(sc, ALC_SRAM_TX_FIFO_ADDR, 0x03BF02C0);
+        CSR_WRITE_4(sc, ALC_SRAM_TD_ADDR, 0x03DF03C0);
+        CSR_WRITE_4(sc, ALC_TXF_WATER_MARK, 0x00000000);
+        CSR_WRITE_4(sc, ALC_RD_DMA_CFG, 0x00000000);
+    }
+
     /* The chip was reset and holds our ring addresses. */
     anaPCIMaster(pci, true);
     /* Tell hardware that we're ready to load DMA blocks. */
@@ -1319,6 +1910,8 @@ bool AnathemaALC::alc_init_locked() {
 
     /* Configure interrupt moderation timer. */
     reg = ALC_USECS(sc->alc_int_rx_mod) << IM_TIMER_RX_SHIFT;
+    if (!ar816x)
+        reg |= ALC_USECS(sc->alc_int_tx_mod) << IM_TIMER_TX_SHIFT;
     CSR_WRITE_4(sc, ALC_IM_TIMER, reg);
     /*
      * We don't want to automatic interrupt clear as task queue
@@ -1332,6 +1925,8 @@ bool AnathemaALC::alc_init_locked() {
     reg |= MASTER_SA_TIMER_ENB;
     if (ALC_USECS(sc->alc_int_rx_mod) != 0)
         reg |= MASTER_IM_RX_TIMER_ENB;
+    if (!ar816x && ALC_USECS(sc->alc_int_tx_mod) != 0)
+        reg |= MASTER_IM_TX_TIMER_ENB;
     CSR_WRITE_4(sc, ALC_MASTER_CFG, reg);
     /*
      * Disable interrupt re-trigger timer. We don't want automatic
@@ -1339,8 +1934,11 @@ bool AnathemaALC::alc_init_locked() {
      */
     CSR_WRITE_4(sc, ALC_INTR_RETRIG_TIMER, ALC_USECS(0));
     /* Configure CMB. */
-    CSR_WRITE_4(sc, ALC_CMB_TD_THRESH, ALC_TX_RING_CNT / 3);
-    CSR_WRITE_4(sc, ALC_CMB_TX_TIMER, ALC_USECS(sc->alc_int_tx_mod));
+    if (ar816x) {
+        CSR_WRITE_4(sc, ALC_CMB_TD_THRESH, ALC_TX_RING_CNT / 3);
+        CSR_WRITE_4(sc, ALC_CMB_TX_TIMER, ALC_USECS(sc->alc_int_tx_mod));
+    } else
+        CSR_WRITE_4(sc, ALC_CMB_TX_TIMER, ALC_USECS(0));    /* ALC_FLAG_CMB_BUG */
     /*
      * Hardware can be configured to issue SMB interrupt based
      * on programmed interval. Since there is a callout that is
@@ -1364,48 +1962,97 @@ bool AnathemaALC::alc_init_locked() {
      */
     CSR_WRITE_4(sc, ALC_FRAME_SIZE, sc->alc_ident->max_framelen);
 
+    if (!ar816x) {
+        /* Disable header split(?) */
+        CSR_WRITE_4(sc, ALC_HDS_CFG, 0);
+
+        /* Configure IPG/IFG parameters. */
+        CSR_WRITE_4(sc, ALC_IPG_IFG_CFG,
+            ((IPG_IFG_IPGT_DEFAULT << IPG_IFG_IPGT_SHIFT) &
+            IPG_IFG_IPGT_MASK) |
+            ((IPG_IFG_MIFG_DEFAULT << IPG_IFG_MIFG_SHIFT) &
+            IPG_IFG_MIFG_MASK) |
+            ((IPG_IFG_IPG1_DEFAULT << IPG_IFG_IPG1_SHIFT) &
+            IPG_IFG_IPG1_MASK) |
+            ((IPG_IFG_IPG2_DEFAULT << IPG_IFG_IPG2_SHIFT) &
+            IPG_IFG_IPG2_MASK));
+        /* Set parameters for half-duplex media. */
+        CSR_WRITE_4(sc, ALC_HDPX_CFG,
+            ((HDPX_CFG_LCOL_DEFAULT << HDPX_CFG_LCOL_SHIFT) &
+            HDPX_CFG_LCOL_MASK) |
+            ((HDPX_CFG_RETRY_DEFAULT << HDPX_CFG_RETRY_SHIFT) &
+            HDPX_CFG_RETRY_MASK) | HDPX_CFG_EXC_DEF_EN |
+            ((HDPX_CFG_ABEBT_DEFAULT << HDPX_CFG_ABEBT_SHIFT) &
+            HDPX_CFG_ABEBT_MASK) |
+            ((HDPX_CFG_JAMIPG_DEFAULT << HDPX_CFG_JAMIPG_SHIFT) &
+            HDPX_CFG_JAMIPG_MASK));
+    }
+
     /*
      * Set TSO/checksum offload threshold. For frames that is
      * larger than this threshold, hardware wouldn't do
      * TSO/checksum offloading.
      */
     reg = (sc->alc_ident->max_framelen >> TSO_OFFLOAD_THRESH_UNIT_SHIFT) & TSO_OFFLOAD_THRESH_MASK;
-    reg |= TSO_OFFLOAD_ERRLGPKT_DROP_ENB;
+    if (ar816x)
+        reg |= TSO_OFFLOAD_ERRLGPKT_DROP_ENB;
     CSR_WRITE_4(sc, ALC_TSO_OFFLOAD_THRESH, reg);
     /* Configure TxQ. */
     reg = (alc_dma_burst[sc->alc_dma_rd_burst] << TXQ_CFG_TX_FIFO_BURST_SHIFT) & TXQ_CFG_TX_FIFO_BURST_MASK;
+    if (dev == DEVICEID_ATHEROS_AR8152_B || dev == DEVICEID_ATHEROS_AR8152_B2)
+        reg >>= 1;
     reg |= (TXQ_CFG_TD_BURST_DEFAULT << TXQ_CFG_TD_BURST_SHIFT) & TXQ_CFG_TD_BURST_MASK;
     reg |= TXQ_CFG_IP_OPTION_ENB | TXQ_CFG_8023_ENB;
     CSR_WRITE_4(sc, ALC_TXQ_CFG, reg | TXQ_CFG_ENHANCED_MODE);
-    reg = (TXQ_CFG_TD_BURST_DEFAULT << HQTD_CFG_Q1_BURST_SHIFT | TXQ_CFG_TD_BURST_DEFAULT << HQTD_CFG_Q2_BURST_SHIFT |
-        TXQ_CFG_TD_BURST_DEFAULT << HQTD_CFG_Q3_BURST_SHIFT | HQTD_CFG_BURST_ENB);
-    CSR_WRITE_4(sc, ALC_HQTD_CFG, reg);
-    reg = WRR_PRI_RESTRICT_NONE;
-    reg |= (WRR_PRI_DEFAULT << WRR_PRI0_SHIFT | WRR_PRI_DEFAULT << WRR_PRI1_SHIFT |
-        WRR_PRI_DEFAULT << WRR_PRI2_SHIFT | WRR_PRI_DEFAULT << WRR_PRI3_SHIFT);
-    CSR_WRITE_4(sc, ALC_WRR, reg);
+    if (ar816x) {
+        reg = (TXQ_CFG_TD_BURST_DEFAULT << HQTD_CFG_Q1_BURST_SHIFT | TXQ_CFG_TD_BURST_DEFAULT << HQTD_CFG_Q2_BURST_SHIFT |
+            TXQ_CFG_TD_BURST_DEFAULT << HQTD_CFG_Q3_BURST_SHIFT | HQTD_CFG_BURST_ENB);
+        CSR_WRITE_4(sc, ALC_HQTD_CFG, reg);
+        reg = WRR_PRI_RESTRICT_NONE;
+        reg |= (WRR_PRI_DEFAULT << WRR_PRI0_SHIFT | WRR_PRI_DEFAULT << WRR_PRI1_SHIFT |
+            WRR_PRI_DEFAULT << WRR_PRI2_SHIFT | WRR_PRI_DEFAULT << WRR_PRI3_SHIFT);
+        CSR_WRITE_4(sc, ALC_WRR, reg);
+    } else {
+        /* Configure Rx free descriptor pre-fetching. */
+        CSR_WRITE_4(sc, ALC_RX_RD_FREE_THRESH,
+            ((RX_RD_FREE_THRESH_HI_DEFAULT << RX_RD_FREE_THRESH_HI_SHIFT) & RX_RD_FREE_THRESH_HI_MASK) |
+            ((RX_RD_FREE_THRESH_LO_DEFAULT << RX_RD_FREE_THRESH_LO_SHIFT) & RX_RD_FREE_THRESH_LO_MASK));
+    }
 
     /*
      * Configure flow control parameters.
      * XON  : 80% of Rx FIFO
      * XOFF : 30% of Rx FIFO
      */
-    reg = CSR_READ_4(sc, ALC_SRAM_RX_FIFO_LEN);
-    reg &= SRAM_RX_FIFO_LEN_MASK;
-    reg *= 8;
-    if (reg > 8 * 1024)
-        reg -= RX_FIFO_PAUSE_816X_RSVD;
-    else
-        reg -= RX_BUF_SIZE_MAX;
-    reg /= 8;
-    CSR_WRITE_4(sc, ALC_RX_FIFO_PAUSE_THRESH, ((reg << RX_FIFO_PAUSE_THRESH_LO_SHIFT) & RX_FIFO_PAUSE_THRESH_LO_MASK) |
-        (((RX_FIFO_PAUSE_816X_RSVD / 8) << RX_FIFO_PAUSE_THRESH_HI_SHIFT) & RX_FIFO_PAUSE_THRESH_HI_MASK));
+    if (ar816x) {
+        reg = CSR_READ_4(sc, ALC_SRAM_RX_FIFO_LEN);
+        reg &= SRAM_RX_FIFO_LEN_MASK;
+        reg *= 8;
+        if (reg > 8 * 1024)
+            reg -= RX_FIFO_PAUSE_816X_RSVD;
+        else
+            reg -= RX_BUF_SIZE_MAX;
+        reg /= 8;
+        CSR_WRITE_4(sc, ALC_RX_FIFO_PAUSE_THRESH, ((reg << RX_FIFO_PAUSE_THRESH_LO_SHIFT) & RX_FIFO_PAUSE_THRESH_LO_MASK) |
+            (((RX_FIFO_PAUSE_816X_RSVD / 8) << RX_FIFO_PAUSE_THRESH_HI_SHIFT) & RX_FIFO_PAUSE_THRESH_HI_MASK));
+    } else if (dev == DEVICEID_ATHEROS_AR8131 || dev == DEVICEID_ATHEROS_AR8132) {
+        reg = CSR_READ_4(sc, ALC_SRAM_RX_FIFO_LEN);
+        CSR_WRITE_4(sc, ALC_RX_FIFO_PAUSE_THRESH,
+            (((reg * 3) / 10 << RX_FIFO_PAUSE_THRESH_LO_SHIFT) & RX_FIFO_PAUSE_THRESH_LO_MASK) |
+            (((reg * 8) / 10 << RX_FIFO_PAUSE_THRESH_HI_SHIFT) & RX_FIFO_PAUSE_THRESH_HI_MASK));
+    }
+    if (!ar816x) {
+        /* Disable RSS until I understand L1C/L2C's RSS logic. */
+        CSR_WRITE_4(sc, ALC_RSS_IDT_TABLE0, 0);
+        CSR_WRITE_4(sc, ALC_RSS_CPU, 0);
+    }
 
     /* Configure RxQ. */
     reg = (RXQ_CFG_RD_BURST_DEFAULT << RXQ_CFG_RD_BURST_SHIFT) & RXQ_CFG_RD_BURST_MASK;
     reg |= RXQ_CFG_RSS_MODE_DIS;
-    reg |= (RXQ_CFG_816X_IDT_TBL_SIZE_DEFAULT << RXQ_CFG_816X_IDT_TBL_SIZE_SHIFT) & RXQ_CFG_816X_IDT_TBL_SIZE_MASK;
-    if ((sc->alc_flags & ALC_FLAG_FASTETHER) == 0)
+    if (ar816x)
+        reg |= (RXQ_CFG_816X_IDT_TBL_SIZE_DEFAULT << RXQ_CFG_816X_IDT_TBL_SIZE_SHIFT) & RXQ_CFG_816X_IDT_TBL_SIZE_MASK;
+    if ((sc->alc_flags & ALC_FLAG_FASTETHER) == 0 && dev != DEVICEID_ATHEROS_AR8151_V2)
         reg |= RXQ_CFG_ASPM_THROUGHPUT_LIMIT_100M;
     CSR_WRITE_4(sc, ALC_RXQ_CFG, reg);
 
@@ -1422,16 +2069,18 @@ bool AnathemaALC::alc_init_locked() {
     reg |= (sc->alc_dma_wr_burst & DMA_CFG_WR_BURST_MASK) << DMA_CFG_WR_BURST_SHIFT;
     reg |= (DMA_CFG_RD_DELAY_CNT_DEFAULT << DMA_CFG_RD_DELAY_CNT_SHIFT) & DMA_CFG_RD_DELAY_CNT_MASK;
     reg |= (DMA_CFG_WR_DELAY_CNT_DEFAULT << DMA_CFG_WR_DELAY_CNT_SHIFT) & DMA_CFG_WR_DELAY_CNT_MASK;
-    switch (AR816X_REV(sc->alc_rev)) {
-    case AR816X_REV_A0:
-    case AR816X_REV_A1:
-        reg |= DMA_CFG_RD_CHNL_SEL_2;
-        break;
-    case AR816X_REV_B0:
-        /* FALLTHROUGH */
-    default:
-        reg |= DMA_CFG_RD_CHNL_SEL_4;
-        break;
+    if (ar816x) {
+        switch (AR816X_REV(sc->alc_rev)) {
+        case AR816X_REV_A0:
+        case AR816X_REV_A1:
+            reg |= DMA_CFG_RD_CHNL_SEL_2;
+            break;
+        case AR816X_REV_B0:
+            /* FALLTHROUGH */
+        default:
+            reg |= DMA_CFG_RD_CHNL_SEL_4;
+            break;
+        }
     }
     CSR_WRITE_4(sc, ALC_DMA_CFG, reg);
 
@@ -1444,7 +2093,8 @@ bool AnathemaALC::alc_init_locked() {
      */
     reg = MAC_CFG_TX_CRC_ENB | MAC_CFG_TX_AUTO_PAD | MAC_CFG_FULL_DUPLEX |
         ((MAC_CFG_PREAMBLE_DEFAULT << MAC_CFG_PREAMBLE_SHIFT) & MAC_CFG_PREAMBLE_MASK);
-    reg |= MAC_CFG_HASH_ALG_CRC32 | MAC_CFG_SPEED_MODE_SW;
+    if (alc_mac_sw_speed(sc))
+        reg |= MAC_CFG_HASH_ALG_CRC32 | MAC_CFG_SPEED_MODE_SW;
     if ((sc->alc_flags & ALC_FLAG_FASTETHER) != 0)
         reg |= MAC_CFG_SPEED_10_100;
     else
@@ -1538,7 +2188,7 @@ void AnathemaALC::alc_stop() {
     /* Disable interrupts which might be touched in taskq handler. */
     CSR_WRITE_4(sc, ALC_INTR_STATUS, 0xFFFFFFFF);
     /* Disable L0s/L1s */
-    alc_aspm_816x(sc, 0);
+    alc_aspm(sc, 0, kMediaNone);
     sc->alc_tx_cnt = 0;
     /* The next start resets the chip before it may transfer again. */
     anaPCIQuiet(pci);
@@ -1627,7 +2277,10 @@ int AnathemaALC::alc_txeof() {
 
     if (sc->alc_tx_cnt == 0)
         return 0;
-    prod = CSR_READ_2(sc, ALC_MBOX_TD_PRI0_CONS_IDX);
+    if ((sc->alc_flags & ALC_FLAG_AR816X_FAMILY) != 0)
+        prod = CSR_READ_2(sc, ALC_MBOX_TD_PRI0_CONS_IDX);
+    else    /* Assume we're using normal Tx priority queue. */
+        prod = (CSR_READ_4(sc, ALC_MBOX_TD_CONS_IDX) & MBOX_TD_CONS_LO_IDX_MASK) >> MBOX_TD_CONS_LO_IDX_SHIFT;
     if (prod >= ALC_TX_RING_CNT)    /* no place of the ring: not an answer */
         return 0;
     cons = sc->alc_tx_cons;
@@ -1692,7 +2345,10 @@ UInt32 AnathemaALC::outputPacket(mbuf_t m, void *) {
 
     __sync_synchronize();
     /* Kick. Assume we're using normal Tx priority queue. */
-    CSR_WRITE_2(sc, ALC_MBOX_TD_PRI0_PROD_IDX, (uint16_t)sc->alc_tx_prod);
+    if ((sc->alc_flags & ALC_FLAG_AR816X_FAMILY) != 0)
+        CSR_WRITE_2(sc, ALC_MBOX_TD_PRI0_PROD_IDX, (uint16_t)sc->alc_tx_prod);
+    else
+        CSR_WRITE_4(sc, ALC_MBOX_TD_PROD_IDX, (sc->alc_tx_prod << MBOX_TD_PROD_LO_IDX_SHIFT) & MBOX_TD_PROD_LO_IDX_MASK);
     if (stats) stats->outputPackets++;
     return kIOReturnOutputSuccess;
 }
@@ -1788,7 +2444,10 @@ int AnathemaALC::alc_rxintr(int count, int *served) {
         sc->alc_rr_cons = rr_cons;
         __sync_synchronize();
         /* Let controller know availability of new Rx buffers. */
-        CSR_WRITE_2(sc, ALC_MBOX_RD0_PROD_IDX, (uint16_t)sc->alc_rx_cons);
+        if ((sc->alc_flags & ALC_FLAG_AR816X_FAMILY) != 0)
+            CSR_WRITE_2(sc, ALC_MBOX_RD0_PROD_IDX, (uint16_t)sc->alc_rx_cons);
+        else
+            CSR_WRITE_4(sc, ALC_MBOX_RD0_PROD_IDX, sc->alc_rx_cons);
     }
     if (queued) netif->flushInputQueue();
     if (stats) { stats->inputPackets += queued; stats->inputErrors += errs; }
@@ -1822,6 +2481,8 @@ void AnathemaALC::alc_update_stats() {
 
 /* alc_intr: ours if a cause we use is set; disable interrupts and let the work loop run alc_int_task */
 bool AnathemaALC::interruptFilter(IOFilterInterruptEventSource *) {
+    if (sc->alc_flags & ALC_FLAG_MT)
+        return true;
     uint32_t status = CSR_READ_4(sc, ALC_INTR_STATUS);
     if (status == 0xFFFFFFFF || (status & ALC_INTRS) == 0)
         return false;
@@ -2036,6 +2697,19 @@ bool AnathemaALC::start(IOService *provider) {
     case DEVICEID_ATHEROS_AR8172:
         sc->alc_flags |= ALC_FLAG_FASTETHER | ALC_FLAG_AR816X_FAMILY;
         break;
+    case DEVICEID_ATHEROS_AR8152_B:
+    case DEVICEID_ATHEROS_AR8152_B2:
+        sc->alc_flags |= ALC_FLAG_APS;
+        /* FALLTHROUGH */
+    case DEVICEID_ATHEROS_AR8132:
+        sc->alc_flags |= ALC_FLAG_FASTETHER;
+        break;
+    case DEVICEID_ATHEROS_AR8151:
+    case DEVICEID_ATHEROS_AR8151_V2:
+        sc->alc_flags |= ALC_FLAG_APS;
+        if (CSR_READ_4(sc, ALC_MT_MAGIC) == MT_MAGIC)
+            sc->alc_flags |= ALC_FLAG_MT;
+        break;
     }
     sc->alc_flags |= ALC_FLAG_JUMBO;
     /*
@@ -2048,8 +2722,8 @@ bool AnathemaALC::start(IOService *provider) {
     /* Don't use Tx CMB. It is known to have silicon bug. */
     sc->alc_flags |= ALC_FLAG_CMB_BUG;
     sc->alc_chip_rev = CSR_READ_4(sc, ALC_MASTER_CFG) >> MASTER_CHIP_REV_SHIFT;
-    LOG("%s: PCI revision 0x%02x (AR816x rev %d), chip id/revision 0x%04x, %u Tx FIFO, %u Rx FIFO",
-        sc->alc_ident->name, sc->alc_rev, AR816X_REV(sc->alc_rev), sc->alc_chip_rev,
+    LOG("%s: PCI revision 0x%02x, chip id/revision 0x%04x, %u Tx FIFO, %u Rx FIFO",
+        sc->alc_ident->name, sc->alc_rev, sc->alc_chip_rev,
         CSR_READ_4(sc, ALC_SRAM_TX_FIFO_LEN) * 8, CSR_READ_4(sc, ALC_SRAM_RX_FIFO_LEN) * 8);
 
     /* Initialize DMA parameters. */
@@ -2071,12 +2745,13 @@ bool AnathemaALC::start(IOService *provider) {
          * E2200/E2400/E2500/AR8162/AR8171/AR8172.
          * Otherwise it triggers DMA write error.
          */
-        sc->alc_dma_wr_burst = 0;
+        if ((sc->alc_flags & (ALC_FLAG_E2X00 | ALC_FLAG_AR816X_FAMILY)) != 0)
+            sc->alc_dma_wr_burst = 0;
         alc_init_pcie(sc);
     }
 
     /* Reset PHY. */
-    alc_phy_reset_816x(sc);
+    alc_phy_reset(sc);
 
     /* Reset the ethernet controller. */
     alc_stop_mac(sc);
@@ -2115,7 +2790,7 @@ bool AnathemaALC::start(IOService *provider) {
     if (!setupInterrupt(provider)) { LOG("could not set up interrupt handler."); goto fail; }
 
     /* Load station address. */
-    alc_get_macaddr_816x(sc);
+    alc_get_macaddr(sc);
     memcpy(macAddr.bytes, sc->alc_eaddr, ETHER_ADDR_LEN);
     if ((macAddr.bytes[0] & 1) || !(macAddr.bytes[0] | macAddr.bytes[1] | macAddr.bytes[2] | macAddr.bytes[3] |
                                     macAddr.bytes[4] | macAddr.bytes[5])) {
@@ -2180,8 +2855,8 @@ void AnathemaALC::stop(IOService *provider) {
     enabled = false;
     if (sc && sc->alc_card.alive) alc_begin(sc, 200);
     if (sc && sc->alc_card.alive && sc->alc_running) alc_stop();
-    /* alc_setwol_816x without wake-on-LAN: the PHY is powered down when the driver goes away */
-    if (sc && sc->alc_card.alive && !sc->alc_card.gone) alc_phy_down(sc);
+    /* no wake-on-LAN: the PHY is powered down when the driver goes away */
+    if (sc && sc->alc_card.alive && !sc->alc_card.gone) alc_setwol(sc);
     if (timer) { timer->cancelTimeout(); workLoop->removeEventSource(timer); timer->release(); timer = NULL; }
     if (irq) { irq->disable(); workLoop->removeEventSource(irq); irq->release(); irq = NULL; }
     anaPCIQuiet(pci);
@@ -2307,10 +2982,11 @@ IOReturn AnathemaALC::setMulticastList(IOEthernetAddress *addrs, UInt32 count) {
     return kIOReturnSuccess;
 }
 
-/* TX checksum offload as alc(4) enables it for the AR816x (ALC_CSUM_FEATURES); no RX checksum offload */
+/* TX checksum offload as alc(4) enables it for the AR816x (ALC_CSUM_FEATURES); no RX checksum offload.
+ * FreeBSD offers none for the AR813x and AR815x: "it seems that AR813x/AR815x has silicon bug" there. */
 IOReturn AnathemaALC::getChecksumSupport(UInt32 *mask, UInt32 family, bool isOutput) {
     if (family != kChecksumFamilyTCPIP) return kIOReturnUnsupported;
-    *mask = isOutput ? (kChecksumIP | kChecksumTCP | kChecksumUDP) : 0;
+    *mask = isOutput && (sc->alc_flags & ALC_FLAG_AR816X_FAMILY) != 0 ? (kChecksumIP | kChecksumTCP | kChecksumUDP) : 0;
     return kIOReturnSuccess;
 }
 
