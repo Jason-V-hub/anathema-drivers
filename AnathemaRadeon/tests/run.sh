@@ -55,7 +55,11 @@ python3 -I "$R/build.py" --chip-test "$out/chip"
 echo "== P0 and amdgpu on the same discovery records"
 for profile in apu dgpu; do
   "$out/chip/discovery" "$profile"
+  for block in psp smu gfx; do
+    "$out/chip/discovery" "$profile" "$block"
+  done
 done
+"$out/chip/discovery" dgpu mes
 
 # one run of the program: log name, then settings and arguments
 cez() {

@@ -8,7 +8,7 @@
 #include "probe/host-tests/discovery_fixture.h"
 
 int xkpi_init(int);
-int amd_discovery_test(const uint8_t *, size_t, unsigned gc, unsigned sdma, int apu);
+int amd_discovery_test(const uint8_t *, size_t, unsigned gc, unsigned sdma, int apu, unsigned slot);
 
 static const struct ipdef apu[] = {
 	{11, 0, 10, 3, 6, 0, 0, 3}, {271, 0, 3, 1, 5, 0, 0, 3}, {255, 0, 13, 0, 5, 0, 0, 3},
@@ -21,14 +21,42 @@ static const struct ipdef dgpu[] = {
 	{34, 0, 3, 0, 0, 0, 0, 3}, {40, 0, 6, 0, 0, 0, 0, 3},
 };
 
-static char expected[64];
+// First requests with no images available. GC 11 MES retries with another name when the first is missing.
+static const struct trial {
+	const char *name, *group;
+	unsigned slot;
+	const char *integrated, *discrete, *retry;
+} trials[] = {
+	{ "sdma", "SDMA", 6, "sdma_5_2_6", "sdma_6_0_0", NULL },
+	{ "psp", "PSP", 3, "psp_13_0_5_toc", "psp_13_0_0_sos", NULL },
+	{ "smu", "SMU", 4, NULL, "smu_13_0_0", NULL },
+	{ "gfx", "GC", 5, "gc_10_3_6_pfp", "gc_11_0_0_pfp", NULL },
+	{ "mes", "GC", 9, NULL, "gc_11_0_0_mes_2", "gc_11_0_0_mes" },
+};
+static const struct trial *trial;
+static const char *expected[2];
+static unsigned listed[2];
 int discovery_requests;
+
+// P0 lists candidates by block. Their order is independent of amdgpu's requests.
+static void candidate(void *ctx, const char *block, const char *file)
+{
+	(void)ctx;
+	if (strcmp(block, trial->group)) return;
+	for (unsigned i = 0; i < 2; i++)
+		if (expected[i] && !strcmp(expected[i], file)) listed[i]++;
+}
 
 // Never look up a file, even with a firmware directory set in the environment.
 int __wrap_xb_firmware(const char *name, const void **data, size_t *size)
 {
-	printf("SDMA requested %s, P0 predicted %s\n", name, expected);
-	assert(!strcmp(name, expected));
+	char path[64];
+	(void)data;
+	(void)size;
+	assert(discovery_requests < 2 && expected[discovery_requests]);
+	snprintf(path, sizeof(path), "amdgpu/%s.bin", expected[discovery_requests]);
+	printf("%s requested %s, P0 lists %s\n", trial->name, name, path);
+	assert(!strcmp(name, path));
 	++discovery_requests;
 	return -1;
 }
@@ -38,8 +66,14 @@ int main(int argc, char **argv)
 	struct rp_result result;
 	char error[128], prefix[32];
 	setvbuf(stdout, NULL, _IOLBF, 0);
-	if (argc != 2 || (strcmp(argv[1], "apu") && strcmp(argv[1], "dgpu"))) return 2;
+	if ((argc != 2 && argc != 3) || (strcmp(argv[1], "apu") && strcmp(argv[1], "dgpu"))) return 2;
 	const int integrated = !strcmp(argv[1], "apu");
+	const char *which = argc == 3 ? argv[2] : "sdma";
+	for (unsigned i = 0; i < sizeof(trials) / sizeof(*trials); i++)
+		if (!strcmp(which, trials[i].name)) trial = &trials[i];
+	if (!trial || (integrated && !strcmp(which, "mes"))) return 2;
+	expected[0] = integrated ? trial->integrated : trial->discrete;
+	expected[1] = trial->retry;
 	_Static_assert(sizeof(apu) == sizeof(dgpu), "same number of blocks");
 	size_t n = build(integrated ? apu : dgpu, sizeof(apu) / sizeof(*apu), integrated ? 4 : 3, integrated);
 
@@ -54,10 +88,11 @@ int main(int argc, char **argv)
 	assert(!rp_parse_discovery(bin, n, &result, error, sizeof(error)));
 	assert(rp_ucode_prefix(&result, 42, prefix, sizeof(prefix)));
 	assert(!strcmp(prefix, integrated ? "sdma_5_2_6" : "sdma_6_0_0"));
-	snprintf(expected, sizeof(expected), "amdgpu/%s.bin", prefix);
+	assert(rp_firmware(&result, candidate, NULL) > 0);
+	for (unsigned i = 0; i < 2; i++) assert(listed[i] == !!expected[i]);
 	assert(!xkpi_init(0));
-	assert(!amd_discovery_test(bin, sizeof(bin), rp_version(&result, 11), rp_version(&result, 42), integrated));
-	assert(discovery_requests == 1);
-	printf("CPU discovery comparison passed (%s, no image supplied)\n", argv[1]);
+	assert(!amd_discovery_test(bin, sizeof(bin), rp_version(&result, 11), rp_version(&result, 42), integrated, trial->slot));
+	assert(discovery_requests == !!expected[0] + !!expected[1]);
+	printf("CPU discovery comparison passed (%s %s, no image supplied)\n", argv[1], which);
 	return 0;
 }
