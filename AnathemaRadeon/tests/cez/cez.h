@@ -31,6 +31,7 @@ enum {
 	CEZ_PSP_DEAD = 128,	/* the security processor answers nothing */
 	CEZ_PSP_STUCK = 256,	/* it sets up its ring, but takes no command from it: no firmware is loaded */
 	CEZ_NO_POST = 512,	/* the PC's firmware has not set the chip up: cez_power_lost with it */
+	CEZ_KILL_NEXT = 1024,	/* the kill of a shader's waves also takes the shader right behind on that ring, of the same address space (real 5900HS, 2026-12-30) */
 	CEZ_NO_IRQ = 64,	/* the interrupt doesn't arrive, though the chip notes it in memory */
 };
 

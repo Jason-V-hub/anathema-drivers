@@ -65,7 +65,7 @@ RENAMES = {
     'amdgpu_vm_tlb_fence.c': {'amdgpu_gmc_flush_gpu_tlb_pasid': 'xkpi_flush_pasid'},
     'amdgpu_vm_pt.c': {'amdgpu_bo_create_vm': 'xkpi_bo_create_vm', 'amdgpu_bo_unref': 'xkpi_pt_unref'},
     'amdgpu_job.c': {'amdgpu_device_gpu_recover': 'xkpi_gpu_lost', 'drm_sched_stop': 'xkpi_sched_stop',
-                     'drm_sched_entity_error': 'xkpi_entity_error',
+                     'amdgpu_ring_soft_recovery': 'xkpi_soft_recovery', 'drm_sched_entity_error': 'xkpi_entity_error',
                      'amdgpu_fence_driver_force_completion': 'xkpi_ring_done'},
     'sched_entity.c': {'drm_sched_rq_update_fifo_locked': 'xkpi_rq_update_fifo', 'drm_sched_fence_finished': 'xkpi_killed'},
     'amdgpu_ctx.c': {'drm_sched_entity_error': 'xkpi_entity_error', 'drm_sched_entity_fini': 'xkpi_entity_fini',

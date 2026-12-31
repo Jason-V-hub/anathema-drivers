@@ -103,6 +103,7 @@ cez_kill_vmid(struct cez *c, int vmid)
 	for (i = 0; i < NRING; i++)
 		if (c->ring[i].hung == 1 && c->ring[i].type != R_SDMA && (vmid < 0 || c->ring[i].hung_vmid == vmid)) {
 			c->ring[i].hung = 0;
+			c->ring[i].kill_next = c->how & CEZ_KILL_NEXT ? c->ring[i].hung_vmid + 1 : 0;
 			c->st.waves_killed++;
 			c->op.kick(c->ctx);
 		}
@@ -396,6 +397,13 @@ dispatch(struct cez *c, struct ring *r, int vmid, uint32_t groups)
 		return;
 	}
 	units(c, sh, vmid, groups);
+	if (vmid != 0 && r->kill_next != 0) {
+		g = r->kill_next, r->kill_next = 0;
+		if (g == (uint32_t)vmid + 1) {
+			c->st.waves_killed++;
+			return;
+		}
+	}
 	if (vmid != 0 && c->sh_mem[vmid][1] == 0)	/* the kernel's shaders use no flat addresses */
 		cez_err(c, "a shader in VMID %d without its SH_MEM_CONFIG", vmid);
 	if (code[0] == 0xbf82ffff) {	/* s_branch to itself */

@@ -75,6 +75,7 @@ struct drm_sched_entity;
 int xkpi_wipe_init(struct amdgpu_device *adev);
 struct dma_fence *xkpi_wipe_prepare(struct drm_sched_job *sj, struct drm_sched_entity *entity);
 struct dma_fence *xkpi_wipe_run(struct drm_sched_job *sj);
+int xkpi_shares_units(struct amdgpu_ring *ring);	/* graphics or compute, where programs' work runs */
 void xkpi_wipe_unknown(struct amdgpu_ring *ring);
 void xkpi_wipe_back(struct amdgpu_ring *ring);
 void xkpi_wipe_made_up(struct amdgpu_ring *ring);

@@ -10,6 +10,7 @@
 #include "amdgpu_ring.h"
 #include "amdgpu_vm.h"
 #include <drm/gpu_scheduler.h>
+#include <linux/rwsem.h>
 #include <linux/workqueue.h>
 #include <sys/lock.h>
 #include <sys/mutex.h>
@@ -521,6 +522,67 @@ has_job(struct amdgpu_ring *ring, u32 pasid)
 	return (r);
 }
 
+/* The kill of an endless shader (SQ_CMD) goes by address space, over and over until the job's fence comes: it takes all that this program has on
+ * the units, on every ring, and the job right behind it on the ring as well, which begins before the last kill is through. amdgpu notes the
+ * failure at the one job only; the others' fences came as if they had done their work (real 5900HS, 2026-12-30: a picture half drawn, told
+ * as good). So every job of the address space that is on a ring says that it was cut off. Some of them may have come through: nobody can tell.
+ * Meanwhile no ring gets a new job: it would be hit without a note, and once the fence is there the number may be another program's. */
+static struct rw_semaphore killing;
+
+static void
+note_cut(struct amdgpu_ring *ring, unsigned int vmid)
+{
+	struct drm_sched_job *j;
+	unsigned long f;
+
+	amdgpu_fence_process(ring);	/* what is through already did its work */
+	spin_lock(&ring->sched.job_list_lock);
+	list_for_each_entry(j, &ring->sched.pending_list, list) {
+		struct dma_fence *hw = &to_amdgpu_job(j)->hw_fence;	/* not s_fence->parent: the scheduler writes that a moment after run_job */
+
+		if (to_amdgpu_job(j)->vmid != vmid || hw->ops == NULL)
+			continue;
+		spin_lock_irqsave(hw->lock, f);
+		if (!dma_fence_is_signaled_locked(hw) && hw->error == 0)
+			dma_fence_set_error(hw, -ENODATA);
+		spin_unlock_irqrestore(hw->lock, f);
+	}
+	spin_unlock(&ring->sched.job_list_lock);
+}
+
+/* amdgpu_job.c, for amdgpu_ring_soft_recovery */
+bool xkpi_soft_recovery(struct amdgpu_ring *ring, unsigned int vmid, struct dma_fence *fence);
+bool
+xkpi_soft_recovery(struct amdgpu_ring *ring, unsigned int vmid, struct dma_fence *fence)
+{
+	struct amdgpu_device *adev = ring->adev;
+	bool r;
+	int i;
+
+	if (fence == NULL || ring->funcs->soft_recovery == NULL)
+		return (amdgpu_ring_soft_recovery(ring, vmid, fence));
+	down_write(&killing);
+	amdgpu_fence_process(ring);
+	if (!dma_fence_is_signaled(fence) && vmid != 0)
+		for (i = 0; i < adev->num_rings; i++)
+			if (xkpi_shares_units(adev->rings[i]) && adev->rings[i]->sched.ready)
+				note_cut(adev->rings[i], vmid);
+	r = amdgpu_ring_soft_recovery(ring, vmid, fence);
+	up_write(&killing);
+	return (r);
+}
+
+static struct dma_fence *
+run_job(struct drm_sched_job *s_job)
+{
+	struct dma_fence *f;
+
+	down_read(&killing);
+	f = xkpi_wipe_run(s_job);
+	up_read(&killing);
+	return (f);
+}
+
 int xkpi_ended_left, xkpi_ended_hung;
 
 static enum drm_gpu_sched_stat
@@ -693,10 +755,12 @@ void xkpi_sched_ops_setup(void);
 void
 xkpi_sched_ops_setup(void)
 {
+	if (xkpi_sched_ops.run_job == NULL)
+		init_rwsem(&killing);
 	xkpi_sched_ops = amdgpu_sched_ops;
 	xkpi_sched_ops.timedout_job = job_timedout;
 	xkpi_sched_ops.prepare_job = xkpi_wipe_prepare;
-	xkpi_sched_ops.run_job = xkpi_wipe_run;
+	xkpi_sched_ops.run_job = run_job;
 }
 
 extern int xkpi_keep_pages;	/* lkpi/lx_page.c */

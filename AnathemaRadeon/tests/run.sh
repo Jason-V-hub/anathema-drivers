@@ -70,9 +70,10 @@ start() {
   runs+=("$1")
 }
 for s in discovery selftest; do start $s "$P" $s; done
-for t in prog spaces compute register stray again reggfx regcomp straygfx straycomp alias closed length endless stubborn stuck double toldgfx toldcomp toldlong toldfull queue lost exit hog vmid reach regread leftover apart seen aparthung1 aparthung2 aparthung3 aparthung4 died price wiped flood maps scatter changes brim crowd mem refused kinds range; do
+for t in prog spaces compute register stray again reggfx regcomp straygfx straycomp alias closed length endless stubborn stuck double killnext killcomp killboth toldgfx toldcomp toldlong toldfull queue lost exit hog vmid reach regread leftover apart seen aparthung1 aparthung2 aparthung3 aparthung4 died price wiped flood maps scatter changes brim crowd mem refused kinds range; do
   start $t "$P" sdma $t
 done
+start killfine CEZ_FINE=1 "$P" sdma killnext
 for k in 0 1 2 3 4 5; do start nonsense$k CEZ_K=$k "$P" sdma nonsense; done
 for t in wipeonce wipehang; do start $t "$P" sdma $t; done
 start wipeshut CEZ_WIPESTUCK=1 "$P" sdma wipeshut

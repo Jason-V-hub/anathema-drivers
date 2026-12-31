@@ -74,8 +74,8 @@ void (*xkpi_wipe_play)(int code, int how, u32 number, u32 *here, u32 *found_s, u
 int xkpi_wipe_nocheck;			/* radeonwipenocheck=1: what cover() finds doesn't count. For a simulated chip, which runs no shaders */
 #endif
 
-static int
-shares_units(struct amdgpu_ring *ring)
+int
+xkpi_shares_units(struct amdgpu_ring *ring)
 {
 	return (ring != NULL && !ring->no_scheduler && (ring->funcs->type == AMDGPU_RING_TYPE_GFX || ring->funcs->type == AMDGPU_RING_TYPE_COMPUTE));
 }
@@ -120,7 +120,7 @@ others_work(struct amdgpu_ring *ring)
 	int i;
 
 	for (i = 0; i < adev->num_rings; i++) {
-		if (adev->rings[i] == ring || !shares_units(adev->rings[i]))
+		if (adev->rings[i] == ring || !xkpi_shares_units(adev->rings[i]))
 			continue;
 		if (open_yet(passed[i]))
 			return (dma_fence_get(passed[i]));
@@ -422,7 +422,7 @@ desktop_waits(struct amdgpu_ring *ring)
 	int i, ready;
 
 	for (i = 0; i < adev->num_rings; i++) {
-		if (adev->rings[i] == ring || !shares_units(adev->rings[i]) || !adev->rings[i]->sched.ready ||
+		if (adev->rings[i] == ring || !xkpi_shares_units(adev->rings[i]) || !adev->rings[i]->sched.ready ||
 		    adev->rings[i]->sched.num_rqs <= DRM_SCHED_PRIORITY_HIGH)
 			continue;
 		rq = adev->rings[i]->sched.sched_rq[DRM_SCHED_PRIORITY_HIGH];	/* only the system's contexts: xkpi_gate.c */
@@ -444,7 +444,7 @@ xkpi_wipe_prepare(struct drm_sched_job *sj, struct drm_sched_entity *entity)
 	struct dma_fence *dep = NULL, *mine = &sj->s_fence->scheduled;
 	struct amdgpu_ring *ring = to_amdgpu_ring(entity->rq->sched);
 	struct amdgpu_job *job = to_amdgpu_job(sj);
-	const int ours = bo != NULL && shares_units(ring);
+	const int ours = bo != NULL && xkpi_shares_units(ring);
 	unsigned long f;
 	int system, back, starved;
 
@@ -591,14 +591,14 @@ xkpi_wipe_run(struct drm_sched_job *sj)
 	unsigned long flags;
 	int i, refuse = 0;
 
-	if (shares_units(ring) && job->vmid != 0)
+	if (xkpi_shares_units(ring) && job->vmid != 0)
 		xkpi_look(ring->adev);
-	if (!shares_units(ring) || bo == NULL || job->vmid == 0)
+	if (!xkpi_shares_units(ring) || bo == NULL || job->vmid == 0)
 		return (amdgpu_sched_ops.run_job(sj));
 	/* the rule once more, where it counts: jobs that run again after a reset come here without having been asked */
 	if (READ_ONCE(on_chip) != job->pasid)
 		for (i = 0; i < ring->adev->num_rings; i++)
-			refuse |= !test_bit(i, &halted) && ring->adev->rings[i] != ring && shares_units(ring->adev->rings[i]) && amdgpu_fence_count_emitted(ring->adev->rings[i]) != 0;
+			refuse |= !test_bit(i, &halted) && ring->adev->rings[i] != ring && xkpi_shares_units(ring->adev->rings[i]) && amdgpu_fence_count_emitted(ring->adev->rings[i]) != 0;
 	if (refuse && sj->s_fence->finished.error == 0) {
 		printf("AnathemaRadeon: %s: a job is dropped: another program's work is on the shader units\n", ring->name);
 		dma_fence_set_error(&sj->s_fence->finished, -ECANCELED);
@@ -642,7 +642,7 @@ xkpi_wipe_made_up(struct amdgpu_ring *ring)
 {
 	unsigned long f;
 
-	if (bo == NULL || !shares_units(ring) || !ring->sched.ready || READ_ONCE(on_chip) != UNKNOWN || READ_ONCE(bo_cpu[SEQ]) == READ_ONCE(number))
+	if (bo == NULL || !xkpi_shares_units(ring) || !ring->sched.ready || READ_ONCE(on_chip) != UNKNOWN || READ_ONCE(bo_cpu[SEQ]) == READ_ONCE(number))
 		return;
 	if (amdgpu_ring_alloc(ring, MORE) != 0)
 		return;
@@ -942,7 +942,7 @@ trial(struct amdgpu_device *adev, int sync)
 			struct amdgpu_ring *ring = adev->rings[i];
 			unsigned int w;
 
-			if (!shares_units(ring) || !ring->sched.ready || (ring->funcs->type == AMDGPU_RING_TYPE_COMPUTE) != comp)
+			if (!xkpi_shares_units(ring) || !ring->sched.ready || (ring->funcs->type == AMDGPU_RING_TYPE_COMPUTE) != comp)
 				continue;
 			if ((r = alone(ring, sync, NULL, 0)) != 0 || (r = counts(all_there(adev))) != 0)
 				return (r);
@@ -1050,7 +1050,7 @@ try_all(struct amdgpu_device *adev)
 			if (!(form[k].rings >> comp & 1))
 				continue;
 			for (i = 0, ring = NULL; i < adev->num_rings && ring == NULL; i++)
-				if (shares_units(adev->rings[i]) && adev->rings[i]->sched.ready && (adev->rings[i]->funcs->type == AMDGPU_RING_TYPE_COMPUTE) == comp)
+				if (xkpi_shares_units(adev->rings[i]) && adev->rings[i]->sched.ready && (adev->rings[i]->funcs->type == AMDGPU_RING_TYPE_COMPUTE) == comp)
 					ring = adev->rings[i];
 			if (ring == NULL)
 				continue;
@@ -1104,7 +1104,7 @@ xkpi_wipe_init(struct amdgpu_device *adev)
 		struct amdgpu_ring *ring = adev->rings[i];
 		int comp;
 
-		if (!shares_units(ring))
+		if (!xkpi_shares_units(ring))
 			continue;
 		comp = ring->funcs->type == AMDGPU_RING_TYPE_COMPUTE;
 		if (ring->funcs->insert_start != NULL)
@@ -1149,7 +1149,7 @@ xkpi_wipe_init(struct amdgpu_device *adev)
 #endif
 	wmb();
 	for (i = 0; i < adev->num_rings; i++)
-		if (shares_units(adev->rings[i]))
+		if (xkpi_shares_units(adev->rings[i]))
 			adev->rings[i]->funcs = &funcs[adev->rings[i]->funcs->type == AMDGPU_RING_TYPE_COMPUTE];
 #ifdef XKPI_WIPE_TRIAL
 	{

@@ -61,7 +61,7 @@ struct prog { void *cl; uint32_t ctx; };
 struct buf { uint32_t h; uint64_t size, va; uint32_t *p; };
 
 /* the driver's error numbers are FreeBSD's, as macOS's */
-enum { K_ECANCELED = 85, K_ENODEV = 19 };
+enum { K_ECANCELED = 85, K_ENODEV = 19, K_ENODATA = 61 };
 
 int xkpi_gpu_is_lost(void);
 int xkpi_apps_use(uint64_t *v);	/* xkpi_apps.c */
@@ -693,9 +693,11 @@ tell(int ip, int first, int behind)
 	static struct buf ia, ie, ca, da, ib, db;
 	const struct buf *ua[1] = { &da }, *ub[1] = { &db };
 	struct teller t = { &a, &ia, &da, ip, first, behind, 0, 0, { 0 } };
+	static char stack[256 * 1024] __attribute__((aligned(16384)));	/* the program's memory, as its first thread's is: else nothing is taken (EFAULT) */
 	pthread_t th;
+	pthread_attr_t at;
 	uint64_t bad_seq, bs;
-	int i, r, good = 0, told = 0, wrong = 0;
+	int i, r, good = 0, told = 0, spared = 0, wrong = 0;
 
 	CHECK(prog_open(&a) == 0 && buf_all(&a, &ia, 16384, GTT, VA(1)) == 0 && buf_all(&a, &ca, 4096, GTT, VA(2)) == 0 &&
 	    buf_all(&a, &da, 4096, GTT, VA(3)) == 0 && buf_all(&a, &ie, 4096, GTT, VA(4)) == 0);
@@ -709,7 +711,9 @@ tell(int ip, int first, int behind)
 	}
 	CHECK(first == 0 || wait_for(&a, ip, 0, t.seq[first - 1], 8000) == 0);
 	CHECK(endless(&a, &ie, &ca, ip, 0, &bad_seq) == 0);
-	CHECK(pthread_create(&th, NULL, tell_send, &t) == 0);	/* the 32nd behind it waits for it */
+	cez_prog_memory(stack, sizeof(stack));
+	CHECK(pthread_attr_init(&at) == 0 && pthread_attr_setstack(&at, stack, sizeof(stack)) == 0);
+	CHECK(pthread_create(&th, &at, tell_send, &t) == 0);	/* the 32nd behind it waits for it */
 	usleep(100000);
 	CHECK(submit(&b, &ib, put(ib.p, 0, db.va + 8, 0x600d), ip, 0, ub, 1, &bs) == 0);
 	CHECK(wait_for(&b, ip, 0, bs, 30000) == 0 && db.p[2] == 0x600d);
@@ -723,12 +727,15 @@ tell(int ip, int first, int behind)
 		w = wait_for(&a, ip, 0, t.seq[i], 8000);
 		ran = da.p[i] == 0x700u + (uint32_t)i;
 		good += ran, told += !ran && w != 0 && w != ETIME;
-		if (ran ? w != 0 : w == 0 || w == ETIME)
+		/* what was behind it on the ring may have been hit by the kill: it says so, also when it came through */
+		if (ran && i > first && w == K_ENODATA)
+			spared++;
+		else if (ran ? w != 0 : w == 0 || w == ETIME)
 			wrong++;
 	}
-	printf("told on %s: %d jobs before the endless one, %d of %d behind it taken (then %d): it says %d; %d ran, %d didn't and say so, %d answers wrong\n",
-	    ip == GFX ? "graphics" : "compute", first, t.sent, behind, t.r, r, good, told, wrong);
-	CHECK(r != 0 && r != ETIME);
+	printf("told on %s: %d jobs before the endless one, %d of %d behind it taken (then %d): it says %d; %d ran (%d say they may not have), %d didn't and say so, %d answers wrong\n",
+	    ip == GFX ? "graphics" : "compute", first, t.sent, behind, t.r, r, good, spared, told, wrong);
+	CHECK(r != 0 && r != ETIME && t.sent != 0);
 	CHECK(good >= first && wrong == 0);
 	CHECK(job(&b, &ib, &db, ip, 0, 1, 0x77) == 0 && db.p[1] == 0x77);
 	xkpi_gate_close(a.cl);
@@ -2011,6 +2018,49 @@ sh_send(struct sh *s, int ip, int gate)
 
 	return (submit(&s->p, &s->ib[ip == COMP], n, ip, 0, s->use, 2, &s->seq[ip == COMP]));
 }
+
+static int sh_end(struct sh *s, int ip);
+
+/* The kill goes by address space. next: the shader right behind the endless one on the ring is hit as well; else one that the program has on
+ * the other ring. Neither may be told as good. CEZ_FINE=1, the control: nothing hangs, and both are good */
+static void
+tell_kill(int ip, int next)
+{
+	static struct sh a, b;
+	static struct buf ie, ce, ie2;
+	const int other = next ? ip : ip == GFX ? COMP : GFX, fine = getenv("CEZ_FINE") != NULL;
+	const struct cez_stats *s = cez_stats(cez_host_chip());
+	uint64_t bad_seq = 0, seq2;
+	int r = 0, w, ran;
+
+	cez_break(cez_host_chip(), CEZ_KILL_NEXT);
+	if (!sh_open(&a) || !sh_open(&b))
+		return;
+	CHECK(buf_all(&a.p, &ie, 4096, GTT, VA(5)) == 0 && buf_all(&a.p, &ce, 4096, GTT, VA(6)) == 0 && buf_all(&a.p, &ie2, 4096, GTT, VA(7)) == 0);
+	a.data.p[0] = 0xdead;
+	if (!fine)
+		CHECK(endless(&a.p, &ie, &ce, ip, 0, &bad_seq) == 0);
+	if (next || fine)
+		CHECK(sh_send(&a, other, 0) == 0 && (seq2 = a.seq[other == COMP], 1));
+	else
+		CHECK(endless(&a.p, &ie2, &ce, other, 0, &seq2) == 0);
+	usleep(100000);
+	CHECK(sh_send(&b, GFX, 0) == 0 && sh_end(&b, GFX) == 0);
+	if (!fine)
+		r = wait_for(&a.p, ip, 0, bad_seq, 8000);
+	w = wait_for(&a.p, other, 0, seq2, 8000);
+	ran = a.data.p[0] != 0xdead;
+	printf("killed on %s: it says %d; the program's job %s: %s, says %d; %u shaders killed\n", ip == GFX ? "graphics" : "compute", r, next ? "behind it" : "on the other ring",
+	    ran ? "ran" : "didn't run through", w, s->waves_killed);
+	CHECK(fine ? ran && w == 0 : r == K_ENODATA && !ran && w != 0 && w != ETIME);
+	CHECK(fine || s->waves_killed >= 2);
+	CHECK(sh_send(&b, COMP, 0) == 0 && sh_end(&b, COMP) == 0);
+	xkpi_gate_close(a.p.cl);
+	xkpi_gate_close(b.p.cl);
+}
+static void t_killnext(void) { tell_kill(GFX, 1); }
+static void t_killcomp(void) { tell_kill(COMP, 1); }
+static void t_killboth(void) { tell_kill(GFX, 0); }
 
 /* the shaders that leave marks and look for them, for one program, with a command buffer of their own */
 struct marks { struct buf ib, code, out; const struct buf *use[3]; uint64_t seq; uint32_t end; /* of the leave shader */ };
@@ -3422,6 +3472,9 @@ static const struct { const char *name; void (*fn)(void); } tests[] = {
 	{ "stuck", t_stuck },
 	{ "queue", t_queue },
 	{ "double", t_double },
+	{ "killnext", t_killnext },
+	{ "killcomp", t_killcomp },
+	{ "killboth", t_killboth },
 	{ "toldgfx", t_toldgfx },
 	{ "toldcomp", t_toldcomp },
 	{ "toldlong", t_toldlong },

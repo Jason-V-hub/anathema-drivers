@@ -31,6 +31,7 @@ struct ring {
 	struct ib ib[IBDEPTH];
 	uint32_t sh[NSH];	/* SET_SH_REG */
 	uint64_t sh_by[NSH];	/* and whose command it was: a program's address space, 0 the driver */
+	int kill_next;		/* CEZ_KILL_NEXT: 1 + the VMID whose next shader is lost */
 	int hung, hung_vmid;	/* 1 in an endless shader, 2 the processor stopped, 3 the same at a refused register: only a reset of the graphics block helps */
 	int waiting;
 	uint32_t wait[7];	/* the packet it stands at */
