@@ -6,7 +6,7 @@
 int main(void)
 {
 	static const uint32_t t[][2] = {                /* own, shown */
-		{ 0x23570604, BTID_SHOWN }, { 0x0bda8771, BTID_SHOWN }, { 0x80870026, BTID_SHOWN }, { 0x0cf3e004, BTID_SHOWN },
+		{ 0x23570604, BTID_SHOWN }, { 0x0bda8771, BTID_SHOWN }, { 0x80870026, BTID_SHOWN }, { 0x0cf3e004, BTID_SHOWN }, { 0x05ac828f, BTID_SHOWN },
 		{ 0x0a120001, 0x0a120001 }, { 0x0a12ffff, 0x0a12ffff }, { 0x0a5c21e8, 0x0a5c21e8 },
 		{ 0x0b05190e, 0x0b05190e }, { 0x0b05190f, BTID_SHOWN }, { 0x0489e0d8, BTID_SHOWN }, { 0x0489e0e0, BTID_SHOWN },
 		{ 0x0489e0f1, BTID_SHOWN }, { 0x0489e0f2, BTID_SHOWN }, { 0x0489e0f6, BTID_SHOWN }, { 0x0489e0c8, BTID_SHOWN },
@@ -21,7 +21,7 @@ int main(void)
 	/* no row of ours: which may be asked */
 	static const struct { uint32_t ids; bool ask; } a[] = {
 		{ 0x03f0231d, true }, { 0x413c8187, true }, { 0x80860189, true }, { 0x808707da, true }, { 0x13d33530, true },
-		{ 0x80870032, false }, { 0x80870038, false }, { 0x0a120001, false }, { 0x0a5c21e8, false }, { 0x05ac8289, false },
+		{ 0x80870032, false }, { 0x80870038, false }, { 0x0a120001, false }, { 0x0a5c21e8, false }, { 0x05ac8289, false }, { 0x05ac828f, false },
 		{ 0x0cf33002, false }, { 0x0bda8771, false }, { 0x0e8d7961, false },
 	};
 	static const struct { const char *s; bool is; } w[] = {

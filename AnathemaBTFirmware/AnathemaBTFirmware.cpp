@@ -911,7 +911,7 @@ private:
 	bool endLoad();
 	void giveBack();
 	void showAs();
-	static void nameAs(IOUSBHostDevice *d);
+	static void nameAs(IOUSBHostDevice *d, bool lent);
 	void quiet();
 	void work();
 	bool hold(IOUSBHostDevice *d);
@@ -1124,7 +1124,7 @@ IOService *AnathemaBTFirmware::probe(IOService *provider, SInt32 *score)
 	uint16_t vendor = OSSwapLittleToHostInt16(dd->idVendor);
 	if (getProperty("AnathemaOwnIdsOnly") && vendor != kVendorRealtek && vendor != kVendorMediaTek) {
 		if (btid_untouched(vendor) && !d->getProperty(kReady) && !anxOff("btfirmware")) {
-			nameAs(d);
+			nameAs(d, false);
 			given(d, false);
 		}
 		return nullptr;
@@ -1428,18 +1428,46 @@ static void nameWatch(void *p, wait_result_t)
 	addWorker(-1);                  /* btfwStop() waits for this one too */
 }
 
-/* before the service may look; also for the adapters whose number we leave alone (probe()) */
-void AnathemaBTFirmware::nameAs(IOUSBHostDevice *d)
+static bool internal(bool lent, OSObject *own)
 {
-	if (!btname_wanted(anxOff("btname"), stored(0), stored(1)))
+	OSString *t = OSDynamicCast(OSString, own);
+	return btname_internal(lent, t ? t->getCStringNoCopy() : nullptr);
+}
+
+/* its own name is the one that means a Mac's own controller, and nobody waits for the values: an ordinary one at once */
+static void nameplain(IOUSBHostDevice *d, bool lent)
+{
+	bool is = false;
+	for (unsigned i = 0; i < 2; i++) {
+		OSObject *own = d->copyProperty(kNames[i]);
+		if (internal(lent, own))
+			is = true, d->setProperty(kOwn[i], BTNAME_PLAIN);
+		OSSafeReleaseNULL(own);
+	}
+	if (!is)
 		return;
+	namesBack(d);
+	LOG("its own name \"%s\" means a Mac's own controller: named \"%s\"", BTNAME_SHOWN, BTNAME_PLAIN);
+}
+
+/* before the service may look; also for the adapters whose number we leave alone (probe()). `lent`: it isn't left alone */
+void AnathemaBTFirmware::nameAs(IOUSBHostDevice *d, bool lent)
+{
+	if (anxOff("btname"))
+		return;
+	if (!btname_wanted(false, stored(0), stored(1))) {
+		nameplain(d, lent);
+		return;
+	}
 	IOLockLock(gPastLock);
 	bool mine = !gNamed || gNamed->isInactive();
 	if (mine)
 		gNamed = d;
 	IOLockUnlock(gPastLock);
-	if (!mine)
+	if (!mine) {
+		nameplain(d, lent);
 		return;
+	}
 	addWorker(1);
 	AnathemaBTKeeper *k = AnathemaBTKeeper::make(d);      /* until the names are back */
 	if (!k) {
@@ -1447,12 +1475,17 @@ void AnathemaBTFirmware::nameAs(IOUSBHostDevice *d)
 		gNamed = nullptr;
 		IOLockUnlock(gPastLock);
 		addWorker(-1);
+		nameplain(d, lent);
 		return;
 	}
 	d->retain();
 	unsigned named = 0;
 	for (unsigned i = 0; i < 2; i++) {
 		OSObject *own = d->copyProperty(kNames[i]);
+		if (internal(lent, own)) {
+			own->release();
+			own = OSString::withCString(BTNAME_PLAIN);      /* none: no name at all then, that is ordinary too */
+		}
 		if (btname_put(own != nullptr, own && d->setProperty(kOwn[i], own)))  /* else it could not be put back */
 			named += d->setProperty(kNames[i], BTNAME_SHOWN);
 		OSSafeReleaseNULL(own);
@@ -1564,7 +1597,7 @@ bool AnathemaBTFirmware::start(IOService *provider)
 		return true;
 	enum btfw_state st = BTFW_FAILED;
 	if (take(d)) {
-		btfw_init(&core, &ops, this, vendor == kVendorIntel ? BTFW_INTEL : getProperty("AnathemaQualcomm") ? BTFW_QUALCOMM :
+		btfw_init(&core, &ops, this, vendor == kVendorIntel ? BTFW_INTEL : getProperty("AnathemaRuns") ? BTFW_ANY : getProperty("AnathemaQualcomm") ? BTFW_QUALCOMM :
 		    getProperty("AnathemaMediaTek") || getProperty("AnathemaLookInside") || vendor == kVendorMediaTek ? BTFW_MEDIATEK :
 		    !getProperty("AnathemaAsk") ? BTFW_REALTEK : saysMediaTek(d) ? BTFW_MEDIATEK : BTFW_ANY, product);
 		core.release = OSSwapLittleToHostInt16(dd->bcdDevice);
@@ -1610,7 +1643,7 @@ bool AnathemaBTFirmware::start(IOService *provider)
 		if (st != BTFW_FAILED) {
 			remember({ location, ids, 0, 0, 0 });
 			showAs();
-			nameAs(dev);
+			nameAs(dev, btid_shown(ids) != ids && !anxOff("btid"));
 			if (core.anew)
 				dev->setProperty(kAnew, kOSBooleanTrue);
 			given(dev, true);
@@ -1766,7 +1799,7 @@ again:
 		remember({ location, ids, 0, 0, 0 });
 		dev->setProperty(kReady, kOSBooleanTrue);
 		showAs();
-		nameAs(dev);
+		nameAs(dev, btid_shown(ids) != ids && !anxOff("btid"));
 		if (core.anew)
 			dev->setProperty(kAnew, kOSBooleanTrue);
 		given(dev, true);
