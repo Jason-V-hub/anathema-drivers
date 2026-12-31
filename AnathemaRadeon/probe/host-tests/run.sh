@@ -19,6 +19,9 @@ clang -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined -fno-saniti
   "$here/xtx_smu_plan.c" -o "$out/xtx-plan"
 "$out/xtx-plan"
 clang -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined -fno-sanitize-recover=all \
+  "$here/xtx_toc.c" -o "$out/xtx-toc"
+"$out/xtx-toc"
+clang -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined -fno-sanitize-recover=all \
   "$here/thermal.c" -o "$out/thermal"
 "$out/thermal"
 CC=clang CXX=clang++ bash "$here/run_xtx_vbios.sh"
