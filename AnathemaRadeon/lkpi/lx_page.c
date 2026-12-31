@@ -442,16 +442,34 @@ linux_dma_tag_init_coherent(struct device *dev, u64 mask)
 	return (0);
 }
 
+/* No mapper here. Check the entire byte range without wrapping the inclusive end.
+ * dma_mapping_error also rejects zero and DMA_MAPPING_ERROR as starting addresses. */
+static int
+dma_span_ok(uint64_t phys, size_t len, uint64_t mask)
+{
+	return (phys != 0 && phys != DMA_MAPPING_ERROR && len != 0 &&
+	    phys <= mask && len - 1 <= mask - phys);
+}
+
 void *
 linux_dma_alloc_coherent(struct device *dev, size_t size, dma_addr_t *dma_handle, gfp_t flag)
 {
 	struct xkpi_dma *d = dma_of(dev);
 	uint64_t mask = d->coherent_mask ? d->coherent_mask : 0xffffffffULL;
-	struct palloc *a = palloc_new(round_page(size), 1, mask, 1, 0);
+	struct palloc *a;
+	uint64_t phys;
 
+	if (size == 0 || size > SIZE_MAX - (PAGE_SIZE - 1))
+		return (NULL);
+	a = palloc_new(round_page(size), 1, mask, 1, 0);
 	if (a == NULL)
 		return (NULL);
-	*dma_handle = xb_vtophys(a->va);
+	phys = xb_vtophys(a->va);
+	if (!dma_span_ok(phys, size, mask)) {
+		kmem_free(a->va, a->size);
+		return (NULL);
+	}
+	*dma_handle = phys;
 	return (a->va);
 }
 
@@ -460,10 +478,11 @@ lkpi_dma_map_phys(struct device *dev, vm_paddr_t phys, size_t len, enum dma_data
     unsigned long attrs)
 {
 	struct xkpi_dma *d = dma_of(dev);
+	uint64_t mask = d->mask ? d->mask : DMA_BIT_MASK(64);
 
-	if (d->mask != 0 && phys + len - 1 > d->mask) {
-		printf("xkpi: dma_map %#jx+%#zx beyond the device's mask %#jx\n", (uintmax_t)phys, len,
-		    (uintmax_t)d->mask);
+	if (!dma_span_ok(phys, len, mask)) {
+		printf("xkpi: invalid dma_map %#jx+%#zx with mask %#jx\n", (uintmax_t)phys, len,
+		    (uintmax_t)mask);
 		return (DMA_MAPPING_ERROR);
 	}
 	return (phys);

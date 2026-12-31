@@ -310,6 +310,49 @@ st_irq(int irq, void *arg)
 	return (IRQ_HANDLED);
 }
 
+/* Numeric boundaries on the host's fake device. Never access these addresses. */
+static void
+test_dma(struct device *dev)
+{
+	const u64 mask32 = DMA_BIT_MASK(32), mask64 = DMA_BIT_MASK(64);
+	u_long live = xkpi_pages_live();
+	dma_addr_t addr;
+	void *buf;
+
+	ST(dma_set_mask(dev, mask32) == 0);
+	ST(linux_dma_map_phys(dev, mask32, 1) == mask32);
+	ST(linux_dma_map_phys(dev, mask32 - 15, 16) == mask32 - 15);
+	ST(linux_dma_map_phys(dev, mask32 - 15, 17) == DMA_MAPPING_ERROR);
+	ST(linux_dma_map_phys(dev, mask32 + 1, 1) == DMA_MAPPING_ERROR);
+	ST(linux_dma_map_phys(dev, 0x1000, 0) == DMA_MAPPING_ERROR);
+	ST(linux_dma_map_phys(dev, 0, 1) == DMA_MAPPING_ERROR);
+	ST(linux_dma_map_phys(dev, mask64 - 15, 17) == DMA_MAPPING_ERROR);
+	ST(dma_set_mask(dev, mask64) == 0);
+	ST(linux_dma_map_phys(dev, mask64 - 15, 16) == mask64 - 15);
+	ST(linux_dma_map_phys(dev, mask64 - 15, 17) == DMA_MAPPING_ERROR);
+
+	/* xb_host uses the virtual address and ignores the requested mask.
+	 * Two pages can never fit in a one-page span, even with a low mmap. */
+	ST(dma_set_coherent_mask(dev, PAGE_SIZE - 1) == 0);
+	buf = dma_alloc_coherent(dev, 2 * PAGE_SIZE, &addr, GFP_KERNEL);
+	ST(!buf);
+	ST(xkpi_pages_live() == live);
+	if (buf)
+		dma_free_coherent(dev, 2 * PAGE_SIZE, buf, addr);
+
+	ST(dma_set_coherent_mask(dev, mask64) == 0);
+	ST(dma_alloc_coherent(dev, 0, &addr, GFP_KERNEL) == NULL);
+	ST(dma_alloc_coherent(dev, SIZE_MAX, &addr, GFP_KERNEL) == NULL);
+	buf = dma_alloc_coherent(dev, PAGE_SIZE + 1, &addr, GFP_KERNEL);
+	ST(buf && !dma_mapping_error(dev, addr));
+	if (buf) {
+		ST(addr == (uintptr_t)buf && xkpi_pages_live() == live + 2);
+		dma_free_coherent(dev, PAGE_SIZE + 1, buf, addr);
+	}
+	ST(xkpi_pages_live() == live);
+	ST(dma_set_coherent_mask(dev, mask32) == 0);
+}
+
 static int
 st_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 {
@@ -322,6 +365,8 @@ st_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	pci_read_config_dword(pdev, 0, &v);
 	ST(v == 0x10421af4);
 	ST(pdev->vendor == 0x1af4 && pdev->device == 0x1042);
+
+	test_dma(&pdev->dev);
 	ST(pci_resource_len(pdev, 0) == (1 << 20));
 	st_mmio = ioremap(pci_resource_start(pdev, 0), pci_resource_len(pdev, 0));
 	ST(st_mmio != NULL);
