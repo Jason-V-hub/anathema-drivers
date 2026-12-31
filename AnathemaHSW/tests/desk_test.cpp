@@ -4,11 +4,11 @@
 #include "../desk_watch.h"
 static const uint64_t S = 1000000000ull;
 struct Start {
-	AccelRecord &r; HswDesk d = {}; uint64_t t = 20 * S; IntelDesk now = {}; bool use, off = false; AccelJobs jobs = accelJobsUnpack(accelJobsPack(false, 0, 1, 1));
+	AccelRecord &r; HswDesk d = {}; uint64_t t = 20 * S; IntelDesk now = {}; uint64_t handed = 0; bool use, off = false; AccelJobs jobs = accelJobsUnpack(accelJobsPack(false, 0, 1, 1));
 	Start(AccelRecord &rec) : r(rec) { use = accelAtStart(r, true, false); }
 	HswDeskSays look()
 	{
-		const HswDeskSays s = hswDeskLook(&d, now, t, jobs, 10000);
+		const HswDeskSays s = hswDeskLook(&d, now, t, jobs, handed, 10000);
 		if (s == kDeskThere) accelServerThere(r, true, false);
 		if (s == kDeskGone || s == kDeskPlain) accelServerThere(r, false, false);
 		if (s == kDeskGoneAfterSome) accelServerThere(r, false, true);
@@ -68,20 +68,24 @@ static void loops()
 	puts("desk: a WindowServer that ends again and again gets a plain display");
 }
 
-// how long the screen may be black, by what the chip finished. The counts are those of the HD 4600 (12-30)
+// how long the screen may be black, by what the chip finished and what WindowServer gave to the screen. The counts are those of the HD 4600 (12-30)
 static void black()
 {
 	auto jobs = [](Start &s, bool out, uint64_t age, uint32_t in, uint32_t done) { s.jobs = accelJobsUnpack(accelJobsPack(out, age, in, done)); };
 	auto until = [](Start &s, uint32_t most) { const uint64_t a = s.t; s.run(most, false); return (s.t - a) / S; };
 	{ AccelRecord r; Start s(r); s.open(true); s.run(25, false); jobs(s, false, 0, 14, 14); s.run(1, true); s.run(60, true); assert(!s.off); }        // an empty cache
 	{ AccelRecord r; Start s(r); s.open(true); s.run(150, false); jobs(s, false, 0, 14, 14); s.run(10, false); assert(!s.off); s.run(60, true); assert(!s.off); }        // six times slower
-	{ AccelRecord r; Start s(r); jobs(s, false, 0, 0, 0); s.open(true); s.run(2, false); jobs(s, false, 0, 22, 22);                                   // it finishes, and nothing is shown
+	{ AccelRecord r; Start s(r); s.open(true); s.run(4, false); jobs(s, false, 0, 9, 9); s.run(26, false); assert(!s.off);                              // 12-31: 9 small jobs, then the compiler
+	  jobs(s, false, 0, 14, 14); s.handed = 1; s.run(60, true); assert(!s.off && r.bad == 0); }
+	{ AccelRecord r; Start s(r); s.open(true); s.run(4, false); jobs(s, false, 0, 9, 9); const uint64_t n = until(s, 300); assert(s.off && n >= 170 && !r.bad); }   // and never more: slow, nothing against the chip
+	{ AccelRecord r; Start s(r); s.open(true); s.run(4, false); jobs(s, true, 11 * S, 9, 8); s.look(); assert(s.off && r.bad == 1); }                     // one of them stands still
+	{ AccelRecord r; Start s(r); s.handed = 7; s.open(true); s.run(2, false); jobs(s, false, 0, 22, 22); s.handed = 8;                               // a picture is given and not shown
 	  const uint64_t n = until(s, 100); assert(s.off && n >= 11 && n <= 13 && r.state == kAccelFailed && r.bad == 1); }
-	{ AccelRecord r; Start s(r); jobs(s, false, 0, 0, 0); s.open(true); s.run(2, false);                                                              // the same with a program that goes on asking
-	  uint32_t k = 3; uint64_t a = s.t; while (!s.off && s.t - a < 100 * S) { jobs(s, false, 0, k, k), k++; s.run(1, false); } assert(s.off && s.t - a <= 13 * S); }
+	{ AccelRecord r; Start s(r); s.open(true); s.run(2, false);                                                                                      // the same with a program that goes on giving
+	  uint32_t k = 3; uint64_t a = s.t; while (!s.off && s.t - a < 100 * S) { jobs(s, false, 0, k, k), k++, s.handed++; s.run(1, false); } assert(s.off && s.t - a <= 13 * S); }
 	{ AccelRecord r; Start s(r); jobs(s, false, 0, 0, 0); s.open(true); const uint64_t n = until(s, 100); assert(s.off && n <= 31 && !r.bad); }          // the chip is asked for nothing
-	{ AccelRecord r; Start s(r); s.t = 140 * S; jobs(s, false, 0, 9, 9); s.open(true); jobs(s, false, 0, 18, 18); s.run(33, false); assert(!s.off); s.run(5, false); assert(s.off); }   // a slow PC
-	{ AccelRecord r; Start s(r); s.open(true); s.run(5, true); jobs(s, false, 0, 500, 500); s.close(); s.t += S; s.open(true); s.run(100, false); assert(!s.off);  // the count of before is not this one's
+	{ AccelRecord r; Start s(r); s.t = 140 * S; jobs(s, false, 0, 9, 9); s.open(true); jobs(s, false, 0, 18, 18); s.handed = 1; s.run(33, false); assert(!s.off); s.run(5, false); assert(s.off); }   // a slow PC
+	{ AccelRecord r; Start s(r); s.open(true); s.handed = 25; s.run(5, true); jobs(s, false, 0, 500, 500); s.close(); s.t += S; s.open(true); s.run(100, false); assert(!s.off);  // the count of before is not this one's
 	  jobs(s, false, 0, 1, 1); s.run(60, false); assert(!s.off); }
 	puts("desk: a black screen lasts as long as the chip has a reason for it");
 }

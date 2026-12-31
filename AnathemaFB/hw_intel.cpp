@@ -93,6 +93,7 @@ struct Intel {
 	uint32_t *flipLine;                    // a row on its way when its colours change
 	bool flipAsked;
 	IOMemoryDescriptor *flipGiven;         // where the accelerator copies the frames show() declines. Only compared, never used
+	uint64_t flipHanded;
 	bool flipRefused;                      // show() declined the last frame: a copy of it comes
 	uint64_t copied;                       // frames the accelerator copied into software's screen: outputs after the first have no other
 	uint32_t flipLost;                     // the tick's alone
@@ -1004,6 +1005,7 @@ IOMemoryDescriptor *intelFlipMemory(FBHW *h)
 	return md;
 }
 
+uint64_t intelFlipHanded(FBHW *h) { return I(h) ? I(h)->flipHanded : 0; }
 uint64_t intelFlipFrames(FBHW *h) { return I(h) ? I(h)->flip.seq + I(h)->copied : 0; }
 
 // The accelerator has copied a frame that show() declined into what intelFlipMemory gave: that is what has to be on the screen
@@ -1091,6 +1093,7 @@ IOReturn intelFlipShow(FBHW *h, AnaScanoutFrame *f)
 	if (!I(h)) return r;
 	IOLockLock(I(h)->flipLock);
 	I(h)->flipRefused = r != kIOReturnSuccess;
+	if (r != kIOReturnSuccess || planeRuns(h)) I(h)->flipHanded++;
 	IOLockUnlock(I(h)->flipLock);
 	return r;
 }

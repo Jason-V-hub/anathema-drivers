@@ -12,7 +12,8 @@ static inline bool intelDeskDefault(uint16_t device) { return device == 0x0412; 
 // AnathemaFB: WindowServer was let through before that was decided, and draws in software for this start
 #define kIntelDeskLate "AnathemaIntelLate"
 static const uint32_t kIntelDeskWaitMs = 30000;
-// callPlatformFunction(kIntelDeskAsk, false, &IntelDesk, ...) on AnathemaFB
+// callPlatformFunction(kIntelDeskAsk, false, &IntelDesk, uint64_t *handed or null, ...) on AnathemaFB. *handed: pictures WindowServer gave the
+// display pipe since the start, shown or not. Not in the struct, whose size an older one of the two kexts has; one that doesn't know it leaves it
 #define kIntelDeskAsk "AnathemaIntelDesk2"
 // (kIntelDeskMark, false, task, uint32_t *surface, uint64_t *number, start or null): that task's command buffer `number` starts drawing
 // into the surface, or has ended (AnaBusyMarks.h). Only WindowServer's count

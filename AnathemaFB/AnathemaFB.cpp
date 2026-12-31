@@ -1663,6 +1663,7 @@ IOReturn AnathemaFB::callPlatformFunction(const OSSymbol *name, bool wait, void 
 		IntelDesk *d = (IntelDesk *)p1;
 		d->serverAt = deskAt;
 		d->pid = deskPid;
+		if (p2) *(uint64_t *)p2 = intelFlipHanded(&hw);         // before the frames: one shown in between is no missing one
 		d->frames = intelFlipFrames(&hw);
 		d->pipe = intelFlipAsked(&hw, false);
 		d->dark = intelNoMonitor(&hw);

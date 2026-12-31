@@ -124,14 +124,15 @@ static void nameAccelerator()
 }
 
 // how many screens answered; 0: there is none yet, -1: they don't know the question
-static int ask(IntelDesk *now)
+static int ask(IntelDesk *now, uint64_t *handed)
 {
 	IOService *fb[kHswScreens];
 	const uint32_t n = hswDeskScreens(fb);
 	int r = n ? -1 : 0;
 	for (uint32_t i = 0; i < n; i++) {
 		IntelDesk one = {};
-		if (fb[i]->callPlatformFunction(kIntelDeskAsk, false, &one, nullptr, nullptr, nullptr) == kIOReturnSuccess) hswDeskAdd(now, one), r = r < 0 ? 1 : r + 1;
+		uint64_t given = 0;
+		if (fb[i]->callPlatformFunction(kIntelDeskAsk, false, &one, &given, nullptr, nullptr) == kIOReturnSuccess) hswDeskAdd(now, one), *handed += given, r = r < 0 ? 1 : r + 1;
 		fb[i]->release();
 	}
 #ifdef DESK_PLANT_NOPICTURE             // never-ship: for the rehearsal of the way back
@@ -181,13 +182,14 @@ static void watch(void *)
 			break;
 		}
 		IntelDesk now = {};
-		const int asked = ask(&now);
+		uint64_t handed = 0;
+		const int asked = ask(&now, &handed);
 		if (!asked) continue;
 		if (asked < 0) break;
 		hswDeskSame(&now, d, asked);
 		const uint64_t t = mk_now_ns(), first = d.first;
 		const AccelJobs jobs = accelJobsUnpack(nvc_server_jobs());
-		const HswDeskSays s = hswDeskLook(&d, now, t, jobs, HGT_JOB_ALONE_MS);     // no job may take longer, not even one that nobody waits for
+		const HswDeskSays s = hswDeskLook(&d, now, t, jobs, handed, HGT_JOB_ALONE_MS);     // no job may take longer, not even one that nobody waits for
 		tellSteps(d, now, t, jobs);
 		if (!first && d.first) mk_log("desktop: first picture %llu ms after WindowServer's open", (d.first - d.seen) / 1000000);
 		if (s == kDeskPlain) mk_log("desktop: WindowServer draws in software (the shared cache or com.apple.CoreDisplay.plist)");
@@ -196,7 +198,7 @@ static void watch(void *)
 			if (s != kDeskLoops) accel_no_picture_log(s == kDeskTooSlow ? kAccelTooSlow : kAccelStuck, t - d.from, accelPictureLimitNs(d.firstOpen, kDeskFirstPictureNs), d.firstOpen, jobs);
 			if (s == kDeskLoops) failed("WindowServer ended twice within seconds");
 			else if (s == kDeskStuck) failed("no picture came from the chip");
-			else if (s == kDeskNotShown) failed("the chip finished its work and no picture came");
+			else if (s == kDeskNotShown) failed("WindowServer's pictures did not get to the screen");
 			else failed("no picture came in time, the PC is slow", true);
 			proc_t p = proc_find(now.pid);
 			if (!p) break;
