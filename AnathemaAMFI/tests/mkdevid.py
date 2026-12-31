@@ -240,7 +240,7 @@ def xml_ents(keys):
 
 def superblob(chain, signer, skey, team=TEAM, ents=(), two_cds=False, use_alt=False, v1=True, v2=True, tamper_cd=False,
               tamper_sig=False, digest="sha256", empty_cms=False, ident="net.summyt.anathema.devidtest", xml_extra=(),
-              xml_raw=None, der_raw=None, extra_slots=(), cd_flags=0x10000, platform=0, cms_of=None, swap_ents=None):
+              xml_raw=None, der_raw=None, extra_slots=(), cd_flags=0x10000, platform=0, cms_of=None, swap_ents=None, hashed=(), drop=()):
     slots = []
     special = {}
     if ents:
@@ -248,6 +248,9 @@ def superblob(chain, signer, skey, team=TEAM, ents=(), two_cds=False, use_alt=Fa
         de = blob(0xFADE7172, der_raw if der_raw is not None else der_ents(ents))
         special = {5: xe, 7: de}
         slots += [(5, xe), (7, de)]
+    # blobs the CodeDirectory has a hash of (requirements, launch constraints)
+    slots += list(hashed)
+    special = special | dict(hashed)
     # more entries after the usual ones (a second entitlements slot, ...): not in the CodeDirectory's special slots
     slots += list(extra_slots)
     cd0 = codedirectory(ident, team, 1 if two_cds else 2, special, cd_flags, platform)
@@ -264,6 +267,7 @@ def superblob(chain, signer, skey, team=TEAM, ents=(), two_cds=False, use_alt=Fa
         c = cms(cdx if cms_of else cd0, agility, signer, skey, chain, digest=digest, v1=v1, v2=v2, tamper_sig=tamper_sig)
     if tamper_cd:
         cd0 = cd0[:-1] + bytes([cd0[-1] ^ 1])
+    slots = [x for x in slots if x[0] not in drop]
     entries = [(0, cd0)] + slots + ([(0x1000, alt)] if alt else []) + [(0x10000, blob(0xFADE0B01, c))]
     hdr = 12 + 8 * len(entries)
     out, index, off = b"", b"", hdr
@@ -645,6 +649,9 @@ def main():
     sl_wwdr = cert(sw, lk, wwdr_n, mk, False, apple=["6.22"], critical_apple=True)
     sl_dev = cert(sw, lk, inter_n, pk, False, apple=["6.22"], critical_apple=True)
     cases += [
+        # a good Developer ID signature with a certificate of Apple's own pasted into the bag: still only Developer ID
+        ("marked_devid", dict(chain=dev + [sl], signer=leaf, skey=lk, ents=unres), "OK", 6, S, TEAM),
+        ("marked_devid_private", dict(chain=dev + [sl], signer=leaf, skey=lk, ents=priv), "ENT_PLATFORM", 0, 0, TEAM),
         ("apple_ok", ap(), "OK", 1, A | LV, ""),
         ("apple_no_ents", ap(ents=()), "OK", 1, A | LV, ""),
         ("apple_sha384", ap(digest="sha384"), "OK", 1, A | LV, ""),
@@ -691,6 +698,13 @@ def main():
         ("apple_linker_flag", ap(cd_flags=0x20000), "APPLE_FORM", 0, 0, ""),
         ("apple_platform_id", ap(platform=1), "APPLE_FORM", 0, 0, ""),
         ("apple_other_ents", ap(ents=unres, swap_ents=priv), "APPLE_FORM", 0, 0, ""),
+        ("apple_requirements", ap(hashed=[(2, blob(0xFADE0C01, b"\0" * 4))]), "OK", 1, A | LV, ""),
+        ("apple_launch_constraint", ap(hashed=[(8, blob(0xFADE8181, b"\x31\0"))]), "OK", 1, A | LV, ""),
+        ("apple_requirements_taken_out", ap(hashed=[(2, blob(0xFADE0C01, b"\0" * 4))], drop=[2]), "APPLE_FORM", 0, 0, ""),
+        ("apple_added_requirements", ap(extra_slots=[(2, blob(0xFADE0C01, b"\0" * 4))]), "APPLE_FORM", 0, 0, ""),
+        ("apple_unknown_slot", ap(extra_slots=[(0x2005, blob(0xFADE7171, b"x"))]), "APPLE_FORM", 0, 0, ""),
+        ("apple_ents_taken_out", ap(drop=[5, 7]), "APPLE_FORM", 0, 0, ""),
+        ("apple_xml_ents_taken_out", ap(drop=[5]), "APPLE_FORM", 0, 0, ""),
         ("apple_ents_twice", ap(extra_slots=[(5, blob(0xFADE7171, xml_ents(unres)))]), "APPLE_FORM", 0, 0, ""),
         ("apple_bad_der", ap(der_raw=b"\x70\x05\x02\x01\x01\xb0"), "ENT_FORMAT", 0, 0, ""),
     ]

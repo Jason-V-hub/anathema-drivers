@@ -1576,24 +1576,35 @@ static int fin(struct anx_devid_result *o, int s) {
 
 /* What Apple's own mark asks of the signature beyond the chain. It makes platform code, so each of these is refused
  * where Developer ID code may pass: SHA-1 anywhere, an ad-hoc or linker-signed flag, a platform identifier (on a Mac
- * such code must be in a trust cache, spec 04), a slot twice in the superblob (which is itself not signed), and an
- * entitlements blob whose hash is not the one in the CodeDirectory (the kernel checks that too). */
+ * such code must be in a trust cache, spec 04), and a superblob (which is itself not signed) that isn't what Apple made:
+ * a slot twice, a blob whose hash isn't the one in the CodeDirectory, an unknown blob, one taken out. */
 static int apple_form(const u8 *sb, size_t len, const u8 *cd, size_t cd_n, int cdh, size_t keep) {
-    static const u32 once[] = {CSSLOT_CODEDIRECTORY, CSSLOT_ENTITLEMENTS, CSSLOT_DER_ENTITLEMENTS, CSSLOT_SIGNATURESLOT};
-    u32 count = be32(sb + 8), at = be32(cd + 16), special = be32(cd + 24), i;
-    size_t k, n;
+    static const u32 named[] = {2, CSSLOT_ENTITLEMENTS, CSSLOT_DER_ENTITLEMENTS}; /* 2: requirements */
+    u32 count = be32(sb + 8), at = be32(cd + 16), special = be32(cd + 24), i, j;
+    size_t k;
+    u8 h[64];
+    len = be32(sb + 4); /* the blob's own length: sb_slot found it in bounds */
     if (cdh < ANX_H_SHA256 || cd[36] != keep || (be32(cd + 12) & (0x2u | 0x20000u)) || cd[38]) return 0;
-    for (k = 0; k < sizeof once / sizeof once[0]; k++) {
-        u32 seen = 0, magic = once[k] == CSSLOT_ENTITLEMENTS ? CSMAGIC_EMBEDDED_ENTITLEMENTS : CSMAGIC_EMBEDDED_DER_ENTITLEMENTS;
-        const u8 *b;
-        u8 h[64];
-        for (i = 0; i < count; i++) seen += be32(sb + 12 + (size_t)i * 8) == once[k];
-        if (seen > 1) return 0;
-        if (!seen || (once[k] != CSSLOT_ENTITLEMENTS && once[k] != CSSLOT_DER_ENTITLEMENTS)) continue;
-        if (!(b = sb_slot(sb, len, once[k], magic, &n))) return 0;
-        if (special < once[k] || at > cd_n || at < once[k] * keep) return 0;
-        hash(cdh, b, n, h);
-        if (!eq(cd + at - once[k] * keep, keep, h, keep)) return 0;
+    if (at > cd_n || special > at / keep || count > (len - 12) / 8) return 0;
+    for (i = 0; i < count; i++) {
+        const u8 *e = sb + 12 + (size_t)i * 8;
+        u32 type = be32(e), off = be32(e + 4);
+        for (j = 0; j < i; j++)
+            if (be32(sb + 12 + (size_t)j * 8) == type) return 0;
+        /* the CodeDirectories and the CMS were checked by the caller */
+        if (type == CSSLOT_CODEDIRECTORY || type == CSSLOT_SIGNATURESLOT || (type >= 0x1000 && type < 0x1005)) continue;
+        /* every other blob is one the CodeDirectory has a hash of; an unknown one is refused */
+        if (type > special || off > len || len - off < 8 || be32(sb + off + 4) < 8 || be32(sb + off + 4) > len - off) return 0;
+        hash(cdh, sb + off, be32(sb + off + 4), h);
+        if (!eq(cd + at - type * keep, keep, h, keep)) return 0;
+    }
+    /* and none it names has been taken out */
+    for (k = 0; k < sizeof named / sizeof named[0]; k++) {
+        u32 seen = 0, set = 0;
+        if (named[k] > special) continue;
+        for (i = 0; i < count; i++) seen |= be32(sb + 12 + (size_t)i * 8) == named[k];
+        for (i = 0; i < keep; i++) set |= cd[at - named[k] * keep + i];
+        if (set && !seen) return 0;
     }
     return 1;
 }

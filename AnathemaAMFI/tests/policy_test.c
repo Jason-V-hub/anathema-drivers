@@ -162,10 +162,14 @@ int main(int argc, char **argv) {
     hook(dir, cases, "apple_ok", 0, 1, 0);
     CHECK((got_flags & 0x24004300u) == 0x24004300u, "apple_ok: flags %x", got_flags);
     hook(dir, cases, "apple_no_ents", 0, 1, 0);
+    hook(dir, cases, "apple_ents_taken_out", 0, 0, 0); /* claims nothing any more: starts, but as ordinary code */
+    hook(dir, cases, "marked_devid", 0, 6, 0);
     CHECK(anx_apple_marked == 2, "marked %d", (int)anx_apple_marked);
+    hook(dir, cases, "marked_devid_private", EPERM, 0, "claims the platform-only entitlement com.apple.private.tcc.allow");
     static const char *const near[] = {"apple_old_tampered_cd", "apple_old_other_root", "apple_old_name_differs", "apple_old_no_marker", "apple_old_sha1_cms", "apple_old_adhoc_flag", "apple_old_qa", "apple_qa", "apple_names_only", "apple_other_root", "apple_leaf_by_wrong_key",
         "apple_leaf_wwdr", "apple_leaf_devid_ca", "apple_devid_leaf", "apple_no_ca", "apple_self_signed", "apple_tampered_cd", "apple_other_cms",
-        "apple_tampered_sig", "apple_wrong_signer_key", "apple_adhoc_flag", "apple_linker_flag", "apple_platform_id", "apple_other_ents", "apple_ents_twice"};
+        "apple_tampered_sig", "apple_wrong_signer_key", "apple_adhoc_flag", "apple_linker_flag", "apple_platform_id", "apple_other_ents", "apple_ents_twice",
+        "apple_xml_ents_taken_out", "apple_unknown_slot", "apple_added_requirements", "apple_requirements_taken_out"};
     for (size_t i = 0; i < sizeof near / sizeof near[0]; i++) hook(dir, cases, near[i], EPERM, 0, "claims the platform-only entitlement com.apple.private.tcc.allow");
     hook(dir, cases, "apple_old_ca", 0, 1, 0);
     hook(dir, cases, "apple_old_sha1_certs", 0, 1, 0);
