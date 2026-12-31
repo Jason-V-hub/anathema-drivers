@@ -309,6 +309,17 @@ reported on, DPPCLK_G and DCFCLK_G reported off, and CLOCK_ENABLE was
 clear. None of these bits substitutes for BLANK_EN. The host replay does
 not add clock reads to the guest probe.
 
+A separate WideLab host observation sampled DOMAIN0 through DOMAIN3
+PG_STATUS three times. Each time, BAR0 discovery identified a single
+unharvested DCN 3.2.0 block with segment 2 at DWORD 0x34c0 and a parsed
+harvest table. All four status words read 0x10000000. Bits 31:30 were
+zero, the value AMD's DCN 3.2 HUBP power sequence waits for on power-up.
+Bit 28 was set. Its polarity is unconfirmed. No power or clock requests
+were issued. The host replay tests these fields separately and keeps
+codes 1 and 3 unknown. These observations do not establish DPP power,
+blanking, reset history or permission to submit work. The guest probe
+does not read these additional registers.
+
 A `display-fault` refusal means a HUBP reports soft reset, segment allocation
 error, timeout or underflow. The observation never clears these bits.
 A `blank-not-drained` refusal means all four blank requests are set, but at

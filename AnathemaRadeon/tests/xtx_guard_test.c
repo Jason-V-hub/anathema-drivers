@@ -820,6 +820,42 @@ efi(void)
 }
 
 static void
+power_readback(void)
+{
+	struct xtx_power_sample s;
+	card(HIGH_BAR);
+	/* Three guarded physical observations on WideLab. All four domains
+	 * reported this value while the clock and blank requests were clear. */
+	for (unsigned n = 0; n < 4; ++n) bar[DCN + 0x81 + 2*n] = 0x10000000u;
+	assert(xtx_power_observe(&io, &s) && reads == 4);
+	assert(s.desired == 15 && s.code_zero == 15 && !s.code_two && !s.unknown);
+	for (unsigned n = 0; n < 4; ++n) {
+		assert(s.raw[n] == 0x10000000u);
+		bar[DCN + 0x81 + 2*n] = (n << 30) | ((n & 1u) << 28);
+	}
+	assert(xtx_power_observe(&io, &s));
+	assert(s.desired == 10 && s.code_zero == 1 && s.code_two == 4 && s.unknown == 10);
+	for (unsigned n = 0; n < 4; ++n) {
+		fail_at = reads + n + 1;
+		assert(!xtx_power_observe(&io, &s) && reads == fail_at);
+		assert(!(s.desired | s.code_zero | s.code_two | s.unknown));
+		for (unsigned j = 0; j < 4; ++j) assert(!s.raw[j]);
+		assert(xtx_power_observe(&io, &s));
+	}
+	bar[DCN + 0x87] = UINT32_MAX;
+	assert(!xtx_power_observe(&io, &s) && !s.unknown && !s.raw[1]);
+	bar[DCN + 0x87] = 0;
+	io.bar_bytes = (DCN + 0x88) * 4;
+	assert(xtx_power_observe(&io, &s));
+	uint32_t before = reads;
+	--io.bar_bytes;
+	assert(!xtx_power_observe(&io, &s) && reads == before);
+	++io.bar_bytes;
+	--io.dcn_base;
+	assert(!xtx_power_observe(&io, &s) && reads == before);
+}
+
+static void
 clock_readback(void)
 {
 	struct xtx_clock_sample s;
@@ -879,6 +915,7 @@ main(void)
 	unreadable();
 	inputs();
 	wide_window();
+	power_readback();
 	clock_readback();
 	comparison();
 	efi();
