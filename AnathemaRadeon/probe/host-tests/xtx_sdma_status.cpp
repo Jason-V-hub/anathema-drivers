@@ -14,6 +14,20 @@ CHECK_QUEUE(0);
 CHECK_QUEUE(1);
 #endif
 int main() {
+    using xtx_sdma::Observation;
+    xtx_sdma::Snapshot recorded{};
+    assert(classify(recorded,0)==Observation::unknown);
+    assert(classify(recorded,1)==Observation::unknown);
+    recorded.ring[0]=0x40800; recorded.indirect[0]=0x100;
+    assert(classify(recorded,0)==Observation::enable_bits_clear);
+    assert(classify(recorded,1)==Observation::unknown);
+    recorded.indirect[0]|=1;
+    assert(classify(recorded,0)==Observation::enable_bit_set);
+    recorded.ring[1]=1;
+    assert(classify(recorded,1)==Observation::enable_bit_set);
+    recorded.indirect[1]=~0u;
+    assert(classify(recorded,1)==Observation::unknown);
+    assert(classify(recorded,2)==Observation::unknown);
     rp_result r{};
     r.count=3; r.ip_version=3; r.num_dies=1;
     for (unsigned n=0;n<3;n++) {

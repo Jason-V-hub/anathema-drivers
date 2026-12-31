@@ -304,6 +304,12 @@ ships here. This read-only build needs memory decoding already enabled.
 * The local instrumentation sampled the two queue 0 ring and indirect
   buffer control pairs. All four reads returned zero twice. This cannot
   distinguish disabled queues from a block that does not respond reliably.
+  Two later read-only QEMU monitor samples also returned zero for both
+  status registers and both pairs of controls, with OTG0 control reading
+  0x300. These samples share the same device and BAR mapping. They cannot
+  establish a cause or prove the engines are idle. The host classifier
+  reports a zero pair as unknown for that engine, even if the other engine
+  returns a nonzero pair.
   The callback helper in xtx_sdma_status.h is exercised only in host tests
   in this tree. No new queue reads run in the public probe.
 
