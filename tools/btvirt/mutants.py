@@ -73,7 +73,7 @@ M = [
 	("buffers larger than we hold", " && le16(ret + 1) > BTV_DATA - 4)", " && 0)"),
 	("an adapter without an address", "		if (op == 0x1009 && !(ret[1]", "		if (0 && !(ret[1]"),
 	("asks beyond the chip's room", "		v->doubt = v->now + CMD_MS;\n		pump(v);", "		send_op(v, 0x1009, NULL, 0);\n		v->fl.mine = PROBE;"),
-	("data is no sign of life", "		v->doubt = 0;\n		to_host(v, kind, b, n);", "		to_host(v, kind, b, n);"),
+	("data is no sign of life", "		v->doubt = 0;\n		if (k->wide == 1)", "		if (k->wide == 1)"),
 	("an answer is no sign of life", "		v->doubt = 0;\n		v->credit = ", "		v->credit = "),
 	("silent twice in a row is spared", " || v->doubt || !t", " || !t"),
 	("what waits behind a silence stays there", "CMD_MS;\n		pump(v);", "CMD_MS;"),

@@ -119,10 +119,12 @@ static void bits(void)
 	hear(air, nair);
 	CHECK(level(out, nout) < 2);
 	voice(in);
-	code(60);
-	for (int f = 0; f < FRAMES; f++) {
-		uint8_t *p = air + f * 60;
-		CHECK(p[0] == 1 && p[1] == seq[f & 3] && p[2] == 0xad && !p[3] && !p[4] && !p[59]);
+	for (int with = 24; with <= 60; with += 12) {   /* where a frame begins in the packets changes with some of the sizes */
+		code((uint32_t)with);
+		for (uint32_t f = 0; f < nair / 60; f++) {
+			uint8_t *p = air + f * 60;
+			CHECK(p[0] == 1 && p[1] == seq[f & 3] && p[2] == 0xad && !p[3] && !p[4] && !p[59]);
+		}
 	}
 }
 
@@ -164,6 +166,19 @@ static void damage(void)
 	CASE("scale factors wrong", 1, 0, memcpy(t, f, 60); t[7] ^= 0xf0; add(t, 60); add(f + 60, rest)); CHECK(b.n_filled == 1);
 	CASE("other start", 1, 0, add(f + 31, 29); add(f + 60, rest));
 #undef CASE
+	/* where the sound comes back, there is no click: a tone, in the frame after the hole */
+	double worst = 0;
+	tone(in, 440, 12000);
+	code(60);
+	for (uint32_t at = 300; at < 340; at++) {
+		nbad = 0; add(air, at * 60); add(air + (at + 1) * 60, nair - (at + 1) * 60);
+		hear(bad, nbad);
+		for (uint32_t i = (at + 1) * 120; i < (at + 2) * 120; i++) worst = fmax(worst, abs(out[i] - in[i - DELAY]));
+	}
+	printf("msbc a tone after a hole: at most %.0f of 12000 off\n", worst);
+	CHECK(worst < 7000);
+	voice(in);
+	code(60);
 	/* every tenth frame gone: words can still be understood */
 	nbad = 0;
 	for (int i = 0; i < FRAMES; i++) if (i % 10 != 5) add(air + i * 60, 60);
