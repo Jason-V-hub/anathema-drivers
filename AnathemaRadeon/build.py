@@ -438,6 +438,7 @@ def host_test(out, chip=False):
         return link_present(out, hdir, hbase, cjobs, ren, hobjs)
     if chip:
         link_discovery(out, hdir, hbase, cjobs, ren, hobjs)
+        link_pmfw(out, hdir, hbase, cjobs, ren, hobjs)
         return link_chip(out, hdir, drm, hobjs, len(stubs))
     exe = os.path.join(hdir, 'selftest')
     cc = ['clang', '-O1', '-g', '-fno-pic', '-no-pie', '-I' + os.path.join(HERE, 'xb')]
@@ -448,6 +449,19 @@ def host_test(out, chip=False):
     print(f'host: {len(objs)} objects, {len(clash)} names renamed, {len(stubs)} panic stubs; running {exe}')
     rc = subprocess.run([exe], timeout=300).returncode
     sys.exit(rc)
+
+
+def link_pmfw(out, hdir, hbase, cjobs, ren, hobjs):
+    """CPU-only SMU 13.0.0 transport. Keep the full mailbox paths linked."""
+    src, smu_obj, extra = next(job for job in cjobs if os.path.basename(job[0]) == 'smu_v13_0_0_ppt.c')
+    obj = os.path.join(hdir, 'xtx_pmfw_test.o')
+    subprocess.run(hbase + extra + ['-I' + os.path.dirname(src),
+                                    os.path.join(HERE, 'tests', 'xtx_pmfw_test.c'), '-o', obj], check=True)
+    check_licences([smu_obj, obj])
+    subprocess.run(['llvm-objcopy', '--redefine-syms=' + ren, obj], check=True)
+    subprocess.run(['clang', '-O1', '-g', '-fno-pic', '-no-pie', '-o', os.path.join(out, 'pmfw'),
+                    os.path.join(HERE, 'xb', 'xb_host.c'), obj] + hobjs +
+                   ['-lpthread', '-Wl,--wrap=amdgpu_device_rreg,--wrap=amdgpu_device_wreg'], check=True)
 
 
 def link_discovery(out, hdir, hbase, cjobs, ren, hobjs):

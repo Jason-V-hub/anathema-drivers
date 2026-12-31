@@ -236,6 +236,16 @@ must propagate a missing VBIOS table and, on success, replace only the
 board data with the simulated SMC DPM record. The test does not send a
 mailbox request, read an actual ROM or determine the physical security mode.
 
+Run `CHIP_OUT/pmfw` for a separate CPU test of the SMU 13.0.0 transport.
+It keeps the linked firmware request and table transfer routines and
+intercepts register access inside this host executable. The fake device
+uses the path without a ROM overlay. It provides an invented 16 KiB
+reply only after the expected mailbox exchange and cache invalidation.
+The test compares the full transfer, the smaller packed table and the
+extracted driver table. It rejects a stale success word, timeouts, error
+responses and previously staged data returned without a new command.
+No hardware, external selector substitution or firmware files are involved.
+
 The host compares the requested names with the candidates P0 lists for that block and returns
 no file. Missing-image messages are expected. The integrated SMU requests nothing here.
 The list of candidates does not give the request order. These trials do not identify every
