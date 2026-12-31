@@ -1105,7 +1105,8 @@ static uint8_t ask(uint16_t op, const char *p, const char *whole)      /* the by
 	return st;
 }
 #define NINE "000000000000000000"
-static void maker_begin(const char *name) { begin(name, true); btv_maker(&v, true); memset(wish, 0, sizeof wish); memset(aired, 0, sizeof aired); ons = 0; watch = on_air; }
+static uint8_t revision = 0x66;
+static void maker_begin(const char *name) { begin(name, true); btv_maker(&v, revision); memset(wish, 0, sizeof wish); memset(aired, 0, sizeof aired); ons = 0; watch = on_air; }
 static void maker_start(void)
 {
 	for (unsigned i = 0; i < sizeof start / sizeof *start; i++) if (start[i].op != 0xfd3c) CHECK(cmd(start[i].op, start[i].p) == start[i].st);
@@ -1127,6 +1128,19 @@ static uint8_t data_of(int i, const char *data)
 }
 #define TURN(x) ("0" #x "010000000000")
 #define STOP "00000000000000"
+
+/* the kind that lets a mouse have its fast link (revision b8): answers as recorded in a run that came On, 2026-12-31 */
+static void t_kind24(void)
+{
+	revision = 0xb8; maker_begin("kind 24"); open_up();
+	ask(0xfc79, "", "00b80000000000"); ask(0xfcfe, "04", "00040002000000000000");
+	ask(0xfdfd, "01", NINE); ask(0xfe6e, "0001680101", NINE); ask(0xfdda, "", NINE); ask(0xfdf2, "01010000000000000101", NINE); ask(0xfe7b, "01", NINE);
+	ask(0xfd23, "11040f00ffff00000c420f00ffff0e42ffff4c00ffff0000ffff4600ffff0000ffff", "0011");
+	ask(0xfd23, "0a", "000a00");            /* the count belongs to it, and nothing behind it */
+	ask(0xfd23, "", "0000"); is(cmd(0xfc01, "00"), 1);
+	maker_start(); is(cmd(0xfd4a, PARAMS), 0); is(data_of(0, DATA), 0); is(cmd(0xfd4d, TURN(0)), 0); CHECK(shows(PARAMS, DATA));
+	revision = 0x66;
+}
 
 static void t_maker(void)
 {
@@ -1385,7 +1399,7 @@ int main(int argc, char **argv)
 	t_ends(); t_sleeps(); t_spared(); t_rules();
 	t_mad();
 	t_reopen();
-	t_maker(); t_maker_random(rounds);
+	t_maker(); t_kind24(); t_maker_random(rounds);
 	t_random(rounds);
 	forget(0); forget(1); forget(2);
 	printf("btv: %lu checks\n", checks);

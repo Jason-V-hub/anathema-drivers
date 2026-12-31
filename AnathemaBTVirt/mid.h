@@ -46,5 +46,5 @@ struct Middle : VirtBack {
 };
 extern Middle gMid;
 bool virtWanted();                      /* the boot argument anbtvirt=1 */
-bool virtMaker();                       /* anbtlook=1: the look with which the service advertises, see btvLooks */
+uint8_t virtMaker();                    /* anbtlook: the look with which the service advertises, see btvLooks; the chip's revision, 0: the plain look */
 void virtBoard(IOUSBHostDevice *d);     /* as soon as a real adapter is there: the service asks once, when it starts */

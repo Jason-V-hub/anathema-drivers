@@ -90,7 +90,7 @@ bool Middle::up(IOService *o)
 	}
 	btv_init(v, &kOps, this);
 	btv_maker(v, virtMaker());
-	gLook = &btvLooks[virtMaker()];
+	gLook = &btvLooks[!!virtMaker()];
 	on = true;
 	/* with the priority clients: by then programs and the service had their turn, and the sleep can't be called off */
 	power = registerPrioritySleepWakeInterest([](void *m, void *, UInt32 type, IOService *, void *arg, vm_size_t) -> IOReturn {

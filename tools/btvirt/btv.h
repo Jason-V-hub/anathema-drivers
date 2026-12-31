@@ -99,8 +99,9 @@ struct btv {
 
 void btv_init(struct btv *v, const struct btv_ops *ops, void *ctx);
 /* The look of the maker whose own commands Apple's service has uses for: with it the service advertises through them, and they become standard
- * commands here. The USB side has to show that maker's numbers and names too. Before btv_host_open(), and never changed while it is open */
-void btv_maker(struct btv *v, bool on);
+ * commands here. From the revision (0: not this look) the service knows the kind: 66 is the one of the USB numbers; b8, a7, af get a mouse with
+ * Bluetooth LE a report every 7.5 ms where 66 gets 15. The USB side has to show that maker's numbers and names too. Before btv_host_open(), and never changed while it is open */
+void btv_maker(struct btv *v, uint8_t revision);
 /* the service took our device, or let it go. After close nothing goes to_host, and nothing from before shows after open */
 void btv_host_open(struct btv *v, uint64_t now);
 void btv_host_close(struct btv *v, uint64_t now);

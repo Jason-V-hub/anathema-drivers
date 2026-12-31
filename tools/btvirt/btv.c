@@ -195,7 +195,7 @@ static bool insists(uint16_t op)
 	}
 }
 
-/* the maker's commands the service sends (recorded, 2026-12-30), and how long their answers were. 0: not one of them */
+/* the maker's commands the service sends (recorded, 2026-12-30; the last six with the revisions a7, af and b8 only, 12-31), and how long their answers were. 0: not one of them */
 static uint8_t maker_len(const struct btv *v, uint16_t op)
 {
 	switch (v->maker ? op : 0) {
@@ -203,7 +203,9 @@ static uint8_t maker_len(const struct btv *v, uint16_t op)
 	case 0xfc79: return 7;
 	case 0xfcfe: return 10;
 	case 0xfc37: case 0xfc3b: case 0xfcf7: case 0xfd03: case 0xfd3c: case 0xfce2: case 0xfd48: case 0xfd4e: case 0xfda8:
-	case 0xfd47: case 0xfd49: case 0xfd4a: case 0xfd4b: case 0xfd4d: return 9;
+	case 0xfd47: case 0xfd49: case 0xfd4a: case 0xfd4b: case 0xfd4d:
+	case 0xfdfd: case 0xfe6e: case 0xfdda: case 0xfdf2: case 0xfe7b: return 9;
+	case 0xfd23: return 2;
 	default: return 1;
 	}
 }
@@ -443,14 +445,23 @@ static void maker(struct btv *v, const uint8_t *c)
 {
 	uint8_t r[10] = { 0 };
 	switch (v->maker ? le16(c) : 0) {
-	case 0xfc79: r[1] = 0x66; break;                /* the same revision as in the USB numbers */
+	case 0xfc79: r[1] = v->maker; break;            /* the revision: from it the service knows the kind of chip */
 	case 0xfcfe:                                    /* what it has: the service ends itself without the 02 */
 		r[1] = c[2] ? c[3] : 0;
 		r[3] = 0x02;
 		break;
 	/* Said to be done, and nothing is: fce9 are filters for a search, without them it hears of more devices than it asked for; the meaning of
 	 * the others is not known. With 01 for them it does not advertise. */
-	case 0xfce9: case 0xfc37: case 0xfc3b: case 0xfcf7: case 0xfd03: case 0xfd3c: case 0xfce2: case 0xfd48: case 0xfd4e: case 0xfda8: break;
+	case 0xfce9: case 0xfc37: case 0xfc3b: case 0xfcf7: case 0xfd03: case 0xfd3c: case 0xfce2: case 0xfd48: case 0xfd4e: case 0xfda8:
+	case 0xfdfd: case 0xfe6e: case 0xfdda: case 0xfdf2: case 0xfe7b: break;
+	case 0xfd23:                                    /* its first byte says what is meant, and comes back */
+		r[1] = c[2] ? c[3] : 0;
+		if (r[1] == 0x0a) {                     /* what the chip remembers: how many bytes, then those. None. Without the count, or with
+							 * more bytes than it says, the service starts the chip again every 10 s and never gets On */
+			answer(v, c, r, 3);
+			return;
+		}
+		break;
 	default: r[0] = 0x01;
 	}
 	answer(v, c, r, r[0] ? 1 : maker_len(v, le16(c)));
@@ -1709,7 +1720,7 @@ void btv_init(struct btv *v, const struct btv_ops *ops, void *ctx)
 	wipe(v);
 }
 
-void btv_maker(struct btv *v, bool on) { v->maker = on; }
+void btv_maker(struct btv *v, uint8_t revision) { v->maker = revision; }
 
 void btv_host_close(struct btv *v, uint64_t now)
 {
