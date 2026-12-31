@@ -85,3 +85,12 @@ with its original name, address and size. The interface cannot distinguish
 a stale release after an address has been reused. The test covers the
 pinned set only. It cannot establish that the driver requests precisely
 these files or that PSP accepted them.
+
+The local test also holds simultaneous SOS and SMU loans while replaying
+a synthetic in-place LOAD_TOC reply. It checks the C8 TOC descriptor
+(ID 4, 2304 bytes), checks that the returned TMR size fits without touching
+the command, fence, ring or staging allocation, and compares the hashes
+again before release. The standalone probe suite repeats the layout checks
+with synthetic images, including stale fences, truncated replies and
+overlapping ranges. The mock addresses and 19 MiB example are test inputs.
+This does not reserve memory, establish a reset epoch or submit a command.

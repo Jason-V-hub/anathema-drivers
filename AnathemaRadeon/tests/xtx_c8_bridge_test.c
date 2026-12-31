@@ -7,7 +7,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "../../shared/fw_file.h"
-#include "../probe/xtx_firmware.h"
+#include "../probe/host-tests/xtx_toc_replay.h"
 const char anx_fw_dir[] = "";
 const struct anx_fw_pin anx_fw_pins[] = {{0, 0, {0}}};
 #endif
@@ -240,6 +240,23 @@ static int check_local(const char *path)
             printf("%s: %u parts\n", pin->name, l.count);
         }
         assert(!xtx_c8_bridge_release(&bridge, pin->name, p, n));
+    }
+    {
+        const char *sos = "amdgpu/psp_13_0_0_sos.bin", *smu = "amdgpu/smu_13_0_0.bin";
+        const void *a, *b;
+        size_t na, nb;
+        uint8_t before[2][32], after[32];
+        assert(!xtx_c8_bridge_lookup(&bridge,sos,&a,&na));
+        assert(!xtx_c8_bridge_lookup(&bridge,smu,&b,&nb) && a != b);
+        anx_fw_sha256(a,na,before[0]); anx_fw_sha256(b,nb,before[1]);
+        check_transition(a,na,b,nb);
+        assert(xtx_c8_bridge_unload(&bridge) == XTX_FILES_BUSY);
+        anx_fw_sha256(a,na,after); assert(!memcmp(before[0],after,32));
+        assert(!xtx_c8_bridge_release(&bridge,sos,a,na));
+        assert(xtx_c8_bridge_unload(&bridge) == XTX_FILES_BUSY);
+        anx_fw_sha256(b,nb,after); assert(!memcmp(before[1],after,32));
+        assert(!xtx_c8_bridge_release(&bridge,smu,b,nb));
+        puts("Host-only C8 transition: pinned SOS and SMU, simulated TOC reply, no submission");
     }
     assert(!xtx_c8_bridge_unload(&bridge) && !allocations);
     for (changed = 0; changed < XTX_C8_COUNT; ++changed) {
