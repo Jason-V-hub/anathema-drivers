@@ -45,6 +45,7 @@ invalidation, a ring entry read before it was written, a write pointer inside a 
 | `cez_vbios.c` | a BIOS image with nothing in it but what amdgpu asks for |
 | `cez_progs.c`, `cez_test.c` | the programs, main |
 | `cez_mac.c` | the same programs in macOS, against the kext, with the model as a QEMU device |
+| `run_nochip.sh`, `nochip/` | `cez_mac.c` on a Linux host in a Mac without the chip: it has to say so |
 
 Block versions and register bases are those Linux shows for a real Ryzen 9 5900HX. Two things are deduced from what amdgpu expects, and not from a document: WAIT_REG_MEM
 with a write compares under its mask, and WRITE_DATA to destination 8 (the save area) is ignored.

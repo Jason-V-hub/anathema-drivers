@@ -2,7 +2,7 @@
 # Every test of this folder that runs on a Linux x86_64 host; CI runs this (.github/workflows/radeon.yml).
 #   AnathemaRadeon/tests/run.sh SRC OUT     SRC: filled by fetch_sources.sh
 # Needs clang and llvm-nm, llvm-objdump, llvm-objcopy, llvm-symbolizer on PATH. env CC, CXX, JOBS.
-# Not run here: cez_mac.c (the pretend chip's programs inside macOS, against the built kext) and the QEMU device
+# Not run here: cez_mac.c against the built kext (the pretend chip's programs inside macOS; only its way out without a chip) and the QEMU device
 # that uses cez.c and cez_cp.c (tests/cez/README.md).
 set -euo pipefail
 src=$(cd "${1:?usage: run.sh SRC OUT}" && pwd)
@@ -51,6 +51,9 @@ python3 -I "$R/build.py" --host-test "$out/layer"
 
 echo "== amdgpu on the pretend Cezanne"
 python3 -I "$R/build.py" --chip-test "$out/chip"
+
+echo "== the same programs in a Mac without the chip"
+bash "$T/cez/run_nochip.sh" "$DRMKMOD" "$out/nochip"
 
 echo "== P0 and amdgpu on the same discovery records"
 for profile in apu dgpu; do
