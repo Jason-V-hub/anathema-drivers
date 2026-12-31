@@ -132,6 +132,16 @@ UP = [        # in btv_up.c, against test_up.c
 	("no use taken for a failure", "case BTFW_REFUSED: return BTV_UP_NO_USE;", "case BTFW_REFUSED: return again(past);"),
 ]
 FW = here + "/../../AnathemaBTFirmware"
+GONE = [      # in btgone.h, against test_gone.c
+	("gone at once", "return t >= BTGONE_MS ? 0", "return t >= 0 ? 0"),
+	("a time too short for a slow return", "BTGONE_MS 10000u", "BTGONE_MS 3000u"),
+	("gone although it is back", "g->away = 0;", ""),
+	("never lost", "g->away = 1;", ""),
+	("the time of the first pull", "g->away = 1; g->since = now;", "if (!g->away && !g->since) g->since = now; g->away = 1;"),
+	("gone while asleep", "|| g->asleep", ""),
+	("asleep for good", "g->asleep = !!down;", "g->asleep |= !!down;"),
+	("no time of its own after waking", "g->asleep = !!down; g->since = now;", "g->asleep = !!down;"),
+]
 CALL = [        # calls in 16 kHz: the layer around the coder
 	("numbers do not count", "kSeq[m->seq++ & 3]", "kSeq[m->seq & 3]"),
 	("the pool worked out", "	e->s16BitPool = 26; ", "	"),
@@ -162,8 +172,8 @@ M += [
 	("our packets counted as the service's", "				m = k->out;             /*", "				;             /*"),
 	("the maker's word for 16 kHz not known", "	case 0xfc7e: break; ", "	"),
 ]
-SRC = { "msbc.c": (open(here + "/msbc.c").read(), "test_msbc.c"), "btv.c": (src, "test_btv.c"), "btv_up.c": (open(here + "/btv_up.c").read(), "test_up.c") }
-M = [m + ("btv.c",) for m in M] + [m + ("btv_up.c",) for m in UP] + [m + ("msbc.c",) for m in CALL]
+SRC = { "btgone.h": (open(here + "/btgone.h").read(), "test_gone.c"), "msbc.c": (open(here + "/msbc.c").read(), "test_msbc.c"), "btv.c": (src, "test_btv.c"), "btv_up.c": (open(here + "/btv_up.c").read(), "test_up.c") }
+M = [m + ("btv.c",) for m in M] + [m + ("btgone.h",) for m in GONE] + [m + ("btv_up.c",) for m in UP] + [m + ("msbc.c",) for m in CALL]
 import atexit, glob, shutil
 CODER = tempfile.mkdtemp(); atexit.register(shutil.rmtree, CODER)
 INC = ["-isystem", here + "/sbc/encoder/include", "-isystem", here + "/sbc/decoder/include"]
@@ -176,7 +186,9 @@ def run(m):
 	if src.count(a) != 1: return name, "TEXT THERE %d TIMES" % src.count(a)
 	with tempfile.TemporaryDirectory() as d:
 		open(d + "/" + file, "w").write(src.replace(a, b))
-		c = subprocess.run(["clang", "-std=gnu2x", "-O1", "-g", "-w", "-fsanitize=address,undefined", "-fno-sanitize-recover", "-I" + here, "-I" + FW, *INC, d + "/" + file, here + "/" + test, *([here + "/msbc.c"] if file == "btv.c" else []), *(CODERS if file != "btv_up.c" else []), "-lm", "-o", d + "/t"], capture_output=True, text=True)
+		head = file.endswith(".h")              # the test next to the changed header, it looks there first
+		if head: open(d + "/" + test, "w").write(open(here + "/" + test).read())
+		c = subprocess.run(["clang", "-std=gnu2x", "-O1", "-g", "-w", "-fsanitize=address,undefined", "-fno-sanitize-recover", "-I" + here, "-I" + FW, *INC, *([d + "/" + test] if head else [d + "/" + file, here + "/" + test]), *([here + "/msbc.c"] if file == "btv.c" else []), *(CODERS if file in ("btv.c", "msbc.c") else []), "-lm", "-o", d + "/t"], capture_output=True, text=True)
 		if c.returncode: return name, "DOES NOT COMPILE\n" + c.stderr
 		try: r = subprocess.run([d + "/t", sys.argv[1] if len(sys.argv) > 1 else "60"], capture_output=True, text=True, timeout=300)
 		except subprocess.TimeoutExpired: return name, None

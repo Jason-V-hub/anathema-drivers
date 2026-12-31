@@ -221,6 +221,7 @@ public:
 	void finish(VirtIo *io);                                        /* at the end of the thread's list */
 	void feed(AnathemaBTVPipe *p);                                  /* under lock: gives waiting packets to waiting reads */
 	void dropInterfaces();
+	void unplug();                          /* like a cable pulled out: every transfer ends now, none starts; terminate() comes after it */
 	static void threadEntry(void *me, wait_result_t);
 	void thread();
 
@@ -228,7 +229,7 @@ public:
 	IOLock *lock;                           /* pipes, fifos, lists. Nothing of macOS is called under it */
 	VirtFifo evt, acl, sco;
 	VirtIo *ready, **readyTail;             /* over, the thread tells their owners */
-	bool ending, threadUp;
+	bool ending, threadUp, pulled;
 	OSSet *sessions; IOService *owner;      /* under IOService's arbitration lock */
 	uint8_t config, alt;
 	AnathemaBTVInterface *itf[2];

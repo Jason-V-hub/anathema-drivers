@@ -120,7 +120,11 @@ void Middle::down()
 }
 void Middle::arm()
 {
-	uint32_t ms = btv_tick(v, virtMs());
+	uint32_t ms = btv_tick(v, virtMs()), left = dev ? btgone_left(&gone, virtMs()) : BTGONE_NEVER;
+	if (!left)
+		thread_call_enter(shower);
+	else if (left < ms)
+		ms = left;
 	uint64_t at;
 	speak();                                /* a call in 16 kHz may have begun or ended */
 	clock_interval_to_deadline(ms < 5 ? 5 : ms > 1000 ? 1000 : ms, kMillisecondScale, &at);
@@ -197,8 +201,12 @@ bool Middle::take(AnathemaBTVReal *r)
 		return false;
 	IOLockLock(lock);
 	bool ok = on && !real;
-	if (ok)
+	if (ok) {
 		real = r;
+		if (gone.away)
+			LOG("an adapter again after %llu ms", virtMs() - gone.since);
+		btgone_back(&gone);
+	}
 	IOLockUnlock(lock);
 	return ok;
 }
@@ -262,6 +270,7 @@ struct btv_past *Middle::past(uint32_t place, uint32_t ids)
 void Middle::sleep(bool down)
 {
 	IOLockLock(lock);
+	btgone_sleep(&gone, down, virtMs());
 	AnathemaBTVReal *r = on ? real : nullptr;
 	if (r)
 		r->retain();
@@ -275,16 +284,54 @@ void Middle::drop(AnathemaBTVReal *r)
 {
 	lost(r);
 	IOLockLock(lock);
-	if (real == r)
+	if (real == r) {
 		real = nullptr;
+		btgone_lost(&gone, virtMs());
+		if (on)
+			arm();
+	}
 	IOLockUnlock(lock);
 }
-/* once: from then on the adapter stays for macOS, whatever the real one does. Not under our lock: IOKit takes its own */
+/* what a device that is on its way out still says */
+static struct : VirtBack {
+	void open() override {}
+	void close() override {}
+	void command(const uint8_t *, uint32_t) override {}
+	void acl(const uint8_t *, uint32_t) override {}
+	void sco(const uint8_t *, uint32_t) override {}
+	void alt(uint8_t) override {}
+} gNobody;
+/* the real one was pulled out and nothing came in its place (btgone.h): macOS sees an adapter pulled out, and Bluetooth goes off as on any PC */
+bool Middle::hide()
+{
+	IOLockLock(lock);
+	AnathemaBTVDevice *d = on && !btgone_left(&gone, virtMs()) ? dev : nullptr;
+	if (d) {
+		dev = nullptr;
+		d->back = &gNobody;             /* its last close may come when there is a new one */
+		named = false;
+		openedAt = 0;
+		setting = 0;
+		btv_host_close(v, virtMs());
+	}
+	IOLockUnlock(lock);
+	if (!d)
+		return false;
+	LOG("no adapter for %u s: ours goes too", BTGONE_MS / 1000);
+	d->unplug();
+	d->terminate(kIOServiceRequired);
+	boardStays(false);
+	d->release();
+	return true;
+}
+/* from then on the adapter stays for macOS, whatever the real one does, until that is gone for good. Not under our lock: IOKit takes its own */
 void Middle::show()
 {
 	AnathemaBTVDevice *d;
+	if (hide())
+		return;
 	IOLockLock(lock);
-	bool go = on && !dev, look = on && dev && named;
+	bool go = on && !dev && there, look = on && dev && named;
 	uint64_t seen = openedAt;
 	IOLockUnlock(lock);
 	if (look)
@@ -306,6 +353,7 @@ void Middle::show()
 	IOLockLock(lock);
 	dev = d;
 	named = shown;
+	arm();
 	IOLockUnlock(lock);
 	boardOn(d);
 	d->registerService(kIOServiceAsynchronous);

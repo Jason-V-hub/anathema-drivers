@@ -206,7 +206,7 @@ IOReturn AnathemaBTVPipe::submit(VirtIo *io)
 		return kIOReturnSuccess;
 	}
 	IOLockLock(dev->lock);
-	if (gone || dev->ending) {
+	if (gone || dev->ending || dev->pulled) {
 		IOLockUnlock(dev->lock);
 		freeIo(io);
 		return kIOReturnNotReady;
@@ -269,7 +269,7 @@ IOReturn AnathemaBTVPipe::sound(VirtIo *io, uint64_t first)
 	retain();
 	io->pipe = this;
 	IOLockLock(dev->lock);
-	if (gone || dev->ending || !io->md || !io->count) {
+	if (gone || dev->ending || dev->pulled || !io->md || !io->count) {
 		IOLockUnlock(dev->lock);
 		freeIo(io);
 		return kIOReturnNotReady;
@@ -618,6 +618,13 @@ void AnathemaBTVDevice::stop(IOService *p)
 		OSSafeReleaseNULL(i);
 	IOService::stop(p);
 }
+void AnathemaBTVDevice::unplug()
+{
+	IOLockLock(lock);
+	pulled = true;
+	IOLockWakeup(lock, &ready, true);
+	IOLockUnlock(lock);
+}
 bool AnathemaBTVDevice::compareProperty(OSDictionary *m, const char *k) { return IOService::compareProperty(m, k); }
 bool AnathemaBTVDevice::compareProperty(OSDictionary *m, const OSString *k) { return IOService::compareProperty(m, k); }
 bool AnathemaBTVDevice::matchPropertyTable(OSDictionary *t, SInt32 *) { return wanted(this, t, kDeviceKeys); }
@@ -763,6 +770,8 @@ IOReturn AnathemaBTVDevice::answer(StandardUSB::DeviceRequest &r, IOMemoryDescri
 	const uint8_t *b = nullptr;
 	uint32_t len = 0;
 	*n = 0;
+	if (pulled)
+		return kIOReturnNotResponding;
 	switch (r.bmRequestType) {
 	case 0x20:                                      /* class, device: HCI command */
 	case 0x21:                                      /* the same to interface 0, for adapters with more functions */
@@ -992,7 +1001,7 @@ void AnathemaBTVDevice::thread()
 		for (AnathemaBTVInterface *i : itf)
 			for (int k = 0; i && k < 3; k++) {
 				AnathemaBTVPipe *p = i->pipes[k];
-				while (p && p->head && p->head->due && p->head->due <= now) {
+				while (p && p->head && (pulled || (p->head->due && p->head->due <= now))) {
 					VirtIo *io = p->head;
 					p->head = io->next;
 					if (!p->head)
@@ -1001,6 +1010,8 @@ void AnathemaBTVDevice::thread()
 						frames(this, io);
 					else
 						io->status = kIOReturnTimeout;
+					if (pulled)
+						io->status = kIOReturnAborted;
 					finish(io);
 				}
 				if (p && p->head && p->head->due && p->head->due < next)

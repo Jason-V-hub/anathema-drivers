@@ -3,6 +3,7 @@
 #pragma once
 #include "virt.h"
 #include "btv.h"
+#include "btgone.h"
 struct btv_past;
 class AnathemaBTVReal;
 
@@ -30,6 +31,7 @@ struct Middle : VirtBack {
 	void speak();                           /* under lock */
 	void arm();                             /* under lock */
 	void show();
+	bool hide();                            /* on `shower`: true: our device is on its way out */
 	void nameBack(uint64_t ms);
 	IOLock *lock;
 	struct btv *v;
@@ -39,6 +41,7 @@ struct Middle : VirtBack {
 	AnathemaBTVReal *real;
 	bool on, there, named;                  /* named: our device carries another name for now */
 	uint64_t openedAt;                      /* by the service, the first time */
+	struct btgone gone;
 	IONotifier *power;
 	uint64_t lastReset;
 	uint32_t resets;
