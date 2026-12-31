@@ -108,6 +108,16 @@ UInt8 discoveryBars(IOService *pci, UInt8 reg, IODeviceMemory *&bar0, IODeviceMe
 	return 0;
 }
 
+// Keep the offered window size separate from the VRAM register reading.
+// A completed read still has a source when the parser rejects its contents.
+const char *reportDiscovery(IOService *service, IODeviceMemory *bar0, int src)
+{
+	if (bar0) service->setProperty("BAR0Bytes", bar0->getLength(), 64);
+	const char *source = src == RP_SRC_APERTURE ? "BAR0" : src == RP_SRC_MM_INDEX ? "MM_INDEX" : "none";
+	service->setProperty("DiscoverySource", source);
+	return source;
+}
+
 struct FwCtx { OSArray *list; char line[160]; size_t at; };
 
 void fwOne(void *c, const char *block, const char *file)
@@ -204,10 +214,11 @@ bool AnathemaRadeonP0::start(IOService *provider)
 	} else if (sample) LOG("MP0 snapshot unavailable (%d)", status);
 	LOG("VRAM %u MiB (RCC_CONFIG_MEMSIZE), C2PMSG_33 0x%08x, IP_DISCOVERY_VERSION 0x%08x", mb, msg, discv);
 	setProperty("VRAMMiB", mb, 32);
+	const char *source = reportDiscovery(this, m0, src);
 	if (src <= 0) LOG("discovery table not read (%d): %s", src, err);
-	else if (r) LOG("discovery table via %s rejected (%d): %s", src == RP_SRC_APERTURE ? "BAR0" : "MM_INDEX", r, err);
+	else if (r) LOG("discovery table via %s rejected (%d): %s", source, r, err);
 	else {
-		LOG("discovery table via %s: binary v%u.%u, %u bytes, ip table v%u, %u die(s), %d blocks", src == RP_SRC_APERTURE ? "BAR0" : "MM_INDEX",
+		LOG("discovery table via %s: binary v%u.%u, %u bytes, ip table v%u, %u die(s), %d blocks", source,
 		    res->bin_major, res->bin_minor, res->bin_size, res->ip_version, res->num_dies, res->count);
 		OSArray *ips = OSArray::withCapacity(res->count);
 		for (int i = 0; i < res->count; i++) {
