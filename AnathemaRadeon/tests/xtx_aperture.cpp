@@ -36,6 +36,18 @@ struct Regs { Memory *bar0mem; };
 using IODeviceMemory = Memory;
 struct IOService {
     Memory *items[4];
+    const char *source=nullptr;
+    bool haveSize=false;
+    uint64_t size=0;
+    void setProperty(const char *key, unsigned long long v, unsigned bits) {
+        assert(!strcmp(key,"BAR0Bytes") && !haveSize && bits==64);
+        haveSize=true;
+        size=v;
+    }
+    void setProperty(const char *key, const char *v) {
+        assert(!strcmp(key,"DiscoverySource") && !source);
+        source=v;
+    }
     unsigned getDeviceMemoryCount() { return 4; }
     Memory *getDeviceMemoryWithIndex(unsigned i) { return items[i]; }
 };
@@ -71,6 +83,16 @@ static void noWrite(void *,uint32_t,uint32_t) { assert(false); }
 static void noSleep(void *,unsigned) { assert(false); }
 int main() {
     descriptors();
+    IOService absent{}, other{};
+    assert(!strcmp(reportDiscovery(&absent,nullptr,-1),"none"));
+    assert(!absent.haveSize && absent.source && !strcmp(absent.source,"none"));
+    assert(!strcmp(reportDiscovery(&other,nullptr,RP_SRC_MM_INDEX),"MM_INDEX"));
+    assert(!other.haveSize && other.source && !strcmp(other.source,"MM_INDEX"));
+    Memory empty{};
+    empty.size=0;
+    IOService zero{};
+    reportDiscovery(&zero,&empty,RP_SRC_NONE);
+    assert(zero.haveSize && !zero.size && zero.source && !strcmp(zero.source,"none"));
     Memory mem{};
     Regs regs{&mem};
     rp_mmio ops{&regs,readMock,noWrite,aper,noSleep,0};
@@ -79,7 +101,13 @@ int main() {
         uint32_t mb=0,msg=0;
         char err[160]={};
         memset(buf,0xa5,sizeof buf);
-        assert(rp_read_discovery(&ops,buf,sizeof buf,&mb,&msg,err,sizeof err)==want);
+        int src=rp_read_discovery(&ops,buf,sizeof buf,&mb,&msg,err,sizeof err);
+        assert(src==want);
+        IOService service{};
+        const char *reported=reportDiscovery(&service,&mem,src);
+        assert(service.haveSize && service.size==mem.size);
+        assert(reported && service.source && !strcmp(reported,service.source));
+        assert(!strcmp(reported,want==RP_SRC_APERTURE?"BAR0":"none"));
         assert(mb==24576 && msg==0x80000000u);
         assert(mem.maps==maps && mem.map.released==maps);
         if (want<0) { for (auto b:buf) assert(b==0xa5); }
