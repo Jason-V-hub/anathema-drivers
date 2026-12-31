@@ -184,6 +184,11 @@ static void test_scan(void)
 	nap(500); rtw_sta_scan_abort();
 	for (int i = 0; i < 40000 && !scan_ends; i++) nap(50);
 	OK(scan_ends == 1 && scan_error == -ECANCELED);
+	struct rtw_sta_scan quiet = { .passive = 1 };		/* only listening: the time is ath10k's own, not Realtek's 105 ms */
+	scan_ends = 0; card_n.listen_ms = 0;
+	OK(scan_begins(&quiet) == 0);
+	for (int i = 0; i < 100000 && !scan_ends; i++) nap(100);
+	OK(scan_ends == 1 && scan_error == 0); OK(card_n.listen_ms == 150);
 }
 static void test_join(void)
 {
