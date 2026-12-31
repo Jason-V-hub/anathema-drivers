@@ -91,6 +91,51 @@ static void test_segments(void)
 	}
 }
 
+static void test_display_bases(void)
+{
+	const struct ipdef rows[] = {{271, 0, 3, 1, 5, 0, 0, 3}, {34, 0, 2, 3, 0, 0, 0, 2}};
+	struct rp_result r;
+	char s[200], err[128];
+	for (int layout = 0; layout < 3; layout++) {
+		int wide = layout == 2;
+		size_t size = build(rows, 2, layout ? 4 : 3, wide);
+		assert(!rp_parse_discovery(bin, size, &r, err, sizeof(err)) && r.count == 2);
+		assert(rp_format_display_bases(&r, s, sizeof(s), snprintf));
+		assert(!strcmp(s, "dwords DCN[2] 0x1002 MMHUB[0] 0x2000 MMHUB[1] 0x2001"));
+		// The first base and base count in IPDiscovery are unchanged.
+		r.block[0].base2 = 0;
+		r.block[1].base1 = 0;
+		assert(rp_format_display_bases(&r, s, sizeof(s), snprintf));
+		assert(!strcmp(s, "dwords DCN[2] 0x0 MMHUB[0] 0x2000 MMHUB[1] 0x0"));
+	}
+	const char longest[] = "dwords DCN[2] 0xffffffff MMHUB[0] 0xffffffff MMHUB[1] 0xffffffff";
+	r.block[0].base2 = r.block[1].base0 = r.block[1].base1 = UINT32_MAX;
+	assert(!rp_format_display_bases(&r, s, sizeof(longest) - 1, snprintf) && !s[0]);
+	assert(rp_format_display_bases(&r, s, sizeof(longest), snprintf) && !strcmp(s, longest));
+	r.block[1].base0 = 0x2000;
+	r.block[0].num_base = 2;
+	r.block[1].num_base = 1;
+	assert(rp_format_display_bases(&r, s, sizeof(s), snprintf));
+	assert(!strcmp(s, "dwords DCN[2] missing MMHUB[0] 0x2000 MMHUB[1] missing"));
+	r.block[0].harvest = 1;
+	r.block[2] = r.block[1];
+	r.count = 3;
+	assert(rp_format_display_bases(&r, s, sizeof(s), snprintf));
+	assert(!strcmp(s, "dwords DCN[2] marked MMHUB[0] multiple MMHUB[1] multiple"));
+	r.block[0].instance = 1;
+	r.block[2].die = 1;
+	r.num_dies = 2;
+	assert(rp_format_display_bases(&r, s, sizeof(s), snprintf));
+	assert(!strcmp(s, "dwords DCN[2] none MMHUB[0] 0x2000 MMHUB[1] missing"));
+	for (int i = r.count; i < RP_MAX_BLOCKS; i++) r.block[i] = r.block[2];
+	r.count = RP_MAX_BLOCKS;
+	assert(rp_format_display_bases(&r, s, sizeof(s), snprintf));
+	r.count++;
+	assert(!rp_format_display_bases(&r, s, sizeof(s), snprintf) && !s[0]);
+	r.count = 0;
+	assert(!rp_format_display_bases(&r, s, sizeof(s), snprintf) && !s[0]);
+}
+
 static char seen[512];
 static void collect(void *ctx, const char *block, const char *file) { (void)ctx; strcat(seen, block); strcat(seen, ":"); strcat(seen, file); strcat(seen, " "); }
 
@@ -350,6 +395,7 @@ static void test_inventory(void)
 int main(void)
 {
 	test_segments();
+	test_display_bases();
 	test_primary_versions();
 	test_inventory();
 	test_mp0();
