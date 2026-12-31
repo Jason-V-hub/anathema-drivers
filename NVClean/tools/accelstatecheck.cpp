@@ -114,6 +114,19 @@ int main()
     CHECK(r.state == kAccelLost);
     r = { kAccelTrying, 0 }; r.lostAt = 1800000000u; accelLost(r, 1000, true);              // the clock is wrong: careful
     CHECK(r.state == kAccelOff);
+    // asked for by hand (nvc_accel=1) and lost, at any time and however often: the next start is always plain, whatever the line says, and the
+    // one after tries again. So the PC never restarts twice without somebody at it
+    r = {};
+    for (int i = 0; i < 6; i++) {
+        CHECK(accelCardAtStart(r, true, true, false) == kCardStart && accelAtStart(r, true, true));
+        accelLost(r, 1800000000u + (uint32_t)i * 60, true);                                 // cardLost: by hand counts as shown
+        CHECK(r.state == kAccelLost);
+        CHECK(accelCardAtStart(r, true, true, false) == kCardStart && !accelAtStart(r, true, true) && r.state == kAccelGone);
+    }
+    r = { kAccelTrying, 0 }; accelLost(r, 5, false);                                        // off by itself: by hand it is tried at once
+    CHECK(r.state == kAccelOff && accelCardAtStart(r, true, true, false) == kCardStart && accelAtStart(r, true, true) && !r.lostOff);
+    r = { kAccelTrying, 0 }; accelLost(r, 5, true);                                         // another card or another build: tried at once
+    CHECK(accelCardAtStart(r, false, true, false) == kCardStart && accelAtStart(r, true, true));
     r = {}; accelAtStart(r, true, false); accelFailed(r); accelLost(r, 7, true);     // switched off first, then the display did not answer: once
     CHECK(r.state == kAccelLost && r.bad == 1);
     // RM's word counts at once; its own look: one or two silent reads are nothing, three a second apart are the end, however often it asks

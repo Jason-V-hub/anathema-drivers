@@ -142,12 +142,13 @@ int persist_accel_start(bool want, bool force, const char *cardId, int *card, ch
     const bool stopped = same && accel.state == kAccelTrying;
     const bool leave = *card == kCardLeave;
     const bool use = !leave && want && !force && accelAtStart(accel, true, false);
+    const bool plain = !leave && want && force && accel.state == kAccelLost && !accelAtStart(accel, true, true);
     if (leave) strlcpy(why, "the card did not finish starting, twice in a row", size);
     else if (stopped && !use) strlcpy(why, "the last start stopped before the desktop had run for a while", size);
     const bool changed = !any || !same || force || use || accel.state != before.state || accel.bad != before.bad || accel.hung != before.hung || accel.late != before.late;
     // a card that never draws the desktop gets a file only when there is something to say
     const bool kept = !changed || (!want && !any && !accel.hung) || accelKeep(use ? "" : why);
-    const int rc = leave ? kAccelStaysOff : force || !want ? kAccelNotWanted : !kept ? kAccelNoRecord : use ? kAccelUse
+    const int rc = leave ? kAccelStaysOff : plain ? kAccelRests : force || !want ? kAccelNotWanted : !kept ? kAccelNoRecord : use ? kAccelUse
                  : accel.state == kAccelOff ? kAccelStaysOff : kAccelRests;
     IOLockUnlock(accelLock);
     return rc;
@@ -195,15 +196,16 @@ void persist_accel_slow(const char *why)
     IOLockUnlock(accelLock);
 }
 
-void persist_accel_lost(const char *why, bool shown)
+bool persist_accel_lost(const char *why, bool shown)
 {
-    if (!accelLock) return;
+    if (!accelLock) return false;
     IOLockLock(accelLock);
     uint32_t sec, usec;
     mk_wall_time(&sec, &usec);
     accelLost(accel, sec, shown);
-    accelKeep(why);
+    const bool kept = accelKeep(why);
     IOLockUnlock(accelLock);
+    return kept;
 }
 
 void persist_accel_card(bool late, bool write)

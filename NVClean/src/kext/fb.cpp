@@ -870,9 +870,10 @@ void NVCleanFB::cardLost(const char *why)
         setProperty("NVCleanAcceleration", why);
     }
     const int how = (int)mk_boot_arg("anxcardrestart", 1);
-    mk_console("nvclean: %s: %s, the next start draws the desktop without the card", why, how ? "the PC starts again" : "no restart (anxcardrestart=0)");
     mk_trace_pin_error("the card was lost: %s", why);
-    if (!card->forced) persist_accel_lost(why, card->begun());
+    const bool kept = persist_accel_lost(why, card->forced || card->begun());
+    mk_console("nvclean: %s: %s, %s", why, how ? "the PC starts again" : "no restart (anxcardrestart=0)",
+               kept ? "the next start draws the desktop without the card" : "but no record of it could be written: the next start may try the card again");
     if (!how) return;
     if (mk_thread_start([](void *) { nvc_restart(); }, nullptr)) nvc_restart();
 }
@@ -919,7 +920,7 @@ bool NVCleanFB::recordRead(void *ctx, bool mayStart)
         fb->accelOff("NVIDIA's firmware files are not installed", false);
         return true;                                    // the start says which, and ends
     }
-    if (card->forced) return true;
+    if (card->forced && use != kAccelRests) return true;
     if (use == kAccelUse) {
         if (!mayStart) fb->accelOff("the card is left alone", false);
         return true;
