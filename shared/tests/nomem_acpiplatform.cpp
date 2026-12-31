@@ -95,8 +95,10 @@ struct Nub : IOService {
     void messageClients(int, void *, size_t) {}
 };
 #define IOACPIPlatformDevice Nub
+typedef unsigned long IOPMPowerFlags; enum { kIOPMAckImplied = 0 };
 struct Card : IOService {
-    int dev, fn;
+    int dev, fn; std::vector<IOService *> told; const char *getName() { return "card"; }
+    void registerInterestedDriver(IOService *s) { told.push_back(s); }
     uint16_t configRead16(int) { return 0; } uint32_t configRead32(int) { return 0; } bool extendedFindPCICapability(int, IOByteCount *) { return false; }
     int getBusNumber() { return 0; } int getDeviceNumber() { return dev; } int getFunctionNumber() { return fn; }
 };
@@ -241,7 +243,11 @@ static uint64_t firmware() {
             method("CALM", 0, bytes({}) + "STMB" + bytes({0xa4, 1})) + method("CALR", 0, bytes({0xa4}) + "RETP") +           // STMB (); Return (1)   Return (RETP ())
             method("NAMP", 0, name("XPKG", nested) + bytes({0xa4}) + "XPKG") +
             method("NAMB", 0, name("XBUF", buffer(bytes({7, 8}))) + bytes({0xa4}) + "XBUF") +                // Name (XBUF, Buffer () {7, 8}); Return (XBUF)
-            method("NAMR", 0, name("XREF", "PKG0") + bytes({0xa4, 1}))));                                   // Name (XREF, PKG0); Return (1)
+            method("NAMR", 0, name("XREF", "PKG0") + bytes({0xa4, 1}))) +
+        // slot 3 twice, the methods in the second node: SEQN = SEQN << 4 | 0 or 3
+        bytes({0x10}) + sized("PCI0" + device("USB1", name("_ADR", dword(0x30000))) + device("USB2", name("_ADR", dword(0x30000)) + name("SEQN", dword(0)) +
+            method("_PS0", 0, bytes({0x7d, 0x79}) + "SEQN" + bytes({0x0a, 4, 0, 0x0a, 0}) + "SEQN") +
+            method("_PS3", 0, bytes({0x7d, 0x79}) + "SEQN" + bytes({0x0a, 4, 0, 0x0a, 3}) + "SEQN"))));                                   // Name (XREF, PKG0); Return (1)
     tables[0] = table("DSDT", sb);
     if (const char *dir = getenv("TABLES")) {
         realTables = true; fill = atoi(getenv("FILL") ?: "0");
@@ -473,6 +479,30 @@ int main(int argc, char **) {
         else CHECK(c && s && c->getCount() == 2 && s->getCount() == 2, "yes, and the card has %s and %s", show(c).c_str(), show(s).c_str());
         card->release();
     });
+    {   // the methods of a PCI device: in step with the device, not with its node's own request
+        auto seq = [] { ACPI_OBJECT o; ACPI_BUFFER b = { sizeof(o), &o }; return ACPI_FAILURE(AcpiEvaluateObject(nub("USB2")->handle, (char *)"SEQN", nullptr, &b)) ? ~0u : (unsigned)o.Integer.Value; };
+        Card bridge{}; bridge.under = nub("PCI0");
+        platform->setDevicePowerState(nub("USB2"), 3); platform->setDevicePowerState(nub("USB2"), 0);
+        CHECK(seq() == 0x30, "a node without its PCI device: %x", seq());
+        call("the power methods of a PCI device", [&](bool shortOf) {
+            auto *card = new Card; card->dev = 3; card->under = &bridge; const int before = tells;
+            platform->platformAdjustService(card); platform->platformAdjustService(card);
+            if (card->told.empty()) CHECK(shortOf && tells > before, "not watched, and nobody says so");
+            card->release();
+        });
+        Card card{}; card.dev = 3; card.under = &bridge; platform->platformAdjustService(&card); platform->platformAdjustService(&card);
+        CHECK(card.told.size() == 1, "told %zu times", card.told.size());
+        auto to = [&](unsigned long state, unsigned will, unsigned did) {
+            for (auto *w : card.told) w->powerStateWillChangeTo(0, state, &card);
+            CHECK((seq() & 0xfff) == will, "before state %lu: %x", state, seq());
+            for (auto *w : card.told) w->powerStateDidChangeTo(0, state, &card);
+            CHECK((seq() & 0xfff) == did, "after state %lu: %x", state, seq());
+        };
+        platform->setDevicePowerState(nub("USB2"), 3);              // the node's request at the start of a sleep
+        to(1, 0x030, 0x030); to(0, 0x030, 0x303); to(0, 0x303, 0x303);
+        platform->setDevicePowerState(nub("USB2"), 0);
+        to(2, 0x030, 0x030); to(2, 0x030, 0x030);
+    }
     call("an address space handler", [&](bool shortOf) {
         const IOReturn r = platform->registerAddressSpaceHandler(nub("TST0"), 0x81, space, nullptr, 0);
         CHECK(shortOf || !r, "0x%x", r);

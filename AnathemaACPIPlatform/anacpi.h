@@ -269,6 +269,17 @@ private:
     IOReturn routePCIInterrupt(void *bus, UInt32 device, UInt32 pin, UInt32 *vector);
 };
 
+// Told of each power change of one PCI device, runs _PS0 and _PS3 of its node (device_power.h).
+class AnathemaPCIPower : public IOService {
+    OSDeclareDefaultStructors(AnathemaPCIPower);
+    IOReturn run(bool before, unsigned long state, IOService *device);
+public:
+    void *node;
+    bool off;
+    virtual IOReturn powerStateWillChangeTo(IOPMPowerFlags flags, unsigned long state, IOService *device) APPLE_KEXT_OVERRIDE;
+    virtual IOReturn powerStateDidChangeTo(IOPMPowerFlags flags, unsigned long state, IOService *device) APPLE_KEXT_OVERRIDE;
+};
+
 // The PCI I/O port space, as AnathemaPCIRoot::ioDeviceMemory gives it to IOPCIFamily (see pci.cpp).
 class AnathemaIOSpace : public IOGeneralMemoryDescriptor {
     OSDeclareDefaultStructors(AnathemaIOSpace);
