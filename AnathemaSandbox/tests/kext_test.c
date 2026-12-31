@@ -684,7 +684,7 @@ static void test_given(void) {
     struct proc *sx = mkproc("sandbox-exec", 501), *kid = mkproc("touch", 501), *grand = mkproc("cat", 501), *fake = mkproc("sandbox-exec", 501),
                 *off = mkproc("sandbox-exec", 501), *sys = mkproc("sandbox-exec", 501);
     sx->tc = off->tc = sys->tc = 1, sx->ident = off->ident = fake->ident = "com.apple.sandbox-exec", sys->ident = "com.apple.mdworker";
-    mkprof(1, ANX_F_PATH, "/other", 0, 5, 0);
+    mkprof(1, ANX_F_PATH, "\x45/other\x0f\x0a", 0, 5, 0);
     anx_enforce_own = 3;
     assert(!apply(off, 0) && opens(off, f));
     anx_enforce_own = 4;
@@ -698,10 +698,10 @@ static void test_given(void) {
     assert(!opens(grand, f) && opens(grand, ok));
     /* a second sandbox from inside doesn't get it out */
     grand->tc = 1, grand->ident = "com.apple.sandbox-exec";
-    mkprof(1, ANX_F_PATH, "/own", 0, 5, 0);
+    mkprof(1, ANX_F_PATH, "\x43/own\x0f\x0a", 0, 5, 0);
     assert(apply(grand, 0) == EPERM && !opens(grand, f));
     /* not by the name, nor by the identifier alone */
-    mkprof(1, ANX_F_PATH, "/other", 0, 5, 0);
+    mkprof(1, ANX_F_PATH, "\x45/other\x0f\x0a", 0, 5, 0);
     assert(!apply(sys, 0) && opens(sys, f) && !apply(fake, 0) && opens(fake, f));
     anx_enforce_own = 0;
     exits(grand), exits(fake), exits(off), exits(sys);
