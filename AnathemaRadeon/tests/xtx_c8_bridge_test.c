@@ -18,7 +18,9 @@ const struct anx_fw_pin anx_fw_pins[] = {{0, 0, {0}}};
 #include <stdlib.h>
 
 static struct xtx_c8_bridge bridge;
-static int allocations, locks, fail_alloc, fail_digest;
+static int allocations, locks, fail_alloc, fail_digest, fail_lock;
+static struct release_try *before_lock;
+static void *release_once(void *arg);
 static char directory;
 static const char *const image = "amdgpu/sdma_6_0_0.bin";
 #ifdef __cplusplus
@@ -29,6 +31,7 @@ static _Thread_local int held;
 
 void *xb_spin_new(void)
 {
+    if (fail_lock) return NULL;
     pthread_mutex_t *m = (pthread_mutex_t *)malloc(sizeof(*m));
     assert(m && !pthread_mutex_init(m, NULL));
     ++locks;
@@ -42,6 +45,12 @@ void xb_spin_free(void *m)
 }
 unsigned long xb_spin_lock(void *m)
 {
+    /* Single-threaded interleaving before any pthread workers start. */
+    if (before_lock) {
+        struct release_try *pending = before_lock;
+        before_lock = NULL;
+        release_once(pending);
+    }
     assert(!held && !pthread_mutex_lock((pthread_mutex_t *)m));
     held = 1;
     return 17;
@@ -289,7 +298,21 @@ int main(void)
     char name[64];
     strcpy(name, image);
     miss(image);
+    assert(xtx_c8_bridge_load(&bridge, &ops) == XTX_FILES_BAD_CALL);
+    const size_t limit = SIZE_MAX - sizeof(struct xtx_c8_extra);
+    assert(xtx_c8_extra_bytes(limit) == SIZE_MAX);
+    assert(!xtx_c8_extra_bytes(limit + 1) && !xtx_c8_extra_bytes(SIZE_MAX));
+    fail_lock = 1;
+    assert(xtx_c8_bridge_init(&bridge) && !bridge.lock && !locks && !allocations);
+    assert(xtx_c8_bridge_load(&bridge, &ops) == XTX_FILES_BAD_CALL);
+    fail_lock = 0;
     assert(!xtx_c8_bridge_init(&bridge) && xtx_c8_bridge_init(&bridge));
+    /* Inject the permanent refusal into an isolated fixture, never clear it. */
+    struct xtx_c8_bridge lost;
+    memset(&lost, 0, sizeof lost);
+    lost.lock = bridge.lock;
+    lost.files.lost = 1;
+    assert(xtx_c8_bridge_load(&lost, &ops) == XTX_FILES_BUSY && !allocations);
     assert(!xtx_c8_bridge_count(&bridge));
     miss(image);
     fail_digest = 1;
@@ -323,6 +346,14 @@ int main(void)
     assert(xtx_c8_bridge_release(&bridge, xtx_c8_pins[0].name, q, xtx_c8_pins[0].size));
     assert(xtx_c8_bridge_release(&bridge, NULL, p, n));
     assert(xtx_c8_bridge_release(&bridge, image, NULL, n));
+    assert(bridge.files.state == XTX_FILES_READY + 3);
+    /* Another release wins immediately before the outer one acquires the
+     * lock. A match cached before locking would consume two references. */
+    struct release_try inner = {name, p, n, 99};
+    before_lock = &inner;
+    assert(xtx_c8_bridge_release(&bridge, name, p, n) == -1);
+    assert(!before_lock && !inner.result && bridge.files.state == XTX_FILES_READY + 2);
+    assert(!xtx_c8_bridge_lookup(&bridge, image, &p, &n));
     assert(bridge.files.state == XTX_FILES_READY + 3);
     pthread_t threads[4];
     struct release_try tries[2] = {{name, p, n, 0}, {name, p, n, 0}};
