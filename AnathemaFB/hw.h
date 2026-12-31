@@ -72,6 +72,8 @@ struct FBHW {
 	bool curVisible;
 
 	uint32_t flags;                // anfb boot-arg bits
+	bool powerStays;               // Radeon: the chip keeps its power, mode and memory while macOS sleeps (shared/radeon_sleep.h)
+	bool powerGoes;                // Radeon: it is off meanwhile (radeonsleep=3). The panel comes back only if the firmware lights it (amdWake)
 	void *intel;                   // Intel: the display unit's state (hw_intel.cpp)
 	void *virt;                    // virtio: device state, shared by every output (hw_virtio.cpp)
 	void *vhead;                   // virtio: this output's state
@@ -129,6 +131,16 @@ bool svgaAskSize(FBHW *h, uint32_t w, uint32_t hh);
 bool svgaOwnWatch(FBHW *h, bool on);
 struct SvgaStats { uint64_t looks, frames, rects, pixels, us; };
 void svgaStats(FBHW *h, SvgaStats *st);
+struct AnaScanoutFrame;
+IOReturn svgaFlipShow(FBHW *h, AnaScanoutFrame *f);               // the display pipe's frame; on the way to the screen when it returns
+class IOService;
+void svgaMarksPublish(IOService *fb, FBHW *h);                     // with the 3D side: "AnathemaFBSurfaceBusy" (AnaBusyMarks.h)
+uint64_t svgaFrames(FBHW *h);                                      // frames of the display pipe that went to the screen
+uint64_t svgaFramesChanged(FBHW *h);                               // of these, the ones that changed something on it
+void svgaServer(FBHW *h, const void *task);                        // another WindowServer
+bool svgaSurfaceBusy(FBHW *h, uint32_t sid, uint64_t *mark);
+IOMemoryDescriptor *svgaFlipMemory(FBHW *h);                       // not retained
+void svgaFlipPush(FBHW *h);                                        // the pipe has copied a frame into svgaFlipMemory's
 void svgaStop(FBHW *h);
 void svgaFree(FBHW *h);
 
@@ -163,15 +175,16 @@ void virtioSleep(FBHW *h);
 bool virtioWake(FBHW *h);
 void virtioFree(FBHW *h);
 
-struct AnaScanoutFrame;
 // hw_amd.cpp: the firmware's picture on an AMD laptop's panel, and the display pipe's frames there
 bool amdProbe(FBHW *h);
 bool amdStart(FBHW *h);
 void amdStop(FBHW *h);
 void amdFree(FBHW *h);
-void amdSleep(FBHW *h);
+bool amdSleep(FBHW *h, bool dark = false);     // dark: the PC sleeps and the chip's power goes. The answer: the lamp is off
 bool amdWake(FBHW *h);
 bool amdPower(FBHW *h, bool on);          // display sleep and back
+bool amdRest(FBHW *h);                    // sleep with the chip's power on (powerStays)
+bool amdRise(FBHW *h, bool lit);          // and back; lit: the display is to be on, too
 IOMemoryDescriptor *amdFlipMemory(FBHW *h);                        // not retained; null: AnathemaRadeon gave no screens
 IOReturn amdFlipShow(FBHW *h, AnaScanoutFrame *f);
 bool amdFlipDone(FBHW *h, uint64_t seq);
