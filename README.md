@@ -252,7 +252,7 @@ ordinary app cannot load its own frameworks.
 
 The kernel asks AMFI through a table its `amfi` global points at (xnu libkern/libkern/amfi/amfi.h), not through a MAC
 policy, and calls it without a NULL check. The loader points `amfi` at a table that refuses everything (no entitlement
-held, validation category NONE); AnathemaAMFI, when it starts, copies that table, puts its four answers in and switches
+held, validation category NONE); AnathemaAMFI, when it starts, copies that table, puts its five answers in and switches
 `amfi` to the copy with one 8-byte store (amfi_interface_register panics once `amfi` is set). The loader's call log
 (boot arg `anx_amfi_trace=1`, tools/amfi_trace.c) found nothing calling before AnathemaAMFI starts (the first call
 came about 0.3 s later) and only four slots called at all:
@@ -263,6 +263,18 @@ came about 0.3 s later) and only four slots called at all:
   `com.apple.private.security.` and key bag families count only for platform code (the trust cache mark).
 - 0x1a8, called by `_ubc_cs_blob_add`: validation category PLATFORM only for platform code while the mark is on, NONE
   for the rest (a category devid.c gave stays), and no team id for a signature no CMS backs.
+  RELAXES A SECURITY CHECK (narrow on purpose): for platform code it also puts two keys from the program's own
+  signature on the cs_blob, and nothing else (the list `passed` in amfi_rules.c, a reason beside each key). Quarantine
+  copies them at exec, and they are read there about the program responsible for a request:
+  `com.apple.private.tcc.allow` by tccd (without it macOS refused its own `screencapture`, Shift-Command-3, -4 and -5,
+  because SystemUIServer seemed to hold nothing), and `com.apple.private.screencapturekit.noprompt`, only as `<true/>`, by
+  replayd (without it macOS asked at the first screenshot, and again every 30 days, whether "SystemUIServer" may bypass
+  the window picker). Other programs that record the screen are asked both questions as before.
+  Programs outside the trust cache list, signatures that don't read strictly (a key twice, an overlong value, anything
+  malformed) and DriverKit drivers get nothing. Boot argument `anx_ents=0` turns it off; `kern.anx_ents_filled` and
+  `kern.anx_ents_malformed` count.
+- 0x8 (`OSEntitlements_asdict`), which reads that object: a deep copy for every caller (ents_object.cpp), since callers
+  write into it.
 - `tests/amfi_rules_test.c` (in `tests/run.sh`) runs them against a made-up kernel. These rules were the loader's
   until 2026-12 (tools/amfi_entitlement.c, tools/amfi_teamid.c).
 

@@ -13,8 +13,8 @@
  * Exceptions: the key families in `gated` count only for a platform process (our trust cache list), see there.
  *
  * Slot 0x1a8 (adjustContextWithoutMonitor), called by _ubc_cs_blob_add with the blob it is building: the validation
- * category (PLATFORM only for platform code while the trust cache mark is on, NONE for the rest) and the team id rule
- * (no team id for a signature no CMS backs).
+ * category (PLATFORM only for platform code while the trust cache mark is on, NONE for the rest), the team id rule
+ * (no team id for a signature no CMS backs) and, for platform code, the few rights in `passed` (see there; RELAXES).
  */
 #include "amfi_rules.h"
 #include "xml_walk.h"
@@ -33,11 +33,9 @@ int anx_rules_platform_mark;
 #define CSB_ENTITLEMENTS_BLOB 0xc0
 #define CSB_VALIDATION_CATEGORY 0xe0
 
-static const u8 *ents_xml(const struct proc *proc, u64 *len)
+static const u8 *blob_xml(const struct cs_blob *blob, u64 *len)
 {
-	const u8 *p = (const u8 *)proc;
-	void *vp = p ? *(void *const *)(p + PROC_TEXTVP) : 0;
-	const u8 *csb = vp ? (const u8 *)ubc_cs_blob_get(vp, -1, -1, *(const long long *)(p + PROC_TEXTOFF)) : 0;
+	const u8 *csb = (const u8 *)blob;
 	const u8 *b = csb ? *(const u8 *const *)(csb + CSB_ENTITLEMENTS_BLOB) : 0;
 	if (!b || *(const u32 *)b != 0x7171defau) /* CSMAGIC_EMBEDDED_ENTITLEMENTS, big endian */
 		return 0;
@@ -46,6 +44,13 @@ static const u8 *ents_xml(const struct proc *proc, u64 *len)
 		return 0;
 	*len = n - 8;
 	return b + 8;
+}
+
+static const u8 *ents_xml(const struct proc *proc, u64 *len)
+{
+	const u8 *p = (const u8 *)proc;
+	void *vp = p ? *(void *const *)(p + PROC_TEXTVP) : 0;
+	return blob_xml(vp ? ubc_cs_blob_get(vp, -1, -1, *(const long long *)(p + PROC_TEXTOFF)) : 0, len);
 }
 
 /* past the value that starts at x */
@@ -277,6 +282,177 @@ int anx_drop_unbacked_team_id(const u8 *sb, u64 n, u8 *cd)
 }
 
 /*
+ * RELAXES A SECURITY CHECK (owner's decision, 2026-12-30: this narrow form with these two keys only). On a Mac AMFI puts
+ * a program's entitlements on its cs_blob as an object. Here the field stayed empty, so Quarantine, which copies it at
+ * exec for its record of who is responsible for whom, told tccd (call 182) that no responsible program holds anything,
+ * and macOS refused its own screenshot tool: screencapture may record the screen when the program responsible for it holds
+ * com.apple.private.tcc.allow for that.
+ *
+ * Now the field holds the keys listed here and nothing else. What that opens: an Apple program that asks tccd on behalf
+ * of its responsible program gets what that program's own signature allows, and replayd leaves out its question about the
+ * window picker for a responsible program whose signature says so. Every other reader of the field (exec's
+ * IOVnodeHasEntitlement, DriverKit, any kext's copyClientEntitlements) finds none of its own keys in it, as before.
+ * Who gets it:
+ *  - only platform code: its cdhash is in our build's trust cache list and the mark is on. Never ad-hoc, linker-signed,
+ *    Developer ID or App Store programs, whatever they declare;
+ *  - only what its own signature declares, and only when the whole dictionary reads strictly (tcc_rights);
+ *  - no DriverKit driver: xnu's IOUserServer refuses one without any object earlier than one whose object lacks a key, and
+ *    those stay refused exactly where they are today.
+ * A key comes onto this list only when tccd or replayd is seen asking for it about a responsible program, with the
+ * reason beside it.
+ */
+static const char *const passed[] = {
+	/* tccd: "accessing process has the check-allow-on-responsible-process entitlement and responsible process ... has the
+	 * com.apple.private.tcc.allow entitlement for service kTCCServiceScreenCapture": SystemUIServer for screencapture
+	 * (Shift-Command-3, -4, -5) */
+	"com.apple.private.tcc.allow",
+#define FLAGS 1 /* from here on: keys whose value is a boolean */
+	/* replayd, about the program responsible for a capture tccd has already allowed: "client has responsibility entitlement
+	 * set to 0". Without it every user is asked whether "SystemUIServer" may "bypass the system private window picker" at the
+	 * first screenshot and again every 30 days */
+	"com.apple.private.screencapturekit.noprompt",
+};
+#define PASSED (sizeof passed / sizeof *passed)
+#define DRIVERKIT_DRIVER "com.apple.developer.driverkit"
+#define RIGHT_ITEMS 128 /* strings in one array; the longest in 26C62 has far fewer */
+#define RIGHT_LEN ANX_RIGHT_MAX
+
+int anx_rules_ents_object = 1;
+uint64_t anx_ents_filled, anx_ents_malformed;
+
+/* The array of plain strings whose open tag comes next; every string goes to `list` unless that is 0 (only checking).
+ * The number of strings, or -1: another type, too many, one empty, too long or with a character no service name has. */
+static int right_strings(struct xp *x, void *list)
+{
+	const u8 *name, *b;
+	size_t nl, len;
+	int kind, items = 0;
+	if (xtag(x, &name, &nl, &kind) || kind || !xis(name, nl, "array"))
+		return -1;
+	for (;; items++) {
+		if (xtag(x, &name, &nl, &kind))
+			return -1;
+		if (kind == 1)
+			return xis(name, nl, "array") ? items : -1;
+		if (kind || !xis(name, nl, "string") || items == RIGHT_ITEMS)
+			return -1;
+		for (b = x->p; x->p < x->end && *x->p != '<'; x->p++) {
+			u8 c = *x->p;
+			if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_' ||
+			      c == ' ')) /* Messages declares "kTCCServicePhotosAdd " */
+				return -1;
+		}
+		len = (size_t)(x->p - b);
+		if (!len || len > RIGHT_LEN || xtag(x, &name, &nl, &kind) || kind != 1 || !xis(name, nl, "string"))
+			return -1;
+		if (list && anx_right_add(list, (const char *)b, len))
+			return -1;
+	}
+}
+
+/* The boolean whose tag comes next: 1 for <true/>, 0 for <false/> (the program holds nothing, nothing is passed on),
+ * -1 for anything else, a <true> that is not closed in itself included. */
+static int right_flag(struct xp *x)
+{
+	const u8 *name;
+	size_t nl;
+	int kind;
+	if (xtag(x, &name, &nl, &kind) || kind != 2)
+		return -1;
+	return xis(name, nl, "true") ? 1 : xis(name, nl, "false") ? 0 : -1;
+}
+
+/* Where the value of each passed key starts (p = 0: not declared), from one walk over the whole dictionary. 0, or -1 and
+ * the program gets nothing: the text is not one complete dictionary, a passed key is there twice or has another type
+ * than it should, a key is spelled with an entity (two readers could take it for different keys), or it is a driver. */
+static int tcc_rights(const u8 *p, u64 n, struct xp *at)
+{
+	struct xp x = {p, p + n, 0, 0, 0};
+	const u8 *name, *b;
+	size_t nl, i;
+	int kind, plist;
+	for (i = 0; i < PASSED; i++)
+		at[i].p = 0;
+	if (n >= 3 && p[0] == 0xef && p[1] == 0xbb && p[2] == 0xbf)
+		x.p += 3;
+	if (xtag(&x, &name, &nl, &kind) || kind)
+		return -1;
+	plist = xis(name, nl, "plist");
+	if ((plist && (xtag(&x, &name, &nl, &kind) || kind)) || !xis(name, nl, "dict"))
+		return -1;
+	for (;;) {
+		if (xtag(&x, &name, &nl, &kind))
+			return -1;
+		if (kind == 1 && xis(name, nl, "dict"))
+			break;
+		if (kind || !xis(name, nl, "key"))
+			return -1;
+		for (b = x.p; x.p < x.end && *x.p != '<'; x.p++)
+			if (*x.p == '&')
+				return -1;
+		size_t len = (size_t)(x.p - b);
+		if (xtag(&x, &name, &nl, &kind) || kind != 1 || !xis(name, nl, "key") || xis(b, len, DRIVERKIT_DRIVER))
+			return -1;
+		for (i = 0; i < PASSED && !xis(b, len, passed[i]); i++)
+			;
+		if (i == PASSED) {
+			if (over(&x))
+				return -1;
+			continue;
+		}
+		if (at[i].p)
+			return -1;
+		at[i] = x;
+		if ((i < FLAGS ? right_strings(&x, 0) : right_flag(&x)) < 0)
+			return -1;
+	}
+	if (plist && (xtag(&x, &name, &nl, &kind) || kind != 1 || !xis(name, nl, "plist")))
+		return -1;
+	return xskip(&x) || x.p != x.end ? -1 : 0;
+}
+
+/* Here and not in vnode_check_signature: that hook also runs when a blob is checked again, and then the blob is in its
+ * read-only zone, where the store panics; slot 0x1a8 is only called for the caller's own copy. Without memory the field
+ * stays empty and the program is refused as before. */
+static void pass_rights(struct cs_blob *blob)
+{
+	u64 n = 0;
+	const u8 *xml;
+	struct xp at[PASSED];
+	void *dict = 0, *list;
+	if (!anx_rules_ents_object || !anx_rules_platform_mark || !csblob_get_platform_binary(blob) ||
+	    csblob_os_entitlements_get(blob) || !(xml = blob_xml(blob, &n)))
+		return;
+	if (tcc_rights(xml, n, at)) {
+		__atomic_fetch_add(&anx_ents_malformed, 1, __ATOMIC_RELAXED);
+		return;
+	}
+	for (size_t i = 0; i < PASSED; i++) {
+		if (!at[i].p)
+			continue;
+		if (i >= FLAGS) {
+			struct xp v = at[i];
+			if (right_flag(&v) == 1 && ((!dict && !(dict = anx_rights_new())) || anx_right_true(dict, passed[i]))) {
+				if (dict)
+					anx_object_release(dict);
+				return;
+			}
+			continue;
+		}
+		if ((!dict && !(dict = anx_rights_new())) || !(list = anx_rights_list(dict, passed[i])) || right_strings(&at[i], list) < 0) {
+			if (dict)
+				anx_object_release(dict);
+			return;
+		}
+	}
+	if (!dict)
+		return;
+	csblob_os_entitlements_set(blob, dict); /* takes its own reference; the kernel's cs_blob_cleanup drops it */
+	anx_object_release(dict);
+	__atomic_fetch_add(&anx_ents_filled, 1, __ATOMIC_RELAXED);
+}
+
+/*
  * Slot 0x1a8. With the mark on: platform code (CS_PLATFORM_BINARY, which our trust cache mark set in
  * vnode_check_signature before _ubc_cs_blob_add copied the flags into the blob) gets PLATFORM; any other signature
  * loses an unbacked team id and gets NONE ("matches no other category"), unless vnode_check_signature already gave it
@@ -290,6 +466,7 @@ int anx_adjust_context(void *ents, struct cs_blob *blob)
 	(void)ents;
 	if (!blob)
 		return 0;
+	pass_rights(blob);
 	volatile u32 *cat = (volatile u32 *)((u8 *)blob + CSB_VALIDATION_CATEGORY);
 	if (!anx_rules_platform_mark || csblob_get_platform_binary(blob)) {
 		*cat = ANX_CAT_PLATFORM;
