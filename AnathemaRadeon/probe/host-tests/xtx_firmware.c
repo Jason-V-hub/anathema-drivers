@@ -45,6 +45,25 @@ static void tests(enum rp_xtx_kind kind)
 	assert(l.count == 2 && l.offset == 256 && l.length == 32 && l.version == 0x1234);
 	assert(l.part[0].offset == n - 32 && l.part[1].offset == n - 16);
 	assert(l.part[1].length == 16 && l.part[1].id == 2);
+	struct rp_xtx_part part = {9, 9, 9};
+	assert(rp_xtx_smu_candidate(file, n, 0, &part));
+	assert(!part.id && !part.offset && !part.length);
+	assert(rp_xtx_smu_candidate(file, n, 3, &part));
+	assert(rp_xtx_smu_candidate(file, n, 2, NULL));
+	assert(rp_xtx_smu_candidate(file, n - 1, 2, &part));
+	if (!sos) {
+		assert(!rp_xtx_smu_candidate(file, n, 2, &part));
+		assert(part.id == 2 && part.offset == n - 16 && part.length == 16);
+		put(dir, 0);
+		assert(!parse(kind, file, n, &l) && l.part[0].id == 0);
+		assert(rp_xtx_smu_candidate(file, n, 0, &part));
+		assert(!part.id && !part.offset && !part.length);
+		assert(!rp_xtx_smu_candidate(file, n, 2, &part));
+		put(dir, 2);
+		assert(rp_xtx_smu_candidate(file, n, 2, &part));
+		assert(!part.id && !part.offset && !part.length);
+		put(dir, 1);
+	} else assert(rp_xtx_smu_candidate(file, n, 2, &part));
 	assert(parse(sos ? RP_XTX_SMU : RP_XTX_SOS, file, n, &l));
 	assert(parse((enum rp_xtx_kind)99, file, n, &l));
 	assert(parse(kind, file, n, NULL));
@@ -95,6 +114,7 @@ static void tests(enum rp_xtx_kind kind)
 	if (!sos) {
 		put(36, 0); put(0, dir);
 		assert(!parse(kind, file, dir, &l) && !l.count);
+		assert(rp_xtx_smu_candidate(file, dir, 1, &part));
 		put(40, UINT32_MAX);
 		assert(parse(kind, file, dir, &l));
 	}

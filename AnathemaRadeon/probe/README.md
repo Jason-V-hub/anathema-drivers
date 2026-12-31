@@ -232,6 +232,14 @@ omit the subsystem IDs. Strict matching rejects such records. For diagnostic
 lookups without strict matching, compare the ROM subsystem IDs independently
 with the PCI device before attributing the result to a board.
 
+The offline ATOM decoder reports an external power-table ID only on
+FirmwareInfo 3.3 and 3.4. Zero means no external ID was established.
+The SMU directory helper requires a nonzero exact match and validates
+the complete directory first. It returns an offset and length only.
+A candidate range does not prove board compatibility, establish the
+contents of a power table or allow a hardware upload. In particular,
+do not infer an ID from the GPU family or the order of directory entries.
+
 The thermal tests model shutdown and fan failure limits in degrees Celsius
 against a hotspot limit in thousandths of a degree. They catch missing
 limits, thresholds below the hotspot limit and offsets that push the

@@ -47,6 +47,8 @@
 #define XTX_VBIOS_FWINFO_OFF_BOOTUP_SCLK 0x08u
 #define XTX_VBIOS_FWINFO_OFF_BOOTUP_MCLK 0x0cu
 #define XTX_VBIOS_FWINFO_OFF_CAPABILITY  0x10u
+// atom_firmware_info_v3_3 and v3_4 only, checked against atomfirmware.h.
+#define XTX_VBIOS_FWINFO_OFF_PPTABLE_ID  0x3cu
 // Minimum bytes covering header + revision + clocks + firmware_capability.
 #define XTX_VBIOS_FWINFO_CORE_SIZE       0x14u
 // Minimum structuresize enforced for v3.1..v3.4 (72 bytes, matching upstream
@@ -106,6 +108,7 @@ struct xtx_vbios_info {
 	int bootup_mclk_valid;
 	uint32_t firmware_revision;
 	uint32_t firmware_capability;
+	uint32_t pptable_id; // Zero means no external table ID was established.
 	uint32_t bootup_sclk_10khz;
 	uint32_t bootup_mclk_10khz;
 	uint64_t bootup_mclk_khz;
@@ -217,6 +220,7 @@ static inline void xtx_vbios_info_reset(struct xtx_vbios_info *out,
 	out->bootup_mclk_valid = 0;
 	out->firmware_revision = 0;
 	out->firmware_capability = 0;
+	out->pptable_id = 0;
 	out->bootup_sclk_10khz = 0;
 	out->bootup_mclk_10khz = 0;
 	out->bootup_mclk_khz = 0;
@@ -412,6 +416,10 @@ static inline enum xtx_vbios_status xtx_vbios_parse_image(
 		out->bootup_mclk_valid = 0;
 	}
 	out->firmware_capability = xtx_vbios_rd32(fwi + XTX_VBIOS_FWINFO_OFF_CAPABILITY);
+	// Versions 3.1 and 3.2 have no selector here. The full 72-byte
+	// minimum above covers this field for both supported later versions.
+	if (out->fwinfo_crev >= 3u)
+		out->pptable_id = xtx_vbios_rd32(fwi + XTX_VBIOS_FWINFO_OFF_PPTABLE_ID);
 	out->mem_training =
 		(out->firmware_capability & XTX_VBIOS_CAP_2STAGE_MEM_TRAINING)
 			? XTX_VBIOS_SET
@@ -586,6 +594,7 @@ static inline enum xtx_vbios_status xtx_vbios_parse_vfct(
 		out->bootup_mclk_valid = 0;
 		out->firmware_revision = 0;
 		out->firmware_capability = 0;
+		out->pptable_id = 0;
 		out->bootup_sclk_10khz = 0;
 		out->bootup_mclk_10khz = 0;
 		out->bootup_mclk_khz = 0;

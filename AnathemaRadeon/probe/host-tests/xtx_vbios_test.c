@@ -177,6 +177,7 @@ static void assert_safe_error(const struct xtx_vbios_info *info,
 	CHECK(info->bootup_mclk_khz == 0u);
 	CHECK(info->bootup_mclk_10khz == 0u);
 	CHECK(info->firmware_capability == 0u);
+	CHECK(info->pptable_id == 0u);
 }
 
 static void test_clock_helpers(void)
@@ -298,6 +299,12 @@ static void test_supported_and_unsupported_versions(void)
 		CHECK(info.fwinfo_frev == 3u);
 		CHECK(info.fwinfo_crev == ok_versions[i].crev);
 		CHECK(info.fwinfo_size == ok_versions[i].size);
+		CHECK(info.pptable_id == 0);
+		// Nonzero reserved bytes must not select a table on old revisions.
+		w32(img, s.fwinfo_off + 0x3c, 0x12345678u);
+		poison_info(&info);
+		CHECK(xtx_vbios_parse_image(img, s.image_size, &info) == XTX_VBIOS_OK);
+		CHECK(info.pptable_id == (s.fwinfo_crev >= 3u ? 0x12345678u : 0u));
 		CHECK(info.bootup_mclk_valid == 1);
 		CHECK(info.bootup_mclk_10khz == s.bootup_mclk_10khz);
 		CHECK(info.mem_training == ((i & 1u) ? XTX_VBIOS_SET : XTX_VBIOS_CLEAR));
@@ -724,6 +731,9 @@ static void test_vfct_mixed_and_identity(void)
 		struct synth_vfct_rec mismatch_rom = rec_xtx;
 		mismatch_rom.img = img_twin; // ROM SSID is 0x0e3b, VFCT header claims 0x0e3a
 		mismatch_rom.imglen = (uint32_t)s_twin.image_size;
+		w32(img_twin, s_twin.fwinfo_off + 0x3c, 36641);
+		CHECK(xtx_vbios_parse_image(img_twin, s_twin.image_size, &info) == XTX_VBIOS_OK);
+		CHECK(info.pptable_id == 36641);
 		vlen = build_vfct(vfct, sizeof(vfct), &mismatch_rom, 1u);
 		q_strict.revision = 0xc8u;
 		poison_info(&info);
