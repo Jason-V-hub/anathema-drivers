@@ -207,10 +207,15 @@ On Linux, the simulated chip build also compares P0 and amdgpu on two synthetic 
     CHIP_OUT/discovery apu
     CHIP_OUT/discovery dgpu
 
-These commands need only the two source trees above. Each process checks the selected graphics and
-copy blocks, then calls the SDMA block's `early_init` on its own. The host checks the requested filename
-against P0's prediction and deliberately returns no file. The missing-image message is expected.
-This tests neither PCI matching nor hardware initialization.
+These commands need only the two source trees above. Each process checks the selected graphics,
+memory controller and copy blocks. After GMC `early_init`, the host supplies invented register words
+to the selected framebuffer callbacks. The integrated fixture gets the framebuffer location and
+offset from GFXHUB 2.1. Its MMHUB 2.3 has no framebuffer location callback. The discrete fixture
+gets the location from MMHUB 3.0. This does not determine the size or address of its PCI aperture.
+
+The host then calls SDMA `early_init`, checks the requested filename against P0's prediction and
+deliberately returns no file. The missing-image message is expected. Neither fixture tests PCI
+matching or hardware initialization.
 
 The [full CI suite](../.github/workflows/radeon.yml) also needs firmware for the simulated Cezanne.
 Use the default fetch to add it to the same source directory.
