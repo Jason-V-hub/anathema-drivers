@@ -17,18 +17,65 @@
 #endif
 static const uint32_t kXeAbi = (1u << 16) | 4;
 
+// Shared with AnathemaFB's "AnathemaFBSurfaceTwin" platform function.
+struct AnaIntelTwinReq {
+    uint32_t sid;
+    uint32_t stride;
+    uint64_t off;
+    uint64_t size;
+    IOMemoryDescriptor *md;
+    uint32_t state;
+};
+
+IOService *AnathemaXe::findFB() {
+    static IOService *volatile gFB;                 // the framebuffer stays for good
+    IOService *fb = gFB;
+    if (!fb) {
+        OSDictionary *m = IOService::serviceMatching("AnathemaFB");
+        fb = m ? IOService::copyMatchingService(m) : nullptr;
+        if (m) m->release();
+        if (!fb) return nullptr;
+        if (!OSCompareAndSwapPtr(nullptr, fb, (void *volatile *)&gFB)) { fb->release(); fb = gFB; }
+    }
+    return fb;
+}
+
+void AnathemaXe::twinDrop(IOMemoryDescriptor *md) {
+    if (!md) return;
+    IOService *fb = findFB();
+    if (!fb) return;
+    const OSSymbol *name = OSSymbol::withCStringNoCopy("AnathemaFBSurfaceTwinDrop");
+    if (!name) return;
+    fb->callPlatformFunction(name, false, md, nullptr, nullptr, nullptr);
+    name->release();
+}
+
+struct XeMap {
+    uint64_t va;
+    XeMem *mem;
+    uint32_t boPage;
+    uint32_t pages;
+};
+
 class AnathemaXeUserClient : public IOUserClient {
     OSDeclareDefaultStructors(AnathemaXeUserClient)
 public:
     AnathemaXe *dev;
+    AnathemaXeUserClient *nextClient;
     task_t task;
     bool torn;
     XeVM *vm;
+    XeMap *maps;
+    uint32_t mapCount, mapCap;
     // after: what each channel must have finished before a closed buffer goes (set once its last mapping is gone: waiting)
     struct Bo { XeMem *mem; bool open, wc, cached, waiting; uint32_t after[xe::kMaxChan]; } *bos;   // kMaxBo entries, allocated apart
     XeChan *chans[xe::kMaxChan];
     bool syncMine[xe::kMaxSync];
     uint64_t pagesUsed;
+
+    void mapRemove(uint64_t va, uint64_t pages);
+    bool mapAdd(uint64_t va, XeMem *mem, uint32_t boPage, uint32_t pages);
+    bool mapFind(uint64_t va, uint64_t size, XeMem **outMem, uint64_t *outOff);
 
     using IOUserClient::initWithTask;
     // Only the three-argument form is overridden: IOKit's four-argument form calls it, and overriding both made them call each
@@ -114,7 +161,72 @@ bool AnathemaXeUserClient::start(IOService *provider) {
     if (!d || !IOUserClient::start(provider)) return false;
     d->retain();                                    // this object can outlive the driver's stop()
     dev = d;
+    IOLockLock(dev->lock);
+    nextClient = (AnathemaXeUserClient *)dev->clients;
+    dev->clients = this;
+    IOLockUnlock(dev->lock);
     return true;
+}
+
+void AnathemaXeUserClient::mapRemove(uint64_t va, uint64_t pages) {
+    const uint64_t end = va + pages * 4096;
+    for (uint32_t i = 0; i < mapCount; ) {
+        XeMap &m = maps[i];
+        const uint64_t mEnd = m.va + (uint64_t)m.pages * 4096;
+        if (mEnd <= va || m.va >= end) { i++; continue; }
+        if (m.mem && m.mem->twinRef) { dev->twinDrop(m.mem->md); m.mem->twinRef = false; }
+        if (va <= m.va && end >= mEnd) {
+            maps[i] = maps[--mapCount];
+            continue;
+        }
+        if (va <= m.va) {
+            const uint32_t cut = (uint32_t)((end - m.va) / 4096);
+            m.va = end; m.boPage += cut; m.pages -= cut;
+        } else if (end >= mEnd) {
+            m.pages = (uint32_t)((va - m.va) / 4096);
+        } else {
+            const uint32_t leftPages = (uint32_t)((va - m.va) / 4096);
+            const uint32_t rightSkip = (uint32_t)((end - m.va) / 4096);
+            const uint32_t rightPages = (uint32_t)((mEnd - end) / 4096);
+            XeMem *rmem = m.mem;
+            const uint32_t rbo = m.boPage + rightSkip;
+            m.pages = leftPages;
+            mapAdd(end, rmem, rbo, rightPages);
+            return;
+        }
+        i++;
+    }
+}
+
+bool AnathemaXeUserClient::mapAdd(uint64_t va, XeMem *mem, uint32_t boPage, uint32_t pages) {
+    mapRemove(va, pages);
+    if (mapCount == mapCap) {
+        const uint32_t ncap = mapCap ? mapCap * 2 : 64;
+        XeMap *n = (XeMap *)IOMallocZeroData((size_t)ncap * sizeof(XeMap));
+        if (!n) return false;
+        if (maps) {
+            memcpy(n, maps, (size_t)mapCount * sizeof(XeMap));
+            IOFreeData(maps, (size_t)mapCap * sizeof(XeMap));
+        }
+        maps = n;
+        mapCap = ncap;
+    }
+    maps[mapCount++] = {va, mem, boPage, pages};
+    return true;
+}
+
+bool AnathemaXeUserClient::mapFind(uint64_t va, uint64_t size, XeMem **outMem, uint64_t *outOff) {
+    const uint64_t end = va + size;
+    for (uint32_t i = 0; i < mapCount; i++) {
+        const XeMap &m = maps[i];
+        const uint64_t mEnd = m.va + (uint64_t)m.pages * 4096;
+        if (va >= m.va && end <= mEnd && m.mem && !m.mem->user) {
+            *outMem = m.mem;
+            *outOff = (uint64_t)m.boPage * 4096 + (va - m.va);
+            return true;
+        }
+    }
+    return false;
 }
 
 void AnathemaXeUserClient::stop(IOService *provider) {      // the driver goes first (unloaded): its registers are gone after this
@@ -130,6 +242,7 @@ IOReturn AnathemaXeUserClient::clientClose() {
 IOReturn AnathemaXeUserClient::clientDied() { return clientClose(); }
 void AnathemaXeUserClient::free() {
     teardown();
+    if (maps) { IOFreeData(maps, (size_t)mapCap * sizeof(XeMap)); maps = nullptr; mapCap = mapCount = 0; }
     if (bos) { IOFree(bos, sizeof(Bo) * xe::kMaxBo); bos = nullptr; }
     OSSafeReleaseNULL(dev);
     IOUserClient::free();
@@ -140,6 +253,12 @@ void AnathemaXeUserClient::teardown() {
     IOLockLock(dev->lock);
     if (torn) { IOLockUnlock(dev->lock); return; }
     torn = true;                                    // calls that are waiting without the lock see it when they have it again
+    AnathemaXeUserClient **pp = (AnathemaXeUserClient **)&dev->clients;
+    while (*pp && *pp != this) pp = &(*pp)->nextClient;
+    if (*pp == this) { *pp = nextClient; nextClient = nullptr; }
+    mapCount = 0;
+    for (uint32_t i = 0; i < xe::kMaxBo; i++)
+        if (bos[i].mem && bos[i].mem->twinRef) { dev->twinDrop(bos[i].mem->md); bos[i].mem->twinRef = false; }
     for (uint32_t i = 0; i < xe::kMaxChan; i++) {
         if (!chans[i]) continue;
         for (int us = 0; !dev->chanIdle(chans[i]); us += 100) {
@@ -181,6 +300,7 @@ void AnathemaXeUserClient::sweep() {
             if (chans[i]) over = (int32_t)(*(volatile uint32_t *)(chans[i]->mem->va + 0x1000) - b.after[i]) >= 0;
         if (!over) continue;
         pagesUsed -= b.mem->pages;
+        if (b.mem->twinRef) { dev->twinDrop(b.mem->md); b.mem->twinRef = false; }
         dev->boFree(b.mem);
         b.mem = nullptr; b.waiting = false;
         nClosing--;
@@ -210,7 +330,7 @@ IOReturn AnathemaXeUserClient::externalMethod(uint32_t selector, IOExternalMetho
     return call(selector, a);
 }
 
-// Only the display server (_windowserver, or root), only BUSY / IDLE. A twin is never offered: 0 for every other op.
+// Only the display server (_windowserver, or root): BUSY / IDLE and (unless anxetwin=0) display surface twins.
 IOReturn AnathemaXeUserClient::surfaceTwin(IOExternalMethodArguments *a) {
     const struct agpu_surface_twin *t = (const struct agpu_surface_twin *)a->structureInput;
     if (!t || a->structureInputSize != sizeof *t || !a->scalarOutput || a->scalarOutputCount < 1) return kIOReturnBadArgument;
@@ -218,25 +338,70 @@ IOReturn AnathemaXeUserClient::surfaceTwin(IOExternalMethodArguments *a) {
     const uid_t uid = kauth_cred_getuid(kauth_cred_get());
     if (uid != 0 && uid != 88) return kIOReturnNotPrivileged;
     a->scalarOutput[0] = 0;
-    if (t->op != AGPU_TWIN_BUSY && t->op != AGPU_TWIN_IDLE) return kIOReturnSuccess;
-    if (!t->va) return kIOReturnBadArgument;
-    if (t->op == AGPU_TWIN_BUSY && !gXeBusy) return kIOReturnNoResources;         // the layer waits for its GPU instead
-    static IOService *volatile gFB;                                               // the framebuffer stays for good
-    IOService *fb = gFB;
-    if (!fb) {
-        OSDictionary *m = IOService::serviceMatching("AnathemaFB");
-        fb = m ? IOService::copyMatchingService(m) : nullptr;
-        if (m) m->release();
-        if (!fb) return kIOReturnNoResources;
-        if (!OSCompareAndSwapPtr(nullptr, fb, (void *volatile *)&gFB)) { fb->release(); fb = gFB; }
+    IOService *fb = AnathemaXe::findFB();
+    if (!fb) return kIOReturnNoResources;
+    if (t->op == AGPU_TWIN_BUSY || t->op == AGPU_TWIN_IDLE) {
+        if (!t->va) return kIOReturnBadArgument;
+        if (t->op == AGPU_TWIN_BUSY && !gXeBusy) return kIOReturnNoResources;     // the layer waits for its GPU instead
+        const OSSymbol *name = OSSymbol::withCStringNoCopy("AnathemaFBSurfaceMark");
+        if (!name) return kIOReturnNoResources;
+        uint64_t seq = t->va;
+        const IOReturn r = fb->callPlatformFunction(name, false, (void *)(uintptr_t)t->surface_id, &seq,
+                                                    (void *)(uintptr_t)(t->op == AGPU_TWIN_BUSY), nullptr);
+        name->release();
+        return r == kIOReturnSuccess ? r : kIOReturnNoResources;
     }
-    const OSSymbol *name = OSSymbol::withCStringNoCopy("AnathemaFBSurfaceMark");
+    if (!gXeTwin) return kIOReturnSuccess;
+    const OSSymbol *name = OSSymbol::withCStringNoCopy("AnathemaFBSurfaceTwin");
     if (!name) return kIOReturnNoResources;
-    uint64_t seq = t->va;
-    const IOReturn r = fb->callPlatformFunction(name, false, (void *)(uintptr_t)t->surface_id, &seq,
-                                                (void *)(uintptr_t)(t->op == AGPU_TWIN_BUSY), nullptr);
+    AnaIntelTwinReq req = {};
+    req.sid = t->surface_id;
+    IOReturn r = kIOReturnSuccess;
+    if (t->op == AGPU_TWIN_SET) {
+        // vkGetBufferDeviceAddress returns canonical 48-bit addresses (sign-extended from bit 47, e.g. ANV's high heap at
+        // 0x0000efff... becomes 0xffffefff...), while xe_vm_bind_op masks to 48 bits before calling AGPU_VM_BIND.
+        const uint64_t top = t->va >> 47;
+        const uint64_t va48 = t->va & 0xffffffffffffull;
+        if ((top > 1 && top != 0x1ffff) || !t->size || t->size > (64ull << 20) || va48 + t->size < va48 ||
+            va48 + t->size > (1ull << 48) || (va48 & 4095) || !t->pitch || (t->pitch & 63) || t->pitch > t->size) {
+            name->release();
+            return kIOReturnBadArgument;
+        }
+        IOLockLock(dev->lock);
+        XeMem *mem = nullptr;
+        uint64_t off = 0;
+        uint32_t nClients = 0, nMaps = 0;
+        for (AnathemaXeUserClient *c = (AnathemaXeUserClient *)dev->clients; c; c = c->nextClient) {
+            if (c->task != task || c->torn) continue;
+            nClients++;
+            nMaps += c->mapCount;
+            if (c->mapFind(va48, t->size, &mem, &off)) break;
+        }
+        if (!mem) {
+            dev->refuse("twin va not found", (uint32_t)(va48 >> 32), (uint32_t)va48);
+            dev->refuse("twin ctx", (nClients << 16) | (nMaps & 0xffff), (uint32_t)t->size);
+            IOLockUnlock(dev->lock);
+            name->release();
+            return kIOReturnNotFound;
+        }
+        if ((off & 4095) || off + t->size < off || off + t->size > (uint64_t)mem->pages * 4096) {
+            IOLockUnlock(dev->lock);
+            name->release();
+            return kIOReturnNotAligned;
+        }
+        req.md = mem->md;
+        req.off = off;
+        req.size = t->size;
+        req.stride = t->pitch;
+        r = fb->callPlatformFunction(name, false, (void *)(uintptr_t)t->op, &req, nullptr, nullptr);
+        if (r == kIOReturnSuccess && (req.state & AGPU_TWIN_IS_SET)) mem->twinRef = true;
+        IOLockUnlock(dev->lock);
+    } else {
+        r = fb->callPlatformFunction(name, false, (void *)(uintptr_t)t->op, &req, nullptr, nullptr);
+    }
     name->release();
-    return r == kIOReturnSuccess ? r : kIOReturnNoResources;
+    if (r == kIOReturnSuccess) a->scalarOutput[0] = req.state;
+    return r;
 }
 
 IOReturn AnathemaXeUserClient::getParam(uint64_t p, uint64_t *out) {
@@ -383,6 +548,12 @@ IOReturn AnathemaXeUserClient::vmBind(IOExternalMethodArguments *a) {
             ? dev->vmBind(vm, o.addr, bos[o.handle - 1].mem, (uint32_t)(o.bo_offset / 4096), (uint32_t)(o.range / 4096))
             : dev->vmUnbind(vm, o.addr, o.range / 4096);
         if (!ok) r = kIOReturnNoMemory;
+        else if (o.op == AGPU_VM_BIND_OP_MAP) {
+            if (!mapAdd(o.addr, bos[o.handle - 1].mem, (uint32_t)(o.bo_offset / 4096), (uint32_t)(o.range / 4096)))
+                r = kIOReturnNoMemory;
+        } else {
+            mapRemove(o.addr, o.range / 4096);
+        }
     }
     sweep();                                        // closed buffers may have lost their last mapping
     IOFreeData(ops, bytes);

@@ -47,7 +47,7 @@ static inline uint32_t fbFlagsOf(FBProbeWay way, uint16_t vendor, uint16_t devic
 
 // Intel Xe-LP with AnathemaXe: the one chip it has run on, and only where boot-arg anametal asks for it. anfb alone says nothing:
 // every installation writes anfb=5, and those PCs keep IONDRV on the firmware's picture
-static inline bool fbIsGen12(uint16_t vendor, uint16_t device, uint32_t anametal) { return vendor == 0x8086 && device == 0xa7ad && anametal; }
+static inline bool fbIsGen12(uint16_t vendor, uint16_t device, uint32_t anametal) { return vendor == 0x8086 && (device == 0xa7ad || device == 0xa7a8) && anametal; }
 
 // virtio-gpu's 3D side (VIRGL, contexts, blobs, the AnathemaVirtGPU user client): on when the device offers VIRGL,
 // unless boot-arg anvgpu3d=0. A device without VIRGL is driven as a display only.

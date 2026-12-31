@@ -63,7 +63,8 @@ bool AnathemaAGDC::start(IOService *provider)
 	if (pci && anathemaVMwareWithout3D(pci)) return false;
 	// Intel Xe (AnathemaXe), experimental: only with anametal, as its accelerator
 	uint32_t anametal = 0;
-	if (pci && pci->configRead32(kIOPCIConfigVendorID) == 0xa7ad8086 &&
+	const uint32_t id = pci ? pci->configRead32(kIOPCIConfigVendorID) : 0;
+	if ((id == 0xa7ad8086 || id == 0xa7a88086) &&
 	    !(PE_parse_boot_argn("anametal", &anametal, sizeof anametal) && anametal)) return false;
 	bool ok = AppleGraphicsDeviceControl::start(provider);
 	IOLog("anathema-agdc: start on %s -> %d\n", provider->getName(), ok);

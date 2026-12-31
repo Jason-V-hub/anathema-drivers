@@ -408,7 +408,7 @@ static uintptr_t startOn(void *self, uintptr_t provider)
 		return false;
 	}
 	// Intel Xe-LP (AnathemaXe drives the GPU), experimental: only with anametal, the one chip it has run on
-	const bool intelXe = pciID == 0xa7ad8086;
+	const bool intelXe = pciID == 0xa7ad8086 || pciID == 0xa7a88086;
 	const bool intel = (pciID & 0xffff) == 0x8086 && !intelXe;
 	if (intel && !(pci->getProperty(kAnaIntelKey) && intelWithOurScreen(pci, 10000))) return false;
 	// a Radeon whose programs may use it (radeonapps=1), on a panel AnathemaFB shows; any other one stays as it was
