@@ -16,6 +16,9 @@ that allocation. Row bytes include padding on every row.
 
 Both pictures must start at the same offset in VRAM and agree on width,
 height and pitch. The check excludes active cursors and other running pipes.
+It compares the full decoded pitch, without the APU helper's rounding to
+groups of 64 pixels. Synthetic pitches of 1,985 and 2,000 pixels test
+that distinction. Neither is a measurement of Navi 31 firmware.
 
 Use one observation from one adapter. A BAR move requires fresh data.
 Confirm ownership, routing, layout and settled primary addresses separately.
