@@ -354,7 +354,7 @@ static bool gpu3DUnder(IOService *pci, bool expected, const char *service = null
 
 // An Intel GPU is ours when AnathemaFB shows its picture: the pipe's frames go to the screen through it. Both start on the
 // same device at about the same time, so it is waited for, unless Apple's framebuffer has the device.
-static bool intelWithOurScreen(IOService *pci, uint32_t waitMs)
+static bool intelWithOurScreen(IOPCIDevice *pci, uint32_t waitMs)
 {
 	for (uint32_t t = 0;; t += 50) {
 		bool ours = false, other = false, starting = false;
@@ -369,7 +369,8 @@ static bool intelWithOurScreen(IOService *pci, uint32_t waitMs)
 		}
 		ours = ours && !starting;
 		if (ours || other || t >= waitMs) {
-			if (!ours) IOLog("anathema-ga: GPU with a screen, but its picture is not AnathemaFB's: no accelerator from us\n");
+			if (!ours) IOLog("anathema-ga: GPU with a screen, but its picture is not AnathemaFB's: %s\n",
+			                 anaOtherScreen(pci->configRead16(kIOPCIConfigVendorID)));
 			return ours;
 		}
 		IOSleep(50);
@@ -412,7 +413,8 @@ static uintptr_t startOn(void *self, uintptr_t provider)
 	const bool intelXe = xeOn(pciID & 0xffff, pciID >> 16, hasMetal ? anametal : 0);
 	const bool intel = (pciID & 0xffff) == 0x8086 && !intelXe;
 	if (intel && !(pci->getProperty(kAnaIntelKey) && intelWithOurScreen(pci, 10000))) return false;
-	// a Radeon whose programs may use it (radeonapps=1): on a chip whose panel AnathemaFB can show only with that picture, on any other without pipes
+	// a Radeon whose programs may use it (radeonapps=1): on a chip whose panel AnathemaFB can show with pipes to that picture;
+	// if another framebuffer has the screen there, and on any other chip, Metal for programs without pipes
 	const bool radeonPanel = radeonPanelChip(pciID & 0xffff, pciID >> 16);
 	const bool radeon = (pciID & 0xffff) == 0x1002 && pci->getProperty(kRadeonGPUKey) && (!radeonPanel || intelWithOurScreen(pci, 10000));
 	const bool path = virtio || nouveau || intelXe;
