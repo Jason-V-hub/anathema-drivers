@@ -264,6 +264,24 @@ build declines both dedicated arguments. Never load both probes together.
 
 Inspect Result and OffscreenGuard on AnathemaRadeonP0. Only
 offscreen-observed-only with idle-samples-only means both samples passed.
+
+On a `blank-status-only` refusal, `BlankingSnapshot` records the refusing
+sample number and the four HUBP and OTG control words in pipe order.
+The probe reuses complete reads. A refusal on sample 1 ends the check
+immediately. A refusal on sample 2 reports the second values. Partial
+reads produce no snapshot. The snapshot establishes neither clock state
+nor ownership of the device.
+
+The optional host clock test replays three matching XTX snapshots. All
+four HUBP clock control words were 0x00500000. DISPCLK_R and DCFCLK_R
+reported on, DPPCLK_G and DCFCLK_G reported off, and CLOCK_ENABLE was
+clear. None of these bits substitutes for BLANK_EN. The host replay does
+not add clock reads to the guest probe.
+
+A `display-fault` refusal means a HUBP reports soft reset, segment allocation
+error, timeout or underflow. The observation never clears these bits.
+A `blank-not-drained` refusal means all four blank requests are set, but at
+least one pipe lacks in-blank, no-outstanding-request or XRQ-empty status.
 A `blank-status-only` refusal means the timing request and current timing
 state are off on all four pipes. Every HUBP reports in-blank, no outstanding
 requests and all four XRQ empty bits, but at least one blank request is clear.
