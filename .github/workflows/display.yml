@@ -8,6 +8,7 @@ on:
       - AnathemaACPIPlatform/wake_light.h
       - AnathemaACPIPlatform/tests/wake_light_test.cpp
       - AnathemaFB/**
+      - AnathemaRadeon/lkpi/xkpi_screens.h
       - AnathemaAccel/**
       - AnathemaMetalNub/Info.plist
       - AnathemaPlatform/laptop_glue.h
