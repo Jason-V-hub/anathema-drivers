@@ -21,4 +21,7 @@ Intel, Bluetooth 4.2, room for 5 (gist.github.com/mbolivar/d0ea16d55ffaf9d05482e
 MediaTek MT7622, room for 4 (lkml 2018-05, "Add new quirk for non-persistent setup settings"). Newer chips of these makers and Broadcom's: no trace found.
 One refusal found: an ISSC adapter, 1131:1001, lists 0c0d and answers 0x11 (bbs.archlinux.org, topic 267998). It is not on our driver's list; what macOS does with that is untested.
 
+Unread answers: a RESET (0c03) throws away every event the host has not read; a USB reset or a new configuration keeps them (a TP-Link UB500, asked over Linux's
+usbfs on 2026-12-31, 12 of 12 rounds). A model of the USB side has to empty its queue at 0c03 and nowhere else, or a late reader gets answers no real chip still has.
+
 `test_keys.py` checks both sides (`BENCH=` the folder with rootcanal, py and site).

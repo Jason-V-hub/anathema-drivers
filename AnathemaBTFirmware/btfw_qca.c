@@ -151,7 +151,7 @@ static bool wcn_hears(struct btfw *b)
 static enum btfw_state wcn_identify(struct btfw *b, const uint8_t v[VERSION], uint8_t state)
 {
 	const uint8_t both = STATE_PATCHED | STATE_SETTINGS;
-	b->stays = b->anew = true;
+	b->stays = true;
 	/* it may say so though nothing is in, and be mute: then it is asked once more, and a mute one is nobody's adapter */
 	if ((state & both) == both) {
 		if (!btfw_settle_soon(b))
