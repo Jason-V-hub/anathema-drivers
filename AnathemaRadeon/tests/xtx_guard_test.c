@@ -838,6 +838,15 @@ clock_readback(void)
 	issue = xtx_offscreen_issue(&a, &io, &memory);
 	assert(issue && !strcmp(issue, "blank-status-only") && !a.valid);
 	for (unsigned n = 0; n < XTX_PIPES; ++n) {
+		assert(a.controls.hubp[n] == (0xf000au | (n << 4)) && a.controls.otg[n] == 0x300);
+	}
+	/* Same output object, partial second observation. No stale or partial data. */
+	*otg(2) = UINT32_MAX;
+	issue = xtx_offscreen_issue(&a, &io, &memory);
+	assert(issue && !strcmp(issue, "display-unreadable") && !a.valid);
+	*otg(2) = 0x300;
+	for (unsigned n = 0; n < XTX_PIPES; ++n) {
+		assert(!a.controls.hubp[n] && !a.controls.otg[n]);
 		*hubp(n, XTX_HUBP_CLK_CNTL) = (1u << (20 + n)) | (n & 1);
 		fail_at = reads + n + 1;
 		assert(!xtx_clock_observe(&io, &s) && reads == fail_at);

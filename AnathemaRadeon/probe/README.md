@@ -264,6 +264,14 @@ build declines both dedicated arguments. Never load both probes together.
 
 Inspect Result and OffscreenGuard on AnathemaRadeonP0. Only
 offscreen-observed-only with idle-samples-only means both samples passed.
+
+On a `blank-status-only` refusal, `BlankingSnapshot` records the refusing
+sample number and the four HUBP and OTG control words in pipe order.
+The probe reuses complete reads. A refusal on sample 1 ends the check
+immediately. A refusal on sample 2 reports the second values. Partial
+reads produce no snapshot. The snapshot establishes neither clock state
+nor ownership of the device.
+
 The optional host clock test replays three matching XTX snapshots. All
 four HUBP clock control words were 0x00500000. DISPCLK_R and DCFCLK_R
 reported on, DPPCLK_G and DCFCLK_G reported off, and CLOCK_ENABLE was

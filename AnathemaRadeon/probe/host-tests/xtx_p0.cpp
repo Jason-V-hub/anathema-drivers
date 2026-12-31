@@ -87,7 +87,7 @@ struct IOService {
     bool published=false;
     char versions[256]={}, source[16]={}, summary[256]={};
     unsigned enumerations=0, blocks=0, dies=0, version=0;
-    char guard[40]={};
+    char guard[40]={}, snapshot[128]={};
     char issue[32]={}; unsigned failedId=0;
     char harvestTable[16]={};
     char primary[80]={}, secondary[80]={};
@@ -99,6 +99,7 @@ struct IOService {
         return nullptr;
     }
     void setProperty(const char *key,const char *value) {
+        if (!strcmp(key,"BlankingSnapshot")) snprintf(snapshot,sizeof snapshot,"%s",value);
         if (!strcmp(key,"OffscreenGuard")) snprintf(guard,sizeof guard,"%s",value);
         if (!strcmp(key,"ProfileIssue")) snprintf(issue,sizeof issue,"%s",value);
         if (!strcmp(key,"HarvestTable")) snprintf(harvestTable,sizeof harvestTable,"%s",value);
@@ -196,6 +197,14 @@ int main() {
         AnathemaRadeonP0 p;
         bool ok=p.start(&pci);
         assert(!strcmp(guard,p.guard));
+        if (!strcmp(guard,"blank-status-only")) {
+            char expected[128];
+            auto h=[&](unsigned n){ return regs[xtxDcn+XTX_HUBP_CNTL+n*XTX_HUBP_STRIDE]; };
+            snprintf(expected,sizeof expected,
+                "sample=%u hubp=%08x,%08x,%08x,%08x otg=00000300,00000300,00000300,00000300",
+                flip ? 2u : 1u,h(0),h(1),h(2),h(3));
+            assert(!strcmp(p.snapshot,expected));
+        } else assert(!p.snapshot[0]);
         assert(ok==!!want && ok==p.published);
         if (want) {
             assert(p.result[0] && !strcmp(want,p.result));
@@ -395,6 +404,8 @@ int main() {
         // Lose just this pipe's blank request during the sampling interval.
         flip=&h; vga("blank-status-only"); flip=nullptr;
         assert(!(h & 1)); h |= 1;
+        auto &t=regs[xtxDcn+XTX_OTG_CONTROL+n*XTX_OTG_STRIDE];
+        t=~0u; vga("display-unreadable"); t=0x300;
         for (unsigned bit : {1u,3u,16u,17u,18u,19u}) {
             h ^= 1u<<bit; vga("blank-not-drained"); h ^= 1u<<bit;
         }
