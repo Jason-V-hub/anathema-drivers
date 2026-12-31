@@ -50,10 +50,12 @@ uint64_t gsync_fence_next(GFenceCtx *c);            // the next sequence number 
 // true: more points were due than one call signals (64). Call it again, with the same seq, until it is false.
 bool gsync_fence_complete(GFenceCtx *c, uint64_t seq);
 uint64_t gsync_fence_completed(GFenceCtx *c);
-bool gsync_fence_lost(GFenceCtx *c);                // true: as above, the rest with gsync_fence_complete
+// done: what had come to its end when that was seen. true: as above, the rest with gsync_fence_complete
+bool gsync_fence_lost(GFenceCtx *c, uint64_t done);
 bool gsync_fence_is_lost(GFenceCtx *c);
 uint32_t gsync_fence_pending(GFenceCtx *c);         // points bound to it that aren't signalled yet: each is kernel memory
 bool gsync_bind(GSync *s, uint64_t point, GFenceCtx *c, uint64_t seq);  // false: no memory: then nothing will signal it, the caller has to
+void gsync_signal_job(GSync *s, uint64_t point, GFenceCtx *c, uint64_t seq);     // at once, in place of a bind that had no memory
 // Waits for seq on c (BO_WAIT, CTX idle): kIOReturnSuccess, kIOReturnTimeout, kIOReturnAborted (lost, or interrupted)
 IOReturn gsync_fence_wait(GFenceCtx *c, uint64_t seq, uint64_t timeout_ns);
 
@@ -66,6 +68,11 @@ struct GSyncWaitPoint { GSync *s; uint64_t value; GSyncWaitPoint *next, **at; GS
 // kIOReturnAborted (thread interrupted: the task is being killed), kIOReturnNotAttached (closing).
 IOReturn gsync_wait(GSyncWaitPoint *p, uint32_t n, uint32_t flags, uint64_t timeout_ns, uint32_t *first,
                     volatile bool *closing);
+// How the work ended that reached this point: a lost channel signals its points as well (above), and whoever waited has to learn that nothing is there.
+// Each object keeps that for its last points; of one it has forgotten it says so. A point signalled by the CPU counts as ended; one nobody has
+// promised a signal for is not known. Waits for the point first. kIOReturnTimeout: still at work.
+enum { GSYNC_ENDED = 0, GSYNC_CUT_OFF = 1, GSYNC_NEVER_RAN = 2, GSYNC_NOT_KNOWN = 3 };        // AGPU_JOB_*
+IOReturn gsync_how(GSync *s, uint64_t point, uint64_t timeout_ns, uint32_t *how, volatile bool *closing);
 // Before work starts: waits for all of them, in the kernel. mine: the arg that the program's own objects were created with. For those it waits as long as it takes. An
 // object that came from another program, or that hears from one through a transfer, can't hold it for ever: a point that no submitted work has promised counts as
 // reached after a second, any other after ten (as with a lost channel, whose points count as reached, too).

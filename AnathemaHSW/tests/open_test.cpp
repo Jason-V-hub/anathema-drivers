@@ -367,6 +367,73 @@ static void fuzz(double seconds)
 	hswLock(); while (!hgtIdle(h)) { sim->t = now(); hgtPump(h); } const uint32_t over = hgtLeftovers(h); hswUnlock();
 	printf("fuzz: %d connections closed in the middle, %llu calls, %llu of them accepted; left over: %u connections, %u entries\n", 2 * rounds, (unsigned long long)calls, (unsigned long long)good, left, over); CHECK(!left && !over);
 }
+// What a program is told about each job: one that ends, one that never does (cut off after HGT_JOB_MS beside others), two behind it on the same channel, and one never
+// submitted. And an honest program beside it: every job of its ended well. A driver without the question leaves SYNC_WAIT's answer: a point that is reached
+static int how(Conn &c, uint64_t s, uint64_t point, uint64_t ns)
+{
+	struct { uint32_t handle, pad; uint64_t value, timeout_ns; } q = {(uint32_t)s, 0, point, ns}; uint64_t o = 9; const IOReturn e = c.call(0x23, {}, &q, sizeof q, &o, 1);
+	if (!e) return (int)o;
+	if (e == kIOReturnTimeout) return 8;                                             // still at work
+	return c.wait(s, point) ? 3 : 0;
+}
+static void told()
+{
+	std::atomic<bool> stop{false}; int asked = 0, wrong = 0;
+	std::thread v([&] { program = (task_t)3; test_uid = 88; Conn d; CHECK(d.ready()); d.store(); const uint64_t s = d.sync(); for (uint64_t k = 1; !stop; k++) { if (d.exec(s, k)) { wrong++; break; } asked++; wrong += how(d, s, k, 20000000000ull) != 0; usleep(2000); } });
+	{
+		program = (task_t)2; test_uid = 501; Conn a; CHECK(a.ready()); const uint64_t s = a.sync(); int got[5];
+		a.store(); CHECK(!a.exec(s, 1)); got[0] = how(a, s, 1, 5000000000ull);
+		a.spin(60000000); CHECK(!a.exec(s, 2)); CHECK(!a.exec(s, 3)); CHECK(!a.exec(s, 4));
+		// hasvk asks after each wait with an empty EXEC (anv_device_check_status): it must be refused by the time the wait for the lost job returns
+		const auto lives = [&] { agpu_exec e = {}; e.channel = a.ch; return a.call(AGPU_EXEC, {}, &e, sizeof e); };
+		const IOReturn before = lives(); const int early = how(a, s, 2, 0); while (a.wait(s, 2)) {} const IOReturn after = lives();
+		printf("told: an empty EXEC while it hangs %#x, after the wait for it %#x\n", before, after); CHECK(!before && after == kIOReturnNoDevice);
+		for (int i = 1; i < 4; i++) got[i] = how(a, s, (uint64_t)i + 1, 20000000000ull);
+		got[4] = how(a, s, 9, 0); const int again = how(a, s, 1, 0);
+		usleep(1000000); stop = true; v.join();                                  // the honest one goes on after the reset
+		printf("told: ended %d, cut off %d (while at work: %d), behind it %d %d, never submitted %d, the first again %d; an honest program beside it: %d jobs, %d wrong answers\n", got[0], got[1], early, got[2], got[3], got[4], again, asked, wrong);
+		if (got[0] || got[1] != 1 || got[2] != 2 || got[3] != 2 || got[4] != 3 || again || wrong || asked < 20) { printf("FAIL open: a program isn't told how its job ended\n"); fails++; }
+	}
+	program = (task_t)2;
+}
+// The other unfinished jobs of a program one of whose jobs is cut off: behind it in the same channel, in its connection's other channel and in its other connection.
+// Each has a complete result or says that it has none. Without `hang` all of them end well
+static void siblings(bool hang)
+{
+	enum { EACH = 3, JOBS = 3 * EACH, BATCH = 2048, DATA = 3072 };
+	std::atomic<bool> stop{false}; int wrong = 0, early = 0, good = 0, says = 0, lies = 0, cut = 0; char line[JOBS + 1] = {};
+	std::thread v([&] { program = (task_t)3; test_uid = 88; Conn d; CHECK(d.ready()); d.store(); const uint64_t s = d.sync(); for (uint64_t k = 1; !stop; k++) { if (d.exec(s, k)) { wrong++; break; } wrong += how(d, s, k, 20000000000ull) != 0; usleep(2000); } });
+	{
+		program = (task_t)2; test_uid = 501; Conn a, b; CHECK(a.ready() && b.ready());
+		const uint32_t first = a.ch; CHECK(a.channel() && a.ch != first);
+		const uint32_t ch[3] = {first, a.ch, b.ch}; Conn *const c[3] = {&a, &a, &b}; uint64_t s[3]; for (int i = 0; i < 3; i++) s[i] = c[i]->sync();
+		const uint64_t hung = a.sync();
+		// each writes one word at its start and one at its end
+		for (uint32_t j = 0; j < JOBS; j++) {
+			const uint32_t to = 0x10000 + DATA + j * 8, d[] = {MI(OP_STORE_DW, 2), 0, to, 0x5a00 + j, MI(OP_STORE_DW, 2), 0, to + 4, 0xa500 + j, MI(OP_BATCH_END, 0), 0};
+			memcpy(c[j / EACH]->cpu + (BATCH + j * 64) / 4, d, sizeof d);
+		}
+		const auto whole = [&](uint32_t j) { const volatile uint32_t *r = c[j / EACH]->cpu + (DATA + j * 8) / 4; return r[0] == 0x5a00 + j && r[1] == 0xa500 + j; };
+		a.ch = first;
+		if (hang) { a.spin(60000000); CHECK(a.len <= BATCH && !a.exec(hung, 1)); usleep(20000); }
+		for (uint32_t j = 0; j < JOBS; j++) {
+			agpu_exec_push p = {0x10000 + BATCH + j * 64, 40, 0}; agpu_sync g = {AGPU_SYNC_TIMELINE, (uint32_t)s[j / EACH], j % EACH + 1};
+			agpu_exec e = {}; e.channel = ch[j / EACH]; e.push_count = 1; e.push_ptr = (uint64_t)&p; e.sig_count = 1; e.sig_ptr = (uint64_t)&g;
+			CHECK(!c[j / EACH]->call(AGPU_EXEC, {}, &e, sizeof e));
+			// the other connection's jobs may run beside it: the card interrupts a client. The same connection's can't
+			if (hang && j / EACH < 2) early += how(*c[j / EACH], s[j / EACH], j % EACH + 1, 0) != 8 || whole(j);
+		}
+		if (hang) { CHECK(!early && how(a, hung, 1, 0) == 8); cut = how(a, hung, 1, 20000000000ull); CHECK(cut == 1); }
+		for (uint32_t j = 0; j < JOBS; j++) {
+			const int is = how(*c[j / EACH], s[j / EACH], j % EACH + 1, 20000000000ull);
+			if (!is && whole(j)) good++; else if (is == 1 || is == 2) says++; else lies++;
+			line[j] = (char)('0' + is);
+		}
+		stop = true; v.join();
+		printf("siblings, %s: %d complete, %d say they have no result, %d wrong (behind, other channel, other connection: %s); early %d, the neighbour's wrong answers %d\n", hang ? "one is cut off" : "nobody hangs", good, says, lies, line, early, wrong);
+		if (lies || wrong || early || good < (hang ? EACH : JOBS)) { printf("FAIL open: a program's other job has no result and doesn't say so\n"); fails++; }
+	}
+}
 int main(int argc, char **argv)
 {
 	setvbuf(stdout, nullptr, _IOLBF, 0);
@@ -393,6 +460,8 @@ int main(int argc, char **argv)
 	if (asked(argc, argv, "code")) codeGone();
 	if (asked(argc, argv, "crowd")) crowd();
 	if (asked(argc, argv, "points")) points();
+	if (asked(argc, argv, "told")) told();
+	if (asked(argc, argv, "siblings")) { siblings(false); siblings(true); }
 	if (asked(argc, argv, "herd")) for (int n : {0, 100, 1000, 2000}) herd(n);
 	if (argc > 1 && !strcmp(argv[1], "fuzz")) fuzz(argc > 2 ? atof(argv[2]) : 10);
 	CHECK(!glimit_used(GL_HOOKS) && !glimit_used(GL_CLIENTS) && !glimit_used(GL_CHANNELS));

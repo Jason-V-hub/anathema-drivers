@@ -140,7 +140,6 @@ struct Chan {
     uint64_t cameAt;            // its place before that turn
     bool passed;                // another process's long job had the card on its turn
     uint32_t asks;              // EXECs that want to queue something behind the job it has out
-    bool pieces;                // seen at work in its own pause: its job has several long pieces, and the gate is only before the first
     uint64_t atWork;            // seen at work then, when it was to go off the runlist
     bool out;                   // its program is out: what it has queued never starts (shareThread)
     uint64_t runAt;             // RM refused to take it off or put it on: not before this again
@@ -479,6 +478,13 @@ static void chanTell(Chan *c, uint64_t done, const char *end)
     c->toldAt = now;
 }
 
+// c's channel is lost. How far it came is read now: jobs may have ended since the poller's last look, and those did end
+static bool loseLocked(Chan *c)
+{
+    c->lost = true;
+    return gsync_fence_lost(c->fence, nvc_accel_chan_completed(c->nv));
+}
+
 static void pollThread(void *)
 {
     uint64_t nextTell = 0;
@@ -495,9 +501,8 @@ static void pollThread(void *)
             uint64_t done = nvc_accel_chan_completed(c->nv);
             if (gsync_fence_complete(c->fence, done)) more = true;
             if (!c->lost && nvc_accel_chan_error(c->nv)) {
-                c->lost = true;
                 if (c->uid == kWindowServer) serverLostPid = c->pid;
-                if (gsync_fence_lost(c->fence)) more = true;
+                if (loseLocked(c)) more = true;
                 if (nvc_accel_chan_timed_out(c->nv)) chargeEndedLocked(c, done);     // once, not again when it ends (pollRemove)
                 cardAt = killedAt = now;
                 if (c->uid != kWindowServer) ends++;        // so that one whose job came to its end just after isn't taken for it
@@ -683,7 +688,7 @@ static void shareThread(void *)
         if (c) {                    // nothing of its starts any more. Its job may still be on the card: then that one ends as any other
             const int r = gates() && !nvc_accel_chan_inside(c->nv) ? 0 : shareAsk(c, -1);
             if (r) c->runAt = mk_now_ns() + 5 * kMsec;
-            else if (!c->lost) { c->lost = true; gsync_fence_lost(c->fence); IOLockWakeup(pollLock, &pollEvent, false); }
+            else if (!c->lost) { loseLocked(c); IOLockWakeup(pollLock, &pollEvent, false); }
             continue;
         }
         bool some = false, wait = false;
@@ -694,14 +699,14 @@ static void shareThread(void *)
         }
         // Off the runlist go only those with a job past the gate that the card hasn't begun: the next one behind a long job. And whoever is still at
         // work in its own pause: its job has several pieces, and between two of them it can be stopped. RM answers for the one at work only when
-        // that piece ends, so that is asked only when it's known to have more
+        // that piece ends, so that is asked only when it's known to have more, by this very job: the next one of the same channel may be one piece without end
         bool atWork = false;
         auto cut = [&](Chan *x) {
             if (!gates()) return shut(x);
             if (!x->off) return false;
             if (x->cut) return true;
-            if (!nvc_accel_chan_inside(x->nv)) { x->pieces = false; return false; }
-            if (x == holder) return aside && (x->pieces || samePiecesLocked(x, now));
+            if (!nvc_accel_chan_inside(x->nv)) return false;
+            if (x == holder) return aside && samePiecesLocked(x, now);
             return aside || now < offUntil;
         };
         for (c = liveChans; c; c = c->nextLive) if (!c->yielding && !c->lost && !c->leaving && c->cut != cut(c) && now >= c->runAt) break;
@@ -716,13 +721,13 @@ static void shareThread(void *)
                 bool first = on < 0 && holdFrom;
                 if (first) for (Chan *x = liveChans; x; x = x->nextLive)
                     if (x != c && x->uid != kWindowServer && !x->cut && nvc_accel_chan_inside(x->nv) && nvc_accel_chan_since(x->nv) < nvc_accel_chan_since(c->nv)) first = false;
-                // At work, or its job is just ending and says so itself then
-                // Seen in time only between two waits of WindowServer's, which are few ms apart when it draws at once: else by the job it is still at
-                const bool again = !holdFrom || ((atWork || first) && samePiecesLocked(c, now));
-                if ((atWork || first || (on < 0 && !holdFrom)) && (!again || now < heldTill + 20 * kMsec)) { c->runAt = now + 5 * kMsec; continue; }
+                // At work, or its job is just ending and says so itself then. Several pieces only when others were on the card in between and it is
+                // still at the same job, also before WindowServer has waited long: RM asked about one piece without end answers when that is over,
+                // with its locks held, and meanwhile nobody would be seen on the card
+                const bool there = atWork || first || (on < 0 && !holdFrom), again = there && samePiecesLocked(c, now);
+                if (there && (!again || now < heldTill + 20 * kMsec)) { c->runAt = now + 5 * kMsec; continue; }
                 // Neither: it waits behind the one at work, and goes. With nobody at work it has only to tell that it's done
                 if (!on && !holdFrom) { c->runAt = now + 5 * kMsec; continue; }
-                if ((atWork || on < 0) && again) c->pieces = true;
             }
             if (!shareAsk(c, !off)) { c->cut = off; if (off) c->cutAt = mk_now_ns(); }
             else c->runAt = mk_now_ns() + 100 * kMsec;      // RM refused: the others first, or none behind it came back
@@ -1042,6 +1047,7 @@ class NVCleanGPUClient : public IOUserClient {
     IOReturn dispatchLarge(uint32_t sel, IOExternalMethodArguments *a);
     IOReturn getParam(uint64_t p, uint64_t *v);
     IOReturn syncWait(const agpu_sync_wait *w, const agpu_sync_point *p, uint64_t *first);
+    IOReturn syncStatus(const agpu_sync_status *q, uint64_t *how);
     IOReturn syncTransfer(const agpu_sync_transfer *t);
     IOReturn syncExport(uint64_t h, agpu_token *out);
     IOReturn syncImport(const agpu_token *t, uint64_t *h);
@@ -1232,6 +1238,25 @@ IOReturn NVCleanGPUClient::getParam(uint64_t p, uint64_t *v)
 }
 
 // ---- syncs ---------------------------------------------------------------------------------------------------------
+IOReturn NVCleanGPUClient::syncStatus(const agpu_sync_status *q, uint64_t *how)
+{
+    IOLockLock(lock);
+    GSync *s = syncs.get(q->handle);
+    if (s) gsync_ref(s);
+    IOLockUnlock(lock);
+    if (!s) return kIOReturnNotFound;
+    const uint32_t hooks = q->timeout_ns ? 1 : 0;
+    uint32_t h = GSYNC_NOT_KNOWN;
+    IOReturn rc = kIOReturnNoResources;
+    if (!hooks || glimit_take(account, GL_HOOKS, hooks)) {
+        rc = gsync_how(s, q->value, q->timeout_ns, &h, &closing);
+        glimit_give(account, GL_HOOKS, hooks);
+    }
+    gsync_unref(s);
+    *how = h;
+    return rc;
+}
+
 IOReturn NVCleanGPUClient::syncWait(const agpu_sync_wait *w, const agpu_sync_point *p, uint64_t *first)
 {
     SyncRefs r;
@@ -2055,8 +2080,10 @@ IOReturn NVCleanGPUClient::execOn(Chan *c, const agpu_exec *e)
     }
     if (!rc) {
         for (uint32_t i = 0; i < sig.n; i++) if (!gsync_bind(sig.s[i], sig.p[i].value, c->fence, seq)) {     // no memory: then this call waits for the work
-            gsync_fence_wait(c->fence, seq, UINT64_MAX);
-            gsync_signal(sig.s[i], sig.p[i].value);
+            pollKick(c, t1, 0);         // it may be asleep, and what this waits for only the poller tells
+            // a signal ends the wait, not the job: as in the ring's, two seconds more
+            while (gsync_fence_wait(c->fence, seq, UINT64_MAX) == kIOReturnAborted && !gsync_fence_is_lost(c->fence) && !closing && !c->gone && mk_now_ns() - t1 < 2000000000ull) IOSleep(1);
+            gsync_signal_job(sig.s[i], sig.p[i].value, c->fence, seq);
         }
         pollKick(c, t1, t1 - t0);
     }
@@ -2084,7 +2111,7 @@ IOReturn NVCleanGPUClient::dispatch(uint32_t sel, IOExternalMethodArguments *a)
     if (a->structureInputDescriptor || a->structureOutputDescriptor) return kIOReturnBadArgument;
     // without an RM connection (nvc_mock) only parameters, sync objects and taking the desktop off the card
     if (!conn && sel != AGPU_GETPARAM && !(sel >= AGPU_SYNC_CREATE && sel <= AGPU_SYNC_WAIT) &&
-        !(sel >= AGPU_SYNC_TRANSFER && sel <= AGPU_SYNC_IMPORT) && sel != AGPU_SURFACE_WRITE_FENCE && sel != AGPU_METAL_OFF)
+        !(sel >= AGPU_SYNC_TRANSFER && sel <= AGPU_SYNC_STATUS) && sel != AGPU_SURFACE_WRITE_FENCE && sel != AGPU_METAL_OFF)
         return kIOReturnNoDevice;
 
     switch (sel) {
@@ -2140,6 +2167,11 @@ IOReturn NVCleanGPUClient::dispatch(uint32_t sel, IOExternalMethodArguments *a)
             return kIOReturnBadArgument;
         out[0] = 0;
         return syncWait(w, (const agpu_sync_point *)(w + 1), &out[0]);
+    }
+    case AGPU_SYNC_STATUS: {
+        const agpu_sync_status *q = (const agpu_sync_status *)sin;
+        if (!q || !fits<agpu_sync_status>(sinLen) || nout != 1 || q->pad || !q->value) return kIOReturnBadArgument;
+        return syncStatus(q, &out[0]);
     }
     case AGPU_SYNC_TRANSFER:
         if (!fits<agpu_sync_transfer>(sinLen)) return kIOReturnBadArgument;

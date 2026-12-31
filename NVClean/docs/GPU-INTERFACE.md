@@ -66,6 +66,7 @@ sync block.
 | 0x12 | EXEC | struct in `agpu_exec` | `DRM_NOUVEAU_EXEC` |
 | 0x13 | GET_ZCULL_INFO | struct out `agpu_zcull_info` | `DRM_NOUVEAU_GET_ZCULL_INFO` |
 | 0x20 | SYNC_TRANSFER | struct in `agpu_sync_transfer` | `SYNCOBJ_TRANSFER` |
+| 0x23 | SYNC_STATUS (1.6) | struct in `agpu_sync_status`; out: `AGPU_JOB_*` | the fence error `SYNC_IOC_FILE_INFO` shows |
 | 0x21 | SYNC_EXPORT | in: handle; struct out `agpu_token` | `SYNCOBJ_HANDLE_TO_FD` (opaque) |
 | 0x22 | SYNC_IMPORT | struct in `agpu_token`; out: handle | `SYNCOBJ_FD_TO_HANDLE` (opaque) |
 | 0x40 | BO_NEW | struct in/out `agpu_bo_new` | `DRM_NOUVEAU_GEM_NEW` |
@@ -179,6 +180,10 @@ fences), VRAM_MAP (1.2, bit 19: this connection may map video memory for the CPU
   (an EXEC or bind was submitted with it, or it is reached): DRM's WAIT_FOR_SUBMIT/WAIT_AVAILABLE, which Mesa's
   assisted timelines use. Returns the index of a reached point. `kIOReturnTimeout`; `kIOReturnAborted` when the thread
   is interrupted (the task is being killed): retry.
+- **SYNC_STATUS** (1.6) `{handle, value, timeout_ns}`: how the work behind a point ended. A lost channel's points are reached,
+  too, so that nobody waits for ever, and SYNC_WAIT and SYNC_QUERY can't tell. 0 it ended, 1 it was cut off, 2 it never ran
+  (it stood behind such a one on its channel), 3 not known (nothing submitted signals the point, or eight later losses have
+  pushed its note out). `kIOReturnTimeout`: still at work. The answer goes along with a SYNC_TRANSFER.
 - **SYNC_TRANSFER** `{src_handle, dst_handle, src_point, dst_point}`: when src reaches src_point, dst goes to dst_point.
   A point 0 means the binary point: dst_point 0 resets dst first and then signals it at 1. This is what Mesa's
   `copy_sync_payloads` and binary/timeline conversions need.

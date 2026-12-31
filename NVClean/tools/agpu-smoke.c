@@ -205,6 +205,14 @@ static void whileAsleep(void)
          (unsigned long long)US(t1 - t0), s.rc);
 }
 
+/* 1.6: how the job behind a point ended. The error code, or the answer AGPU_JOB_* */
+static uint32_t jobStatus(uint32_t h, uint64_t v, uint64_t *how)
+{
+    struct agpu_sync_status q = { h, 0, v, 0 };
+    *how = ~0ull;
+    return call(AGPU_SYNC_STATUS, 0, 0, &q, sizeof q, how, 1, 0, 0);
+}
+
 static void syncs(void)
 {
     uint32_t a = syncNew(5), b = syncNew(0), r, r2;
@@ -216,6 +224,16 @@ static void syncs(void)
     if (!step(a && b, "sync create", "handles %u %u", a, b)) return;
     r = syncSignal(a, 9); syncSignal(a, 3);
     step(!r && syncValue(a) == 9, "sync signal", "value %llu (only goes up: want 9)", (unsigned long long)syncValue(a));
+    if ((param(AGPU_PARAM_ABI_VERSION, 0) & 0xffff) < 6) skip("job status", "this driver does not know how a job ended");
+    else {
+        uint64_t how, later, none;
+        uint32_t r3, r4;
+        r = jobStatus(a, 9, &how); r2 = jobStatus(a, 10, &later);       /* nothing submitted signals the later one */
+        r3 = jobStatus(a, 0, &none); r4 = jobStatus(0xfffff, 1, &none);
+        step(!r && how == AGPU_JOB_ENDED && !r2 && later == AGPU_JOB_NOT_KNOWN && r3 == R_BADARG && r4 == R_NOTFOUND, "job status",
+             "a reached point: 0x%x, answer %lld (want %u); a later one 0x%x, %lld (want %u); value 0 0x%x, no such handle 0x%x",
+             r, (long long)how, AGPU_JOB_ENDED, r2, (long long)later, AGPU_JOB_NOT_KNOWN, r3, r4);
+    }
     t = mach_absolute_time(); r = syncWait(b, 1, 10000000, 0); t = mach_absolute_time() - t;
     step(r == R_TIMEOUT && t > 9000000, "sync timeout", "0x%x after %llu us (asked 10000)", r, (unsigned long long)US(t));
     pthread_create(&th, 0, signalLater, &l);
@@ -1314,11 +1332,27 @@ static void gpu(int more, int race, int fault)
 
     if (fault && !go) skip("fault", "no working channel");
     else if (fault) {
-        uint32_t s2 = syncNew(0);
+        uint32_t s2 = syncNew(0), s3 = syncNew(0), behind;
+        const int tells = (param(AGPU_PARAM_ABI_VERSION, 0) & 0xffff) >= 6;
+        uint64_t how = 0;
         copy(HOLE_VA, SYS_VA, 4096);
         r = exec(ch, 0, 0, s2, 1);
+        sys.cpu[2048] = 0;
+        release(SYS_VA + 8192, 0x33333333);     /* a job right behind it, on the same channel */
+        behind = exec(ch, 0, 0, s3, 1);
         t = mach_absolute_time(); r2 = syncWait(s2, 1, 10 * SEC, 0); t = mach_absolute_time() - t;
         step(!r && !r2, "fault: waiter freed", "exec 0x%x, wait 0x%x after %llu us", r, r2, (unsigned long long)US(t));
+        if (!tells) skip("fault: job told", "this driver does not know how a job ended");
+        else {
+            r = jobStatus(s2, 1, &how);
+            step(!r && how == AGPU_JOB_CUT_OFF, "fault: job told", "0x%x, answer %llu (want %u)", r, (unsigned long long)how, AGPU_JOB_CUT_OFF);
+            /* refused, or told that it has no result, or it has one */
+            how = ~0ull;
+            r2 = behind ? 0 : syncWait(s3, 1, 10 * SEC, 0);
+            r = behind ? behind : jobStatus(s3, 1, &how);
+            step(behind ? behind == R_NODEVICE : !r2 && !r && (how == AGPU_JOB_ENDED ? sys.cpu[2048] == 0x33333333 : how <= AGPU_JOB_NEVER_RAN), "fault: job behind it",
+                 "exec 0x%x, wait 0x%x, answer %lld, its memory 0x%x", behind, r2, (long long)how, sys.cpu[2048]);
+        }
         release(SYS_VA, 1);
         r = exec(ch, 0, 0, s2, 2);
         step(r == R_NODEVICE, "fault: channel dead", "EXEC 0x%x (want 0x%x)", r, R_NODEVICE);
@@ -1329,6 +1363,8 @@ static void gpu(int more, int race, int fault)
         release(SYS_VA, 0x22222222);
         r = r ? r : exec(ch, 0, 0, s2, 3); r2 = r ? r : syncWait(s2, 3, 2 * SEC, 0);
         step(!r && !r2 && sys.cpu[0] == 0x22222222, "fault: new channel", "0x%x 0x%x, memory 0x%x", r, r2, sys.cpu[0]);
+        if (tells) { r = jobStatus(s2, 3, &how); step(!r && how == AGPU_JOB_ENDED, "fault: new job told", "0x%x, answer %llu (want %u)", r, (unsigned long long)how, AGPU_JOB_ENDED); }
+        in1(AGPU_SYNC_DESTROY, s3);
         in1(AGPU_SYNC_DESTROY, s2);
     }
     /* the channel before its memory */

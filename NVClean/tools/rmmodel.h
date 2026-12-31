@@ -88,6 +88,7 @@ int model_lenient, model_ignored;       /* gpumodel.h */
 int model_slow_ms;      /* channels made from now on have jobs of that length */
 int model_start_short;  /* but the job a channel starts with takes no time */
 int model_pieces;       /* a job has so many pieces of that length: between two of them others get in */
+int model_then_ms;      /* and once such a job is done, the channel's next ones have pieces of this length */
 int model_no_run;      /* channels whose jobs take so many ms: RM refuses to put them back on the runlist */
 int usleep(unsigned us);
 int model_sched_ms;       // so long takes each switch on the runlist
@@ -101,6 +102,7 @@ int model_next_any;     /* 1: the next one on the card may be anybody's channel,
 int model_report_ms;    /* a job's completion comes so long after its end */
 int model_endless;      /* 1: the next work that starts is a draw that never ends, and nothing else runs until the time limit ends it */
 int model_interleaved, model_limit_ms = 4295;   /* the policy; RM's own limit */
+int model_kill_all;     /* the time limit ends every channel of the culprit's connection, not only its own */
 int model_late_error;   /* so many ms after the time limit has ended a job the channel's error is written: the others' jobs run meanwhile */
 static int stuckChan = -1, firstChan;
 static NvU64 stuckSince;
@@ -647,6 +649,7 @@ int model_gpu(void)
             else if (modelMs() - stuckSince >= (NvU64)model_limit_ms) {
                 if (model_late_error) s->errorAt = modelMs() + (NvU64)model_late_error; else limitError(s);
                 s->dead = 1;
+                for (int i = 0; model_kill_all && i < NCHAN; i++) if (chans[i].h && chans[i].client == s->client && !chans[i].dead) { limitError(&chans[i]); chans[i].dead = 1; }
                 stuckChan = -1;
             }
         }
@@ -677,6 +680,7 @@ int model_gpu(void)
             if (ch->slow && modelMs() < ch->busyUntil) { ch->waiting = 1; break; }     /* it lets the others in meanwhile */
             if (ch->busyUntil && modelMs() < ch->busyUntil + (NvU64)model_report_ms) { ch->waiting = 1; break; }
             if (ch->busyUntil && ++ch->piece < model_pieces) { ch->busyUntil = 0; ch->waiting = 1; break; }
+            if (ch->piece && model_then_ms) ch->slow = model_then_ms;
             ch->busyUntil = 0; ch->piece = 0;
             CHECK(userd[USERD_GP_PUT / 4] < ch->entries);
             if (!gpuRead(ch->client, ch->gpfifo + ch->get * 8, e, 8) ||
@@ -690,10 +694,13 @@ int model_gpu(void)
                 break;
             }
             if (rc == GM_WAIT) { ch->waiting = 1; break; }
-            if (((e[0] & ~3u) - (NvU32)(ch->gpfifo - CHAN_GPFIFO + CHAN_SLOTS)) % SLOT_SIZE == SLOT_END) ch->inside = 0;
+            const int last = ((e[0] & ~3u) - (NvU32)(ch->gpfifo - CHAN_GPFIFO + CHAN_SLOTS)) % SLOT_SIZE == SLOT_END;   /* of a job */
+            if (last) ch->inside = 0;
             ch->at = 0;
             ch->get = (ch->get + 1) % ch->entries;
             if (model_turing) userd[USERD_GP_GET / 4] = ch->get;
+            /* who saw that job end can have queued the next one by now: it's work that starts, too, and must not slip past the mark */
+            if (last && model_endless && ch->get != userd[USERD_GP_PUT / 4]) { model_endless = 0; stuckChan = i; stuckSince = modelMs(); break; }
         }
         if (stuckChan >= 0) break;
     }
