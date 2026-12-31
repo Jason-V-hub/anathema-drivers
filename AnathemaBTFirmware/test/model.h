@@ -46,6 +46,7 @@ struct model {
 	unsigned restart;               /* ms it is mute once it has the settings */
 	bool mute;                      /* says nothing of its state from the first piece of a file on, until the next reset */
 	unsigned boast;                 /* 1: says that it has all, and has nothing; the truth only after a command */
+	bool no_iface;                  /* WCN: refuses commands to the interface (type 0x21) */
 	bool forget;                    /* Qualcomm: a USB reset costs it the patch it has already */
 	bool eager;                     /* Qualcomm: leaves the bus at "normal mode", before it is told to */
 	int busy;                       /* so many times "being loaded" before it says "not there" */

@@ -281,7 +281,7 @@ static void rome(void)
 {
 	start();
 	m.gone = 1 << 30;
-	CHECK(identify() == BTFW_NEEDS && b.stays && b.nfiles == 2 && !strcmp(b.files[0], file[0].name) && !strcmp(b.files[1], file[1].name));
+	CHECK(identify() == BTFW_NEEDS && b.stays && !b.anew && b.nfiles == 2 && !strcmp(b.files[0], file[0].name) && !strcmp(b.files[1], file[1].name));
 	unsigned asked = m.answers;
 	CHECK(asked == 4 && !m.traced);                 /* questions only */
 	CHECK(btfw_load(&b) == 0 && m.running && !m.away && !m.resets && !m.violation[0] && !m.nev);
@@ -309,7 +309,7 @@ static void rome(void)
 		start();
 		m.chip = odd[i];
 		CHECK(identify() == BTFW_REFUSED && !b.nfiles && !m.traced && !m.violation[0] && strstr(said, "no firmware"));
-		CHECK(b.stays == (odd[i] && odd[i] < 0x10000));
+		CHECK(b.stays == (odd[i] && odd[i] < 0x10000) && !b.anew);
 	}
 	for (int i = 0; i < 2; i++) {
 		start();
@@ -437,7 +437,7 @@ static void wcn(void)
 {
 	wstart();
 	m.gone = 1 << 30;
-	CHECK(identify() == BTFW_NEEDS && b.stays && !m.traced && !strcmp(b.files[0], file[0].name));
+	CHECK(identify() == BTFW_NEEDS && b.stays && b.anew && !m.traced && !strcmp(b.files[0], file[0].name));
 	CHECK(b.nfiles == (file[2].name[0] ? 3 : 2));
 	for (unsigned i = 1; i < b.nfiles; i++)
 		CHECK(!strcmp(b.files[i], file[1].name) || !strcmp(b.files[i], file[2].name));
@@ -511,6 +511,16 @@ static void wcn(void)
 	CHECK(load() == 0 && ready());
 	wstart(); m.revision = btfw_le16(file[0].d + 20) + 1u;
 	CHECK(load() == -1 && !m.traced && strstr(said, " is for "));
+
+	/* one that takes commands to the device only: loaded, found out, never handed over, also when it was loaded before */
+	wstart(); m.no_iface = true;
+	CHECK(load() == -1 && strstr(said, "refuses commands sent the way macOS does it") && m.traced);
+	said[0] = 0;
+	CHECK(identify() == BTFW_REFUSED && strstr(said, "refuses commands"));
+	m.no_iface = false;
+	CHECK(identify() == BTFW_RUNNING && b.anew && ready());
+	uint8_t rest[8];                                /* nothing of ours is left for the next reader */
+	CHECK(op_event(0, rest, sizeof rest, 100) < 0);
 
 	wstart(); slow = true;                          /* always 1.5 s late: known the first time, waited for from then on */
 	CHECK(load() == 0 && ready());

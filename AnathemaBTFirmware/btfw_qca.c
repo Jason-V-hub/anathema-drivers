@@ -132,14 +132,30 @@ static bool wcn_name(struct btfw *b, const uint8_t v[VERSION], bool patch, bool 
 	return b->ops->known(b->ctx, to);
 }
 
+/* macOS's service sends its commands to the interface (type 0x21), we send ours to the device (0x20). An adapter that takes only
+ * ours never goes On, and the service notes it down as broken and then uses no USB adapter any more, not even a good one
+ * (26C62, 2026-12-30). So it is asked here, and one that refuses stays with us. Only seen with a simulated one: what a real
+ * chip does is not known. No answer in time is no refusal */
+static bool wcn_hears(struct btfw *b)
+{
+	uint8_t reset[3] = { 0x03, 0x0c, 0 };
+	int n = b->ops->setup(b->ctx, 0x21, 0, 0, 0, reset, sizeof reset, BTFW_CMD_MS);
+	if (n < 0 && n != BTFW_TIMEOUT) {
+		btfw_say(b, "Qualcomm %08x: refuses commands sent the way macOS does it, not handed over", (unsigned)b->chip);
+		return false;
+	}
+	n = b->ops->event(b->ctx, b->evt, sizeof b->evt, 250);  /* the next reader must not get its answer */
+	return n >= 0 || n == BTFW_TIMEOUT;                     /* else it was pulled out */
+}
+
 static enum btfw_state wcn_identify(struct btfw *b, const uint8_t v[VERSION], uint8_t state)
 {
 	const uint8_t both = STATE_PATCHED | STATE_SETTINGS;
-	b->stays = true;
+	b->stays = b->anew = true;
 	/* it may say so though nothing is in, and be mute: then it is asked once more, and a mute one is nobody's adapter */
 	if ((state & both) == both) {
 		if (!btfw_settle_soon(b))
-			return BTFW_RUNNING;
+			return wcn_hears(b) ? BTFW_RUNNING : BTFW_REFUSED;
 		if (ask(b, REQ_STATE, &state, 1) || (state & both) == both)
 			return BTFW_FAILED;
 	}
@@ -317,7 +333,7 @@ static int wcn_load(struct btfw *b)
 	uint64_t end = b->ops->now_ms(b->ctx) + 5000;
 	for (int i = 0; i < 4 && b->ops->now_ms(b->ctx) < end; i++) {
 		if (!btfw_settle(b))
-			return 0;
+			return wcn_hears(b) ? 0 : -1;
 		b->ops->sleep(b->ctx, 250);
 	}
 	btfw_say(b, "no answer to a reset with both files in");
