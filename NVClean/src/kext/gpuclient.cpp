@@ -140,7 +140,6 @@ struct Chan {
     uint64_t cameAt;            // its place before that turn
     bool passed;                // another process's long job had the card on its turn
     uint32_t asks;              // EXECs that want to queue something behind the job it has out
-    bool pieces;                // seen at work in its own pause: its job has several long pieces, and the gate is only before the first
     uint64_t atWork;            // seen at work then, when it was to go off the runlist
     bool out;                   // its program is out: what it has queued never starts (shareThread)
     uint64_t runAt;             // RM refused to take it off or put it on: not before this again
@@ -694,14 +693,14 @@ static void shareThread(void *)
         }
         // Off the runlist go only those with a job past the gate that the card hasn't begun: the next one behind a long job. And whoever is still at
         // work in its own pause: its job has several pieces, and between two of them it can be stopped. RM answers for the one at work only when
-        // that piece ends, so that is asked only when it's known to have more
+        // that piece ends, so that is asked only when it's known to have more, by this very job: the next one of the same channel may be one piece without end
         bool atWork = false;
         auto cut = [&](Chan *x) {
             if (!gates()) return shut(x);
             if (!x->off) return false;
             if (x->cut) return true;
-            if (!nvc_accel_chan_inside(x->nv)) { x->pieces = false; return false; }
-            if (x == holder) return aside && (x->pieces || samePiecesLocked(x, now));
+            if (!nvc_accel_chan_inside(x->nv)) return false;
+            if (x == holder) return aside && samePiecesLocked(x, now);
             return aside || now < offUntil;
         };
         for (c = liveChans; c; c = c->nextLive) if (!c->yielding && !c->lost && !c->leaving && c->cut != cut(c) && now >= c->runAt) break;
@@ -723,7 +722,6 @@ static void shareThread(void *)
                 if (there && (!again || now < heldTill + 20 * kMsec)) { c->runAt = now + 5 * kMsec; continue; }
                 // Neither: it waits behind the one at work, and goes. With nobody at work it has only to tell that it's done
                 if (!on && !holdFrom) { c->runAt = now + 5 * kMsec; continue; }
-                if (again) c->pieces = true;
             }
             if (!shareAsk(c, !off)) { c->cut = off; if (off) c->cutAt = mk_now_ns(); }
             else c->runAt = mk_now_ns() + 100 * kMsec;      // RM refused: the others first, or none behind it came back

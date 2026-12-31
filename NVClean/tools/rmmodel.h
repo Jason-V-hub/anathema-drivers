@@ -88,6 +88,7 @@ int model_lenient, model_ignored;       /* gpumodel.h */
 int model_slow_ms;      /* channels made from now on have jobs of that length */
 int model_start_short;  /* but the job a channel starts with takes no time */
 int model_pieces;       /* a job has so many pieces of that length: between two of them others get in */
+int model_then_ms;      /* and once such a job is done, the channel's next ones have pieces of this length */
 int model_no_run;      /* channels whose jobs take so many ms: RM refuses to put them back on the runlist */
 int usleep(unsigned us);
 int model_sched_ms;       // so long takes each switch on the runlist
@@ -677,6 +678,7 @@ int model_gpu(void)
             if (ch->slow && modelMs() < ch->busyUntil) { ch->waiting = 1; break; }     /* it lets the others in meanwhile */
             if (ch->busyUntil && modelMs() < ch->busyUntil + (NvU64)model_report_ms) { ch->waiting = 1; break; }
             if (ch->busyUntil && ++ch->piece < model_pieces) { ch->busyUntil = 0; ch->waiting = 1; break; }
+            if (ch->piece && model_then_ms) ch->slow = model_then_ms;
             ch->busyUntil = 0; ch->piece = 0;
             CHECK(userd[USERD_GP_PUT / 4] < ch->entries);
             if (!gpuRead(ch->client, ch->gpfifo + ch->get * 8, e, 8) ||
