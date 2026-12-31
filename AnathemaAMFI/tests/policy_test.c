@@ -28,7 +28,7 @@ static uint64_t tp_now;
 static const char *tp_key;
 struct proc *proc_find_ident(struct proc_ident *i) { (void)i; return tp_target; }
 int proc_rele(struct proc *p) { (void)p; return ++tp_rele; }
-const char *proc_best_name(struct proc *p) { (void)p; return "someone"; }
+char *proc_best_name(struct proc *p) { (void)p; return (char *)"someone"; }
 int cs_restricted(struct proc *p) { (void)p; return tp_restricted; }
 unsigned int kauth_cred_getuid(void *c) { (void)c; return tp_uid; }
 void clock_get_uptime(uint64_t *t) { *t = tp_now; }

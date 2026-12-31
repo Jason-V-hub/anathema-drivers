@@ -554,7 +554,7 @@ SYSCTL_INT(_kern, OID_AUTO, anx_taskport_quiet, CTLFLAG_RD | CTLFLAG_LOCKED, &an
 struct proc_ident;
 extern struct proc *proc_find_ident(struct proc_ident *i);
 extern int proc_rele(struct proc *p);
-extern const char *proc_best_name(struct proc *p);
+extern char *proc_best_name(struct proc *p);
 extern int cs_restricted(struct proc *p);
 extern unsigned int kauth_cred_getuid(void *cred);
 extern void clock_get_uptime(uint64_t *t);
