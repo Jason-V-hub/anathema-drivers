@@ -136,6 +136,15 @@ static void tell(const char *line)
 #define START_FILE "/private/var/db/anathema-bdw.start"
 static const volatile bool *gEnding;                    // the Mac shuts down: its volumes may be gone, nothing is opened any more
 static uint32_t gKept;
+// Only open(2) looks at O_TRUNC, vnode_open() in a kext doesn't: the end of a longer record stayed behind the new one. On 12-31 the MacBook's file showed two refused
+// batches of the start before, and after a hang the last line would not have been the step it hung in
+static int emptied(vnode_t v, vfs_context_t c)
+{
+	struct vnode_attr a;
+	VATTR_INIT(&a);
+	VATTR_SET(&a, va_data_size, 0);
+	return vnode_setattr(v, &a, c);
+}
 static void keep()
 {
 	static bool told;
@@ -143,8 +152,10 @@ static void keep()
 	vfs_context_t c = vfs_context_create(nullptr);
 	vnode_t v = nullptr;
 	if (!c) return;
-	int e = vnode_open(START_FILE, FREAD | FWRITE | O_CREAT | O_NOFOLLOW | (gKept ? 0 : O_TRUNC), 0644, 0, &v, c);
+	int e = vnode_open(START_FILE, FREAD | FWRITE | O_CREAT | O_NOFOLLOW, 0644, 0, &v, c);
 	if (!e) {
+		const int old = gKept || !vnode_isreg(v) ? 0 : emptied(v, c);
+		if (old) HLOG(START_FILE ": %d, lines of an older start may follow this one's", old);
 		uio_t u = vnode_isreg(v) ? uio_create(1, gKept, UIO_SYSSPACE, UIO_WRITE) : nullptr;
 		e = u ? 0 : EINVAL;
 		if (u) {
