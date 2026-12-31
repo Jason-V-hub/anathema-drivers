@@ -37,10 +37,13 @@ void bdwFault(void *c, const char *what)
 	if (sscanf(what, "mute=%d", &s->mute) > 0) s->muteLate = false;       // so many batches get no answer at all, then it answers again
 	if (sscanf(what, "mutelate=%d", &s->mute) > 0) s->muteLate = true;    // the same with all of their commands done
 	if (w == "fresh") s->fresh = true;                                            // it always sees the newest directory entry
+	s->wakeNever = w == "wakenever";                   // the engine's part of the chip never says that it is awake
+	s->wakeUs = 20; sscanf(what, "wakelate=%u", &s->wakeUs);              // it says so after so many us
+	s->forgets = w == "forgets";                       // its sleep loses the ring's registers
 	s->oddIn = !strncmp(what, "odd=", 4) ? (uint32_t)atoi(what + 4) : 0;
 }
 void bdwSaid(void *c, char *to, size_t n)
 {
 	Sim *s = (Sim *)c;
-	snprintf(to, n, "violations %d last '%s' clearings %d resets %d interrupts %d faults %d read-only %d old directory entries %d%s", s->violations, s->last, s->jobs, s->resets, s->irqs, s->faults, s->roWrites, s->staleDirs, s->hung ? " HUNG" : "");
+	snprintf(to, n, "naps %u acted %u violations %d last '%s' clearings %d resets %d interrupts %d faults %d read-only %d old directory entries %d%s", s->naps, (unsigned)s->acted, s->violations, s->last, s->jobs, s->resets, s->irqs, s->faults, s->roWrites, s->staleDirs, s->hung ? " HUNG" : "");
 }
