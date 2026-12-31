@@ -16,6 +16,8 @@
 #include "desk.h"
 #include "desk_watch.h"
 #include "hgt.h"
+#include "hsw_user.h"
+#include "names.h"
 
 static IOPCIDevice *pci;
 static const volatile bool *stopAsked;          // the kext is going
@@ -55,7 +57,7 @@ bool hswDeskMay(IOPCIDevice *device, const volatile bool *stop)
 	char why[128] = {}, id[32];
 	int card = kCardStart;
 	pci = device; stopAsked = stop;
-	const bool force = mk_boot_arg("anhswdesk", 0) == 1;           // tries it whatever the record says, which is then forgotten
+	const bool force = mk_boot_arg(HSW_ARG "desk", 0) == HSW_DESK_FORCE;           // tries it whatever the record says, which is then forgotten
 	snprintf(id, sizeof id, "8086:%04x/%04x:%04x", pci->configRead16(kIOPCIConfigDeviceID), pci->configRead16(kIOPCIConfigSubSystemVendorID), pci->configRead16(kIOPCIConfigSubSystemID));
 	const int use = persist_accel_start(true, force, id, &card, why, sizeof why);
 	kept = use == kAccelUse;
@@ -65,7 +67,7 @@ bool hswDeskMay(IOPCIDevice *device, const volatile bool *stop)
 		return kept = false;
 	}
 	if (use == kAccelUse || force) nameAccelerator(), pipeFlag(true);
-	if (use == kAccelUse || force) { mk_log("desktop: tried on the chip%s", force ? " (anhswdesk=1, no record)" : ""); return true; }
+	if (use == kAccelUse || force) { mk_log("desktop: tried on the chip%s", force ? " (" HSW_ARG "desk=1, no record)" : ""); return true; }
 	if (use == kAccelNoRecord) mk_log("desktop: no record of it can be kept on the disk: software in this start");
 	else if (use == kAccelRests) mk_log("desktop: %s: software in this start, the next one tries once more", why);
 	else mk_log("desktop: it failed twice (%s): off until the driver is updated or /private/var/db/" ACCEL_NAME ".accel is deleted", why);
@@ -122,17 +124,40 @@ static void nameAccelerator()
 }
 
 // how many screens answered; 0: there is none yet, -1: they don't know the question
-static int ask(IntelDesk *now)
+static int ask(IntelDesk *now, uint64_t *handed)
 {
 	IOService *fb[kHswScreens];
 	const uint32_t n = hswDeskScreens(fb);
 	int r = n ? -1 : 0;
 	for (uint32_t i = 0; i < n; i++) {
 		IntelDesk one = {};
-		if (fb[i]->callPlatformFunction(kIntelDeskAsk, false, &one, nullptr, nullptr, nullptr) == kIOReturnSuccess) hswDeskAdd(now, one), r = r < 0 ? 1 : r + 1;
+		uint64_t given = 0;
+		if (fb[i]->callPlatformFunction(kIntelDeskAsk, false, &one, &given, nullptr, nullptr) == kIOReturnSuccess) hswDeskAdd(now, one), *handed += given, r = r < 0 ? 1 : r + 1;
 		fb[i]->release();
 	}
+#ifdef DESK_PLANT_NOPICTURE             // never-ship: for the rehearsal of the way back
+	now->frames = 0;
+#endif
 	return r;
+}
+
+// What the chip had done at which time until WindowServer's first picture, on the driver's device where anybody can read it: "5 s 3/3" is
+// 3 jobs handed in and 3 finished after 5 s. From this and nothing else can one tell a chip that stands still from a compiler at work
+static void tellSteps(const HswDesk &d, const IntelDesk &now, uint64_t t, const AccelJobs &jobs)
+{
+	static uint64_t open, told;
+	static char text[600];
+	static bool done;
+	if (!now.serverAt) return;
+	if (now.serverAt != open) { open = now.serverAt; told = 0; done = false; text[0] = 0; }
+	const uint64_t s = (t - open) / 1000000000;
+	const size_t n = strlen(text);
+	if (done || (s < told + 1 && !d.first) || n > sizeof text - 60) return;
+	told = s < 10 ? s : s + 2;
+	snprintf(text + n, sizeof text - n, d.first ? "%s%llu s %u/%u PICTURE" : "%s%llu s %u/%u", n ? ", " : "", s, jobs.submitted, jobs.finished);
+	if (d.first) done = true;
+	pci->setProperty("AnathemaDeskSteps", text);
+	if (done) mk_log("desktop: %s", text);
 }
 
 static void watch(void *)
@@ -157,19 +182,23 @@ static void watch(void *)
 			break;
 		}
 		IntelDesk now = {};
-		const int asked = ask(&now);
+		uint64_t handed = 0;
+		const int asked = ask(&now, &handed);
 		if (!asked) continue;
 		if (asked < 0) break;
 		hswDeskSame(&now, d, asked);
 		const uint64_t t = mk_now_ns(), first = d.first;
 		const AccelJobs jobs = accelJobsUnpack(nvc_server_jobs());
-		const HswDeskSays s = hswDeskLook(&d, now, t, jobs, HGT_JOB_ALONE_MS);     // no job may take longer, not even one that nobody waits for
+		const HswDeskSays s = hswDeskLook(&d, now, t, jobs, handed, HGT_JOB_ALONE_MS);     // no job may take longer, not even one that nobody waits for
+		tellSteps(d, now, t, jobs);
 		if (!first && d.first) mk_log("desktop: first picture %llu ms after WindowServer's open", (d.first - d.seen) / 1000000);
 		if (s == kDeskPlain) mk_log("desktop: WindowServer draws in software (the shared cache or com.apple.CoreDisplay.plist)");
 		if (s == kDeskGood) mk_log("desktop: good");
-		if (s == kDeskStuck || s == kDeskTooSlow) {
-			accel_no_picture_log(s == kDeskStuck ? kAccelStuck : kAccelTooSlow, t - d.from, accelPictureLimitNs(d.firstOpen, kDeskFirstPictureNs), d.firstOpen, jobs);
-			if (s == kDeskStuck) failed("no picture came from the chip");
+		if (s == kDeskStuck || s == kDeskTooSlow || s == kDeskLoops || s == kDeskNotShown) {
+			if (s != kDeskLoops) accel_no_picture_log(s == kDeskTooSlow ? kAccelTooSlow : kAccelStuck, t - d.from, accelPictureLimitNs(d.firstOpen, kDeskFirstPictureNs), d.firstOpen, jobs);
+			if (s == kDeskLoops) failed("WindowServer ended twice within seconds");
+			else if (s == kDeskStuck) failed("no picture came from the chip");
+			else if (s == kDeskNotShown) failed("WindowServer's pictures did not get to the screen");
 			else failed("no picture came in time, the PC is slow", true);
 			proc_t p = proc_find(now.pid);
 			if (!p) break;

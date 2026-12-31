@@ -8,6 +8,7 @@ ${CXX:-c++} -std=gnu++17 -g -O2 -Wall hgt_test.cpp ../hgt.cpp ../hgt_eu.cpp ../h
 ${CXX:-c++} $F accel_test.cpp ../accel_hsw.cpp ../hgt.cpp ../hgt_eu.cpp ../hgt_parse.cpp -o "$B/accel_test"
 ${CXX:-c++} $F cut_test.cpp ../hgt.cpp ../hgt_eu.cpp ../hgt_parse.cpp -o "$B/cut_test"
 ${CXX:-c++} $F parse_test.cpp ../hgt_parse.cpp -o "$B/parse_test"
+${CXX:-c++} $F -DHGT_GEN=8 parse8_test.cpp ../hgt_parse.cpp -o "$B/parse8_test"
 ${CXX:-c++} $F desk_test.cpp -o "$B/desk_test"
 "$B/desk_test"
 "$B/hgt_test" "$@"
@@ -18,3 +19,4 @@ ${CXX:-c++} $F -DAGPU_USER_QUARTERS=3 -DAGPU_USER_ID=hswUserOf -I"$B/inc" -I. li
 "$B/limit_test"
 
 "$B/parse_test" 5
+"$B/parse8_test" 5

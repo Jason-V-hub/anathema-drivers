@@ -5,16 +5,42 @@
 #include "../shared/intel_desk.h"
 #include "../NVClean/src/kext/accelstate.h"
 
-enum HswDeskSays { kDeskNothing, kDeskThere, kDeskGone, kDeskGoneAfterSome, kDeskGood, kDeskPlain, kDeskStuck, kDeskTooSlow };
+enum HswDeskSays { kDeskNothing, kDeskThere, kDeskGone, kDeskGoneAfterSome, kDeskGood, kDeskPlain, kDeskStuck, kDeskTooSlow, kDeskLoops, kDeskNotShown };
 struct HswDesk {
 	uint64_t seen, base, first, firstOpen;
 	uint64_t from;                  // the wait for the first picture counts from here: the open, or when a monitor came
 	bool here, good, plain, dark;
 	int pid;
+	uint64_t openAt, goneAt;        // the last WindowServer's own time, with a monitor or without
+	int openPid;
+	uint32_t shortLives;
+	uint64_t handedBefore;          // pictures given to the screens when this wait began
+	uint64_t handedAt;              // when the first of this wait was
 };
 // The first picture needs the Metal layer's shaders translated and compiled once, which takes this chip's compiler up to 88 s. A PC that is
 // slow to the first WindowServer gets longer (accelPictureLimitNs)
 static const uint64_t kDeskFirstPictureNs = 180000000000ull;
+// But most of that is the compiler, and the chip has nothing to do then. Finished jobs say nothing about the picture: seen on the HD 4600 with an
+// empty cache are one job, 25 s of silence and the picture, and also 9 small jobs in 4 s and then the silence. (12 s from the third job on were
+// a verdict once, and took the chip away from a PC on which nothing was wrong.) So the long wait ends early only for what is a fault: a job that
+// stands still, at the card's own limit; and a picture that WindowServer gave to the screen and that isn't shown after kDeskShowNs. A chip that
+// was given no job at all gets kDeskAskNs. Both longer on a PC that was slow to the first WindowServer
+static const uint64_t kDeskShowNs = 12000000000ull, kDeskAskNs = 30000000000ull;
+static inline uint64_t hswDeskAtLeast(uint64_t least, uint64_t firstOpen)
+{
+	const uint64_t part = firstOpen / 4;
+	return part < least ? least : part < kAccelFirstPictureNs ? part : kAccelFirstPictureNs;
+}
+static inline HswDeskSays hswDeskNoPicture(HswDesk *d, uint64_t t, const AccelJobs &jobs, uint64_t handed, uint32_t jobLimitMs)
+{
+	if (jobs.known) {
+		if (jobs.out && jobs.ageMs > jobLimitMs) return kDeskStuck;
+		if (!jobs.submitted && t - d->from >= hswDeskAtLeast(kDeskAskNs, d->firstOpen)) return kDeskTooSlow;
+	}
+	if (!d->handedAt && handed > d->handedBefore) d->handedAt = t;
+	if (d->handedAt && t - d->handedAt >= hswDeskAtLeast(kDeskShowNs, d->firstOpen)) return kDeskNotShown;
+	return t - d->from < accelPictureLimitNs(d->firstOpen, kDeskFirstPictureNs) ? kDeskNothing : kDeskTooSlow;
+}
 
 // One chip, up to three screens, and one WindowServer that has them all: what hswDeskLook() is told. A screen without a monitor says
 // nothing while another has one
@@ -50,10 +76,27 @@ template <class F> static inline int hswDeskMarkAll(uint32_t n, bool start, int 
 	return r;
 }
 
-static inline HswDeskSays hswDeskLook(HswDesk *d, const IntelDesk &now, uint64_t t, const AccelJobs &jobs, uint32_t jobLimitMs)
+// WindowServer that ends again and again within seconds never comes to the limit for its first picture, as each one's wait begins anew: the
+// person would see a black screen for good. The rule is NVClean's (accelServerGone). It is asked when another one opens: the same one may
+// close and open, and the last one of a shutdown has no next. One that draws in software doesn't end because of the chip
+static inline bool hswDeskAgain(HswDesk *d, const IntelDesk &now, uint64_t t)
+{
+	if (!now.serverAt) {
+		if (d->openAt && !d->goneAt) d->goneAt = t;
+		return false;
+	}
+	if (d->openAt && now.pid == d->openPid) { d->goneAt = 0; return false; }
+	const uint64_t end = d->goneAt ? d->goneAt : now.serverAt;
+	const bool loops = d->openAt && !d->plain && accelServerGone(d->shortLives, end - d->openAt);
+	d->openAt = now.serverAt, d->openPid = now.pid, d->goneAt = 0;
+	return loops;
+}
+
+static inline HswDeskSays hswDeskLook(HswDesk *d, const IntelDesk &now, uint64_t t, const AccelJobs &jobs, uint64_t handed, uint32_t jobLimitMs)
 {
 	// Without a monitor WindowServer draws nothing: as good as not there. Else a PC whose monitor is switched on after some minutes, or
 	// that is switched off at its button because the screen is black, would lose the chip for that
+	if (hswDeskAgain(d, now, t)) return kDeskLoops;
 	const bool dark = now.serverAt && now.dark;
 	if (!now.serverAt || dark) {
 		const bool was = (d->here || (dark && !d->dark)) && !d->good && !d->plain;
@@ -65,6 +108,7 @@ static inline HswDeskSays hswDeskLook(HswDesk *d, const IntelDesk &now, uint64_t
 		d->from = d->dark ? t : now.serverAt;
 		d->here = true, d->plain = d->dark = false;
 		d->seen = now.serverAt, d->pid = now.pid, d->base = now.frames, d->first = 0;
+		d->handedBefore = handed, d->handedAt = 0;
 		return d->good ? kDeskNothing : kDeskThere;
 	}
 	if (now.frames != d->base) {
@@ -74,10 +118,7 @@ static inline HswDeskSays hswDeskLook(HswDesk *d, const IntelDesk &now, uint64_t
 		return kDeskGood;
 	}
 	if (d->good || d->plain) return kDeskNothing;
-	if (now.pipe) {
-		const AccelWait w = accelNoPicture(t - d->from, kDeskFirstPictureNs, accelPictureLimitNs(d->firstOpen, kDeskFirstPictureNs), jobs, jobLimitMs);
-		return w == kAccelStuck ? kDeskStuck : w == kAccelTooSlow ? kDeskTooSlow : kDeskNothing;
-	}
+	if (now.pipe) return hswDeskNoPicture(d, t, jobs, handed, jobLimitMs);
 	if (t - d->from < kAccelNoPipeNs) return kDeskNothing;
 	d->plain = true;                                // the shared cache or com.apple.CoreDisplay.plist make it draw in software: nothing against the chip
 	return kDeskPlain;

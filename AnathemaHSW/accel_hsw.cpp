@@ -59,9 +59,9 @@ uint64_t nvc_accel_features(void)
 int nvc_accel_device_info(nvc_accel_conn *, struct agpu_device_info *o)
 {
 	*o = agpu_device_info{};
-	o->chipset = 0x75; o->platform = AGPU_PLATFORM_IGP; o->vendor_id = 0x8086; o->device_id = devId; o->pci_dev = 2;
-	o->gpc_count = 1; o->tpc_count = 2;
-	const char *a = "Intel Haswell graphics (GT2)", *b = "HSW GT2";
+	o->chipset = HGT_GEN == 8 ? 0x80 : 0x75; o->platform = AGPU_PLATFORM_IGP; o->vendor_id = 0x8086; o->device_id = devId; o->pci_dev = 2;
+	o->gpc_count = 1; o->tpc_count = HGT_GEN == 8 ? 6 : 2;
+	const char *a = HGT_GEN == 8 ? "Intel HD Graphics 6000 (Broadwell GT3)" : "Intel Haswell graphics (GT2)", *b = HGT_GEN == 8 ? "BDW GT3" : "HSW GT2";
 	for (int i = 0; (o->name[i] = a[i]); i++) {}
 	for (int i = 0; (o->chip[i] = b[i]); i++) {}
 	return AGPU_OK;
@@ -72,9 +72,9 @@ int nvc_accel_getparam(nvc_accel_conn *, uint64_t p, uint64_t *v)
 	case AGPU_PARAM_PCI_VENDOR: *v = 0x8086; return AGPU_OK;
 	case AGPU_PARAM_PCI_DEVICE: *v = devId; return AGPU_OK;
 	case AGPU_PARAM_BUS_TYPE: *v = 2; return AGPU_OK;
-	case AGPU_PARAM_CHIPSET_ID: *v = 0x75; return AGPU_OK;
+	case AGPU_PARAM_CHIPSET_ID: *v = HGT_GEN == 8 ? 0x80 : 0x75; return AGPU_OK;
 	case AGPU_PARAM_FB_SIZE: case AGPU_PARAM_VRAM_BAR_SIZE: case AGPU_PARAM_VRAM_USED: case AGPU_PARAM_HAS_VMA_TILEMODE: *v = 0; return AGPU_OK;
-	case AGPU_PARAM_GRAPH_UNITS: *v = 1 | 2 << 8; return AGPU_OK;
+	case AGPU_PARAM_GRAPH_UNITS: *v = 1 | (HGT_GEN == 8 ? 6 : 2) << 8; return AGPU_OK;
 	case AGPU_PARAM_VA_KERNEL_START: *v = 0; return AGPU_OK;
 	case AGPU_PARAM_VA_BITS: *v = VA_BITS; return AGPU_OK;
 	case AGPU_PARAM_GPFIFO_ENTRIES: *v = OUT_MAX * HGT_JOB_BATCHES; return AGPU_OK;

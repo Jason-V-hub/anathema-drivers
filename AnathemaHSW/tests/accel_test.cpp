@@ -138,7 +138,13 @@ int main()
 		{ const uint32_t ids[] = {0, 88, 89, 501}; for (uint64_t level : {0ull, 1ull, 2ull, 3ull, 4ull, 1ull << 32}) for (uint32_t uid : ids) for (uint32_t real : ids) for (uint32_t saved : ids) {
 			const bool desk = (uid == 88 && real == 88 && saved == 88) || (uid == 88 && real == 0 && saved == 0); CHECK(hswMayOpen(level, uid, real, saved) == (level && (uid == 0 || level == 3 || (level == 2 && desk)))); CHECK(hswUserId(uid, real, saved) == (desk ? 88 : real)); } }
 		CHECK(hswMayOpen(2, 88, 0, 0) && !hswMayOpen(1, 88, 0, 0) && !hswMayOpen(2, 88, 0, 501) && !hswMayOpen(2, 88, 0, 88) && !hswMayOpen(2, 88, 88, 0) && !hswMayOpen(2, 88, 88, 501) && hswMayOpen(2, 88, 88, 88) && !hswMayOpen(2, 88, 501, 0) && !hswMayOpen(2, 88, 501, 501) && !hswMayOpen(2, 501, 0, 0) && !hswMayOpen(0, 0, 0, 0));
+		// anhswdesk=2 holds the desktop off: every id may open as before except WindowServer's two forms, and the desktop is wanted at no level; 0 and 1 change nothing
+		{ const uint32_t ids[] = {0, 88, 89, 501}; for (uint64_t level = 0; level < 5; level++) for (uint64_t desk = 0; desk < 4; desk++) { CHECK(hswDesktopOn(level, desk) == (level >= 2 && desk != 2));
+			for (uint32_t uid : ids) for (uint32_t real : ids) for (uint32_t saved : ids) CHECK(hswMayOpenNow(level, desk, uid, real, saved) == (hswMayOpen(level, uid, real, saved) && !(desk == 2 && uid == 88 && real == saved && (real == 88 || !real)))); } }
+		CHECK(!hswMayOpenNow(3, 2, 88, 0, 0) && !hswMayOpenNow(3, 2, 88, 88, 88) && hswMayOpenNow(3, 2, 501, 501, 501) && hswMayOpenNow(3, 2, 0, 0, 0) && !hswMayOpenNow(1, 2, 501, 501, 501) && hswMayOpenNow(3, 0, 88, 0, 0));
 		CHECK(hswUserId(88, 0, 0) == 88 && hswUserId(88, 501, 0) == 501 && hswUserId(0, 88, 0) == 88 && hswUserId(0, 0, 0) == 0 && hswUserId(0, 501, 0) == 501 && hswUserId(88, 0, 501) == 0);
+		// a start in stages that draws the desktop has its answer within WindowServer's 30 s; one that is only watched keeps its pauses
+		CHECK(hswFirstWaitS(true) * 1000 + 7 * hswStagePauseMs(true) < 15000 && hswFirstWaitS(false) == 120 && hswStagePauseMs(false) == 3000);
 		// the driver stops while both are connected
 		nvc_accel_conn *early; CHECK(!nvc_accel_open(&early));
 		hswLock(); hswAccelUse(nullptr, 0); hgtStop(h); hswUnlock(); h = nullptr;

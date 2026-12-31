@@ -11,7 +11,14 @@
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/pci/IOPCIDevice.h>
 
+#ifdef KERNEL
+// Up to "started" the lines are kept too, for the property "AnathemaFB start" (ioreg): a verbose first start of macOS fills the
+// kernel's log (512 KB) within a minute, and what the panel answered is the first thing it drops
+void fbLog(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+#define FB_LOG(fmt, ...) fbLog("AnathemaFB: " fmt "\n", ##__VA_ARGS__)
+#else
 #define FB_LOG(fmt, ...) IOLog("AnathemaFB: " fmt "\n", ##__VA_ARGS__)
+#endif
 
 enum FBKind { kFBNone = 0, kFBBochs, kFBIntelHSW, kFBIntelGen9, kFBVirtio, kFBSvga, kFBAmd, kFBIntelGen12 };
 
@@ -21,6 +28,8 @@ enum FBKind { kFBNone = 0, kFBBochs, kFBIntelHSW, kFBIntelGen9, kFBVirtio, kFBSv
 
 struct FBHW {
 	FBKind kind;
+	bool bdw;                         // kind is kFBIntelHSW, but Broadwell (anfbbdw=1): 8-byte GTT entries, other clocks and interrupts
+	bool staysLit;                    // anfbbdw=2, for the first starts on a real one: the panel is never switched off, whatever macOS asks for
 	IOPCIDevice *pci;
 	uint16_t deviceID;
 
@@ -190,6 +199,7 @@ uint32_t amdLook(FBHW *h);                                         // called aga
 
 // hw_intel.cpp
 FBKind intelKind(uint16_t did);
+bool intelBroadwell(uint16_t did);
 bool intelProbe(FBHW *h);          // reads what the firmware left running; false = leave it to IONDRV
 bool intelStart(FBHW *h);          // EDID, mode list, cursor buffer
 uint32_t intelHeads(FBHW *h);      // framebuffers this chip needs, known after the first one's intelStart
@@ -204,8 +214,10 @@ void intelFree(FBHW *h);
 bool intelSetsModes(FBHW *h);      // real mode sets, power and interrupts (Haswell with an external monitor)
 bool intelPower(FBHW *h, bool on);
 struct PanelIO intelPanelIO(FBHW *h);  // the display registers, for the panel's light (panel_light.h)
+bool intelFenceBack(FBHW *h);     // Broadwell's tiled picture: true where there is none
 bool intelWake(FBHW *h);          // intelPower(on) out of a system sleep
 bool intelInterrupts(FBHW *h);    // a vertical blank from the chip; hot plug only with real mode sets
+bool intelPanel(FBHW *h);         // Broadwell's own panel, and it can be switched
 bool intelSwitches(FBHW *h);      // Gen9 with kANFBGen9Off: only the output's power, at the firmware's timing
 bool intelDark(FBHW *h);          // it was to come on and didn't, and another try makes sense (a DisplayPort monitor that is slow or off)
 void intelIrqEnable(FBHW *h, bool on);
@@ -224,12 +236,14 @@ IOReturn intelFlipShow(FBHW *h, AnaScanoutFrame *f);
 bool intelFlipDone(FBHW *h, uint64_t seq);
 uint64_t intelFlipFrames(FBHW *h);                                 // shown since the start
 void intelCopied(FBHW *h);                                         // the accelerator copied one into software's screen
+uint64_t intelFlipHanded(FBHW *h);                                 // given to intelFlipShow while the screen was on, shown or not
 bool intelFlipAsked(FBHW *h, bool forget);                         // for the pipe's memory, since the last forget
 bool intelMark(FBHW *h, uint32_t sid, uint64_t seq, bool start);    // the 3D side draws into a surface (AnaBusyMarks.h). false: no room
 bool intelSurfaceBusy(FBHW *h, uint32_t sid, uint64_t *mark);
 void intelMarksReset(FBHW *h);                                     // another WindowServer
 void intelFlipHome(FBHW *h, bool program);                         // software's screen again
 bool intelIrqCheck(FBHW *h);
+const char *intelGoneNews(FBHW *h);      // once a second: a line for the log, or nullptr
 uint32_t intelDry(FBHW *h);               // frames with a FIFO underrun so far
 const uint32_t *intelIrqSaw(FBHW *h);     // the six words it found, for the log
 void intelFlipCheck(FBHW *h);                                      // once a second: the plane shows what was asked for
@@ -247,5 +261,6 @@ void gen12BacklightSet(FBHW *h, uint32_t level, uint32_t maxLevel);   // level 0
 uint32_t gen12BacklightGet(FBHW *h, uint32_t maxLevel);
 
 // shared helpers (AnathemaFB.cpp)
+uint32_t fbReadPhys(uint64_t pa);           // one register of a device that isn't ours; all ones when it can't be mapped
 bool fbMapBar(FBHW *h, uint32_t barReg, IOMemoryMap **map, volatile uint8_t **va, IOPhysicalAddress *pa, uint64_t *len);
 void fbClearSurface(FBHW *h, uint64_t bytes);

@@ -5,8 +5,12 @@
 // Copyright (C) 2016 Intel Corporation). Unlike i915, a batch that isn't approved doesn't run at all, and unknown commands aren't approved.
 #include "hgt_parse.h"
 #include "hgt_regs.h"
+#ifndef HGT_GEN
+#define HGT_GEN 7                       // 8: Broadwell, the same file compiled a second time
+#endif
 
 namespace {
+#if HGT_GEN == 7
 // Lengths of the 3DSTATE commands 0x7800 on, 0: not allowed. The length in the command has to be this one: whether the chip believes
 // the command or knows better isn't said anywhere, and if the two disagreed it would run operands that nobody checked
 const uint8_t kLen78[] = {
@@ -15,6 +19,25 @@ const uint8_t kLen78[] = {
 	8, 2, 0, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
 	2, 2, 2, 2, 
 };
+// Where the counters of a dispatch are: the threads of a group, first and end of X, Y and Z. Where the dynamic state's base is in STATE_BASE_ADDRESS
+enum { W_LEN = 11, W_THREADS = 2, S_DYNAMIC = 3, PC_HEAD = 0 };
+#define W_FROM(i) (3 + 2 * (i))
+#define W_TO(i) (4 + 2 * (i))
+#else
+// The same for Broadwell (lengths: Mesa's genxml/gen80.xml, MIT)
+const uint8_t kLen78[] = {
+	0, 0, 0, 0, 3, 8, 5, 5, 0, 0, 5, 0, 2, 2, 2, 2,
+	9, 10, 4, 4, 2, 11, 11, 11, 2, 11, 11, 9, 4, 9, 5, 4,
+	12, 2, 0, 2, 2, 0, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+	2, 2, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 2, 2, 2, 2, 3, 2,
+	5, 11, 5,
+};
+enum { W_LEN = 15, W_THREADS = 4, S_DYNAMIC = 6, PC_HEAD = 2, OP_COPY_MEM = 0x2e, OP_SEMAPHORE_WAIT = 0x1c };
+const uint8_t kFrom[] = {5, 8, 11}, kTo[] = {7, 10, 12};
+#define W_FROM(i) kFrom[i]
+#define W_TO(i) kTo[i]
+#endif
 struct Range { uint16_t a, b; };
 const Range kLoad[] = {                 // may be loaded: predicate sources and result, 3DPRIM_*, GPGPU_DISPATCHDIM*, general purpose, SO_WRITE_OFFSET
 	{0x2400, 0x241c}, {0x2420, 0x2420}, {0x2430, 0x2440}, {0x2500, 0x2508}, {0x2600, 0x267c}, {0x5280, 0x528c},
@@ -60,7 +83,11 @@ int cut(HgtParse *p)
 {
 	if (p->at == p->start) return HP_OK;
 	if (!put(p, MI(OP_BATCH_END, 0)) || (p->at & 1 && !put(p, 0))) return no(p, 0, 0, "copy too long", HP_LONG);
+#if HGT_GEN == 8
+	if (!ring(p, MI(OP_BATCH_START, 1) | MI_BATCH_PPGTT) || !ring(p, p->base + p->start * 4) || !ring(p, 0)) return no(p, 0, 0, "too many pieces", HP_LONG);
+#else
 	if (!ring(p, MI(OP_BATCH_START, 0) | MI_BATCH_NON_SECURE) || !ring(p, p->base + p->start * 4)) return no(p, 0, 0, "too many pieces", HP_LONG);
+#endif
 	p->start = p->at;
 	return HP_OK;
 }
@@ -96,12 +123,12 @@ int split(HgtParse *p, const uint32_t *d, bool *done)
 	uint32_t from[3], len[3], n[3] = {1, 1, 1};             // X, Y, Z
 	uint64_t groups = 1;
 	for (int i = 0; i < 3; i++) {
-		from[i] = d[3 + 2 * i];
-		if (d[4 + 2 * i] <= from[i]) return HP_OK;
-		len[i] = d[4 + 2 * i] - from[i];
+		from[i] = d[W_FROM(i)];
+		if (d[W_TO(i)] <= from[i]) return HP_OK;
+		len[i] = d[W_TO(i)] - from[i];
 		groups = groups > ~0ull / len[i] ? ~0ull : groups * len[i];
 	}
-	const uint32_t threads = ((d[2] & 63) + 1) * ((d[2] >> 8 & 63) + 1) * ((d[2] >> 16 & 63) + 1);
+	const uint32_t threads = ((d[W_THREADS] & 63) + 1) * ((d[W_THREADS] >> 8 & 63) + 1) * ((d[W_THREADS] >> 16 & 63) + 1);
 	if ((!p->fine && !p->every && groups < HP_SPLIT_FROM) || p->marks >= HP_MARKS_THIN) return HP_OK;
 	uint64_t want = (groups > 1 << 20 ? 1 << 20 : groups) * threads / HP_SPLIT_THREADS, most = p->fine || groups >= HP_SPLIT_MORE * 1024 ? HP_SPLIT_MORE : groups >= HP_SPLIT * 1024 ? groups / 1024 : HP_SPLIT;
 	if (want > most) want = most;
@@ -114,17 +141,17 @@ int split(HgtParse *p, const uint32_t *d, bool *done)
 	}
 	if (n[0] * n[1] * n[2] == 1) return HP_OK;
 	static const uint32_t end[2] = {MEDIA_STATE_FLUSH, 0};  // as programs put it behind each dispatch
-	uint32_t w[11];
+	uint32_t w[W_LEN];
 	bool full = false;
-	for (int i = 0; i < 11; i++) w[i] = d[i];
+	for (int i = 0; i < W_LEN; i++) w[i] = d[i];
 	for (uint32_t z = 0; z < n[2]; z++) for (uint32_t y = 0; y < n[1]; y++) for (uint32_t x = 0; x < n[0]; x++) {
 		const uint32_t at[3] = {x, y, z};
 		if (x | y | z) { put(p, end, 2, &full); if (full) return HP_LONG; if (const int e = mark(p)) return e; if (!again(p)) return HP_LONG; }
 		for (int i = 0; i < 3; i++) {
-			w[3 + 2 * i] = from[i] + (uint32_t)((uint64_t)len[i] * at[i] / n[i]);
-			w[4 + 2 * i] = from[i] + (uint32_t)((uint64_t)len[i] * (at[i] + 1) / n[i]);
+			w[W_FROM(i)] = from[i] + (uint32_t)((uint64_t)len[i] * at[i] / n[i]);
+			w[W_TO(i)] = from[i] + (uint32_t)((uint64_t)len[i] * (at[i] + 1) / n[i]);
 		}
-		put(p, w, 11, &full);
+		put(p, w, W_LEN, &full);
 	}
 	p->splits++;
 	*done = true;
@@ -150,6 +177,7 @@ const char *mathOk(const uint32_t *d, uint32_t n)
 // Everything a PIPE_CONTROL of a client may say: flushes, invalidations, stalls, and a write into its own memory
 const uint32_t PC_OK = 0x3f | 1 << 7 | 1 << 9 | 7 << 10 | 1 << 13 | 3 << 14 | 1 << 16 | 1 << 20;
 
+#if HGT_GEN == 7
 // Length of a render command, 0: not allowed. low: which of the header's bits below 16 may be set beside the length
 uint32_t renderLen(uint32_t h, uint32_t *low)
 {
@@ -179,6 +207,75 @@ uint32_t renderLen(uint32_t h, uint32_t *low)
 	default: return c >= 0x7800 && c - 0x7800 < sizeof kLen78 ? kLen78[c - 0x7800] : 0;
 	}
 }
+#else
+uint32_t renderLen(uint32_t h, uint32_t *low)
+{
+	uint32_t c = h >> 16, n = (h & 0xff) + 2;
+	*low = 0xff;
+	switch (c) {
+	case PIPELINE_SELECT >> 16: *low = 3; return (h & 3) == 1 || (h & 3) == 3 ? 0 : 1;
+	case 0x680b: *low = 1; return 1;
+	case STATE_BASE_ADDRESS >> 16: return 16;
+	case MEDIA_VFE_STATE >> 16: return 9;
+	case MEDIA_CURBE_LOAD >> 16: case MEDIA_INTERFACE_DESCRIPTOR_LOAD >> 16: return 4;
+	case MEDIA_STATE_FLUSH >> 16: return 2;
+	case GPGPU_WALKER >> 16: *low |= 0x500; return W_LEN;
+	case 0x7b00: *low |= 0x700; return 7;
+	case PIPE_CONTROL >> 16: return 6;
+	case 0x7808: return n >= 5 && n <= 1 + 4 * 33 && n % 4 == 1 ? n : 0;
+	case 0x7809: return n >= 3 && n <= 1 + 2 * 34 && n % 2 == 1 ? n : 0;
+	case 0x780c: *low |= 0x100; return 2;
+	case 0x7815: case 0x7816: case 0x7817: case 0x7819: case 0x781a: *low |= 0x7f00; return 11;       // constants: cached how
+	case 0x7900: *low |= 0xc000; return 4;
+	case 0x7908: case 0x790a: return 3;
+	case 0x7912: case 0x7913: case 0x7914: case 0x7915: case 0x7916: return 2;
+	case 0x7917: *low = 0x1ff; n = (h & 0x1ff) + 2; return n >= 3 && n <= 3 + 2 * 128 && n % 2 == 1 ? n : 0;
+	case 0x7918: return 8;
+	case 0x791c: return 9;                                  // sample pattern
+	default: return c >= 0x7800 && c - 0x7800 < sizeof kLen78 ? kLen78[c - 0x7800] : 0;
+	}
+}
+// The dword of a command that starts a 48-bit address; each command's list ends with 0
+struct Pairs { uint16_t cmd; uint8_t at[5]; };
+const Pairs kPairs[] = {
+	{STATE_BASE_ADDRESS >> 16, {1, 4, 6, 8, 10}}, {MEDIA_VFE_STATE >> 16, {1}}, {PIPE_CONTROL >> 16, {2}},
+	{0x7805, {2}}, {0x7806, {2}}, {0x7807, {2}}, {0x780a, {2}}, {0x7918, {2, 5}},
+	{0x7810, {1, 4}}, {0x7811, {1, 4}}, {0x781b, {3, 5}}, {0x781d, {1, 4}}, {0x7820, {1, 4, 8, 10}},
+	{0x7815, {3, 5, 7, 9}}, {0x7816, {3, 5, 7, 9}}, {0x7817, {3, 5, 7, 9}}, {0x7819, {3, 5, 7, 9}}, {0x781a, {3, 5, 7, 9}},
+};
+// A client's memory lies below 2 GB, behind it are the copies: no command may name an address there or above, or an offset that large
+bool below(const uint32_t *d) { return d[0] < 0x80000000u && !d[1]; }
+const char *addresses(const uint32_t *d, uint32_t n)
+{
+	const uint32_t h = d[0], c = h >> 16;
+	const char *const bad = "address";
+	if (h >> 29 == 0) switch (h >> 23) {
+	case OP_STORE_DW: return !address(d[1]) || d[2] || (h & 1 << 21 && d[1] & 7) ? bad : nullptr;
+	case OP_SRM: case OP_LRM: case OP_SEMAPHORE_WAIT: return !address(d[2]) || d[3] ? bad : nullptr;
+	case OP_COPY_MEM: return !address(d[1]) || d[2] || !address(d[3]) || d[4] ? bad : nullptr;
+	case OP_BATCH_START: return d[1] & 3 || !below(d + 1) ? "address of a batch" : nullptr;
+	default: return nullptr;
+	}
+	if (c == 0x7808) { for (uint32_t i = 1; i < n; i += 4) if (!below(d + i + 1)) return bad; return nullptr; }
+	for (const Pairs &x : kPairs) if (x.cmd == c) for (uint32_t i = 0; i < 5 && x.at[i]; i++) if (!below(d + x.at[i])) return bad;
+	return nullptr;
+}
+// The compute pipeline's setup. Register access and the media pipeline aren't chosen here any more: those bits must be zero. Where scratch memory ends is not
+// for this command to say either: the chip compares an access with the size in the message, which a shader writes itself. The client's page tables bound it. Checked is
+// what the manual asks for, and that the memory it describes lies below 2 GB (volume 2a, MEDIA_VFE_STATE)
+const char *vfe(const uint32_t *d)
+{
+	const uint32_t size = d[1] & 15, threads = (d[3] >> 16) + 1;
+	if (size > 11 || (d[1] >> 4 & 15) > size || d[1] & 3 << 8) return "scratch memory";
+	if (threads > 336) return "more threads than the chip has";       // 48 units with 7 each: the largest there is of this generation with one id, GT3
+	if ((uint64_t)(d[1] & ~0x3ffu) + ((uint64_t)threads << (10 + size)) > 0x80000000u) return "scratch memory";
+	if (d[3] & 0x3f || !(d[3] & 0xff00)) return "MEDIA_VFE_STATE: reserved bits";
+	if (d[4] & ~3u || d[4] == 2 || d[6] || d[7] || d[8]) return "MEDIA_VFE_STATE: reserved bits";     // 6 to 8: the scoreboard, only for commands that are refused
+	return nullptr;
+}
+// What the early depth test needs (Mesa's hasvk, NP PMA fix): two bits of CACHE_MODE_1 and their write enables
+bool pmaFix(uint32_t r, uint32_t v) { return r == 0x7004 && !(v & ~(0x2800u | 0x2800u << 16)); }
+#endif
 } // namespace
 
 void hgtParseBegin(HgtParse *p)
@@ -211,11 +308,24 @@ int hgtParseBatch(HgtParse *p, uint32_t va, uint32_t bytes)
 			case OP_BATCH_END: low = 0; break;
 			case 0xc: low = 0xdb; break;                    // MI_PREDICATE
 			case 0x1a: n = (h & 0x3f) + 2; low = 0x3f; break;       // MI_MATH
+#if HGT_GEN == 8
+			case OP_STORE_DW: n = h & 1 << 21 || (h & 0xff) == 3 ? 5 : 4; low |= 1 << 21; break;    // bit 21: one write of 8 bytes; else one of 4 for each dword (volume 2a)
+#else
 			case OP_STORE_DW: n = (h & 0xff) + 2; if (n != 4 && n != 5) return no(p, from, h, "length"); break;
+#endif
 			case OP_LRI: n = (h & 0xff) + 2; if (n < 3 || !(n & 1)) return no(p, from, h, "length"); load = true; break;
+#if HGT_GEN == 8
+			case OP_LRM: n = 4; load = true; break;
+			case 0x2a: n = 3; load = true; break;
+			case OP_SRM: n = 4; low |= 1 << 21; break;      // may be predicated
+			case OP_COPY_MEM: n = 5; break;                 // bits 21 and 22: the kernel's memory
+			case OP_SEMAPHORE_WAIT: n = 4; low |= 0xf000; break;
+			case OP_BATCH_START: n = 3; low = 1 << 22 | MI_BATCH_PPGTT | 0xff; break;       // bit 16 would add a register to the address
+#else
 			case OP_LRM: case 0x2a: n = 3; load = true; break;
 			case OP_SRM: n = 3; low |= 1 << 21; break;      // may be predicated
 			case OP_BATCH_START: n = 2; low = 1 << 22 | MI_BATCH_PPGTT | MI_BATCH_NON_SECURE; break;
+#endif
 			default: return no(p, from, h, "command not allowed");
 			}
 			if (h & 0x7fffff & ~low) return no(p, from, h, "flags not allowed");
@@ -223,7 +333,7 @@ int hgtParseBatch(HgtParse *p, uint32_t va, uint32_t bytes)
 			if (!(n = renderLen(h, &low))) return no(p, from, h, "command not allowed");
 			if (h & 0xffff & ~low) return no(p, from, h, "flags not allowed");
 		} else return no(p, from, h, "command not allowed");
-		if (n > 1 && op != OP_BATCH_START && n != (h & (h >> 16 == 0x7917 ? 0x1ff : op == 0x1a ? 0x3f : 0xff)) + 2) return no(p, from, h, "length");
+		if (n > 1 && (HGT_GEN == 8 || op != OP_BATCH_START) && n != (h & (h >> 16 == 0x7917 ? 0x1ff : op == 0x1a ? 0x3f : 0xff)) + 2) return no(p, from, h, "length");
 		const uint32_t *d = own;                            // the command, in the kernel's memory
 		if ((from & 0xfff) + n * 4 <= 4096 && s.left >= n - 1 && h == p->page[(from & 0xfff) / 4]) {       // as a rule it lies in one page: used where it is
 			d = p->page + (from & 0xfff) / 4;
@@ -233,7 +343,16 @@ int hgtParseBatch(HgtParse *p, uint32_t va, uint32_t bytes)
 			for (uint32_t i = 1; i < n; i++) if ((e = get(p, &s, &own[i]))) { p->badCmd = h; return e; }
 		}
 
-		if (p->due && op != OP_BATCH_END && op != OP_BATCH_START && h >> 16 != MEDIA_STATE_FLUSH >> 16 && h != PIPE_CONTROL && h != PIPE_CONTROL + 1 && (e = mark(p))) return e;
+		if (p->due && op != OP_BATCH_END && op != OP_BATCH_START && h >> 16 != MEDIA_STATE_FLUSH >> 16 && h >> 16 != PIPE_CONTROL >> 16 && (e = mark(p))) return e;
+#if HGT_GEN == 8
+		// Loads stay in the copy: an unprivileged batch may write all registers of the list on this chip (manual, volume 6, User Mode Non-Privileged Registers), so the ring needn't do them with its own rights
+		if (load) {
+			if (op == OP_LRI) { for (uint32_t i = 1; i < n; i += 2) if (!loadable(d[i]) && !pmaFix(d[i], d[i + 1])) return no(p, from, h, "register not allowed"); }
+			else if (!loadable(d[op == OP_LRM ? 1 : 2]) || (op != OP_LRM && !readable(d[1]))) return no(p, from, h, "register not allowed");
+			p->loads += n / 2;
+		}
+		if (const char *w = addresses(d, n)) return no(p, from, h, w);
+#else
 		if (load) {
 			if ((e = cut(p))) return e;
 			if (op == OP_LRI) { for (uint32_t i = 1; i < n; i += 2) if (!loadable(d[i])) return no(p, from, h, "register not allowed"); }
@@ -244,6 +363,7 @@ int hgtParseBatch(HgtParse *p, uint32_t va, uint32_t bytes)
 			for (uint32_t i = 0; i < n; i++) ring(p, d[i]);
 			continue;
 		}
+#endif
 		switch (op) {
 		case OP_BATCH_END:
 			if (!depth) return HP_OK;
@@ -256,8 +376,13 @@ int hgtParseBatch(HgtParse *p, uint32_t va, uint32_t bytes)
 			if (h & 1 << 22) { if (depth == HP_DEPTH) return no(p, from, h, "batches nested too deep", HP_LONG); stack[depth++] = s; }
 			s = Src{d[1], HP_COPY_MAX};
 			continue;
+#if HGT_GEN == 8
+		case OP_SRM: if (!readable(d[1])) return no(p, from, h, "register not allowed"); break;
+		case OP_SEMAPHORE_WAIT: if (!(h & 1 << 15) || (h >> 12 & 7) > 5) return no(p, from, h, "a wait for a signal that nobody sends"); break;       // bit 15: look at the memory again and again
+#else
 		case OP_STORE_DW: if (d[1] || !address(d[2]) || (n == 5 && d[2] & 7)) return no(p, from, h, "address"); break;
 		case OP_SRM: if (!readable(d[1])) return no(p, from, h, "register not allowed"); if (!address(d[2])) return no(p, from, h, "address"); break;
+#endif
 		case 0x1a: if (const char *w = mathOk(d, n)) return no(p, from, h, w); break;
 		default: break;
 		}
@@ -266,11 +391,16 @@ int hgtParseBatch(HgtParse *p, uint32_t va, uint32_t bytes)
 			if (d[1] & ~PC_OK) return no(p, from, h, "PIPE_CONTROL: flags not allowed");
 			if (d[1] >> 14 & 3 ? (d[2] & 7 || !address(d[2])) : d[2] != 0) return no(p, from, h, "PIPE_CONTROL: address");
 			break;
-		case GPGPU_WALKER >> 16: if (!(h & 1 << 10) && (!d[4] || !d[6] || !d[8])) return no(p, from, h, "a dispatch of nothing hangs the engine"); if (!p->compute) return no(p, from, h, "a dispatch before MEDIA_VFE_STATE"); break;
+		case GPGPU_WALKER >> 16: if (!(h & 1 << 10) && (!d[W_TO(0)] || !d[W_TO(1)] || !d[W_TO(2)])) return no(p, from, h, "a dispatch of nothing hangs the engine"); if (!p->compute) return no(p, from, h, "a dispatch before MEDIA_VFE_STATE"); break;
+#if HGT_GEN == 8
+		case MEDIA_VFE_STATE >> 16: if (const char *w = vfe(d)) return no(p, from, h, w); p->compute = true; break;
+		case STATE_BASE_ADDRESS >> 16: if (d[1] >> 12) return no(p, from, h, "general state that doesn't begin at 0"); break;      // vfe() counts on it
+#else
 		case MEDIA_VFE_STATE >> 16: if (d[2] & 3 << 3) return no(p, from, h, "shaders with access to registers"); if (!(d[2] & 1 << 2)) return no(p, from, h, "the media pipeline, where shaders start others"); p->compute = true; break;
+#endif
 		}
 		const bool walk = h >> 16 == GPGPU_WALKER >> 16;
-		if (h >> 16 == STATE_BASE_ADDRESS >> 16 && d[3] & 1) p->dynamicBase = d[3];
+		if (h >> 16 == STATE_BASE_ADDRESS >> 16 && d[S_DYNAMIC] & 1) p->dynamicBase = d[S_DYNAMIC];
 		if (h >> 16 == MEDIA_VFE_STATE >> 16) p->said[0].have = p->said[1].have = false;
 		if (h >> 16 == MEDIA_INTERFACE_DESCRIPTOR_LOAD >> 16 || h >> 16 == MEDIA_CURBE_LOAD >> 16) {
 			HgtParse::Said &x = p->said[h >> 16 == MEDIA_CURBE_LOAD >> 16];

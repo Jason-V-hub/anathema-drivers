@@ -12,6 +12,9 @@
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
+#ifndef HGT_GEN
+#define HGT_GEN 7                      // 8: Broadwell, see hgt_regs.h
+#endif
 
 struct HgtMem {                         // DMA memory, zeroed, write-back cached (the chip shares the CPU's last level cache)
 	void *cpu;
@@ -31,6 +34,7 @@ struct HgtOps {
 	bool (*read)(void *ctx, uint64_t bus, void *to);    // copies a client's 4 KB page into the kernel's memory
 	uint64_t (*random)(void *ctx);
 	void (*log)(void *ctx, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+	bool (*step)(void *ctx, uint32_t stage, const char *what) = nullptr;    // first starts on a new chip: asked before each stage, false = not this one. None: all of them
 };
 
 enum {
@@ -38,7 +42,16 @@ enum {
 	HGT_GGTT_END = 524288,
 	HGT_SPACES = 128,                   // clients at once; [0] is the kernel's own
 	HGT_RING_PAGES = 64,
+#if HGT_GEN == 8
+	HGT_CTX_PAGES = 18,                 // GEN8_CXT_TOTAL_SIZE
+	HGT_PTS = 1024,                     // page tables for a client's 2 GB
+	HGT_COPY_PTS = 24,                  // and for the window behind them, where its jobs' checked copies are read-only
+	HGT_DIR_PLACES = 16,
+#else
 	HGT_CTX_PAGES = 17,                 // HSW_CXT_TOTAL_SIZE
+	HGT_PTS = 512,
+	HGT_DIR_PLACES = 4,
+#endif
 	HGT_JOBS = 256,                     // jobs waiting or running
 	HGT_JOB_BATCHES = 16,               // batches in one job
 	HGT_COPY_PAGES = 12288,             // 48 MB for the copies of all jobs' batches, in pieces of 1 MB, each taken when first needed
@@ -48,8 +61,11 @@ enum {
 	HGT_USER_SPACES = HGT_SPACES * 3 / 4, HGT_USER_JOBS = HGT_JOBS * 3 / 4, HGT_USER_COPY = HGT_COPY_PAGES * 3 / 4, HGT_USER_CHECKS = HGT_CHECKS - 1,
 };
 static const uint64_t HGT_VA_SIZE = 1ull << 31;       // addresses a client has
+#if HGT_GEN == 8
+static const uint32_t HGT_COPY_VA = 1u << 31;         // there it sees the copies of its own waiting and running jobs, and nobody can write them: page n of the copies' memory is page n of the window
+#endif
 
-enum { HGT_OK = 0, HGT_EINVAL = -1, HGT_ENOMEM = -2, HGT_EFULL = -3, HGT_EDEAD = -4, HGT_ELOST = -5, HGT_EREFUSED = -6, HGT_EAGAIN = -7 };
+enum { HGT_OK = 0, HGT_EINVAL = -1, HGT_ENOMEM = -2, HGT_EFULL = -3, HGT_EDEAD = -4, HGT_ELOST = -5, HGT_EREFUSED = -6, HGT_EAGAIN = -7, HGT_ESTAGE = -8 };     // ESTAGE: ended where HgtOps::step said so, nothing is wrong
 
 // The program behind a connection. A number is used again and a program can start itself anew: what stays is whose it is and its code
 struct HgtOwner { uint32_t pid, uid; uint8_t code[20]; };       // pid 0: nobody's. code: the signature's hash of the code
@@ -83,7 +99,11 @@ struct HgtSpace {
 	uint32_t pdPage;                    // GGTT entry where its 512 directory entries sit
 	uint32_t ctxGGTT;                   // its register image
 	HgtMem ctx, scratch, scratchPT;     // a scratch page of its own: a shared one would be a window between clients
-	HgtMem pt[512];
+	HgtMem pt[HGT_PTS];
+#if HGT_GEN == 8
+	HgtMem pd;                          // four directories: 0 and 1 the client's, 2 the copies, 3 leads nowhere
+	HgtMem copyPT[HGT_COPY_PTS];
+#endif
 	bool stale;                         // its directory has entries that the chip hasn't read: load it again before its next job
 	uint64_t leftNs;                    // when it left
 	bool hold, leaving;                 // hold: nothing more goes on the ring, someone waits for its end. leaving: nobody waits for its results
@@ -114,6 +134,14 @@ enum { HGT_LOST_WEARS = 30, HGT_JOB_MS = 3000, HGT_JOB_ALONE_MS = 10000, HGT_LEA
 // pieces (hgt_parse.h, HP_MARK) as took so long the last time, at most four times as many as the last one, and at first a single one
 static const uint64_t HGT_PART_NS = 5000000, HGT_FINE_NS = 30ull * 1000000000;
 static const uint64_t HGT_DESK_SLICE_NS = 200000;       // so long a client may go on with its own jobs while WindowServer waits (else sliceUs): two changes of client
+#ifdef HGT_MARKS_TEST_NEVER_SHIP
+// SECURITY: a build for one test (tools/bdw-marks.cpp): a second program gets the engine before a chip has shown that the clearing works, and root can even take the clearing out. It has a name and a
+// bundle identifier of its own that say so (AnathemaBDW/build.sh, MARKS_TEST=never-ship), wants the boot argument anbdwmarks=1, and doesn't start after the day it was built for
+#if HGT_GEN != 8 || !defined(HGT_MARKS_UNTIL)
+#error "only for Broadwell, and only with a day on which it ends"
+#endif
+extern bool hgtMarksKept;               // no clearing and no reset between two programs
+#endif
 enum { HGT_COARSE = 64 };               // so many pieces in a part: they are tiny, and fewer marks will do
 
 struct HgtBatch { uint32_t va, bytes; };
@@ -123,6 +151,9 @@ struct HgtJob {
 	uint32_t n;
 	HgtBatch b[HGT_JOB_BATCHES];        // only if unchecked
 	uint32_t copyPage, copyPages;       // the checked copy of its batches, and behind it what the ring does
+#if HGT_GEN == 8
+	uint32_t shown;                     // pages of the copy that its client's own space has, without the ring's part
+#endif
 	uint32_t progAt, progLen, progDone; // in dwords. progDone: that went on the ring
 	uint64_t partNs;                    // when its last part went there
 	bool open;                          // what went last there ended without waiting for its groups: `shut` comes before anybody else gets the engine
@@ -137,7 +168,7 @@ struct HgtPart {                        // of a job, on the ring
 
 // parts of a change of client: old one off the ring; engine stopped; started for the clearing; clearing; stopped; started; new one's registers
 enum { HGT_PARTS = 7 };
-struct HgtStats { uint64_t desk[6], jobs, switches, switchNs, switchNsMax, resets, hangs, badDir, asleep, clears, clearNs, reclears, partNs[HGT_PARTS], reined, wrongRuns, oddDir, parts, cuts, spawns, spawnWaits, kept, refused, copied, parseNs, parks, unparkNs, unparkNsMax, unparkFails; };     // desk: WindowServer's jobs by the time from the end of its last one, below 0.1, 0.3, 1, 4 ms, more; and those sent while it had others; parts: of jobs; cuts: jobs that others came in between of, or a sleep; reined: jobs stopped sooner because of their user's account; wrongRuns: jobs that ran, or may have, with a wrong directory; oddDir: only its lowest bits read differently; spawns: changes of client at which a thread was still to start, and the engine was reset; spawnWaits: at which that had to be asked more than once; asleep: refused register accesses; reclears: clears that had missed a thread or a half slice; kept: jobs taken before older ones of others
+struct HgtStats { uint64_t desk[6], between, jobs, switches, switchNs, switchNsMax, resets, hangs, badDir, asleep, clears, clearNs, reclears, partNs[HGT_PARTS], reined, wrongRuns, oddDir, parts, cuts, spawns, spawnWaits, kept, refused, copied, parseNs, parks, unparkNs, unparkNsMax, unparkFails; };     // between: resets of Gen8 before another client comes in, none of them a fault. desk: WindowServer's jobs by the time from the end of its last one, below 0.1, 0.3, 1, 4 ms, more; and those sent while it had others; parts: of jobs; cuts: jobs that others came in between of, or a sleep; reined: jobs stopped sooner because of their user's account; wrongRuns: jobs that ran, or may have, with a wrong directory; oddDir: only its lowest bits read differently; spawns: changes of client at which a thread was still to start, and the engine was reset; spawnWaits: at which that had to be asked more than once; asleep: refused register accesses; reclears: clears that had missed a thread or a half slice; kept: jobs taken before older ones of others
 
 // A job's batches being copied and checked, which needs no lock: the parser reads only the client's pages, which stay while its space is `checking`
 struct HgtCheck {
@@ -174,6 +205,7 @@ struct Hgt {
 	bool rcKnown;                       // looked at since the start or the last wake of the PC
 	uint32_t rcWas, top;                // top: the clock step while there is work
 	bool swizzled;                      // TILECTL's swizzle bit was on when we came: put back when we go
+	bool noClock;                       // HgtOps::step kept the clock step out
 	bool power;                         // from the start of the engine, or the way into sleep, until it is in use (again)
 	bool toSleep;                       // in hgtSleep: what runs has to end soon
 	bool slept;                         // between hgtSleep and hgtWake: the chip isn't touched, jobs wait
@@ -185,6 +217,14 @@ struct Hgt {
 	uint32_t ringDone;                  // the chip has read up to here
 	HgtMem chunk[HGT_COPY_PAGES / 256];                 // copies of batches
 	uint8_t copyUsed[HGT_COPY_PAGES];
+#if HGT_GEN == 8
+	HgtSpace *chunkOf[HGT_COPY_PAGES / 256];            // whose copies lie there: never two clients', so an entry that the chip still remembers shows nobody another's
+	uint64_t patWas;                    // the caching table before us
+	bool roGood;                        // hgtReadOnly has seen all four on this chip in this start: else hgtOpen lets nobody in
+	bool marksRO;                       // hgtReadOnly: the clearing job's marks can't be written
+	bool taken;                         // since the start somebody has opened a client: this program
+	HgtOwner only;
+#endif
 	bool noSplit;                       // the level 3 cache didn't take its split: atomics stay out of it
 	bool irq;                           // the engine says when a job is done: set with hgtIrq
 	bool everyCut;                      // tests only: a job stops behind each dispatch and draw, dispatches are split in four, and the engine goes through a whole change of client there: what doesn't survive that shows
@@ -213,7 +253,7 @@ struct Hgt {
 	uint64_t sliceNs;                   // when the current one got the engine
 	uint64_t resetNs, wakeNs;           // the last reset and the last wake from a system sleep, 0: none
 	uint64_t partAt;
-	uint32_t goldenDirs, goldenDir[4];  // where the register image holds the directory's address
+	uint32_t goldenDirs, goldenDir[HGT_DIR_PLACES];  // where the register image holds the directory's address
 	HgtStats st;
 };
 
@@ -255,6 +295,8 @@ int hgtSubmit(Hgt *h, HgtSpace *s, const HgtBatch *b, uint32_t n, uint64_t *seq)
 
 bool hgtReset(Hgt *h);                                  // for tests: resets the idle engine
 // for tests: runs dwords on the ring itself (privileged), in the kernel's own context
+enum { HGT_RO_COMMAND = 1, HGT_RO_COMMAND_RW = 2, HGT_RO_UNITS = 4, HGT_RO_UNITS_RW = 8, HGT_RO_GOOD = 15 };
+uint32_t hgtReadOnly(Hgt *h);               // Broadwell: are read-only pages read-only? HGT_RO_GOOD, or nobody may have the engine
 int hgtRunRing(Hgt *h, const uint32_t *dw, uint32_t n);
 uint32_t hgtHwsRead(Hgt *h, uint32_t dword);
 enum { HGT_HWS_CRUMB = 0x40, HGT_HWS_DIR = 0x42, HGT_HWS_TEST = 0x80, HGT_HWS_JOBS = 0x100 };    // dwords in the status page

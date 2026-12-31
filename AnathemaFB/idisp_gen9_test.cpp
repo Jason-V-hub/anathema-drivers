@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Host test of idisp_gen9.cpp against a SIMULATED chip: an output off and on again, and started from nothing. The rules of order come
 // from Intel's Skylake PRM (volumes 2c, 12), the start values from it by hand (chip()) or from a real HD 530 (realChip(), afterReset()).
-// ./test.sh, or c++ -std=gnu++17 -Wall -Wextra -Werror idisp_gen9_test.cpp idisp.cpp idisp_edid.cpp idisp_gen9.cpp -o /tmp/t && /tmp/t
+// ./test.sh, or c++ -std=gnu++17 -Wall -Wextra -Werror idisp_gen9_test.cpp idisp.cpp idisp_edid.cpp idisp_gen9.cpp idisp_panel.cpp -o /tmp/t && /tmp/t
 #include "idisp.h"
 #include "idisp_gen9.h"
 #include <map>

@@ -762,6 +762,7 @@ inline uint32_t masterOn(const IDisp *d) { return idChip(d)->irqBits || idChip(d
 
 void sources(IDisp *d)
 {
+	if (!powered(d)) return;                           // Broadwell, pipe B or C: bdwWellIrqs() writes them when there is something to write to
 	const uint32_t want = vblankOf(d);
 	wr(d, pipeIrq(d, IER), 0);
 	wr(d, pipeIrq(d, IMR), ~(want ? want | UNDERRUN : 0));
@@ -784,6 +785,20 @@ void idi::gen9IrqOn(IDisp *d, bool vblank, bool hotplug)
 		if (const IDPlug *p = idPlug(d)) p->watch(d, c->irqHpd);
 	wr(d, MASTER, masterOn(d));                        // the 3D driver's interrupts go on
 	(void)rd(d, MASTER);
+}
+
+// A pipe no output has gets none: what its mask says after the power came is not known, and nobody would clear its events
+void idi::bdwWellIrqs(IDisp *d)
+{
+	for (int p = 1; p < 3; p++) {
+		IDisp *own = nullptr;
+		for (uint32_t i = 0; i < kIDOuts; i++) if (IDisp *o = nth(d, i)) if (o->pipe == p) own = o;
+		if (own) { sources(own); continue; }
+		const uint32_t at = 0x44400 + 0x10 * (uint32_t)p;
+		wr(d, at + IER, 0);
+		wr(d, at + IMR, ~0u);
+		for (int i = 0; i < 2; i++) { wr(d, at + IIR, ~0u); (void)rd(d, at + IIR); }
+	}
 }
 
 void idi::gen9IrqOff(IDisp *d)
@@ -815,6 +830,7 @@ bool idi::gen9IrqCheck(IDisp *d)
 	for (uint32_t i = 0; ours && i < kIDOuts; i++) {   // what is kept to be told is the first wrong pipe's, else the last one's
 		const IDisp *o = nth(d, i);
 		if (!o) continue;
+		if (!powered(o)) continue;
 		pipes |= masterPipe(o);
 		if (!set) continue;
 		const uint32_t want = vblankOf(o);

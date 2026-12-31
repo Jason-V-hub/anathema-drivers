@@ -11,18 +11,39 @@
 #include "../NVClean/src/kext/scantwin.h"
 #include "../NVClean/src/accel.h"
 #include "gpu.h"
+#include "hgt_eu.h"                              // HGT_CLEAR_PROVEN
+#include "names.h"
 #include "accel_hsw.h"
 #include "desk.h"
 #include "../shared/intel_desk.h"
 #include "desk_watch.h"
 
 // ---- what NVClean's files ask of its OS layer (mk.h)
-void mk_log(const char *f, ...) { char b[256]; va_list a; va_start(a, f); vsnprintf(b, sizeof b, f, a); va_end(a); IOLog("AnathemaHSW: %s\n", b); }
-void mk_trace_error(const char *f, ...) { char b[256]; va_list a; va_start(a, f); vsnprintf(b, sizeof b, f, a); va_end(a); IOLog("AnathemaHSW: error: %s\n", b); }
+void mk_log(const char *f, ...) { char b[256]; va_list a; va_start(a, f); vsnprintf(b, sizeof b, f, a); va_end(a); IOLog(HSW_NAME ": %s\n", b); }
+void mk_trace_error(const char *f, ...) { char b[256]; va_list a; va_start(a, f); vsnprintf(b, sizeof b, f, a); va_end(a); IOLog(HSW_NAME ": error: %s\n", b); }
 uint64_t mk_boot_arg(const char *name, uint64_t def) { uint64_t v = 0; return PE_parse_boot_argn(name, &v, sizeof v) ? v : def; }
 int mk_boot_died(void) { return 0; }             // NVClean's: its card hangs the machine while it starts; an engine of ours that does leaves "trying" behind
 bool hswByDefault;
-uint64_t hswClientLevel(void) { return mk_boot_arg("anhswclient", hswByDefault ? HSW_CLIENT_ALL : 0); }
+#ifdef HGT_MARKS_TEST_NEVER_SHIP
+bool hgtMarksKept;
+bool hswMarksMay(void)
+{
+	clock_sec_t s; clock_usec_t u; clock_get_calendar_microtime(&s, &u);
+	const bool may = mk_boot_arg("anbdwmarks", 0) == 1 && (uint64_t)s < HGT_MARKS_UNTIL;
+	IOLog(HSW_NAME ": SECURITY: a test build that lets a second program in. %s\n", may ? "It runs" : "It doesn't start: no anbdwmarks=1, or its days are over");
+	return may;
+}
+#endif
+uint64_t hswClientLevel(void)
+{
+	const uint64_t level = mk_boot_arg(HSW_ARG "client", hswByDefault ? HSW_CLIENT_ALL : 0);
+#if HGT_GEN == 8
+	// Not in an #if: there a missing include reads as 0, and the client stays root's without a word
+	if (!HGT_CLEAR_PROVEN) return level ? HSW_CLIENT_ROOT : 0;   // whatever is asked for: no WindowServer and no users before a chip has shown that nothing stays in its units
+#endif
+	return level;
+}
+bool hswDesktopWanted(void) { return hswDesktopOn(hswClientLevel(), mk_boot_arg(HSW_ARG "desk", 0)); }
 uint64_t mk_now_ns(void) { uint64_t t; absolutetime_to_nanoseconds(mach_absolute_time(), &t); return t; }
 uint64_t mk_memory_size(void) { uint64_t v = 0; size_t n = sizeof v; return sysctlbyname("hw.memsize", &v, &n, nullptr, 0) ? 4ull << 30 : v; }
 void mk_wall_time(uint32_t *sec, uint32_t *usec) { clock_sec_t s; clock_usec_t u; clock_get_calendar_microtime(&s, &u); *sec = (uint32_t)s; *usec = (uint32_t)u; }
@@ -116,7 +137,10 @@ public:
 	IOReturn newUserClient(task_t task, void *id, UInt32 type, OSDictionary *p, IOUserClient **out) override
 	{
 		const kauth_cred_t c = kauth_cred_get();
-		if (!hswMayOpen(hswClientLevel(), kauth_cred_getuid(c), kauth_cred_getruid(c), kauth_cred_getsvuid(c))) return kIOReturnNotPrivileged;
+		if (!hswMayOpenNow(hswClientLevel(), mk_boot_arg(HSW_ARG "desk", 0), kauth_cred_getuid(c), kauth_cred_getruid(c), kauth_cred_getsvuid(c))) return kIOReturnNotPrivileged;
+#ifdef HGT_MARKS_TEST_NEVER_SHIP
+		if (const uint32_t t = (type ^ AGPU_CLIENT_TYPE) >> 24; t == 'K' || t == 'C') { hgtMarksKept = t == 'K'; type ^= t << 24; IOLog(HSW_NAME ": the clearing between two programs is %s\n", hgtMarksKept ? "TAKEN OUT" : "in"); }
+#endif
 		return HSWGpuBase::newUserClient(task, id, type, p, out);
 	}
 };
@@ -133,7 +157,8 @@ IOService *hswGpuPublish(IOService *owner, bool works)
 	g->setProperty(AGPU_SERVICE_PROPERTY, AGPU_ABI_MAJOR, 32);
 	// The desktop's Metal (AnathemaAccel): a working 3D side, only where WindowServer may open it. The mark on the PCI device
 	// is what AnathemaAccel's Intel personalities want, and registering the device again is what matches them
-	const bool desktop = works && hswClientLevel() >= HSW_CLIENT_DESKTOP;
+	const bool desktop = works && hswDesktopWanted();
+	if (hswClientLevel() >= HSW_CLIENT_DESKTOP && !hswDesktopWanted()) mk_log("desktop: held off (" HSW_ARG "desk=2): software in this start, WindowServer may not open the chip");
 	if (!works) mk_log("the chip did not pass its own test: no desktop on it in this start");
 	if (desktop) g->setProperty("AnathemaGPU3D", true);
 	g->registerService();
@@ -142,9 +167,9 @@ IOService *hswGpuPublish(IOService *owner, bool works)
 		pci->setProperty("AnathemaIntelGPU", true);
 		pci->registerService();
 	}
-	if (hswClientLevel() == HSW_CLIENT_DESKTOP) mk_log("user client for our own tests, open to root AND WindowServer's user 88 (anhswclient=2): a relaxed check, for a test VM only. Batches are copied and checked");
-	else if (hswClientLevel() == HSW_CLIENT_ALL) mk_log("user client open to every program of who is logged in at the machine (anhswclient=3). Batches are copied and checked, shaders aren't");
-	else mk_log("user client for our own tests, root only (anhswclient=1). Batches are copied and checked");
+	if (hswClientLevel() == HSW_CLIENT_DESKTOP) mk_log("user client for our own tests, open to root AND WindowServer's user 88 (" HSW_ARG "client=2): a relaxed check, for a test VM only. Batches are copied and checked");
+	else if (hswClientLevel() == HSW_CLIENT_ALL) mk_log("user client open to every program of who is logged in at the machine (" HSW_ARG "client=3). Batches are copied and checked, shaders aren't");
+	else mk_log("user client for our own tests, root only (" HSW_ARG "client=1). Batches are copied and checked");
 	return g;
 }
 void hswGpuGone(IOService *g) { desktopPci = nullptr; if (g) { ((AnathemaHSWGPU *)g)->end(); g->terminate(); g->release(); } }

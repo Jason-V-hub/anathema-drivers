@@ -39,7 +39,7 @@ public:
 struct IOPCIAddressSpace { uint32_t bits; };
 struct IOPCIBridge : IOService { uint32_t id = 0, asked = 0; uint32_t configRead32(IOPCIAddressSpace s, int) { asked = s.bits; return id; } };
 struct IOPCIDevice { IOService *up; int bus = 0; int getBusNumber() { return bus; } int getDeviceNumber() { return 2; } int getFunctionNumber() { return 0; } IOService *getProvider() { return up; } };
-struct FBHW { IOPCIDevice *pci; int kind, trans; };
+struct FBHW { IOPCIDevice *pci; int kind, trans; bool bdw = false; };
 #include "panel_light.inc"
 
 typedef PanelPWM P;
@@ -113,6 +113,10 @@ int main()
 	CHECK(objects == had && !locks);
 	// never claimed: the end writes nothing either
 	chip.writes = 0; l = panelLightStart(nullptr, &h, io); CHECK(l); panelLightStop(l); CHECK(!chip.writes && objects == had);
+	// a MacBookAir7,2: Broadwell counts as Haswell with a flag, and only the flag knows its chipset
+	chip = Chip(); chip.ctl1 |= 1u << 30;                 // the PCH's own PWM drives it
+	h.kind = kFBIntelHSW; bus.id = 0x9cc38086; none("Broadwell's chipset beside a Haswell");
+	h.bdw = true; l = panelLightStart(nullptr, &h, io); CHECK(l); panelLightStop(l); CHECK(!chip.writes && objects == had);
 	if (!bad) puts("panel_light: ok");
 	return bad != 0;
 }

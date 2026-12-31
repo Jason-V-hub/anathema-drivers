@@ -7,6 +7,9 @@
 // It doesn't see what shaders do. Known: a shader that asks for a child thread can hang the engine (compute, pixel, vertex; about half of the
 // tries), with batches that look like any other; such a job is stopped by the clock. In the runs that didn't hang
 // the job waited for the child, as far as they could show it (README).
+// With -DHGT_GEN=8 it is the checker for Broadwell. There the ring's part is a batch start of three dwords for each piece (unprivileged, upper half of the address 0) and marks, nothing else:
+// that chip lets such a batch do the allowed loads itself. It runs from the client's own page tables, so a shader could reach the copy. The checks hold only if the engine
+// maps the copy there read-only, in no client a second time writable, and leaves its pages alone until the job is off the chip.
 // SPDX-License-Identifier: MIT
 #pragma once
 #include <stdint.h>
@@ -29,7 +32,7 @@ struct HgtParse {
 	bool (*fetch)(void *ctx, uint32_t va, uint32_t *page);          // copies the client's 4 KB at va. False: nothing mapped there
 	uint32_t *(*chunk)(void *ctx, uint32_t n);                      // memory for dwords [n * HP_CHUNK, (n + 1) * HP_CHUNK) of the copy's space
 	uint32_t first, limit;              // dwords in that space: the job's part, first even
-	uint32_t base;                      // GGTT address of that space
+	uint32_t base;                      // GGTT address of that space. Broadwell: its address in the client's page tables, 2 GB or above, where no command may point
 	uint32_t *prog;                     // HP_PROG_MAX dwords: what the ring does
 	uint32_t *page;                     // 1024 dwords for one page of the client's
 	bool every;                         // for tests: a mark behind each single draw as well, and every dispatch in four parts

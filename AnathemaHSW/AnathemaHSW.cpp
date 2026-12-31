@@ -18,11 +18,15 @@
 #include <sys/proc.h>
 #include <sys/kauth.h>
 #include <sys/vnode.h>
+#include <sys/vnode_if.h>
+#include <sys/fcntl.h>
+#include <sys/uio.h>
 #include <sys/random.h>
 #include <sys/signal.h>
 #include <sys/sysctl.h>
 #include "hgt.h"
 #include "hgt_regs.h"
+#include "names.h"
 #include "accel_hsw.h"
 #include "gpu.h"
 #include "desk.h"
@@ -32,8 +36,12 @@
 #include "../NVClean/src/kext/kext.h"
 #define HGT_TESTS                       // the self test copies with the execution units
 #include "tests/copyjob.h"
+#include "hgt_turns.h"
+#ifdef HGT_MARKS_TEST_NEVER_SHIP
+#include "hgt_marks.h"
+#endif
 
-#define HLOG(f, ...) IOLog("AnathemaHSW: " f "\n", ##__VA_ARGS__)
+#define HLOG(f, ...) IOLog(HSW_NAME ": " f "\n", ##__VA_ARGS__)
 
 class AnathemaHSW : public IOService {
 	OSDeclareDefaultStructors(AnathemaHSW)
@@ -110,7 +118,88 @@ HgtOwner hswSelf()
 
 static uint64_t nowNs(void *) { uint64_t t; absolutetime_to_nanoseconds(mach_absolute_time(), &t); return t; }
 static void logLine(void *, const char *f, ...) __attribute__((format(printf, 2, 3)));
-static void logLine(void *, const char *f, ...) { char b[256]; va_list a; va_start(a, f); vsnprintf(b, sizeof b, f, a); va_end(a); HLOG("%s", b); }
+#if HGT_GEN == 8
+// The first starts on a real chip, anbdw3dstage=1 to 7: each start goes one stage further than the last (hgt.cpp: look). What is about to
+// happen is told before it is done, in the property "AnathemaBDW start", and there is a pause for someone to read it over the network:
+// if the Mac then hangs, the last line read names the step. The kernel's own log forgets these lines within a minute
+static uint32_t gStage;
+static IOService *gTell;
+static char gSaid[7000];
+static uint32_t gSaidLen;
+static void tell(const char *line)
+{
+	if (!gTell || gSaidLen + strlen(line) + 16 >= sizeof gSaid) return;
+	gSaidLen += snprintf(gSaid + gSaidLen, sizeof gSaid - gSaidLen, "%llu %s | ", nowNs(nullptr) / 1000000, line);
+	gTell->setProperty("AnathemaBDW start", gSaid);
+}
+// The same lines in a file, on the drive before the step is done: a Mac that hangs answers nobody over the network, and the next macOS, also
+// one without this driver, still finds the step's name there. The last start's file goes when the next one begins. A start that can't write goes on
+#define START_FILE "/private/var/db/anathema-bdw.start"
+static const volatile bool *gEnding;                    // the Mac shuts down: its volumes may be gone, nothing is opened any more
+static uint32_t gKept;
+// Only open(2) looks at O_TRUNC, vnode_open() in a kext doesn't: the end of a longer record stayed behind the new one. On 12-31 the MacBook's file showed two refused
+// batches of the start before, and after a hang the last line would not have been the step it hung in
+static int emptied(vnode_t v, vfs_context_t c)
+{
+	struct vnode_attr a;
+	VATTR_INIT(&a);
+	VATTR_SET(&a, va_data_size, 0);
+	return vnode_setattr(v, &a, c);
+}
+static void keep()
+{
+	static bool told;
+	if (!gStage || (gEnding && *gEnding) || gKept >= gSaidLen) return;
+	vfs_context_t c = vfs_context_create(nullptr);
+	vnode_t v = nullptr;
+	if (!c) return;
+	int e = vnode_open(START_FILE, FREAD | FWRITE | O_CREAT | O_NOFOLLOW, 0644, 0, &v, c);
+	if (!e) {
+		const int old = gKept || !vnode_isreg(v) ? 0 : emptied(v, c);
+		if (old) HLOG(START_FILE ": %d, lines of an older start may follow this one's", old);
+		uio_t u = vnode_isreg(v) ? uio_create(1, gKept, UIO_SYSSPACE, UIO_WRITE) : nullptr;
+		e = u ? 0 : EINVAL;
+		if (u) {
+			uio_addiov(u, CAST_USER_ADDR_T(gSaid + gKept), gSaidLen - gKept);
+			e = VNOP_WRITE(v, u, IO_SYNC, c);
+			if (!e && uio_resid(u)) e = ENOSPC;
+			uio_free(u);
+		}
+		if (!e) gKept = gSaidLen, e = VNOP_IOCTL(v, F_FULLFSYNC, nullptr, 0, c);
+		vnode_close(v, FREAD | FWRITE, c);
+	}
+	vfs_context_rele(c);
+	if (e && !told) told = true, HLOG(START_FILE ": %d, the steps are only in the registry", e);
+}
+static bool step(void *, uint32_t stage, const char *what)
+{
+	char b[160];
+	const bool may = stage <= gStage;
+	snprintf(b, sizeof b, may ? "stage %u of %u begins: %s" : "stage %u is not for this start (%u): %s", stage, gStage, what);
+	HLOG("%s", b);
+	tell(b);
+	keep();
+	if (may && hswStagePauseMs(hswDesktopWanted())) IOSleep(hswStagePauseMs(hswDesktopWanted()));
+	return may;
+}
+// Our table entries are physical addresses. Behind VT-d the chip would take them for others, and its status unit sits where GFXVTBAR says (Intel's datasheet, MCHBAR 5400h; only read)
+static bool translated(IOPCIDevice *d, volatile uint8_t *mmio)
+{
+	if (d->getProperty("iommu-parent")) return true;
+	const uint32_t lo = *(volatile uint32_t *)(mmio + 0x145400), hi = *(volatile uint32_t *)(mmio + 0x145404);
+	if (lo == ~0u || !(lo & 1) || hi || lo >> 20 != 0xFED) return false;
+	uint32_t st = 0;
+	IOMemoryDescriptor *m = IOMemoryDescriptor::withAddressRange((lo & ~4095u) + 0x1C, 4, kIODirectionIn | kIOMemoryMapperNone, nullptr);
+	IOMemoryMap *map = m ? m->map(kIOMapInhibitCache) : nullptr;
+	if (map) st = *(volatile uint32_t *)map->getVirtualAddress();
+	OSSafeReleaseNULL(map); OSSafeReleaseNULL(m);
+	return st != ~0u && st >> 31;
+}
+#else
+static void tell(const char *) {}
+static void keep() {}
+#endif
+static void logLine(void *, const char *f, ...) { char b[256]; va_list a; va_start(a, f); vsnprintf(b, sizeof b, f, a); va_end(a); HLOG("%s", b); tell(b); }
 
 static bool dmaAlloc(void *, uint32_t pages, HgtMem *m)
 {
@@ -155,18 +244,31 @@ HgtOps AnathemaHSW::ops()
 	};
 	o.random = [](void *) { uint64_t v; read_random(&v, sizeof v); return v; };
 	o.log = logLine;
+#if HGT_GEN == 8
+	if (gStage) o.step = step;
+#endif
 	return o;
 }
 
+#ifdef HGT_MARKS_TEST_NEVER_SHIP
+extern bool hswMarksMay(void);
+#endif
 IOService *AnathemaHSW::probe(IOService *provider, SInt32 *score)
 {
+#ifdef HGT_MARKS_TEST_NEVER_SHIP
+	if (!hswMarksMay()) return nullptr;
+#endif
 	IOPCIDevice *d = OSDynamicCast(IOPCIDevice, provider);
 	const uint16_t device = d ? d->configRead16(kIOPCIConfigDeviceID) : 0;
+#if HGT_GEN == 8
+	uint32_t on = 0;                                        // never by itself: no chip has run this yet
+#else
 	uint32_t on = intelDeskDefault(device);
-	PE_parse_boot_argn("anhsw", &on, sizeof on);
-	if (!d || !on || !hgtProbe(device) || anxOff("hsw") || !IOService::probe(provider, score)) return nullptr;
+#endif
+	PE_parse_boot_argn(HSW_ARG, &on, sizeof on);
+	if (!d || !on || !hgtProbe(device) || anxOff(HSW_OFF) || !IOService::probe(provider, score)) return nullptr;
 	hswByDefault = intelDeskDefault(device);
-	if (hswClientLevel() >= HSW_CLIENT_DESKTOP) d->setProperty(kIntelDeskWait, true);       // until the worker knows more; this early: intel_desk.h
+	if (hswDesktopWanted()) d->setProperty(kIntelDeskWait, true);       // until the worker knows more; this early: intel_desk.h
 	return this;
 }
 
@@ -225,16 +327,21 @@ bool AnathemaHSW::startOn(IOService *provider)
 	if (!IOService::start(provider)) return false;
 	pci = OSDynamicCast(IOPCIDevice, provider);
 	IODeviceMemory *aperture = pci->getDeviceMemoryWithRegister(kIOPCIConfigBaseAddress2);
-	pci->setMemoryEnable(true);
+	if (!(pci->configRead16(kIOPCIConfigCommand) & kIOPCICommandMemorySpace)) pci->setMemoryEnable(true);     // AnathemaFB has it on
 	bar = pci->mapDeviceMemoryWithRegister(kIOPCIConfigBaseAddress0, kIOMapInhibitCache);
 	lock = gLock ? gLock : IOLockAlloc();             // never freed: a program may still hold a connection
 	gLock = lock;
 	gWake = &ending;
 	h = (Hgt *)IOMallocZero(sizeof(Hgt));             // halt() reads it, also when something else is missing
-	if (!aperture || !bar || bar->getLength() < 0x400000 || !lock || !h) { HLOG("BARs or memory missing"); halt(); IOService::stop(provider); return false; }
+	if (!aperture || !bar || bar->getLength() < (HGT_GEN == 8 ? 0x1000000u : 0x400000u) || !lock || !h) { HLOG("BARs or memory missing"); halt(); IOService::stop(provider); return false; }
 	mmio = (volatile uint8_t *)bar->getVirtualAddress();
+#if HGT_GEN == 8
+	gTell = this; gEnding = &ending;
+	PE_parse_boot_argn(HSW_ARG "stage", &gStage, sizeof gStage);
+	if (gStage && gStage < 4) HLOG("stage %u: the chip may not reach memory for us yet", gStage); else
+#endif
 	pci->setBusMasterEnable(true);
-	desktop = hswClientLevel() >= HSW_CLIENT_DESKTOP;
+	desktop = hswDesktopWanted();
 	thread_t t;
 	running = true;
 	if (kernel_thread_start(worker, this, &t) != KERN_SUCCESS) { running = false; halt(); IOService::stop(provider); return false; }
@@ -277,9 +384,14 @@ void AnathemaHSW::onInterrupt(void *self)
 {
 	AnathemaHSW *me = (AnathemaHSW *)self;
 	auto r = [me](uint32_t a) { return (volatile uint32_t *)(me->mmio + a); };
+#if HGT_GEN == 8
+	const uint32_t gt = *r(GT0_IIR);                        // the render engine's half; the other groups stay masked
+	if (gt) *r(GT0_IIR) = gt;
+#else
 	uint32_t gt = *r(GTIIR), pm = *r(PMIIR);
 	if (gt) *r(GTIIR) = gt;
 	if (pm) *r(PMIIR) = pm;
+#endif
 	if (gt & GT_RENDER_USER) { me->irqs++; thread_call_enter(me->wake); }
 }
 
@@ -349,16 +461,31 @@ bool AnathemaHSW::startEngine()
 	HgtOps o = ops();
 	int e = HGT_ELOST;
 	uint32_t cut = 0;
+#if HGT_GEN == 8
+	if (gStage) {                                           // the desktop, the network and whoever watches come first
+		uint32_t wait = hswFirstWaitS(desktop);
+		PE_parse_boot_argn(HSW_ARG "wait", &wait, sizeof wait);
+		clock_sec_t now; clock_usec_t us;
+		clock_get_calendar_microtime(&now, &us);
+		logLine(nullptr, "a first start up to stage %u, in %u s (clock %lu)", gStage, wait, (unsigned long)now);
+		keep();
+		for (uint32_t i = 0; i < wait * 10 && !ending; i++) IOSleep(100);
+	}
+	if (translated(pci, mmio)) { logLine(nullptr, "VT-d translates this chip's memory accesses: nothing touched"); keep(); return false; }
+	if (gStage && !ending) step(nullptr, 1, "registers are read, nothing is written");
+#endif
 	IOLockLock(lock);
 	if (!ending) {
 		e = hgtStart(h, &o, aperture->getLength());
-		if (!e && PE_parse_boot_argn("anhswcut", &cut, sizeof cut) && cut) { h->everyCut = true; HLOG("TEST: jobs stop at every dispatch and draw, with a whole change of program there"); }
+		if (!e && PE_parse_boot_argn(HSW_ARG "cut", &cut, sizeof cut) && cut) { h->everyCut = true; HLOG("TEST: jobs stop at every dispatch and draw, with a whole change of program there"); }
 		uint32_t may = 1;                       // 0: the engine is kept awake and at its highest clock, as before 2026-12-31
-		if (!e && PE_parse_boot_argn("anhswpark", &may, sizeof may) && !may) { h->noPark = true; HLOG("the engine stays awake (anhswpark=0)"); }
+		if (!e && PE_parse_boot_argn(HSW_ARG "park", &may, sizeof may) && !may) { h->noPark = true; HLOG("the engine stays awake (" HSW_ARG "park=0)"); }
 		if (!e) hswAccelUse(h, pci->configRead16(kIOPCIConfigDeviceID));
 	}
 	IOLockUnlock(lock);
-	if (e && !ending) HLOG("the engine doesn't start (%d); left alone", e);
+	if (e == HGT_ESTAGE) logLine(nullptr, "done: this start ends here as asked, the engine is left alone");
+	else if (e && !ending) logLine(nullptr, "the engine doesn't start (%d); left alone", e);
+	keep();
 	if (e && desktop) hswDeskFailed("the chip's engine did not start");
 	return !e;
 }
@@ -374,9 +501,9 @@ void AnathemaHSW::worker(void *arg, wait_result_t)
 		return;
 	}
 	uint32_t seconds = 0;
-	PE_parse_boot_argn("anhswtest", &seconds, sizeof seconds);
+	PE_parse_boot_argn(HSW_ARG "test", &seconds, sizeof seconds);
 	uint32_t loseAt = 0;                    // a test's: the engine is lost after so many jobs of WindowServer
-	PE_parse_boot_argn("anhswlose", &loseAt, sizeof loseAt);
+	PE_parse_boot_argn(HSW_ARG "lose", &loseAt, sizeof loseAt);
 	const bool works = me->selfTest(seconds);
 	me->gpu = hswGpuPublish(me, works);
 	if (me->desktop && !(works && me->gpu)) hswDeskFailed("the chip did not pass its own test");
@@ -386,6 +513,8 @@ void AnathemaHSW::worker(void *arg, wait_result_t)
 	uint64_t said = 0, asked = 0, rested = 0, restFrom = 0, sleptFor = 0;
 	uint32_t restWas = 0;
 	uint32_t before = 0, tries = 0;
+	bool told = false;
+	const bool held = hswClientLevel() >= HSW_CLIENT_DESKTOP && !hswDesktopWanted();
 	SInt32 seen = 0;
 	while (!me->ending) {
 		if (gSlept) {
@@ -394,6 +523,7 @@ void AnathemaHSW::worker(void *arg, wait_result_t)
 			IOLockSleepDeadline(me->lock, &me->ending, *(AbsoluteTime *)&until, THREAD_UNINT);
 			continue;
 		}
+		keep();                         // in a first start a reset or a hang that a program caused is on the drive, too. Never while asleep: the drive is, too
 		uint64_t jobs = me->h->st.jobs + me->h->st.hangs;
 		const uint64_t *desk = me->h->st.desk;
 		if (loseAt && desk[0] + desk[1] + desk[2] + desk[3] + desk[4] + desk[5] >= loseAt) loseAt = 0, hgtLose(me->h);
@@ -412,8 +542,8 @@ void AnathemaHSW::worker(void *arg, wait_result_t)
 		}
 		if (nowNs(nullptr) - said > 60000000000ull && me->h->st.jobs) {
 			said = nowNs(nullptr);
-			HLOG("%llu jobs in %llu parts, %llu interrupted by others, %llu switches, clearing %llu us each, wrong directory %llu, hangs %llu, resets %llu, interrupts %d", me->h->st.jobs, me->h->st.parts, me->h->st.cuts, me->h->st.switches, me->h->st.clears ? me->h->st.clearNs / me->h->st.clears / 1000 : 0,
-			     me->h->st.badDir, me->h->st.hangs, me->h->st.resets, (int)me->irqs);
+			HLOG("%llu jobs in %llu parts, %llu interrupted by others, %llu switches, clearing %llu us each, wrong directory %llu, hangs %llu, resets %llu, resets before another program %llu, interrupts %d", me->h->st.jobs, me->h->st.parts, me->h->st.cuts, me->h->st.switches, me->h->st.clears ? me->h->st.clearNs / me->h->st.clears / 1000 : 0,
+			     me->h->st.badDir, me->h->st.hangs, me->h->st.resets, me->h->st.between, (int)me->irqs);
 			const uint64_t *d = me->h->st.desk;
 			if (d[4] + d[5]) HLOG("WindowServer's jobs since the start by the time after its last one's end: %llu below 0.1 ms, %llu below 0.3, %llu below 1, %llu below 4, %llu later; %llu while it had others", d[0], d[1], d[2], d[3], d[4], d[5]);
 		}
@@ -448,6 +578,13 @@ void AnathemaHSW::worker(void *arg, wait_result_t)
 		for (uint32_t i = 1; i < HGT_SPACES; i++) clients += me->h->space[i].open;
 		if (before && !clients && me->gpu) HLOG("no client left: %lld pages and %lld bytes held, %u entries or pages left over; %llu jobs, hangs %llu, resets %llu, stopped sooner %llu, in a wrong directory %llu (bit 0 read as set %llu), threads still to start %llu (asked again %llu), refused %llu", heldPages, heldBytes, hgtLeftovers(me->h),
 		                                        me->h->st.jobs, me->h->st.hangs, me->h->st.resets, me->h->st.reined, me->h->st.wrongRuns, me->h->st.oddDir, me->h->st.spawns, me->h->st.spawnWaits, me->h->st.refused);
+		// in a start for the first tests with programs (anhswdesk=2) anybody can read after each one what the chip did, without root and without the log
+		if (held && !clients && me->gpu && (!told || before)) {
+			char t[160];
+			told = true;
+			snprintf(t, sizeof t, "jobs %llu hangs %llu resets %llu refused %llu lost %d", me->h->st.jobs, me->h->st.hangs, me->h->st.resets, me->h->st.refused, (int)me->h->lost);
+			me->setProperty("AnathemaGPUCounts", t);              // on the driver itself: halt() lets go of gpu while this thread still runs
+		}
 		before = clients;
 		uint64_t until;
 		const uint32_t us = hgtNextLook(me->h, nowNs(nullptr), me->irqs != seen);
@@ -463,39 +600,57 @@ void AnathemaHSW::worker(void *arg, wait_result_t)
 bool AnathemaHSW::selfTest(uint32_t seconds)
 {
 	IOLockLock(lock);
-	const uint32_t dw[] = {MI(OP_STORE_DW, 2) | MI_GLOBAL_GTT, 0, hgtHwsGGTT(h) + HGT_HWS_TEST * 4, 0x600df00d};
+	uint32_t dw[4]; putStore(dw, MI_GLOBAL_GTT, hgtHwsGGTT(h) + HGT_HWS_TEST * 4, 0x600df00d);
 	int e = hgtRunRing(h, dw, 4);
-	HLOG("store from the ring: %d, memory says %x (%s)", e, hgtHwsRead(h, HGT_HWS_TEST), hgtHwsRead(h, HGT_HWS_TEST) == 0x600df00d ? "right" : "WRONG");
-	const bool stored = !e && hgtHwsRead(h, HGT_HWS_TEST) == 0x600df00d;
+	logLine(nullptr, "store from the ring: %d, memory says %x (%s)", e, hgtHwsRead(h, HGT_HWS_TEST), hgtHwsRead(h, HGT_HWS_TEST) == 0x600df00d ? "right" : "WRONG");
+	bool stored = !e && hgtHwsRead(h, HGT_HWS_TEST) == 0x600df00d;
+#if HGT_GEN == 8
+	if (gStage && gStage < 7) { step(nullptr, 7, "read-only pages, the clearing job, programs may use it"); logLine(nullptr, "done: the engine stays up, nobody gets it"); keep(); IOLockUnlock(lock); return false; }
+	if (gStage) step(nullptr, 7, "read-only pages, the clearing job, programs may use it");
+	const int ro = stored ? hgtReadOnly(h) : HGT_RO_GOOD;
+	if (stored) logLine(nullptr, "read-only pages: %d (%s)", ro, ro == HGT_RO_GOOD ? "they hold" : "NOT shown to hold: nobody gets the engine");
+	if (ro != HGT_RO_GOOD) stored = false;
+	if (gStage) logLine(nullptr, "done: %s", stored ? "all stages" : "nobody gets the engine"), keep();
+#endif
 	HgtSpace *s[2] = {};
 	HgtMem code[2] = {}, data[2] = {}, tool[2] = {};
-	bool ok = !e && seconds;
+	bool ok = stored && seconds;
+	const HgtOwner self = {~0u, 0, {}};                     // both are ours. Broadwell's engine then stays ours until the next start (hgtOpen): a start with this test is for nothing else
 	for (int k = 0; ok && k < 2; k++)
-		ok = (s[k] = hgtOpen(h, &e)) && dmaAlloc(nullptr, 1, &code[k]) && dmaAlloc(nullptr, 2, &data[k]) && dmaAlloc(nullptr, 1, &tool[k]) && !hgtMap(h, s[k], 0x20000, tool[k].bus, 1) && !hgtMap(h, s[k], 0x10000, code[k].bus, 1) && !hgtMap(h, s[k], 0x400000, data[k].bus, 2);
+		ok = (s[k] = hgtOpen(h, &e, self)) && dmaAlloc(nullptr, 1, &code[k]) && dmaAlloc(nullptr, 2, &data[k]) && dmaAlloc(nullptr, 1, &tool[k]) && !hgtMap(h, s[k], 0x20000, tool[k].bus, 1) && !hgtMap(h, s[k], 0x10000, code[k].bus, 1) && !hgtMap(h, s[k], 0x400000, data[k].bus, 2);
 	for (int k = 0; ok && k < 2; k++) copyPair((uint32_t *)tool[k].cpu, 0, 0x400000, 0x401000);
+	if (ok) logLine(nullptr, "two clients of the driver's own begin, %u s", seconds), keep();
 	uint64_t end = nowNs(nullptr) + seconds * 1000000000ull, rounds = 0, wrong = 0, seq;
 	uint32_t before[2] = {};
+	const uint64_t hangs = h->st.hangs, resets = h->st.resets;          // those of the stages before are no fault of the two
 	while (ok && !ending && !wrong && !h->lost && nowNs(nullptr) < end) {
 		rounds++;
 		for (uint32_t k = 0; k < 2; k++) {              // the word from last time to the second page, then a new one
-			uint32_t *b = (uint32_t *)code[k].cpu, *p = copyPages(b, 0x20000, 0, 1);
-			const uint32_t t[] = {MI(OP_STORE_DW, 2), 0, 0x400000, (uint32_t)rounds * 2 + k, MI(OP_BATCH_END, 0), 0};
-			memcpy(p, t, sizeof t);
-			HgtBatch batch{0x10000, (uint32_t)((char *)(p + 6) - (char *)b)};
+			uint32_t *b = (uint32_t *)code[k].cpu;
+#if HGT_GEN == 8
+			HgtBatch batch{0x10000, hgtTurnJob(b, 0x400000, 0x401000, (uint32_t)rounds * 2 + k)};
+#else
+			uint32_t *p = copyPages(b, 0x20000, 0, 1);
+			p = putStore(p, 0, 0x400000, (uint32_t)rounds * 2 + k); p[0] = MI(OP_BATCH_END, 0); p[1] = 0;
+			HgtBatch batch{0x10000, (uint32_t)((char *)(p + 2) - (char *)b)};
+#endif
 			if (hgtSubmit(h, s[k], &batch, 1, &seq)) wrong++;
 		}
 		while (!hgtIdle(h)) hgtPump(h);
 		for (uint32_t k = 0; k < 2; k++) {
 			volatile uint32_t *d = (volatile uint32_t *)data[k].cpu;
-			if (d[0] != (uint32_t)rounds * 2 + k || d[1024] != before[k]) { wrong++; HLOG("round %llu client %u: %x and %x", rounds, k, d[0], d[1024]); }
+			if (d[0] != (uint32_t)rounds * 2 + k || d[1024] != before[k]) { wrong++; logLine(nullptr, "round %llu client %u: %x and %x", rounds, k, d[0], d[1024]); }
 			before[k] = (uint32_t)rounds * 2 + k;
 		}
 		if (!(rounds & 63)) { IOLockUnlock(lock); IOSleep(1); IOLockLock(lock); }
 	}
-	if (seconds) HLOG("two clients in turn: %llu rounds, %llu switches, worst %llu us, wrong %llu, wrong directory %llu, hangs %llu, resets %llu%s", rounds, h->st.switches, h->st.switchNsMax / 1000, wrong, h->st.badDir,
-	                  h->st.hangs, h->st.resets, ok ? "" : " (not set up)");
+	if (seconds) logLine(nullptr, "two clients in turn: %llu rounds, %llu switches, worst %llu us, wrong %llu, wrong directory %llu, hangs %llu, resets %llu%s", rounds, h->st.switches, h->st.switchNsMax / 1000, wrong, h->st.badDir,
+	                  h->st.hangs - hangs, h->st.resets - resets, ok ? "" : " (not set up)"), keep();
 	for (int k = 0; k < 2; k++) { if (s[k]) hgtClose(h, s[k]); if (code[k].cpu) dmaFree(nullptr, &code[k]); if (data[k].cpu) dmaFree(nullptr, &data[k]); if (tool[k].cpu) dmaFree(nullptr, &tool[k]); }
 	const bool good = stored && !wrong && !h->lost;
+#ifdef HGT_MARKS_TEST_NEVER_SHIP
+	if (ok && good) hgtMarksRun(h, self, keep, &ending);
+#endif
 	IOLockUnlock(lock);
 	return good;
 }

@@ -70,19 +70,42 @@ struct IDGen9Out {
 	uint32_t v[kIDGen9Regs];
 };
 
+// Broadwell's own panel: its power sequencer and light as they were before it went off (idisp_panel.cpp)
+struct IDPanel {
+	uint32_t control, on, off, divisor;       // PP_CONTROL, PP_ON_DELAYS, PP_OFF_DELAYS, PP_DIVISOR
+	uint32_t pwm1, pwm2, cpuPwm, cpuDuty;
+	uint32_t cursor[3];
+	uint32_t misc;                    // Broadwell: PIPE_MISC, the bits a colour and the dither
+	bool pwmStep;                     // Broadwell: the light's frequency counts in the PCH's larger or smaller step
+	bool byCpu;                       // the CPU's register has the duty
+	bool well;                        // the display power well was on
+	uint8_t scramble;                 // DPCD 0x10A
+};
+
 const uint32_t kIDOuts = 3;        // outputs driven at once: both have three pipes. Gen9 has a PLL for each beside the display clock's,
                                    // Haswell two for HDMI and DVI and one for all of DisplayPort
+
+// Broadwell: the fence the firmware's tiled picture lies under (idisp_fence.h)
+struct IDFence {
+	uint32_t lo, hi;                  // the register's halves
+	uint32_t all;                     // the fences that were valid at the start
+	uint8_t num;
+	bool used;                        // the picture is tiled
+};
 
 struct IDisp;
 // what the chip has once, however many outputs run. The first output (its lead) holds it for the others
 struct IDChip {
 	IDIO io;
 	IDGen gen;
+	bool bdw;                         // gen is kIDHaswell, but Broadwell: pipes, ports and planes are the same, clocks and interrupts not
 	bool ultULX;                      // Haswell ULT/ULX: other PLL references, lower limits: not proven, not set
 	uint32_t cdclkKHz;
+	uint32_t rawMHz;                  // Broadwell: the PCH's own clock as last read, for the other ports' AUX
 	uint32_t cdclkSeen;               // Gen9: the rate it last ran at, for a start after a sleep that lost it
 	uint16_t memLat[5];               // memory latency per watermark level, 0.1 us
 	int pipes;                        // how many were running at the start
+	IDFence fence;
 	IDisp *out[kIDOuts];              // all outputs, by their number, once there is more than one (idJoin); else empty
 	uint32_t ctrl2;                   // Gen9 with several outputs: DPLL_CTRL2 as it should be, a word with bits of every port
 	bool sagvOff;                     // Gen9: the memory's clock is told not to change while more than one pipe runs
@@ -101,6 +124,7 @@ struct IDChip {
 	void (*gt)(void *ctx);            // the 3D driver's part of the interrupt: idIrq() calls it with the master bit off
 	void *gtCtx;
 	uint32_t gtIer;                // Gen9: the 3D driver's own enable word, kept while its part is off
+	uint8_t deaf, deafSaid;        // looks in a row that got no answer (2: it's gone), and how often that was said
 };
 
 // One output. Alone (lead nullptr) it is its own chip. A further one has the first as lead: what idChip() gives is
@@ -115,7 +139,8 @@ struct IDisp : IDChip {
 	IDState fw;                       // as the firmware left it
 	IDState cur;                      // running now
 	IDSink sink;
-	IDGen9Out g9;
+	IDGen9Out g9;                     // armed, offFails, onFails: also Broadwell's panel
+	IDPanel panel;
 	bool on;
 	bool underrun;                    // the FIFO ran empty in the frames after the last mode set
 	bool dead;                        // the clock went away under a running pipe and doesn't come back: hands off
@@ -143,10 +168,11 @@ const IDPlug *idPlug(const IDisp *d);           // nullptr: not known, the socke
 const uint32_t kIDSockets = 0xe;
 
 // ---- pure maths (unit tested against i915's values)
+uint32_t idBdwCdclk(uint32_t lcpll, uint32_t fuse);                     // Broadwell's display clock in kHz, while it runs from the LCPLL
 struct IDPll { uint32_t ctl, kHz; };
 bool idHswWrpll(uint32_t clockHz, IDPll *out, uint32_t maxPpm = 5000);
 struct IDWm { uint32_t pipe, lp[3]; };
-void idHswWatermarks(uint32_t pclkKHz, uint32_t htotal, uint32_t width, const uint16_t lat[5], bool cursor, IDWm *out);
+void idHswWatermarks(uint32_t pclkKHz, uint32_t htotal, uint32_t width, const uint16_t lat[5], bool cursor, IDWm *out, bool bdw = false);
 void idHswLatencies(uint32_t sskpdLo, uint32_t sskpdHi, uint16_t lat[5]);
 struct IDDpLink { uint32_t rateKHz, lanes; };
 bool idDpPick(uint32_t pclkKHz, uint32_t maxRateKHz, uint32_t maxLanes, uint32_t skip, IDDpLink *out);
@@ -171,7 +197,7 @@ bool idColdStart(IDisp *d);                // no usable output runs (after anoth
                                            // true with sink.edidLen 0: no monitor now. false: the chip can't be used
 bool idJoin(IDisp *d, IDisp *lead);        // d becomes the chip's next output, without a monitor. Gen9: only after idColdStart(lead)
                                            // and before its first mode. Haswell: whenever idCanSetModes(lead), also beside the firmware's
-                                           // picture. false: this chip drives one. Calls for outputs of one chip must not overlap,
+                                           // picture. Broadwell: beside its own panel, once idPanelArm(lead) said yes. false: this chip drives one. Calls for outputs of one chip must not overlap,
                                            // idIrq() excepted
 bool idFwOnly(IDisp *d, IDisp *work);      // Haswell, the firmware lit several monitors, and d is one of them with its EDID read: the others
                                            // go off if all could be ours, and idCanSetModes(d) can be true. false: nothing has changed on
@@ -195,6 +221,7 @@ bool idSetMode(IDisp *d, IDState *s);      // false: the output didn't run and t
 bool idRestoreFirmware(IDisp *d);
 bool idRunning(IDisp *d, uint32_t *milliHz);   // the frame counter moves; measures the refresh rate
 bool idSetPower(IDisp *d, bool on);         // false: came back with the firmware's mode and surface
+bool idPanelArm(IDisp *d);                 // Broadwell's own panel: the same question
 bool idGen9Arm(IDisp *d);                  // Gen9: may idSetPower() switch this output? Only reads. false: says why
 // Gen9, the firmware's picture for a start of our own: idFwKeep(), idColdStart(), and idFwBack() if nothing comes of that
 bool idFwKeep(IDisp *d, IDisp *was);       // is that picture one we could bring back, and does its monitor say what it is? Changes
@@ -206,6 +233,7 @@ bool idClockOn(IDisp *d);                  // the running output's clock is on. 
 void idIrqEnable(IDisp *d, bool vblank, bool hotplug);
 void idIrqDisable(IDisp *d);
 bool idIrqCheck(IDisp *d);                              // once a second: true if interrupts were lost for good and are on again
+const char *idGoneNews(IDisp *d);                     // once a second: a line for the log when the chip has stopped answering, or is back; else nullptr
 void idIrqGT(IDisp *d, void (*fn)(void *), void *ctx);    // the render engine's user interrupt on for fn; nullptr: off.
 	                                                      // Gen9: fn switches its engine's causes itself, only the master bit is ours
 uint32_t idIrq(IDisp *d, uint64_t ms = 0);  // ms: the time now. Once for all outputs of the chip; idEvVblank(num) says whose vblank.

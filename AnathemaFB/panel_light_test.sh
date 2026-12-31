@@ -20,6 +20,8 @@ P
 	n=$((n + 1))
 	if go > "$T/log" 2>&1; then echo "NOT NOTICED: $m"; missed=1; elif grep -q ' error: ' "$T/log"; then echo "DOES NOT COMPILE: $m"; missed=1; elif [ "${VERBOSE:-}" ]; then echo "$m   | $(grep -m1 . "$T/log")"; fi
 done <<'M'
+pch, h->bdw) => pch, false)
+pch, h->bdw) => pch, true)
 !wanted ||  =>
 h->trans != 3 || => false ||
 || h->pci->getBusNumber() =>

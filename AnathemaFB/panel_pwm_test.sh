@@ -22,7 +22,9 @@ if (level > LEVELS) level = LEVELS; =>
 * level * level / (LEVELS * LEVELS) => * level / LEVELS + (level == 100)
 haswell && !(c1 & OVERRIDE) => !(c1 & OVERRIDE)
 haswell && !(c1 & OVERRIDE) => haswell
-if (!known(haswell, pch)) => if (false)
+if (!known(haswell, pch, broadwell)) => if (false)
+if (broadwell) return => if (haswell) return
+family == 0x9cc0 => false
 if (pp == GONE || ctl1 == GONE || c2 == GONE) => if (ctl1 == GONE || c2 == GONE)
 if (pp == GONE || ctl1 == GONE || c2 == GONE) => if (pp == GONE || c2 == GONE)
 if (pp == GONE || ctl1 == GONE || c2 == GONE) => if (pp == GONE || ctl1 == GONE)
