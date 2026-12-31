@@ -486,6 +486,12 @@ static void rested(Rig &r, uint32_t ms = 200) { for (const uint64_t end = r.s.t 
 		hgtSleep(&r.h); OK(!hgtLook(&r.h, &l)); hgtRest(&r.h, false); OK(!r.s.up); OK(hgtWake(&r.h) == HGT_OK); rested(r); OK(r.s.up); hgtRest(&r.h, true);
 		r.s.wakeNever = true; OK(!hgtLook(&r.h, &l)); r.s.wakeNever = false; after(r, true, r.s.t);
 	}
+	part = "sleeps with its ring off";                      // nobody's turn: the driver itself turned it off, nothing was forgotten
+	{
+		Rig r; hgtReadOnly(&r.h); hgtPump(&r.h); rested(r); const uint32_t naps = r.s.naps; OK(!(r.s.reg[RING_CTL] & 1) && !r.s.up && naps);
+		OK(r.open(0) && r.open(1)); OK(!r.send(1, store(0x40000000, 1))); OK(r.settle()); rested(r);
+		OK(!r.h.st.unparkFails && !r.h.noPark && !r.s.up && r.s.naps > naps); after(r, true, r.s.t);
+	}
 	part = "kept awake";
 	{ Rig r; r.h.noPark = true; const uint32_t naps = r.s.naps; OK(r.open(0) && r.open(1)); OK(!r.send(0, store(0x40000000, 1))); OK(r.settle()); rested(r); OK(r.s.up && r.s.naps == naps && r.s.reg[RPNSWREQ] == top); after(r, true, r.s.t); }
 	struct Case { const char *name; void (*go)(Rig &); bool lives, fails; } cases[] = {
