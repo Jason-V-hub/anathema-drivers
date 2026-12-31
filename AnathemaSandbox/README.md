@@ -114,6 +114,7 @@ are Apple's bytes: they are never put in git, and phase 1 needs neither:
   index extension, which has no app-sandbox entitlement, is one: on a Mac it cannot run either, spec/17 §3). A
   sandboxed spawner needs com.apple.private.security.sandbox-spawnattrs to pass the attribute (EPERM). Every exec
   with an attribute prints `AnathemaSandbox: exec pid N path: spawn attribute name ... -> decision`.
+  "?" as the path means that the file has none, or that there was no memory for it.
   `ansb_spawnattr=0` refuses nothing (only logs). Not done: the entitlement alone (no attribute) does not apply a
   built-in at exec yet; "uuid:" runtime profiles (call 59) are not kept; a built-in's container id is not kept.
 - call 75 (spec/17 §2.3) registers a protected app container (directory fd; needs

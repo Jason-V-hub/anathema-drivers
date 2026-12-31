@@ -277,9 +277,11 @@ static int forks(struct proc *p, struct proc *c) { struct proc *o = cur; cur = p
 static void exits(struct proc *p) { anx_exit(p); }
 
 /* the exec hook with the "Sandbox" attribute name / container */
+static const char *exec_path = "/x/prog";
 static int exec_(struct proc *p, struct cs_blob *csb, const char *name, const char *ctr) {
     static uint8_t a[ANX_SA_LEN];
-    static struct vnode v = { "/x/prog", VREG };
+    static struct vnode v = { .type = VREG };
+    assert(strlen(exec_path) < sizeof v.path), strcpy(v.path, exec_path);
     memset(a, 0, sizeof a);
     a[4] = 0x50, a[5] = 4, a[8] = (uint8_t)strlen(name), a[12] = (uint8_t)strlen(ctr);
     memcpy(a + ANX_SA_NAME, name, strlen(name)), memcpy(a + ANX_SA_CTR, ctr, strlen(ctr));
@@ -290,6 +292,44 @@ static int exec_(struct proc *p, struct cs_blob *csb, const char *name, const ch
     cur = o;
     assert(!locked);
     return e;
+}
+/* The line of an exec names the program however deep it lies. Every start refused Voice Memos' Spotlight extension (a
+ * Catalyst plugin without app-sandbox, name "plugin": no built-in, so EINVAL as on a Mac) and called it "?". */
+static void test_exec_line(void) {
+#define DEEP "/System/Applications/VoiceMemos.app/Contents/PlugIns/com.apple.VoiceMemos.SpotlightIndexExtension.appex/Contents/MacOS/com.apple.VoiceMemos."
+    static const char deep[] = DEEP "SpotlightIndexExtension", other[] = DEEP "AnotherIndexExtension__";
+    _Static_assert(sizeof deep > 160 && sizeof deep == sizeof other, "longer than the buffer was");
+    static const char ent[] = "\0\0\0\0\0\0\0\0<dict><key>com.apple.security.hardened-process</key><true/></dict>";
+    struct cs_blob c = { ent, sizeof ent - 1, 0 };
+    struct proc *p = mkproc("xpcproxy", 501);
+    p->platform = 6;
+    exec_path = deep;
+    size_t at = outn;
+    assert(exec_(p, &c, "plugin", "") == EINVAL);
+    assert(strstr(out_ + at, "MacOS/com.apple.VoiceMemos.SpotlightIndexExtension: spawn attribute name \"plugin\"") && strstr(out_ + at, "exec killed (EINVAL)"));
+    /* two such programs that start are two programs: the first one's lines do not hide the other's */
+    for (int i = 0; i < 100; i++) assert(!exec_(p, &c, "", ""));
+    at = outn;
+    assert(!exec_(p, &c, "", "") && outn == at);
+    exec_path = other;
+    assert(!exec_(p, &c, "", "") && strstr(out_ + at, "AnotherIndexExtension__: spawn"));
+    /* no memory for the path: the decision stays, the line says "?" */
+    exec_path = deep, at = outn;
+    struct cs_blob none = { 0, 0, 0 };
+    fail_at = 0;
+    assert(exec_(p, &none, "plugin", "") == EINVAL);
+    fail_at = -1;
+    assert(strstr(out_ + at, " ?: spawn attribute name \"plugin\""));
+    exec_path = "/x/prog";
+    exits(p);
+    /* the hooks' lines, the end of the path in 40 characters */
+    struct vnode v = { .type = VREG };
+    strcpy(v.path, deep);
+    char b[72];
+    uint64_t a[6] = { (uintptr_t)&v, 0 };
+    anx_hook_args("vv", a, b, sizeof b);
+    assert(strlen(b) == 42);
+    assert(strstr(b, "SpotlightIndexExtension -"));
 }
 static int q51(struct proc *asker, struct proc *t, int sel, char *b, uint64_t cap) { uint64_t sz = cap, r[5] = { (uint64_t)sel, (uint64_t)t->pid, (uint64_t)t->ver, (uintptr_t)b, (uintptr_t)&sz }; return call(asker, 51, r); }
 
@@ -1162,6 +1202,7 @@ int main(void) {
     bootargs = real, anx_enforce_own = 0, anx_eval_on = 1;
     assert(!anx_sbx_start(0, 0) && reg == anx_ops && anx_eval_on && reg[158] == (const void *)anx_fork_check);
     test_exec_names();
+    test_exec_line();
     test_reinit();
     test_reinit_during_load();
     test_missing_files();
