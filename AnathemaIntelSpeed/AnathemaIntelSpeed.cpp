@@ -2,7 +2,8 @@
 // (it stops PCs that aren't Macs), so a processor stayed at the step its firmware left behind. Processors that manage their speed
 // themselves (HWP) get their own full range; older ones get powerd's rule: the highest step under load, the firmware's
 // step otherwise. How warm it gets and how much it draws is still the processor's own business: no limit is touched.
-// Not in a virtual machine. Boot-arg anspeed=0 or anx_off=intelspeed leaves the processor as the firmware set it up.
+// By itself only up to Broadwell: no newer processor, and none with HWP, has run this yet, so those wait for boot-arg anspeed=1.
+// Not in a virtual machine. anspeed=0 or anx_off=intelspeed leaves every processor as the firmware set it up.
 #include <IOKit/IOLib.h>
 #include <IOKit/IOService.h>
 #include <IOKit/IOTimerEventSource.h>
@@ -199,11 +200,11 @@ static bool saidNo;
 
 // Info.plist waits for IOBSD: matched earlier, only the boot processor runs yet, and the others would be left out
 bool AnathemaIntelSpeed::start(IOService *provider) {
-    uint32_t r[4], r1[4], r6[4] = { 0, 0, 0, 0 }, on = 1;
+    uint32_t r[4], r1[4], r6[4] = { 0, 0, 0, 0 }, arg = 0;
     if (saidNo) return false;
-    PE_parse_boot_argn("anspeed", &on, sizeof(on));
+    const bool given = PE_parse_boot_argn("anspeed", &arg, sizeof(arg)), off = given && !arg, asked = given && arg == 1;
     cpuid(0, r);
-    if (!on || r[1] != 0x756e6547 || r[3] != 0x49656e69 || r[2] != 0x6c65746e || anxOff("intelspeed")) {    // GenuineIntel
+    if (off || r[1] != 0x756e6547 || r[3] != 0x49656e69 || r[2] != 0x6c65746e || anxOff("intelspeed")) {    // GenuineIntel
         saidNo = true;
         return false;
     }
@@ -212,6 +213,12 @@ bool AnathemaIntelSpeed::start(IOService *provider) {
     s.kind = speedCpu(r1, r6);
     if (!s.kind.hwp && !s.kind.steps) {
         IOLog("AnathemaIntelSpeed: %s, left alone\n", r1[2] >> 31 ? "a virtual machine" : "a processor it doesn't know");
+        saidNo = true;
+        return false;
+    }
+    if (!s.kind.tried && !asked) {
+        IOLog("AnathemaIntelSpeed: %s, not tried on a real one yet, left alone (boot argument anspeed=1 turns it on)\n",
+              s.kind.hwp ? "a processor with HWP" : "a processor newer than Broadwell");
         saidNo = true;
         return false;
     }

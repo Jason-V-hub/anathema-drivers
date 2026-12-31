@@ -50,18 +50,22 @@ static inline bool speedMayWrite(uint32_t msr) {
     return msr == kMsrPerfCtl || msr == kMsrHwpEnable || msr == kMsrHwpRequest;
 }
 
-struct SpeedCpu { bool hwp, steps; };    // steps: PERF_CTL as below, and MPERF to see the load
+// steps: PERF_CTL as below, and MPERF to see the load. tried: a kind that ran on a real processor (Broadwell) or is older
+struct SpeedCpu { bool hwp, steps, tried; };
 // r1, r6: CPUID leaves 1 and 6 (eax, ebx, ecx, edx), 6 all zero if there is none
 static inline SpeedCpu speedCpu(const uint32_t r1[4], const uint32_t r6[4]) {
     // Sandy Bridge to Comet Lake and Ice Lake: the ones whose 0xce, 0x199 and 0x1ad hold ratios as above. Older ones
     // keep a voltage in 0x199; the small cores (Atom) have other tables
-    static const uint8_t known[] = { 0x2a, 0x2d, 0x3a, 0x3e, 0x3c, 0x3f, 0x45, 0x46, 0x3d, 0x47, 0x4f, 0x56, 0x4e, 0x5e, 0x55, 0x8e, 0x9e, 0xa5, 0xa6, 0x7d, 0x7e };
-    SpeedCpu c = { false, false };
+    static const uint8_t older[] = { 0x2a, 0x2d, 0x3a, 0x3e, 0x3c, 0x3f, 0x45, 0x46, 0x3d, 0x47, 0x4f, 0x56 };    // to Broadwell
+    static const uint8_t newer[] = { 0x4e, 0x5e, 0x55, 0x8e, 0x9e, 0xa5, 0xa6, 0x7d, 0x7e };                      // from Skylake on
+    SpeedCpu c = { false, false, false };
     if (r1[2] >> 31) return c;    // a virtual machine: the host sets the speed
     c.hwp = r6[0] >> 7 & 1;
     if ((r1[0] >> 8 & 0xf) != 6 || !(r1[2] >> 7 & 1) || !(r6[2] & 1)) return c;
     const uint8_t model = (uint8_t)((r1[0] >> 4 & 0xf) | (r1[0] >> 12 & 0xf0));
-    for (uint8_t k : known) c.steps |= k == model;
+    for (uint8_t k : older) c.steps |= k == model;
+    c.tried = c.steps && !c.hwp;
+    for (uint8_t k : newer) c.steps |= k == model;
     return c;
 }
 

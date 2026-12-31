@@ -10,9 +10,9 @@ typedef int32_t SInt32;
 #define wrmsr_carefully wrmsr_carefully_
 #define cpu_number cpu_number_
 #define PE_parse_boot_argn bootArg
-static uint32_t speedArg = 1; static const char *offArg;
+static int64_t speedArg = -1; static const char *offArg;    // -1: anspeed isn't among the boot arguments
 static bool bootArg(const char *n, void *p, int size) {
-    if (!strcmp(n, "anspeed")) { memcpy(p, &speedArg, 4); return true; }
+    if (!strcmp(n, "anspeed")) { if (speedArg < 0) return false; const uint32_t v = (uint32_t)speedArg; memcpy(p, &v, 4); return true; }
     if (!strcmp(n, "anx_off") && offArg) { snprintf((char *)p, size, "%s", offArg); return true; }
     return false;
 }
@@ -72,14 +72,14 @@ static void reset(int c) { for (int i = 0; i < kMsrs; i++) chip[c].v[i] = chip[c
 static void put(int c, uint32_t msr, uint64_t v) { reg(c, msr) = chip[c].first[at(msr)] = v; }
 static void broadwell() {
     memset((void *)chip, 0, sizeof(chip));
-    cpus = 4; wrong = writes = rounds = 0; number = -1; hwpPart = false; tsc = 1000000; failAt = asked = 0; speedArg = 1; saidNo = false; offArg = nullptr;
+    cpus = 4; wrong = writes = rounds = 0; number = -1; hwpPart = false; tsc = 1000000; failAt = asked = 0; speedArg = -1; saidNo = false; offArg = nullptr;
     vendor = 0x756e6547; signature = 0x306d4; leaves = 0x14; ecx1 = 1u << 7; eax6 = 0x77; ecx6 = 9;
     for (int c = 0; c < cpus; c++) {
         put(c, 0xce, 5ull << 40 | 22 << 8); put(c, 0x1ad, 0x1d1d1d1d1d1d1f20); put(c, 0x199, 21 << 8); put(c, 0x1a0, 0x850089);
     }
 }
-static void skylake() {    // HWP there, the firmware left it off
-    broadwell(); hwpPart = true; signature = 0x906ec; eax6 = 0x1f7;
+static void skylake() {    // HWP there, the firmware left it off; asked for with anspeed=1
+    broadwell(); speedArg = 1; hwpPart = true; signature = 0x906ec; eax6 = 0x1f7;
     for (int c = 0; c < cpus; c++) { put(c, 0x771, 0x01081e32); put(c, 0x774, 0x8000ff01); }
 }
 static void raptor() { skylake(); signature = 0xb06a2; cpus = 8; for (int c = 0; c < 8; c++) { chip[c] = chip[0]; put(c, 0x771, c < 4 ? 0x01131f44 : 0x010f1a2a); put(c, 0x774, 0x80002001); } }
@@ -132,6 +132,19 @@ int main() {
     drop(d, on); ok(all(18) && !wrong, "unloaded: the firmware's step");
     for (int i = 0; i < 5; i++) { broadwell(); d = make(on); ok(d, "loaded again"); if (d) { run(d, 3, 4); ok(all(32), "works again"); drop(d, on); } }
 
+    skylake(); speedArg = -1; d = make(on); ok(!d && strstr(lastLog, "anspeed=1"), "HWP, not asked for: the log names the switch"); if (d) drop(d, on);
+    broadwell(); speedArg = 1; d = make(on); ok(d && !writes, "Broadwell with anspeed=1: starts as without it"); run(d, 3, 4); ok(all(32) && !wrong, "and gets its turbo"); drop(d, on);
+    broadwell(); signature = 0x506e3; d = make(on); ok(!d && untouched() && strstr(lastLog, "anspeed=1"), "Skylake whose firmware hides HWP: not by itself"); if (d) drop(d, on);
+    broadwell(); signature = 0x506e3; speedArg = 1; d = make(on); ok(d, "asked for: speed steps"); if (d) { run(d, 3, 4); ok(all(32) && !wrong, "and gets its turbo"); drop(d, on); }
+    for (uint32_t m : { 0x206a7u, 0x206d7u, 0x306a9u, 0x306e4u, 0x306c3u, 0x306f2u, 0x40651u, 0x40661u, 0x306d4u, 0x40671u, 0x406f1u, 0x50663u }) {
+        broadwell(); signature = m; d = make(on); ok(d, "Sandy Bridge to Broadwell: by itself"); if (d) { run(d, 3, 4); ok(all(32) && !wrong, "with its turbo"); drop(d, on); }
+    }
+    for (uint32_t m : { 0x406e3u, 0x506e3u, 0x50654u, 0x806eau, 0x906ecu, 0xa0653u, 0xa0660u, 0x706d5u, 0x706e5u }) {
+        broadwell(); signature = m; d = make(on); ok(!d && untouched(), "Skylake and newer without HWP: not by itself"); if (d) drop(d, on);
+        broadwell(); signature = m; eax6 = 0x1f7; hwpPart = true; d = make(on); ok(!d && untouched(), "Skylake and newer with HWP: not by itself"); if (d) drop(d, on);
+    }
+    broadwell(); signature = 0x406f1; eax6 = 0x1f7; hwpPart = true; d = make(on); ok(!d && untouched(), "a Broadwell with HWP: not by itself"); if (d) drop(d, on);
+
     broadwell(); for (int c = 0; c < 4; c++) put(c, 0x199, 21 << 8 | 1ull << 32); d = make(on); run(d, 3, 4);
     ok(all(32) && reg(0, 0x199) >> 32 == 1, "the other bits stay"); drop(d, on);
     broadwell(); for (int c = 0; c < 4; c++) put(c, 0x1a0, 0x850089 | 1ull << 38); d = make(on); run(d, 3, 4);
@@ -144,6 +157,8 @@ int main() {
         { "a virtual machine with HWP", [] { skylake(); ecx1 |= 1u << 31; } },
         { "another maker", [] { vendor = 0x68747541; } },
         { "an unknown model", [] { signature = 0x306e8 & ~0xf00f0 | 0x100c0; } },
+        { "a virtual machine, anspeed=1", [] { ecx1 |= 1u << 31; speedArg = 1; } },
+        { "an unknown model, anspeed=1", [] { signature = 0x306e8 & ~0xf00f0 | 0x100c0; speedArg = 1; } },
         { "Nehalem", [] { signature = 0x106e5; } },
         { "another family", [] { signature = 0x30fd4; } },
         { "no leaf 6", [] { leaves = 5; } },
@@ -151,6 +166,13 @@ int main() {
         { "no speed steps in CPUID", [] { ecx1 = 0; } },
         { "speed steps switched off", [] { put(1, 0x1a0, 0); } },
         { "anspeed=0", [] { speedArg = 0; } },
+        { "HWP, not asked for", [] { skylake(); speedArg = -1; } },
+        { "HWP switched on by the firmware, not asked for", [] { skylake(); speedArg = -1; for (int c = 0; c < 4; c++) put(c, 0x770, 1); } },
+        { "hybrid, not asked for", [] { raptor(); speedArg = -1; } },
+        { "HWP on a model with no speed steps, not asked for", [] { skylake(); speedArg = -1; ecx1 = 0; } },
+        { "HWP, anspeed=0", [] { skylake(); speedArg = 0; } },
+        { "HWP, anspeed=2", [] { skylake(); speedArg = 2; } },
+        { "HWP, anspeed=1 and anx_off=intelspeed", [] { skylake(); offArg = "intelspeed"; } },
         { "anx_off=intelspeed", [] { offArg = "hda,intelspeed"; } },
         { "all zero", [] { for (int c = 0; c < 4; c++) put(c, 0xce, 0); } },
         { "all ones", [] { for (int c = 0; c < 4; c++) for (uint32_t m : names) put(c, m, ~0ull); } },

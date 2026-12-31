@@ -44,7 +44,7 @@ that has been seen, on at least one machine or card, not on every card named. An
 | [AnathemaHSW](AnathemaHSW/README.md) | graphics of Intel's 4th generation Core processors (HD 4600) | real card in a virtual machine | no | no real PC has run it yet; not in 0.2.0 until its run on a real PC has passed |
 | [AnathemaPlatform](AnathemaPlatform) | laptop battery, lid and brightness | emulated device only | yes |  |
 | [AnathemaCPPC](AnathemaCPPC) | AMD processors reach their full clock sooner | somebody's PC | no | it ran on one processor, a Ryzen AI 7 350; the laptop stick (M27_LAPTOP=1) has it |
-| [AnathemaIntelSpeed](AnathemaIntelSpeed) | Intel processors reach their turbo speed | emulated device only | no | no real PC has run it yet |
+| [AnathemaIntelSpeed](AnathemaIntelSpeed) | Intel processors reach their turbo speed; by itself only up to Broadwell (about 5th generation), newer ones and all with HWP only with `anspeed=1` | one real MacBook Air | yes | that was an i7-5650U (Broadwell); no newer processor has run it, a long full load is not measured |
 | [AnathemaUSBConsole](AnathemaUSBConsole) | a console on a USB serial adapter | emulated device only | no | a tool for developers |
 | [AnathemaPVSCSI](AnathemaPVSCSI/README.md) | the disk controller of VMware's virtual machines (PVSCSI) | emulated device only | no | no real PC has run it yet; not chosen for an installation yet |
 
