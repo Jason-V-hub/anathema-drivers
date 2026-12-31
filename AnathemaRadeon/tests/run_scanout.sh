@@ -35,6 +35,31 @@ for test in sdma scanout mapped dual_radeon radeon_copy present_pages; do
         "$tmp/replay" --610m < "$tmp/apu"
         "$tmp/test" --emit-xtx | expect_refusal "610M rejected IP table v3 (1 die, 2 records, GC 11.0.0, SDMA 6.0.0)" --610m
         printf 'not a discovery table' | expect_refusal "610M: no usable IP records" --610m
+        check_primary() {
+            local emit=$1 profile=$2 gc=$3 sdma=$4 issue detail records
+            shift 4
+            local block g s prefix
+            for block in GC SDMA; do
+                "$tmp/test" "$emit" "$block" clean | "$tmp/replay" "$@" |
+                    grep -Fx "IP table v3, 4 records, GC $gc, SDMA $sdma" > /dev/null
+            done
+            for issue in marked missing duplicate secondary other-die; do
+                records=4
+                g=$gc s=$sdma
+                case $issue in
+                    marked)    detail="harvest-marked primary" ;;
+                    missing)   detail="primary missing base entries" ;;
+                    duplicate) detail="duplicate primary rows"; records=5 ;;
+                    secondary) detail="no primary row"; g=unknown; s=unknown ;;
+                    other-die) detail="no primary row"; g=unknown; s=unknown; records=3 ;;
+                esac
+                prefix="$profile rejected IP table v3 (2 dies, $records records"
+                "$tmp/test" "$emit" GC "$issue" | expect_refusal "$prefix, GC $g [$detail], SDMA $sdma)" "$@"
+                "$tmp/test" "$emit" SDMA "$issue" | expect_refusal "$prefix, GC $gc, SDMA $s [$detail])" "$@"
+            done
+        }
+        check_primary --emit-xtx XTX 11.0.0 6.0.0
+        check_primary --emit-apu 610M 10.3.0 5.2.0 --610m
         if (( $# )); then
             case $1 in
                 --610m-stdin) echo "Supplied 610M discovery record"; "$tmp/replay" --610m ;;
