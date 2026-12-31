@@ -24,6 +24,9 @@ echo "== desktop display register layouts"
   bash "$T/run_mes_gate.sh"
 )
 
+echo "== SDMA copies against the AMD writers"
+python3 -IB "$T/xtx/compare_sdma.py"
+
 echo "== rules of single files"
 cd "$T"
 for t in screens_test gate_rules smu_rules; do

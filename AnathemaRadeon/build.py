@@ -367,15 +367,20 @@ def report_bad(out, name, bad):
         sys.exit(f'{name}: {len(bad)} files failed, see {out}/failed-{name}.txt')
 
 
+def host_flags(base):
+    hbase = [x for x in base if x not in ('-mkernel',)]
+    hbase[hbase.index('-target') + 1] = 'x86_64-unknown-linux-gnu'
+    hbase += ['-fno-pic', '-g', '-U__linux__', '-U__linux', '-Ulinux', '-U__gnu_linux__']  # FreeBSD kernel code
+    return hbase
+
+
 def host_test(out, chip=False):
     """The layer and its self-tests as a Linux program on xb_host.c (pthreads), run once. chip: with amdgpu itself, on the
     pretend Cezanne (tests/cez/); the program is only built, tests/cez/README.md says how to run it."""
     drm, sysdir, obj_root, base = setup(out)
     hdir = os.path.join(out, 'host')
     os.makedirs(hdir, exist_ok=True)
-    hbase = [x for x in base if x not in ('-mkernel',)]
-    hbase[hbase.index('-target') + 1] = 'x86_64-unknown-linux-gnu'
-    hbase += ['-fno-pic', '-g', '-U__linux__', '-U__linux', '-Ulinux', '-U__gnu_linux__']  # FreeBSD kernel code
+    hbase = host_flags(base)
     srcs = layer_sources(sysdir, tests=True)
     jobs = [(s, os.path.join(hdir, n + '.o'), []) for s, n in srcs]
     bad = compile_all(jobs, lambda src: layer_flags(hbase, sysdir, src) if src else hbase, 'host', hdir,
