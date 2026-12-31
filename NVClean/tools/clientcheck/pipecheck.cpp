@@ -63,7 +63,15 @@ static std::atomic<int> flips, pictureOver, shownSecond;
 /* the display: which surface is on the screen, and a flip that is on its way. It can be late, never happen, or happen without a report */
 static std::atomic<int> lateMs, dropFlips, dropReports, onScreen, flipTo = -1, unreported, torn;
 static std::atomic<uint64_t> flipAt;
-static void displayRuns(void) { if (flipTo >= 0 && mk_now_ns() >= flipAt) { onScreen = flipTo.load(); flipTo = -1; } }
+/* The driver's thread and the test's both ask it: one at a time, or the second takes the -1 of the first for a surface */
+static pthread_mutex_t displayLock = PTHREAD_MUTEX_INITIALIZER;
+static void displayRuns(void)
+{
+    pthread_mutex_lock(&displayLock);
+    const int to = flipTo;
+    if (to >= 0 && mk_now_ns() >= flipAt) { onScreen = to; flipTo = -1; }
+    pthread_mutex_unlock(&displayLock);
+}
 static bool flipRefused;
 static std::atomic<int> flipMs;             // how long the call for a flip takes
 static std::atomic<int> copyMs, copying;     // how long a copy waits behind other programs' draws
@@ -131,8 +139,10 @@ int nvc_head_flip(int head, int second)
     flips++; shownSecond = second; unreported = 0;
     if (dropFlips) { dropFlips--; unreported = 1; return 0; }
     if (dropReports) { dropReports--; unreported = 1; }
+    pthread_mutex_lock(&displayLock);
     flipAt = mk_now_ns() + lateMs * 1000000ull;
     flipTo = second;
+    pthread_mutex_unlock(&displayLock);
     return 0;
 }
 int nvc_head_flip_pending(int) { if (many) return cardSecond ? 0 : -1; displayRuns(); return !cardSecond ? -1 : unreported || flipTo >= 0; }
