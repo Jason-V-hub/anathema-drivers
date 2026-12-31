@@ -99,6 +99,7 @@ static volatile int offWaits;
 void model_call(void);
 int model_solid;        /* 1: jobs that can't be interrupted, buffers or not: one large draw */
 int model_lone_ms;      /* so long the one at work still reads as the next one, too, after others have come: the host leaves it only then. 0: never */
+int model_state_asks;   /* so often somebody asked whether a channel is on the card */
 int model_next_any;     /* 1: the next one on the card may be anybody's channel, the newest; 0: WindowServer's */
 int model_report_ms;    /* a job's completion comes so long after its end */
 int model_endless;      /* 1: the next work that starts is a draw that never ends, and nothing else runs until the time limit ends it */
@@ -721,6 +722,7 @@ int nvc_head_memory(int head, uint32_t *hClient, uint32_t *hMem, uint64_t *size)
 NvU32 NV_API_CALL nvc_rm_chan_state(NvHandle hClient, NvHandle hChannel, NvBool ramfc, nvc_chan_state *s)
 {
     struct chan *ch;
+    __atomic_add_fetch(&model_state_asks, 1, __ATOMIC_RELAXED);
     model_call();
     model_enter();
     __builtin_memset(s, 0, sizeof *s);

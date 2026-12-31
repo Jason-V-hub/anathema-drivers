@@ -599,7 +599,7 @@ static void shareLook(void)
     const uint64_t hold = holdFrom;
     while (holdFrom == hold && !holdBlind) {
         Chan *c = liveChans;
-        while (c && (c->id >= below || !workOut(c))) c = c->nextLive;
+        while (c && (c->id >= below || !workOut(c) || !nvc_accel_chan_inside(c->nv))) c = c->nextLive;       // who waits at a gate isn't there
         if (!c) break;
         below = c->id;
         const bool ws = c->uid == kWindowServer;
@@ -636,14 +636,14 @@ static void shareLook(void)
     holdSure = true;
     if (!holder->yielding) blocksLocked(holder);        // off already now: its next job, queued behind this one, must not start
 }
-// Is another channel at work on the card? c is kept meanwhile
+// Is another channel at work on the card? c is kept meanwhile. Nor is anybody asked here who waits at a gate: in a pause that may be all of them
 static bool othersAtWork(Chan *c)
 {
     bool at = false;
     uint32_t below = ~0u;               // as above: the list may change at each question
     while (!at) {
         Chan *x = liveChans;
-        while (x && (x->id >= below || x == c || x->cut || !workOut(x))) x = x->nextLive;
+        while (x && (x->id >= below || x == c || x->cut || !workOut(x) || !nvc_accel_chan_inside(x->nv))) x = x->nextLive;
         if (!x) break;
         below = x->id;
         c->sharing = true;
