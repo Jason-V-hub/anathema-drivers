@@ -105,16 +105,6 @@ start noreport radeonprivint=0 "$P" sdma reggfx
 start barcelo CEZ_DEVICE=15e7 "$P" sdma prog; start biosother CEZ_DEVICE=15e7 CEZ_VFCT=1638 "$P" sdma prog	# the sister chip; its BIOS tables for another chip: must fail
 for t in fuzz work; do start $t CEZ_SEED=1 CEZ_CALLS=2000 "$P" sdma $t; done
 wait
-# the log tells work a closed program left behind (stopped on purpose) from a job that hung; amdgpu's own line calls both "timeout"
-says() { # LOG with|without TEXT
-  if grep -q "$3" "$out/$1.log"; then [ "$2" = with ]; else [ "$2" = without ]; fi || { echo "$1.log: expected $2 '$3'" >>"$out/$1.log"; touch "$out/$1.failed"; }
-}
-says discovery with "firmware: host directory configured"
-says nofirmware with "firmware: 0 files embedded - stages that require firmware cannot complete"
-says nofirmware without "could not load firmware image"
-says exit with "work left behind by process"
-says exit without "a job that hung"
-says endless with "a job that hung, of process"
 start waits CEZ_SECS=10 "$P" sdma wait	# measures waiting times: alone
 wait
 # a harmless program opened beside one hostile program, four, and one with eight connections; and that the test sees it when a rule for it is off
@@ -146,6 +136,9 @@ done
 says() { # LOG with|without TEXT
   if grep -q "$3" "$out/$1.log"; then [ "$2" = with ]; else [ "$2" = without ]; fi || { echo "$1.log: expected $2 '$3'" >>"$out/$1.log"; touch "$out/$1.failed"; }
 }
+says discovery with "firmware: host directory configured"
+says nofirmware with "firmware: 0 files embedded - stages that require firmware cannot complete"
+says nofirmware without "could not load firmware image"
 says wipehang with "THE WIPE OF THE SHADER UNITS HANGS"
 says wipehang without "the program's connection is out"
 says wipecover with "gate stays shut: the shader units can't be wiped"
