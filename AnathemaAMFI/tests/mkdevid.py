@@ -8,7 +8,7 @@ TEAM. The certificates are shaped as Apple's are (spec 13, 1.1 and 1.3): leaf + 
 extensions under 1.2.840.113635.100, the team id as the leaf's OU. Needs python3 with `cryptography`."""
 import datetime, hashlib, os, plistlib, struct, sys
 from cryptography import x509
-from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 from cryptography.x509.oid import NameOID
 
@@ -30,11 +30,27 @@ def name(cn, ou=None):
     return x509.Name(attrs)
 
 
+def rsa_sha1(k, data):
+    """PKCS#1 v1.5 with SHA-1 by hand: the library no longer makes such signatures, Apple's older certificates have them"""
+    n, d = k.private_numbers().public_numbers.n, k.private_numbers().d
+    size = (n.bit_length() + 7) // 8
+    t = bytes.fromhex("3021300906052b0e03021a05000414") + hashlib.sha1(data).digest()
+    return pow(int.from_bytes(b"\0\1" + b"\xff" * (size - len(t) - 3) + b"\0" + t, "big"), d, n).to_bytes(size, "big")
+
+
+def as_sha1(c, issuer_key):
+    """the same certificate signed with SHA-1 (the algorithm's OID has the same length)"""
+    new, old = (bytes.fromhex("06092a864886f70d0101" + x) for x in ("05", "0b"))
+    tbs = c.tbs_certificate_bytes.replace(old, new)
+    whole = c.public_bytes(serialization.Encoding.DER).replace(old, new).replace(c.signature, rsa_sha1(issuer_key, tbs))
+    return x509.load_der_x509_certificate(whole)
+
+
 def cert(subject, subj_key, issuer, issuer_key, ca, apple=(), critical_apple=False, extra=(), alg=hashes.SHA256(),
-         path_len=None, cert_sign=True):
+         path_len=None, cert_sign=True, until=None):
     b = (x509.CertificateBuilder().subject_name(subject).issuer_name(issuer).public_key(subj_key.public_key())
-         .serial_number(x509.random_serial_number()).not_valid_before(NOW)
-         .not_valid_after(NOW + datetime.timedelta(days=3650)))
+         .serial_number(x509.random_serial_number()).not_valid_before(NOW if not until else NOW.replace(year=until - 5))
+         .not_valid_after(NOW + datetime.timedelta(days=3650) if not until else NOW.replace(year=until)))
     b = b.add_extension(x509.BasicConstraints(ca=ca, path_length=path_len if ca else None), critical=True)
     b = b.add_extension(x509.KeyUsage(digital_signature=not ca, content_commitment=False, key_encipherment=False,
                                       data_encipherment=False, key_agreement=False, key_cert_sign=ca and cert_sign,
@@ -46,6 +62,8 @@ def cert(subject, subj_key, issuer, issuer_key, ca, apple=(), critical_apple=Fal
                             critical=critical_apple)
     for oid, crit in extra:
         b = b.add_extension(x509.UnrecognizedExtension(x509.ObjectIdentifier(oid), b"\x05\x00"), critical=crit)
+    if alg == "sha1":
+        return as_sha1(b.sign(issuer_key, hashes.SHA256()), issuer_key)
     return b.sign(issuer_key, alg)
 
 
@@ -105,6 +123,8 @@ def cms(cd0, cds_for_agility, signer_cert, signer_key, chain, digest="sha256", v
     signed = tlv(0x31, b"".join(attrs))
     if isinstance(signer_key, ec.EllipticCurvePrivateKey):
         sig = signer_key.sign(signed, ec.ECDSA(d_hash))
+    elif digest == "sha1":
+        sig = rsa_sha1(signer_key, signed)
     else:
         sig = signer_key.sign(signed, padding.PKCS1v15(), d_hash)
     if tamper_sig:
@@ -128,7 +148,7 @@ def der_name(n):
 
 
 # ---------------------------------------------------------------- code signature
-def codedirectory(ident, team, hashtype, special):
+def codedirectory(ident, team, hashtype, special, flags=0x10000, platform=0):
     """a CodeDirectory v0x20400 with no code pages and `special` special-slot hashes (slot 1..n, highest first)"""
     hsize = {1: 20, 2: 32, 4: 48}[hashtype]
     fn = {1: hashlib.sha1, 2: hashlib.sha256, 4: hashlib.sha384}[hashtype]
@@ -143,8 +163,8 @@ def codedirectory(ident, team, hashtype, special):
     for i in range(nspecial, 0, -1):
         slots += fn(special[i]).digest() if i in special else bytes(hsize)
     length = hash_off
-    cd = struct.pack(">IIIIIIIIIBBBBI", 0xFADE0C02, length, 0x20400, 0x10000, hash_off, ident_off, nspecial, 0, 0,
-                     hsize, hashtype, 0, 12, 0)
+    cd = struct.pack(">IIIIIIIIIBBBBI", 0xFADE0C02, length, 0x20400, flags, hash_off, ident_off, nspecial, 0, 0,
+                     hsize, hashtype, platform, 12, 0)
     cd += struct.pack(">II", 0, team_off) + bytes(hdr - 0x34)  # scatterOffset, teamOffset, the rest of v0x20400
     return cd + idb + teamb + slots
 
@@ -220,7 +240,7 @@ def xml_ents(keys):
 
 def superblob(chain, signer, skey, team=TEAM, ents=(), two_cds=False, use_alt=False, v1=True, v2=True, tamper_cd=False,
               tamper_sig=False, digest="sha256", empty_cms=False, ident="net.summyt.anathema.devidtest", xml_extra=(),
-              xml_raw=None, der_raw=None, extra_slots=()):
+              xml_raw=None, der_raw=None, extra_slots=(), cd_flags=0x10000, platform=0, cms_of=None, swap_ents=None, hashed=(), drop=(), after=()):
     slots = []
     special = {}
     if ents:
@@ -228,18 +248,27 @@ def superblob(chain, signer, skey, team=TEAM, ents=(), two_cds=False, use_alt=Fa
         de = blob(0xFADE7172, der_raw if der_raw is not None else der_ents(ents))
         special = {5: xe, 7: de}
         slots += [(5, xe), (7, de)]
+    # blobs the CodeDirectory has a hash of (requirements, launch constraints)
+    slots += list(hashed)
+    special = special | dict(hashed)
     # more entries after the usual ones (a second entitlements slot, ...): not in the CodeDirectory's special slots
     slots += list(extra_slots)
-    cd0 = codedirectory(ident, team, 1 if two_cds else 2, special)
-    alt = codedirectory(ident, team, 2, special) if two_cds else None
+    cd0 = codedirectory(ident, team, 1 if two_cds else 2, special, cd_flags, platform)
+    alt = codedirectory(ident, team, 2, special, cd_flags, platform) if two_cds else None
+    if swap_ents:  # other entitlements than the CodeDirectory's special slots name
+        slots = [(5, blob(0xFADE7171, xml_ents(swap_ents))), (7, blob(0xFADE7172, der_ents(swap_ents)))]
     agility = [(cd0, "sha1" if two_cds else "sha256")] + ([(alt, "sha256")] if alt else [])
     if empty_cms:
         c = b""
     else:
-        c = cms(cd0, agility, signer, skey, chain, digest=digest, v1=v1, v2=v2, tamper_sig=tamper_sig)
+        if cms_of:  # the CMS of another program, pasted in
+            cdx = codedirectory(cms_of, team, 2, special)
+            agility = [(cdx, "sha256")]
+        c = cms(cdx if cms_of else cd0, agility, signer, skey, chain, digest=digest, v1=v1, v2=v2, tamper_sig=tamper_sig)
     if tamper_cd:
         cd0 = cd0[:-1] + bytes([cd0[-1] ^ 1])
-    entries = [(0, cd0)] + slots + ([(0x1000, alt)] if alt else []) + [(0x10000, blob(0xFADE0B01, c))]
+    slots = [x for x in slots if x[0] not in drop]
+    entries = [(0, cd0)] + slots + ([(0x1000, alt)] if alt else []) + [(0x10000, blob(0xFADE0B01, c))] + list(after)
     hdr = 12 + 8 * len(entries)
     out, index, off = b"", b"", hdr
     cd_at = None
@@ -602,6 +631,85 @@ def main():
                                       ("com.example.other", True)]), "OK", 4, S | K | R, TEAM),
         ("mas_private", dict(chain=[mas, wwdr, root], signer=mas, skey=lk, ents=[("com.apple.rootless.install", True)]),
          "ENT_PLATFORM", 0, 0, TEAM),
+    ]
+    # Apple's own programs (spec 13, 1.1): software signing leaf 6.22 under the code signing CA 6.2.20
+    pk, ok = key(), key()
+    sw, ca_n = name("Software Signing", "Apple Software"), name("Apple Code Signing Certification Authority")
+    ca = cert(ca_n, pk, root_n, rk, True, apple=["6.2.20"])
+    ca_old = cert(ca_n, pk, root_n, rk, True)
+    ca_fake = cert(ca_n, ok, root_n, xk, True, apple=["6.2.20"])
+    ca_dev = cert(inter_n, pk, root_n, rk, True, apple=["6.2.6"])
+    sl = cert(sw, lk, ca_n, pk, False, apple=["6.22"], critical_apple=True)
+    priv = [("com.apple.private.tcc.allow", "x"), ("task_for_pid-allow", True)]
+    A = 0x04000000 | S | 0x4000 | 0x100 | K
+    LV = 0x2000  # platform-only entitlements or the hardened runtime: library validation
+    unpriv = [("com.apple.application-identifier", "com.apple.x")]
+    def ap(leaf_=sl, ca_=ca, r=root, **kw):
+        return dict(dict(chain=[leaf_, ca_, r], signer=leaf_, skey=lk, ents=priv), **kw)
+    sl_wwdr = cert(sw, lk, wwdr_n, mk, False, apple=["6.22"], critical_apple=True)
+    sl_dev = cert(sw, lk, inter_n, pk, False, apple=["6.22"], critical_apple=True)
+    cases += [
+        # a good Developer ID signature with a certificate of Apple's own pasted into the bag: still only Developer ID
+        ("marked_devid", dict(chain=dev + [sl], signer=leaf, skey=lk, ents=unres), "OK", 6, S, TEAM),
+        ("marked_devid_private", dict(chain=dev + [sl], signer=leaf, skey=lk, ents=priv), "ENT_PLATFORM", 0, 0, TEAM),
+        ("apple_ok", ap(), "OK", 1, A | LV, ""),
+        ("apple_no_ents", ap(ents=()), "OK", 1, A | LV, ""),
+        ("apple_sha384", ap(digest="sha384"), "OK", 1, A | LV, ""),
+        ("apple_debuggable", ap(ents=[("get-task-allow", True)]), "OK", 1, A | LV | 4, ""),
+        ("apple_plain", ap(ents=unpriv, cd_flags=0), "OK", 1, A, ""),
+        ("apple_plain_lv", ap(ents=unpriv, cd_flags=0x2000), "OK", 1, A | LV, ""),
+        ("apple_plain_private", ap(cd_flags=0), "OK", 1, A | LV, ""),
+        ("apple_sha1_cd_alt_sha256", ap(two_cds=True, use_alt=True), "OK", 1, A | LV, ""),
+        ("apple_sha1_cd", ap(two_cds=True), "APPLE_FORM", 0, 0, ""),
+        ("apple_sha1_cms", ap(digest="sha1"), "APPLE_FORM", 0, 0, ""),
+        ("apple_sha1_leaf", ap(cert(sw, lk, ca_n, pk, False, apple=["6.22"], alg="sha1")), "APPLE_FORM", 0, 0, ""),
+        ("apple_sha1_ca", ap(ca_=cert(ca_n, pk, root_n, rk, True, apple=["6.2.20"], alg="sha1")), "APPLE_FORM", 0, 0, ""),
+        # expired since 2020: Apple's own code is timeless (spec 27, 2)
+        ("apple_expired", ap(cert(sw, lk, ca_n, pk, False, apple=["6.22"], until=2020), cert(ca_n, pk, root_n, rk, True, apple=["6.2.20"], until=2020)), "OK", 1, A | LV, ""),
+        # the chain of the 26.6 tools (flag 0x8), whose certificates Apple signed with SHA-1
+        ("apple_old_ca", ap(ca_=ca_old), "OK", 1, A | LV, ""),
+        ("apple_old_ca_no_ents", ap(ca_=ca_old, ents=()), "OK", 1, A | LV, ""),
+        ("apple_old_sha1_certs", ap(cert(sw, lk, ca_n, pk, False, apple=["6.22"], alg="sha1"),
+                                    cert(ca_n, pk, root_n, rk, True, alg="sha1")), "OK", 1, A | LV, ""),
+        ("apple_old_sha1_cms", ap(ca_=ca_old, digest="sha1"), "APPLE_FORM", 0, 0, ""),
+        ("apple_old_adhoc_flag", ap(ca_=ca_old, cd_flags=2), "APPLE_FORM", 0, 0, ""),
+        ("apple_old_tampered_cd", ap(ca_=ca_old, tamper_cd=True), "DIGEST", 0, 0, ""),
+        ("apple_old_other_root", ap(cert(sw, lk, ca_n, ok, False, apple=["6.22"]), cert(ca_n, ok, root_n, xk, True), other_root), "LINK", 0, 0, ""),
+        ("apple_old_name_differs", ap(cert(sw, lk, inter_n, pk, False, apple=["6.22"]), cert(inter_n, pk, root_n, rk, True)), "POLICY", 0, 0, ""),
+        ("apple_old_no_marker", ap(cert(sw, lk, ca_n, pk, False), ca_old), "POLICY", 0, 0, ""),
+        ("apple_old_expired", ap(cert(sw, lk, ca_n, pk, False, apple=["6.22"], until=2020), cert(ca_n, pk, root_n, rk, True, until=2020)), "OK", 1, A | LV, ""),
+        ("apple_old_qa", ap(cert(sw, lk, ca_n, pk, False, apple=["6.22.1"]), ca_old), "KIND", 0, 0, ""),
+        ("apple_qa", ap(cert(sw, lk, ca_n, pk, False, apple=["6.22.1"], critical_apple=True)), "KIND", 0, 0, ""),
+        # Apple's names, no marker; Apple's names and markers under a root of one's own; the marker under other Apple CAs
+        ("apple_names_only", ap(cert(sw, lk, ca_n, pk, False)), "POLICY", 0, 0, ""),
+        ("apple_other_root", ap(cert(sw, lk, ca_n, ok, False, apple=["6.22"]), ca_fake, other_root), "LINK", 0, 0, ""),
+        ("apple_leaf_by_wrong_key", ap(cert(sw, lk, ca_n, ok, False, apple=["6.22"])), "LINK", 0, 0, ""),
+        ("apple_leaf_wwdr", ap(sl_wwdr, wwdr), "POLICY", 0, 0, ""),
+        ("apple_leaf_devid_ca", ap(sl_dev, ca_dev), "POLICY", 0, 0, ""),
+        ("apple_devid_leaf", ap(cert(sw, lk, ca_n, pk, False, apple=["6.1.13"])), "POLICY", 0, 0, ""),
+        ("apple_no_ca", ap(chain=[sl, root]), "CHAIN", 0, 0, ""),
+        ("apple_self_signed", ap(cert(sw, lk, sw, lk, False, apple=["6.22"]), ca), "CHAIN", 0, 0, ""),
+        ("apple_tampered_cd", ap(tamper_cd=True), "DIGEST", 0, 0, ""),
+        ("apple_other_cms", ap(cms_of="com.apple.other"), "DIGEST", 0, 0, ""),
+        ("apple_tampered_sig", ap(tamper_sig=True), "SIGNATURE", 0, 0, ""),
+        ("apple_wrong_signer_key", ap(skey=ok), "SIGNATURE", 0, 0, ""),
+        ("apple_alt_no_agility", ap(two_cds=True, use_alt=True, v1=False, v2=False), "AGILITY", 0, 0, ""),
+        ("apple_adhoc_flag", ap(cd_flags=2), "APPLE_FORM", 0, 0, ""),
+        ("apple_linker_flag", ap(cd_flags=0x20000), "APPLE_FORM", 0, 0, ""),
+        ("apple_platform_id", ap(platform=1), "APPLE_FORM", 0, 0, ""),
+        ("apple_other_ents", ap(ents=unres, swap_ents=priv), "APPLE_FORM", 0, 0, ""),
+        ("apple_requirements", ap(hashed=[(2, blob(0xFADE0C01, b"\0" * 4))]), "OK", 1, A | LV, ""),
+        ("apple_launch_constraint", ap(hashed=[(8, blob(0xFADE8181, b"\x31\0"))]), "OK", 1, A | LV, ""),
+        ("apple_requirements_taken_out", ap(hashed=[(2, blob(0xFADE0C01, b"\0" * 4))], drop=[2]), "APPLE_FORM", 0, 0, ""),
+        ("apple_added_requirements", ap(extra_slots=[(2, blob(0xFADE0C01, b"\0" * 4))]), "APPLE_FORM", 0, 0, ""),
+        ("apple_unknown_slot", ap(extra_slots=[(0x2005, blob(0xFADE7171, b"x"))]), "APPLE_FORM", 0, 0, ""),
+        ("apple_ents_taken_out", ap(drop=[5, 7]), "APPLE_FORM", 0, 0, ""),
+        ("apple_xml_ents_taken_out", ap(drop=[5]), "APPLE_FORM", 0, 0, ""),
+        # the CMS has no hash in the CodeDirectory: only "no slot twice" keeps a second one out
+        ("apple_cd_twice", ap(extra_slots=[(0, codedirectory("other.program", None, 2, {}, 0, 0))]), "AGILITY", 0, 0, ""),
+        ("apple_cms_twice", ap(after=[(0x10000, blob(0xFADE0B01, b""))]), "APPLE_FORM", 0, 0, ""),
+        ("apple_ents_twice", ap(extra_slots=[(5, blob(0xFADE7171, xml_ents(unres)))]), "APPLE_FORM", 0, 0, ""),
+        ("apple_bad_der", ap(der_raw=b"\x70\x05\x02\x01\x01\xb0"), "ENT_FORMAT", 0, 0, ""),
     ]
     # a platform-only key only in the XML blob, written the ways a plist parser reads it and a tag scan did not: white
     # space inside the tag, a character reference, a comment holding markup

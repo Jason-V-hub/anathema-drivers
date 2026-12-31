@@ -15,8 +15,27 @@ static int sysctl_register_oid(int *oid) { return !oid; }
 struct cs_blob { const uint8_t *sb, *cd; size_t len; unsigned int flags, category; };
 int anx_screen_check_open_service(void *c, void *s, unsigned int t) { (void)c; (void)s; (void)t; return 0; }      /* screen.cpp: screen_test.c has its rules */
 int anx_screen_check_open(void *c, void *s, unsigned int t) { (void)c; (void)s; (void)t; return 0; }
-static uint8_t no_hash[20];
-const uint8_t *csblob_get_cdhash(struct cs_blob *b) { (void)b; return no_hash; }
+static uint8_t no_hash[20], listed_hash[20] = {1};
+const uint8_t *csblob_get_cdhash(struct cs_blob *b) { return b->len == 1 ? listed_hash : no_hash; } /* length 1: the made-up listed program */
+int csblob_get_platform_binary(struct cs_blob *b) { return !!(b->flags & 0x04000000u); }
+static struct cs_blob *self_blob, *file_blob;
+static uint64_t file_at;
+static struct proc *me;
+struct proc *current_proc(void) { return me; }
+static struct proc *tp_target;
+static int tp_rele, tp_restricted, tp_uid;
+static uint64_t tp_now;
+static const char *tp_key;
+struct proc *proc_find_ident(struct proc_ident *i) { (void)i; return tp_target; }
+int proc_rele(struct proc *p) { (void)p; return ++tp_rele; }
+char *proc_best_name(struct proc *p) { (void)p; return (char *)"someone"; }
+int cs_restricted(struct proc *p) { (void)p; return tp_restricted; }
+unsigned int kauth_cred_getuid(void *c) { (void)c; return tp_uid; }
+void clock_get_uptime(uint64_t *t) { *t = tp_now; }
+void absolutetime_to_nanoseconds(uint64_t t, uint64_t *ns) { *ns = t; }
+int anx_ent_bool(struct proc *p, const char *key) { (void)p; return !(tp_key && !strcmp(key, tp_key)); }
+struct cs_blob *csproc_get_blob(struct proc *p) { (void)p; return self_blob; }
+struct cs_blob *csfg_get_csblob(struct fileglob *f, uint64_t at) { (void)f; return at == file_at ? file_blob : 0; }
 unsigned int csblob_get_flags(struct cs_blob *b) { return b->flags; }
 const char *csblob_get_identity(struct cs_blob *b) { (void)b; return "test.program"; }
 int csblob_set_validation_category(struct cs_blob *b, unsigned int c) { b->category = c; return 0; }
@@ -86,6 +105,7 @@ static uint8_t *slurp(const char *dir, const char *name, size_t *n) {
 }
 
 /* the hook's answer for one signature; `says`: what its fatal description has to name, 0 = none may be there */
+static unsigned int got_flags;
 static void hook(const char *dir, const char *cases, const char *name, int want, unsigned int category, const char *says) {
     char file[160], key[160];
     const char *line = cases;
@@ -104,7 +124,9 @@ static void hook(const char *dir, const char *cases, const char *name, int want,
     b.sb = slurp(dir, file, &b.len), b.cd = b.sb + at;
     data = 0, data_len = 0;
     e = anx_vnode_check_signature(0, 0, ANX_CPU_TYPE_X86_64, &b, &flags, &signer, 0, 0, &desc, &desc_len);
+    got_flags = flags;
     CHECK(e == want, "%s: error %d, want %d", name, e, want);
+    CHECK(!!(flags & 0x04000000u) == (category == 1), "%s: platform flag, flags %x", name, flags);
     CHECK(b.category == category, "%s: category %u, want %u", name, b.category, category);
     if (says) {
         CHECK(desc && desc == data && desc_len == data_len && desc_len == strlen(desc) + 1, "%s: fatal description missing, or not kalloc_data's", name);
@@ -137,6 +159,7 @@ int main(int argc, char **argv) {
     hook(dir, cases, "devid_private", EPERM, 0, "com.apple.private.tcc.allow");
     hook(dir, cases, "devid_restricted", EPERM, 0, "com.apple.developer.web-browser");
     hook(dir, cases, "devid_signing_identifier", 0, 6, 0);
+    hook(dir, cases, "apple_ok", 0, 0, 0); /* no mark for the list: none by certificate either */
     /* no platform mark (no list, or a damaged one): Apple's own daemons hold these keys too, so nobody is refused */
     hook(dir, cases, "adhoc_private", 0, 0, 0);
     hook(dir, cases, "adhoc_keychain_groups", 0, 0, 0);
@@ -148,6 +171,67 @@ int main(int argc, char **argv) {
     hook(dir, cases, "devid_restricted", EPERM, 0, "com.apple.developer.web-browser");
     hook(dir, cases, "devid_signing_identifier", 0, 6, 0);
     hook(dir, cases, "devid_ok", 0, 6, 0);
+    /* Apple's own certificate: platform code with its private entitlements; everything near it refused as before */
+    CHECK(!anx_file_check_mmap(0, 0, 0, 5, 0, 0, 0), "a map refused before any program was marked");
+    hook(dir, cases, "apple_ok", 0, 1, 0);
+    CHECK((got_flags & 0x24004300u) == 0x24004300u, "apple_ok: flags %x", got_flags);
+    hook(dir, cases, "apple_no_ents", 0, 1, 0);
+    hook(dir, cases, "apple_ents_taken_out", 0, 0, 0); /* claims nothing any more: starts, but as ordinary code */
+    hook(dir, cases, "marked_devid", 0, 6, 0);
+    CHECK(anx_apple_marked == 2, "marked %d", (int)anx_apple_marked);
+    hook(dir, cases, "marked_devid_private", EPERM, 0, "claims the platform-only entitlement com.apple.private.tcc.allow");
+    static const char *const near[] = {"apple_old_tampered_cd", "apple_old_other_root", "apple_old_name_differs", "apple_old_no_marker", "apple_old_sha1_cms", "apple_old_adhoc_flag", "apple_old_qa", "apple_qa", "apple_names_only", "apple_other_root", "apple_leaf_by_wrong_key",
+        "apple_leaf_wwdr", "apple_leaf_devid_ca", "apple_devid_leaf", "apple_no_ca", "apple_self_signed", "apple_tampered_cd", "apple_other_cms",
+        "apple_tampered_sig", "apple_wrong_signer_key", "apple_adhoc_flag", "apple_linker_flag", "apple_platform_id", "apple_other_ents", "apple_ents_twice",
+        "apple_xml_ents_taken_out", "apple_unknown_slot", "apple_added_requirements", "apple_requirements_taken_out"};
+    for (size_t i = 0; i < sizeof near / sizeof near[0]; i++) hook(dir, cases, near[i], EPERM, 0, "claims the platform-only entitlement com.apple.private.tcc.allow");
+    hook(dir, cases, "apple_old_ca", 0, 1, 0);
+    hook(dir, cases, "apple_old_sha1_certs", 0, 1, 0);
+    anx_devid_ready_to_roll = 1; /* then only the new chain counts */
+    hook(dir, cases, "apple_old_ca", EPERM, 0, "claims the platform-only entitlement com.apple.private.tcc.allow");
+    hook(dir, cases, "apple_old_ca_no_ents", 0, 0, 0);
+    hook(dir, cases, "apple_ok", 0, 1, 0);
+    anx_devid_ready_to_roll = 0;
+    {   /* the list says it is not platform: the certificate does not overrule that */
+        static uint8_t entry[ANX_TC_ENTRY];
+        const struct anx_tc was = anx_tc;
+        entry[ANX_TC_CDHASH + 1] = ANX_TC_FLAG_NO_PLATFORM;
+        anx_tc.entries = entry, anx_tc.count = 1;
+        hook(dir, cases, "apple_ok", EPERM, 0, "claims the platform-only entitlement");
+        anx_tc = was;
+    }
+    anx_apple = 0;
+    hook(dir, cases, "apple_ok", EPERM, 0, "claims the platform-only entitlement");
+    hook(dir, cases, "apple_no_ents", 0, 0, 0);
+    CHECK(!(got_flags & ~2u), "switched off, still adds %x", got_flags);
+    anx_apple = 1;
+    {   /* what such a program may map: platform code only, at the offset that is mapped */
+        struct cs_blob own = {0, 0, 0, 0x04002000u, 1}, python = {0, 0, 0, 0x04000000u, 1}, asks = {0, 0, 0, 0x2000u, 0}, plain = {0, 0, 0, 0, 0}, lib = {0, 0, 0, 0x04000000u, 1}, listed = {0, 0, 1, 0x04002000u, 1};
+        struct fileglob *fg = (struct fileglob *)&own;
+        static uint8_t entry[ANX_TC_ENTRY];
+        const struct anx_tc was = anx_tc;
+        int mp = 7;
+        memcpy(entry + 0, listed_hash, 20);
+        self_blob = &own, file_blob = &lib;
+        CHECK(!anx_file_check_mmap(0, fg, 0, 5, 2, 0, &mp) && mp == 7, "platform library refused");
+        CHECK(anx_file_check_mmap(0, fg, 0, 5, 2, 4096, &mp) == EPERM, "a slice without a signature allowed");
+        file_blob = &plain;
+        CHECK(anx_file_check_mmap(0, fg, 0, 5, 2, 0, &mp) == EPERM && mp == 7, "a foreign library allowed");
+        file_blob = 0;
+        CHECK(anx_file_check_mmap(0, fg, 0, 5, 2, 0, &mp) == EPERM, "an unsigned library allowed");
+        CHECK(!anx_file_check_mmap(0, fg, 0, 1, 2, 0, &mp) && mp == 3, "a data map keeps exec: maxprot %d", mp);
+        self_blob = &plain, mp = 7;
+        CHECK(!anx_file_check_mmap(0, fg, 0, 5, 2, 0, &mp) && mp == 7, "an ordinary program is judged");
+        self_blob = &python;
+        CHECK(!anx_file_check_mmap(0, fg, 0, 5, 2, 0, &mp) && mp == 7, "a program without library validation is judged");
+        self_blob = &asks;
+        CHECK(!anx_file_check_mmap(0, fg, 0, 5, 2, 0, &mp), "other people's library validation is judged here");
+        self_blob = 0;
+        CHECK(!anx_file_check_mmap(0, fg, 0, 5, 2, 0, &mp), "an unsigned program is judged");
+        self_blob = &listed, anx_tc.entries = entry, anx_tc.count = 1;
+        CHECK(!anx_file_check_mmap(0, fg, 0, 5, 2, 0, &mp), "a program of the list is judged");
+        self_blob = 0, anx_tc = was;
+    }
     /* restricted keys that aren't platform-only: only a certificate that allows them helps, a made-up one doesn't */
     hook(dir, cases, "adhoc_keychain_groups", EPERM, 0, "claims the restricted entitlement keychain-access-groups");
     hook(dir, cases, "self_signed_keychain_groups", EPERM, 0, "claims the restricted entitlement keychain-access-groups");
@@ -184,6 +268,22 @@ int main(int argc, char **argv) {
     hook(dir, cases, "devid_private", 0, 0, 0);
     free(cases);
     free(r);
+    /* the task port hook decides nothing, whatever it sees; it counts only when switched on, and gives back the process */
+    {
+        static char procs[2];
+        static struct cs_blob sys = {.flags = 0x04000000u};
+        me = (struct proc *)&procs[0], tp_target = (struct proc *)&procs[1], self_blob = &sys;
+        CHECK(!anx_proc_check_get_task(0, 0, 0) && !anx_taskport_seen && !tp_rele, "switched off, but at work");
+        anx_taskport_log = 1;
+        for (int i = 0; i < 20; i++) CHECK(!anx_proc_check_get_task(0, 0, (unsigned)i % 3), "the log refused something");
+        CHECK(anx_taskport_seen == 20 && anx_taskport_quiet == 12 && tp_rele == 20, "seen %d, not logged %d, given back %d", anx_taskport_seen, anx_taskport_quiet, tp_rele);
+        CHECK(!anx_proc_check_get_task(0, 0, 3) && anx_taskport_seen == 20, "a name port counted");
+        tp_key = "com.apple.system-task-ports";
+        CHECK(!anx_proc_check_get_task(0, 0, 0) && anx_taskport_seen == 20 && tp_rele == 21, "the entitlement is not read");
+        tp_key = 0, tp_target = 0;
+        CHECK(!anx_proc_check_get_task(0, 0, 0) && anx_taskport_seen == 20 && tp_rele == 21, "a process that is gone");
+        anx_taskport_log = 0, self_blob = 0, me = 0;
+    }
     printf("policy: exec hook, %d failures\n", fails);
     return fails != 0;
 }

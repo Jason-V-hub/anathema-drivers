@@ -29,6 +29,7 @@
 #include <sys/sysctl.h>
 #include "trustcache.h"
 #include "devid.h"
+#include "taskport.h"
 
 struct proc;
 extern int copyin(const user_addr_t uaddr, void *kaddr, size_t len);
@@ -175,7 +176,12 @@ static int anx_policy_syscall(struct proc *p, int call, user_addr_t arg) {
  * the neighbouring slots 303 (vnode_notify_create), 305 (vnode_check_uipc_bind) and 306 (vnode_check_uipc_connect)
  * are called for exactly those operations on 27.3, and this hook sees real blobs (kern.anx_tc_sig_* below). */
 struct cs_blob;
+struct fileglob;
 extern const uint8_t *csblob_get_cdhash(struct cs_blob *blob);
+extern int csblob_get_platform_binary(struct cs_blob *blob);
+extern struct cs_blob *csproc_get_blob(struct proc *p);
+extern struct cs_blob *csfg_get_csblob(struct fileglob *fg, uint64_t offset);
+extern struct proc *current_proc(void);
 extern unsigned int csblob_get_flags(struct cs_blob *blob);
 extern const char *csblob_get_identity(struct cs_blob *blob);
 static int anx_tc_platform;
@@ -341,6 +347,9 @@ static int anx_devid_attach(struct vnode *vp, struct cs_blob *blob, unsigned int
     }
     anx_devid_check(sb, n, csblob_get_code_directory(blob), &anx_roots, w, &r);
     if (r.want_profile) anx_devid_profile(vp, blob, w, &r);
+    /* Apple's own code gets here only if anx_apple_attach may not mark it (switched off, no list, listed as not
+     * platform): then its chain means what it meant before, nothing */
+    if (r.kind == ANX_DEVID_APPLE) r.kind = ANX_DEVID_NONE, r.status = ANX_DV_KIND, r.cs_add = 0, r.category = 0;
     IOFreeData(w, wn);
     id = csblob_get_identity(blob);
     *kind = r.kind;
@@ -409,6 +418,70 @@ static int anx_ents_refusal(struct vnode *vp, struct cs_blob *blob, const char *
     return err;
 }
 
+/* Apple's own programs that are not in the trust cache (the developer tools, for instance): on a Mac a program is
+ * platform code when its cdhash is in a trust cache OR its signature chains to Apple (sec-cleanroom spec 04 and 13).
+ * THIS RELAXES A SECURITY CHECK: without it only the build-time list counts. The certificate decides, never a name,
+ * path or identifier; devid.c verifies all of it. Judged before the entitlements, because only this answer says who may
+ * hold platform-only ones. Anything short of a full yes returns 0 and goes the way it went before. A program the list
+ * names as not platform stays that. Boot argument anx_apple=0 turns it off. */
+static int anx_apple = 1;
+static uint64_t anx_apple_marked, anx_apple_maps_refused;
+SYSCTL_INT(_kern, OID_AUTO, anx_apple, CTLFLAG_RD | CTLFLAG_LOCKED, &anx_apple, 0, "code signed by Apple itself is platform code, boot argument anx_apple");
+SYSCTL_QUAD(_kern, OID_AUTO, anx_apple_marked, CTLFLAG_RD | CTLFLAG_LOCKED, &anx_apple_marked, "signatures marked platform by Apple's certificate");
+SYSCTL_QUAD(_kern, OID_AUTO, anx_apple_maps_refused, CTLFLAG_RD | CTLFLAG_LOCKED, &anx_apple_maps_refused, "code not Apple's refused to such programs");
+
+static int anx_apple_attach(struct cs_blob *blob, unsigned int *cs_flags) {
+    static int said;
+    const uint8_t *sb = csblob_get_addr(blob), *h = csblob_get_cdhash(blob);
+    unsigned long n = csblob_get_size(blob), wn = anx_devid_work_size();
+    struct anx_devid_result r;
+    void *w;
+    if (!anx_apple || !anx_devid || !anx_rules_platform_mark || !anx_roots.count || !h || anx_tc_contains(&anx_tc, h) ||
+        !anx_devid_cms_marks_apple(sb, n) || !(w = IOMallocData(wn)))
+        return 0;
+    anx_devid_check(sb, n, csblob_get_code_directory(blob), &anx_roots, w, &r);
+    IOFreeData(w, wn);
+    if (r.kind != ANX_DEVID_APPLE) return 0;
+    /* before the flags: the map hook below must be awake when the first such program maps its libraries */
+    __atomic_fetch_add(&anx_apple_marked, 1, __ATOMIC_SEQ_CST);
+    *cs_flags |= r.cs_add;
+    csblob_set_validation_category(blob, r.category);
+    if (said < 32) {
+        const char *id = csblob_get_identity(blob);
+        said++;
+        printf("AnathemaAMFI: platform binary by Apple's certificate: %s, cdhash %02x%02x%02x%02x%02x%02x... adds %x\n",
+               id ? id : "(no identifier)", h[0], h[1], h[2], h[3], h[4], h[5], r.cs_add);
+    }
+    return 1;
+}
+
+/* Library validation for those of these programs that need it (CS_REQUIRE_LV, devid.c says which): they map only platform
+ * code. Platform code has no team id, so "or the same team" never helps. The blob's flag counts, not the process's,
+ * which a program may clear. A map without PROT_EXEC loses the right to become executable later instead.
+ * Programs of the trust cache are left as they were. Until the first program is marked this costs one load. */
+#define ANX_PROT_EXEC 0x4
+static int anx_file_check_mmap(void *cred, struct fileglob *fg, void *label, int prot, int flags, uint64_t pos, int *maxprot) {
+    static int said;
+    struct cs_blob *b, *f;
+    if (!__atomic_load_n(&anx_apple_marked, __ATOMIC_SEQ_CST)) return 0;
+    if (!(prot & ANX_PROT_EXEC) && !(maxprot && (*maxprot & ANX_PROT_EXEC))) return 0;
+    if (!(b = csproc_get_blob(current_proc())) || !(csblob_get_flags(b) & ANX_DV_CS_REQUIRE_LV) || !csblob_get_platform_binary(b) ||
+        anx_tc_contains(&anx_tc, csblob_get_cdhash(b)))
+        return 0;
+    if (fg && (f = csfg_get_csblob(fg, pos)) && csblob_get_platform_binary(f)) return 0;
+    if (!(prot & ANX_PROT_EXEC)) {
+        *maxprot &= ~ANX_PROT_EXEC;
+        return 0;
+    }
+    __atomic_fetch_add(&anx_apple_maps_refused, 1, __ATOMIC_RELAXED);
+    if (said < 32) {
+        const char *id = csblob_get_identity(b);
+        said++;
+        printf("AnathemaAMFI: %s is Apple's own code and maps code that is not: REFUSED\n", id ? id : "(no identifier)");
+    }
+    return EPERM;
+}
+
 /* What code outside the trust cache may do: refused here, or judged by its certificate, or left as it is. */
 static int anx_other_code_attach(struct vnode *vp, struct cs_blob *blob, unsigned int *cs_flags, unsigned int *signer_type,
                                  char **fatal_desc, size_t *fatal_desc_len) {
@@ -417,6 +490,7 @@ static int anx_other_code_attach(struct vnode *vp, struct cs_blob *blob, unsigne
     int v = ANX_DV_OK, e, kind = ANX_DEVID_NONE;
     char key[64] = "";
     void *w;
+    if (anx_apple_attach(blob, cs_flags)) return 0;
     if (anx_rules_platform_mark && anx_devid_has_ents(sb, n)) {
         /* no memory to read them: code that declares entitlements does not run with ones nobody judged */
         v = (w = IOMallocData(wn)) ? anx_ents_check(sb, n, w, key) : -1;
@@ -474,10 +548,64 @@ static int anx_vnode_check_signature(void *vp, void *label, int cpu_type, struct
 }
 #define ANX_SLOT_VNODE_CHECK_SIGNATURE (0x980 / 8)
 
+/* Whom a Mac would refuse another program's task port (taskport.c has the rules). LOG ONLY: always answers 0. Off unless
+ * the boot argument anx_taskport_log=1 or the sysctl of that name says so. */
+#define ANX_TASKPORT_LINES 8 /* a second, all callers together */
+static int anx_taskport_log, anx_taskport_seen, anx_taskport_quiet;
+SYSCTL_INT(_kern, OID_AUTO, anx_taskport_log, CTLFLAG_RW | CTLFLAG_LOCKED, &anx_taskport_log, 0, "log whom a Mac would refuse a task port; refuses nobody");
+SYSCTL_INT(_kern, OID_AUTO, anx_taskport_seen, CTLFLAG_RD | CTLFLAG_LOCKED, &anx_taskport_seen, 0, "task port requests a Mac would refuse");
+SYSCTL_INT(_kern, OID_AUTO, anx_taskport_quiet, CTLFLAG_RD | CTLFLAG_LOCKED, &anx_taskport_quiet, 0, "of those, not logged for the limit per second");
+struct proc_ident;
+extern struct proc *proc_find_ident(struct proc_ident *i);
+extern int proc_rele(struct proc *p);
+extern char *proc_best_name(struct proc *p);
+extern int cs_restricted(struct proc *p);
+extern unsigned int kauth_cred_getuid(void *cred);
+extern void clock_get_uptime(uint64_t *t);
+extern void absolutetime_to_nanoseconds(uint64_t t, uint64_t *ns);
+extern int anx_ent_bool(struct proc *proc, const char *key);
+
+static int anx_proc_check_get_task(void *cred, struct proc_ident *target, unsigned int flavor) {
+    static const char *const flavors[] = {"control", "read", "inspect", "name"};
+    static unsigned int second, lines;
+    struct anx_tp_ask a = {0};
+    struct proc *p, *me;
+    struct cs_blob *b;
+    uint64_t t, ns;
+    enum anx_tp_rule r;
+    if (!anx_taskport_log || flavor >= ANX_TP_NAME || !(p = proc_find_ident(target))) return 0;
+    me = current_proc();
+    a.flavor = (int)flavor;
+    a.self = p == me;
+    a.root = kauth_cred_getuid(cred) == 0;
+    a.kernel = proc_pid(p) == 0;
+    if ((b = csproc_get_blob(p))) a.platform = csblob_get_platform_binary(b) != 0, a.flags = csblob_get_flags(b);
+    a.restricted = cs_restricted(p);
+    if ((b = csproc_get_blob(me))) a.held = anx_tp_identity(csblob_get_platform_binary(b), csblob_get_identity(b));
+    for (const struct anx_tp_key *k = anx_tp_keys; k->name; k++)
+        if (!anx_ent_bool(me, k->name)) a.held |= k->bit; /* 0: it holds the key */
+    r = anx_tp_judge(&a);
+    if (r != ANX_TP_ALLOWED) {
+        __atomic_fetch_add(&anx_taskport_seen, 1, __ATOMIC_RELAXED);
+        clock_get_uptime(&t);
+        absolutetime_to_nanoseconds(t, &ns);
+        /* two threads at once may print one line too many: only a log */
+        if (anx_tp_may_log((unsigned int)(ns / 1000000000u), &second, &lines, ANX_TASKPORT_LINES))
+            printf("AnathemaAMFI: task port log only: %s (pid %d, uid %u) asks the %s port of %s (pid %d); on a Mac: %s\n",
+                   proc_best_name(me), proc_pid(me), kauth_cred_getuid(cred), flavors[flavor], proc_best_name(p), proc_pid(p), anx_tp_says(r));
+        else
+            __atomic_fetch_add(&anx_taskport_quiet, 1, __ATOMIC_RELAXED);
+    }
+    proc_rele(p);
+    return 0;
+}
+
 /* Two tables, chosen once before registering: with anx_tc_platform=0 the signature hook is not even installed.
  * The two open hooks are screen.cpp's: slots 201 and 317 in the published mac_policy.h, whose order gives 27.3's slots 117, 122 and 304 too. */
 #define ANX_SLOT_IOKIT_CHECK_OPEN_SERVICE (0x648 / 8)
 #define ANX_SLOT_IOKIT_CHECK_OPEN (0x9e8 / 8)
+#define ANX_SLOT_FILE_CHECK_MMAP 36 /* where AnathemaSandbox has it too */
+#define ANX_SLOT_PROC_CHECK_GET_TASK 98 /* the same */
 extern int anx_screen_check_open_service(void *cred, void *service, unsigned int type), anx_screen_check_open(void *cred, void *client, unsigned int type);
 static const void *const anx_ops[512] = {
     [ANX_SLOT_POLICY_SYSCALL] = (const void *)anx_policy_syscall,
@@ -489,6 +617,8 @@ static const void *const anx_ops_platform[512] = {
     [ANX_SLOT_IOKIT_CHECK_OPEN_SERVICE] = (const void *)anx_screen_check_open_service,
     [ANX_SLOT_IOKIT_CHECK_OPEN] = (const void *)anx_screen_check_open,
     [ANX_SLOT_VNODE_CHECK_SIGNATURE] = (const void *)anx_vnode_check_signature,
+    [ANX_SLOT_FILE_CHECK_MMAP] = (const void *)anx_file_check_mmap,
+    [ANX_SLOT_PROC_CHECK_GET_TASK] = (const void *)anx_proc_check_get_task,
 };
 static struct anx_policy_conf anx_conf = { "AMFI", "Anathema dyld policy and trust cache (AMFI stand-in)", 0, 0, anx_ops, 0, 0, 0, 0, 0 };
 static unsigned int anx_handle;
@@ -544,6 +674,15 @@ int anx_amfi_register(void) {
         PE_parse_boot_argn("anx_devid", &v, sizeof v);
         anx_devid = v != 0;
         v = 1;
+        PE_parse_boot_argn("anx_apple", &v, sizeof v);
+        anx_apple = v != 0;
+        v = 0;
+        PE_parse_boot_argn("amfi_ready_to_roll", &v, sizeof v);
+        anx_devid_ready_to_roll = v != 0;
+        v = 0;
+        PE_parse_boot_argn("anx_taskport_log", &v, sizeof v);
+        anx_taskport_log = v != 0;
+        v = 1;
         PE_parse_boot_argn("anx_devid_refuse", &v, sizeof v);
         anx_devid_refuse = v != 0;
         if (anx_roots_load(&anx_roots, anx_apple_roots, anx_apple_roots_len) < 0 || !anx_roots.count)
@@ -569,6 +708,12 @@ int anx_amfi_register(void) {
     sysctl_register_oid(&sysctl__kern_anx_ents_malformed);
     sysctl_register_oid(&sysctl__kern_anx_ent_refuse);
     sysctl_register_oid(&sysctl__kern_anx_ent_refused);
+    sysctl_register_oid(&sysctl__kern_anx_apple);
+    sysctl_register_oid(&sysctl__kern_anx_apple_marked);
+    sysctl_register_oid(&sysctl__kern_anx_apple_maps_refused);
+    sysctl_register_oid(&sysctl__kern_anx_taskport_log);
+    sysctl_register_oid(&sysctl__kern_anx_taskport_seen);
+    sysctl_register_oid(&sysctl__kern_anx_taskport_quiet);
     sysctl_register_oid(&sysctl__kern_anx_devid);
     sysctl_register_oid(&sysctl__kern_anx_devid_verified);
     sysctl_register_oid(&sysctl__kern_anx_devid_refused);
