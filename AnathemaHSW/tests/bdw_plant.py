@@ -8,7 +8,7 @@ plants = [
  ("clock kept out, back after sleep", "if (!h->noClock) clock(h, cap);", "clock(h, cap);"),
  ("stage 1 wakes", 'if (h->ops.step) look(h);', 'if (h->ops.step) { look(h); forcewake(h, true); }'),
  ("park: work on the ring", "|| !hgtIdle(h) || onRing(h)) return;", "|| h->put != h->issued) return;"),
- ("park: the old answer is taken for the new one", "const bool settle = !h->up || h->parked;", "const bool settle = !h->up;"),
+ ("park: the old answer is taken for the new one", "if ((!h->up || h->released) && !until(", "if (!h->up && !until("),
  ("park: never", "\tpark(h);\n}", "}"),
  ("park: clock stays high", "h->ops.now(h->ops.ctx) - h->startNs > HGT_SLOW_NS;", "false;"),
  ("park: clock stays low", "if (h->slow) { h->slow = false; wr(h, RPNSWREQ, h->top << 24); }", ""),
