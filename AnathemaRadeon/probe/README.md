@@ -240,6 +240,13 @@ A candidate range does not prove board compatibility, establish the
 contents of a power table or allow a hardware upload. In particular,
 do not infer an ID from the GPU family or the order of directory entries.
 
+One C8 host observation (1002:744c, ROM subsystem 1eae:7901) yielded
+FirmwareInfo 3.4 selector 3900. The VFCT record omitted subsystem IDs and
+reported revision 1. The PCI revision came from the host device separately.
+Neither local SMU 13.0.0 image (0x4e8500 or 0x4e8700) lists 3900. Both
+contain IDs 3664, 36641, 3683, 36831, 3715 and 37151. The offline result
+is unresolved. This does not determine which table the board uses at runtime.
+
 The thermal tests model shutdown and fan failure limits in degrees Celsius
 against a hotspot limit in thousandths of a degree. They catch missing
 limits, thresholds below the hotspot limit and offsets that push the

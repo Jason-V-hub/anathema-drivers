@@ -141,6 +141,18 @@ static void directory_limit(enum rp_xtx_kind kind, unsigned count, int ok)
 	struct rp_xtx_layout l;
 	assert((parse(kind, file, n, &l) == 0) == ok);
 	assert(l.count == (ok ? count : 0));
+	if (!sos && count == 6 && ok) {
+		// Real directory IDs, synthetic four-byte payloads. No nearest-ID fallback.
+		const uint32_t ids[] = {3664, 36641, 3683, 36831, 3715, 37151};
+		struct rp_xtx_part part;
+		for (unsigned i = 0; i < count; ++i) put(dir + i * stride, ids[i]);
+		for (unsigned i = 0; i < count; ++i) {
+			assert(!rp_xtx_smu_candidate(file, n, ids[i], &part));
+			assert(part.id == ids[i] && part.offset == start + 4 * i && part.length == 4);
+		}
+		assert(rp_xtx_smu_candidate(file, n, 3900, &part));
+		assert(!part.id && !part.offset && !part.length);
+	}
 	if (count == 3 && ok) {
 		// 4 + (2^32 - 4) + 12 wraps to the right end in a 32-bit
 		// accumulator. The middle part alone exceeds the file.
@@ -159,6 +171,7 @@ int main(int argc, char **argv)
 		tests(RP_XTX_SMU);
 		directory_limit(RP_XTX_SOS, 3, 1);
 		directory_limit(RP_XTX_SMU, 3, 1);
+		directory_limit(RP_XTX_SMU, 6, 1);
 		directory_limit(RP_XTX_SOS, 13, 1);
 		directory_limit(RP_XTX_SOS, 14, 0);
 		directory_limit(RP_XTX_SMU, RP_XTX_MAX_PARTS, 1);
