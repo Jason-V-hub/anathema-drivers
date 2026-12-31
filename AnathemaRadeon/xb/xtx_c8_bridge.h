@@ -29,11 +29,17 @@ static inline int xtx_c8_bridge_init(struct xtx_c8_bridge *b)
     return b->lock ? 0 : -1;
 }
 
-static inline int xtx_c8_bridge_load(struct xtx_c8_bridge *b, const struct xtx_files_ops *ops)
+static inline int xtx_c8_bridge_load_until(struct xtx_c8_bridge *b, const struct xtx_files_ops *ops,
+                                            xtx_files_cancel_fn cancel)
 {
     if (!b || !b->lock) return XTX_FILES_BAD_CALL;
     if (__atomic_load_n(&b->files.lost, __ATOMIC_SEQ_CST)) return XTX_FILES_BUSY;
-    return xtx_files_load(&b->files, ops);
+    return xtx_files_load_until(&b->files, ops, cancel);
+}
+
+static inline int xtx_c8_bridge_load(struct xtx_c8_bridge *b, const struct xtx_files_ops *ops)
+{
+    return xtx_c8_bridge_load_until(b, ops, NULL);
 }
 
 static inline int xtx_c8_bridge_unload(struct xtx_c8_bridge *b)

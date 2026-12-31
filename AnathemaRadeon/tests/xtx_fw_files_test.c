@@ -285,6 +285,10 @@ static void play(void)
 // Neither a saturated count nor an unmatched put can make the set unloadable.
 static void one_too_many(void)
 {
+	static struct xtx_files abandoned;
+	xtx_files_put(&abandoned);
+	CHECK(abandoned.lost && xtx_files_load(&abandoned, &played) == XTX_FILES_BUSY);
+	CHECK(!xtx_files_ready(&abandoned) && !live && !handles);
 	static struct xtx_files bad;
 	const void *p;
 	size_t n;

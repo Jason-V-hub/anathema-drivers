@@ -142,6 +142,36 @@ static void message(void *c, const char *a, const char *b) { (void)c; (void)a; (
 static const struct xtx_files_ops ops = {NULL, ready, now, sleep_mock, open_mock, stat_mock,
     read_mock, close_mock, allocate, discard, digest_double, message};
 
+struct cancel_test { int sleeps, after; };
+static int no_root(void *ctx) { (void)ctx; return 0; }
+static void poll_sleep(void *ctx, uint64_t ns)
+{
+    assert(ns == XTX_FILES_POLL_NS && xtx_c8_bridge_unload(&bridge) == XTX_FILES_BUSY);
+    assert(++((struct cancel_test *)ctx)->sleeps == 1);
+}
+static int cancelled(void *ctx)
+{
+    const struct cancel_test *t = (const struct cancel_test *)ctx;
+    return t->sleeps || allocations == t->after;
+}
+static void cancel_cases(void)
+{
+    struct xtx_files_ops trial = ops;
+    struct cancel_test t = {0, -1};
+    trial.context = &t;
+    trial.root_ready = no_root;
+    trial.sleep_ns = poll_sleep;
+    assert(xtx_c8_bridge_load_until(&bridge, &trial, cancelled) == XTX_FILES_CANCELLED);
+    assert(t.sleeps == 1 && !allocations && bridge.files.state == XTX_FILES_IDLE);
+    trial.root_ready = ready;
+    t.sleeps = 0;
+    for (t.after = 0; t.after <= (int)XTX_C8_COUNT; ++t.after) {
+        assert(xtx_c8_bridge_load_until(&bridge, &trial, cancelled) == XTX_FILES_CANCELLED);
+        assert(!allocations && !t.sleeps && bridge.files.state == XTX_FILES_IDLE);
+        assert(!xtx_c8_bridge_count(&bridge));
+    }
+}
+
 static void miss(const char *name)
 {
     const void *p = &bridge;
@@ -319,6 +349,7 @@ int main(void)
     assert(xtx_c8_bridge_load(&bridge, &ops) == XTX_FILES_HASH && !allocations);
     miss(image);
     fail_digest = 0;
+    cancel_cases();
     assert(!xtx_c8_bridge_load(&bridge, &ops));
     assert(xtx_c8_bridge_count(&bridge) == XTX_C8_COUNT && allocations == XTX_C8_COUNT);
     miss(NULL);
