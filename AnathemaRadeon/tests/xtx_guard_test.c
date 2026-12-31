@@ -219,6 +219,50 @@ point(uint32_t n, uint32_t mode, uint32_t pitch, uint32_t width, uint32_t height
 	*hubp(n, XTX_CURSOR_ADDR_HIGH) = (uint32_t)(address >> 32);
 }
 
+/* Start with the boot console on another adapter and all Navi pipes idle.
+ * A wide BAR and a larger MMHUB window do not extend the reported VRAM. */
+static void
+offscreen(void)
+{
+	struct xtx_guard_efi hint;
+	const uint64_t vram = 24560 * MIB, picture = 3 * MIB;
+
+	card(HIGH_BAR);
+	memory.vram_bytes = vram;
+	memory.bar0_bytes = 32768 * MIB;
+	memory.boot_fb = LOW_BAR;
+	memory.boot_fb_bytes = picture;
+	*hubp(0, XTX_HUBP_CNTL) = 1;
+	*otg(0) = 0;
+	assert(kept(0, 0, 0) && !plan.training_overlap);
+	assert(xtx_guard_make_efi(&state, &memory, &hint) == XTX_GUARD_OK);
+	assert(!hint.base && !hint.bytes && !hint.display.boot_fb_here);
+
+	/* A lit pipe would still count even with the boot console elsewhere. */
+	light(0, 1024, 768, 1024, vram - picture);
+	assert(kept(vram, 1, 0));
+	light(0, 1024, 768, 1024, vram - picture + 256);
+	assert(run() == XTX_GUARD_OUTSIDE_VRAM);
+	light(0, 1024, 768, 1024, 64 * MIB);
+	point(0, 2, 0, 64, 64, vram - 16384);
+	assert(kept(vram, 1, 0));
+	*hubp(0, XTX_CURSOR_ADDR) += 256;
+	assert(run() == XTX_GUARD_OUTSIDE_VRAM);
+	*hubp(0, XTX_HUBP_CNTL) = 1;
+	*otg(0) = 0;
+	assert(kept(0, 0, 0));
+
+	/* A local console ending exactly at the limit fits the footprint,
+	 * but not the 32-bit EFI hint. One byte farther is outside VRAM. */
+	memory.boot_fb = HIGH_BAR + vram - picture;
+	assert(kept(vram, 0, 1));
+	assert(xtx_guard_make_efi(&state, &memory, &hint) == XTX_GUARD_EFI_RANGE);
+	memory.boot_fb++;
+	assert(run() == XTX_GUARD_PARTIAL_BOOT_FB);
+	memory.boot_fb = HIGH_BAR + vram;
+	assert(run() == XTX_GUARD_PARTIAL_BOOT_FB);
+}
+
 /* Separate the GPU memory-controller address from the CPU window. The second GPU's
  * display lies outside the relocated BAR. Never count its address as XTX storage. */
 static void
@@ -708,6 +752,7 @@ main(void)
 {
 	boot_fb(LOW_BAR);
 	boot_fb(HIGH_BAR);
+	offscreen();
 	console_picture();
 	surfaces();
 	cursors();

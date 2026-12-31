@@ -29,8 +29,13 @@ A match says nothing about training overlap, allocation or access to VRAM.
 * **Aperture.** With 24 GiB of VRAM, discovery starts at offset
   `0x5ffff0000`. The test exercises the actual P0 callback with a 10 KiB
   mock mapping. A 256 MiB BAR cannot reach it. A 32 GiB BAR covers the
-  range, but its last 8 GiB are outside the modeled VRAM. Determine VRAM
-  size independently and use the running OS assignment after relocation.
+  range, but its last 8 GiB are outside the modeled VRAM. With a size
+  register reading of 24,560 MiB the same BAR covers a different discovery
+  offset, `0x5feff0000`. Use the size and OS assignment from the same run.
+  The offscreen test puts the boot console on another adapter and checks
+  the surface, cursor and boot picture against the smaller VRAM limit.
+  Idle pipes with stale addresses require no XTX framebuffer reservation
+  in that example. They give no information about copy engine readiness.
 * **Identity.** A provider change or reset invalidates the mock sample.
   A production probe still needs a live provider locked against detach and
   reset. Require a matching boot, PCI function and reset epoch before and
