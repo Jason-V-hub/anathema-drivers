@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 # Builds AnathemaRadeon.kext: drm-kmod's amdgpu (without DC), drm, ttm and dmabuf, unchanged but for EDITS, compiled as Mach-O
 # against FreeBSD's sys/ and linuxkpi headers, on top of our own layer (lkpi/: the FreeBSD/Linux KPIs those headers
-# call, xb/: the narrow bridge to XNU/IOKit). Linked with anathema-kextld. No firmware is built in.
+# call, xb/: the narrow bridge to XNU/IOKit). Linked with anathema-kextld. No firmware is built in unless FIRMWARE is set.
 #
 # usage: build.py OUT
 #   env DRMKMOD   drm-kmod checkout (see tests/fetch_sources.sh for the revision)
@@ -522,8 +522,8 @@ def firmware_object(out, c):
     if not fwdir:
         if os.environ.get('REQUIRE_FIRMWARE'):
             sys.exit('REQUIRE_FIRMWARE is set but FIRMWARE is not: no kext without firmware for the hardware')
-        sys.stderr.write('\n*** NO FIRMWARE EMBEDDED (FIRMWARE not set): fine for QEMU, every amdgpu stage on the hardware '
-                         'fails at the first request_firmware ***\n\n')
+        sys.stderr.write('\n*** NO FIRMWARE EMBEDDED (FIRMWARE not set): the QEMU self-test can run. '
+                         'Stages that require firmware cannot complete ***\n\n')
     if fwdir:
         for n in FW_FILES:
             src = os.path.join(fwdir, 'amdgpu', n + '.bin')
