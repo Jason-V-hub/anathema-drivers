@@ -15,9 +15,9 @@
 	<key>CFBundlePackageType</key>
 	<string>KEXT</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0.2</string>
+	<string>1.0.3</string>
 	<key>CFBundleVersion</key>
-	<string>1.0.2</string>
+	<string>1.0.3</string>
 	<key>IOKitPersonalities</key>
 	<dict>
 		<key>AnathemaALC</key>
@@ -27,7 +27,7 @@
 			<key>IOClass</key>
 			<string>AnathemaALC</string>
 			<key>IOPCIMatch</key>
-			<string>0x10911969 0x10901969 0x10a11969 0x10a01969 0xe0911969 0xe0a11969 0xe0b11969</string>
+			<string>0x10631969 0x10621969 0x10731969 0x10831969 0x20601969 0x20621969 0x10911969 0x10901969 0x10a11969 0x10a01969 0xe0911969 0xe0a11969 0xe0b11969</string>
 			<key>IOProbeScore</key>
 			<integer>1000</integer>
 			<key>IOProviderClass</key>

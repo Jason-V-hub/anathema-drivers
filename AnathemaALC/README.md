@@ -1,10 +1,11 @@
-# AnathemaALC: Qualcomm Atheros AR816x/AR817x and Killer E2200/E2400/E2500 Ethernet
+# AnathemaALC: Atheros AR813x/AR815x, Qualcomm Atheros AR816x/AR817x and Killer E2200/E2400/E2500 Ethernet
 
-An `IOEthernetController` for the AR8161, AR8162, AR8171, AR8172 and the Killer E2200, E2400 and E2500, ported from
+An `IOEthernetController` for the AR8131, AR8132, AR8151 (v1.0 and v2.0), AR8152 (v1.1 and v2.0), AR8161,
+AR8162, AR8171, AR8172 and the Killer E2200, E2400 and E2500, ported from
 FreeBSD's alc(4) (BSD-2-Clause, see THIRD_PARTY.md).
 
 - `alc/if_alcreg.h`: FreeBSD's register header, unmodified.
-- `AnathemaALC.cpp`: the hardware code after FreeBSD's `if_alc.c` (the AR816x paths: PHY reset and vendor PHY setup,
+- `AnathemaALC.cpp`: the hardware code after FreeBSD's `if_alc.c` (PHY reset and vendor PHY setup,
   MAC reset, ring and DMA setup, interrupts, receive filter, statistics), the link handling after FreeBSD's
   `atphy.c` (in place of miibus), and the IOKit side after AnathemaGbE.
 - What it does: one Tx and one Rx ring of 256 descriptors, frames copied through 2 KB DMA buffers (received frames
@@ -13,7 +14,9 @@ FreeBSD's alc(4) (BSD-2-Clause, see THIRD_PARTY.md).
   it, 10/100/1000 media with autonegotiation and pause, MAC statistics from the MIB registers, a one-second tick for
   link, statistics and the transmit watchdog. Tx checksum offload is offered as alc(4) does for the AR816x, but
   macOS 27 does not ask for it (every descriptor seen in QEMU carried no checksum flags).
-- Left out: the older AR813x/AR815x (L1C/L2C) parts alc(4) also drives, TSO, VLAN tag offload, jumbo MTU, Wake on
+- The AR813x and AR815x have no checksum offload here (FreeBSD: a likely silicon bug). Nobody has tried them on a real
+  card or a model of their own: in the host test only the AR8171's model with their device id ran.
+- Left out: TSO, VLAN tag offload, jumbo MTU, Wake on
   LAN, sleep/wake.
 - IONetworkingFamily on 27 leaves the BSD input counters at 0; the driver adds received frames there itself with
   `ifnet_stat_increment_in`.

@@ -151,10 +151,12 @@ enum { kTxKickEvery = 32 };
 #define super IOEthernetController
 OSDefineMetaClassAndStructors(AnathemaRE, IOEthernetController)
 
-/* the PCI IDs re(4) attaches to (OpenBSD if_re_pci.c), with the RTL8139C+ left out */
+/* the PCI IDs re(4) attaches to (OpenBSD if_re_pci.c), with the RTL8139C+ left out; the last two (TP-Link TG-3468 v2,
+ * Linksys EG1032) from FreeBSD's if_re.c */
 static const struct { uint16_t vendor, device; } kDevices[] = {
     {0x1259, 0xc107}, {0x1186, 0x4300}, {0x1186, 0x4302}, {0x10ec, 0x2502}, {0x10ec, 0x2600}, {0x10ec, 0x8136},
     {0x10ec, 0x8168}, {0x10ec, 0x8161}, {0x10ec, 0x8169}, {0x10ec, 0x8167}, {0x0357, 0x000a}, {0x16ec, 0x0116},
+    {0x10ff, 0x8168}, {0x1737, 0x1032},
 };
 
 /* ---- callbacks from the port */
@@ -429,6 +431,8 @@ bool AnathemaRE::start(IOService *provider) {
     for (auto &d : kDevices)
         if (d.vendor == vendor && d.device == dev) known = true;
     if (!known) return false;
+    /* only rev. 3 of the EG1032 is a Realtek; rev. 2, with the same id, is a Marvell Yukon (FreeBSD re_probe()) */
+    if (vendor == 0x1737 && dev == 0x1032 && pci->configRead16(kIOPCIConfigSubSystemID) != 0x0024) return false;
     if (!super::start(provider)) return false;   /* creates the work loop and output queue */
     if (!pci->open(this)) { LOG("cannot open the PCI device"); goto fail; }
 

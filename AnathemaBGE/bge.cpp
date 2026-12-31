@@ -44,9 +44,9 @@
 
 /*
  * AnathemaBGE: OpenBSD's sys/dev/pci/if_bge.c at the revision above, ported
- * to macOS 27's kernel for the BCM57765 family (BCM57761, 57762, 57765, 57766,
- * 57781, 57782, 57785, 57786, 57791, 57795: the parts that read their chip id
- * from the "gen 1.5" product id register). The hardware handling (chip
+ * to macOS 27's kernel for the PCI Express chips without an APE: the BCM57765
+ * family and the older 5750, 5752, 5755, 5784, 5785, 5787 and 57780
+ * (chip numbers as in BGE_ASICREV). The hardware handling (chip
  * identification and flags, reset and the bootcode handshake, chipinit,
  * blockinit, init, stop, filters, interrupt and status block handling, the
  * receive and send rings, MII access, link updates, statistics registers)
@@ -59,8 +59,8 @@
  *    in struct bge_softc that AnathemaBGE.cpp services; locking is IOKit's
  *    work loop, so the spl/barrier/KERNEL_LOCK calls are gone.
  *  - no APE, ASF, jumbo ring, hardware VLAN tagging, TX checksum offload or
- *    wake-on-LAN: none of these chips has an APE, and the macOS side does not
- *    ask for the rest.
+ *    wake-on-LAN: the chips with an APE (BCM5717 to 5720, 5761, 5762) are
+ *    refused, and the macOS side does not ask for the rest.
  *  - ifmedia/mii(4) calls go to the brgphy(4) port in brgphy.cpp.
  */
 
@@ -88,14 +88,45 @@ static const struct bge_revision {
 	u_int32_t		br_chipid;
 	const char		*br_name;
 } bge_revisions[] = {
+	{ BGE_CHIPID_BCM5750_A0, "BCM5750 A0" },
+	{ BGE_CHIPID_BCM5750_A1, "BCM5750 A1" },
+	{ BGE_CHIPID_BCM5750_A3, "BCM5750 A3" },
+	{ BGE_CHIPID_BCM5750_B0, "BCM5750 B0" },
+	{ BGE_CHIPID_BCM5750_B1, "BCM5750 B1" },
+	{ BGE_CHIPID_BCM5750_C0, "BCM5750 C0" },
+	{ BGE_CHIPID_BCM5750_C1, "BCM5750 C1" },
+	{ BGE_CHIPID_BCM5750_C2, "BCM5750 C2" },
+	{ BGE_CHIPID_BCM5752_A0, "BCM5752 A0" },
+	{ BGE_CHIPID_BCM5752_A1, "BCM5752 A1" },
+	{ BGE_CHIPID_BCM5752_A2, "BCM5752 A2" },
+	{ BGE_CHIPID_BCM5755_A0, "BCM5755 A0" },
+	{ BGE_CHIPID_BCM5755_A1, "BCM5755 A1" },
+	{ BGE_CHIPID_BCM5755_A2, "BCM5755 A2" },
+	{ BGE_CHIPID_BCM5755_C0, "BCM5755 C0" },
+	{ BGE_CHIPID_BCM5784_A0, "BCM5784 A0" },
+	{ BGE_CHIPID_BCM5784_A1, "BCM5784 A1" },
+	/* the 5754 and 5787 share the same ASIC ID */
+	{ BGE_CHIPID_BCM5787_A0, "BCM5754/5787 A0" },
+	{ BGE_CHIPID_BCM5787_A1, "BCM5754/5787 A1" },
+	{ BGE_CHIPID_BCM5787_A2, "BCM5754/5787 A2" },
 	{ BGE_CHIPID_BCM57765_A0, "BCM57765 A0" },
 	{ BGE_CHIPID_BCM57765_B0, "BCM57765 B0" },
 	{ BGE_CHIPID_BCM57766_A0, "BCM57766 A0" },
 	{ BGE_CHIPID_BCM57766_A1, "BCM57766 A1" },
+	{ BGE_CHIPID_BCM57780_A0, "BCM57780 A0" },
+	{ BGE_CHIPID_BCM57780_A1, "BCM57780 A1" },
 	{ 0, NULL }
 }, bge_majorrevs[] = {
+	{ BGE_ASICREV_BCM5750, "unknown BCM5750" },
+	{ BGE_ASICREV_BCM5752, "unknown BCM5752" },
+	{ BGE_ASICREV_BCM5755, "unknown BCM5755" },
+	{ BGE_ASICREV_BCM5784, "unknown BCM5784" },
+	{ BGE_ASICREV_BCM5785, "unknown BCM5785" },
+	/* the 5754 and 5787 share the same ASIC ID */
+	{ BGE_ASICREV_BCM5787, "unknown BCM5754/5787" },
 	{ BGE_ASICREV_BCM57765, "unknown BCM57765" },
 	{ BGE_ASICREV_BCM57766, "unknown BCM57766" },
+	{ BGE_ASICREV_BCM57780, "unknown BCM57780" },
 	{ 0, NULL }
 };
 
@@ -608,7 +639,9 @@ bge_chipinit(struct bge_softc *sc)
 	} else {
 		/* Conventional PCI bus: 256 bytes for read and write. */
 		dma_rw_ctl |= BGE_PCIDMARWCTL_RD_WAT_SHIFT(7) |
-		    BGE_PCIDMARWCTL_WR_WAT_SHIFT(7) | 0x0F;
+		    BGE_PCIDMARWCTL_WR_WAT_SHIFT(7);
+		if (BGE_ASICREV(sc->bge_chipid) != BGE_ASICREV_BCM5750)
+			dma_rw_ctl |= 0x0F;
 	}
 
 	if (BGE_IS_5717_PLUS(sc)) {
@@ -647,7 +680,9 @@ bge_chipinit(struct bge_softc *sc)
 
 	/* Set the timer prescaler (always 66MHz) */
 	CSR_WRITE_4(sc, BGE_MISC_CFG, BGE_32BITTIME_66MHZ);
-}
+
+
+		DELAY(40);	/* XXX */}
 
 static int
 bge_blockinit(struct bge_softc *sc)
@@ -668,9 +703,16 @@ bge_blockinit(struct bge_softc *sc)
 
 	/* Configure mbuf pool watermarks */
 	/* new Broadcom docs strongly recommend these: */
-	CSR_WRITE_4(sc, BGE_BMAN_MBUFPOOL_READDMA_LOWAT, 0x0);
-	CSR_WRITE_4(sc, BGE_BMAN_MBUFPOOL_MACRX_LOWAT, 0x2a);
-	CSR_WRITE_4(sc, BGE_BMAN_MBUFPOOL_HIWAT, 0xa0);
+	if (BGE_IS_5717_PLUS(sc)) {
+		CSR_WRITE_4(sc, BGE_BMAN_MBUFPOOL_READDMA_LOWAT, 0x0);
+		CSR_WRITE_4(sc, BGE_BMAN_MBUFPOOL_MACRX_LOWAT, 0x2a);
+		CSR_WRITE_4(sc, BGE_BMAN_MBUFPOOL_HIWAT, 0xa0);
+	} else {	/* BGE_IS_5705_PLUS */
+		CSR_WRITE_4(sc, BGE_BMAN_MBUFPOOL_READDMA_LOWAT, 0x0);
+
+		CSR_WRITE_4(sc, BGE_BMAN_MBUFPOOL_MACRX_LOWAT, 0x10);
+		CSR_WRITE_4(sc, BGE_BMAN_MBUFPOOL_HIWAT, 0x60);
+	}
 
 	/* Configure DMA resource watermarks */
 	CSR_WRITE_4(sc, BGE_BMAN_DMA_DESCPOOL_LOWAT, 5);
@@ -710,14 +752,24 @@ bge_blockinit(struct bge_softc *sc)
 
 	/* Initialize the standard RX ring control block */
 	BGE_HOSTADDR(rcb->bge_hostaddr, sc->bge_rx_std_ring_pa);
-	/*
-	 * Bits 31-16: Programmable ring size (2048, 1024, 512, .., 32)
-	 * Bits 15-2 : Maximum RX frame size
-	 * Bit 1     : 1 = Ring Disabled, 0 = Ring Enabled
-	 * Bit 0     : Reserved
-	 */
-	rcb->bge_maxlen_flags =
-	    BGE_RCB_MAXLEN_FLAGS(512, ETHER_MAX_DIX_LEN << 2);
+	if (BGE_IS_5717_PLUS(sc)) {
+		/*
+		 * Bits 31-16: Programmable ring size (2048, 1024, 512, .., 32)
+		 * Bits 15-2 : Maximum RX frame size
+		 * Bit 1     : 1 = Ring Disabled, 0 = Ring Enabled
+		 * Bit 0     : Reserved
+		 */
+		rcb->bge_maxlen_flags =
+		    BGE_RCB_MAXLEN_FLAGS(512, ETHER_MAX_DIX_LEN << 2);
+	} else {	/* BGE_IS_5705_PLUS */
+		/*
+		 * Bits 31-16: Programmable ring size (512, 256, 128, 64, 32)
+		 * Bits 15-2 : Reserved (should be 0)
+		 * Bit 1     : 1 = Ring Disabled, 0 = Ring Enabled
+		 * Bit 0     : Reserved
+		 */
+		rcb->bge_maxlen_flags = BGE_RCB_MAXLEN_FLAGS(512, 0);
+	}
 	rcb->bge_nicaddr = BGE_STD_RX_RINGS;
 	/* Write the standard receive producer ring control block. */
 	CSR_WRITE_4(sc, BGE_RX_STD_RCB_HADDR_HI, rcb->bge_hostaddr.bge_addr_hi);
@@ -769,7 +821,10 @@ bge_blockinit(struct bge_softc *sc)
 	 * in the flags field of all the TX send ring control blocks,
 	 * located in NIC memory.
 	 */
-	limit = 2;	/* BGE_IS_57765_PLUS */
+	if (BGE_IS_57765_PLUS(sc))
+		limit = 2;
+	else
+		limit = 1;
 	rcb_addr = BGE_MEMWIN_START + BGE_SEND_RING_RCB;
 	for (i = 0; i < limit; i++) {
 		RCB_WRITE_4(sc, rcb_addr, bge_maxlen_flags,
@@ -793,7 +848,11 @@ bge_blockinit(struct bge_softc *sc)
 	 * 'ring disabled' bit in the flags field of all the receive
 	 * return ring control blocks, located in NIC memory.
 	 */
-	limit = 4;	/* BGE_IS_57765_PLUS */
+	if (BGE_ASICREV(sc->bge_chipid) == BGE_ASICREV_BCM5755 ||
+	    BGE_IS_57765_PLUS(sc))
+		limit = 4;
+	else
+		limit = 1;
 	/* Disable all receive return rings */
 	rcb_addr = BGE_MEMWIN_START + BGE_RX_RETURN_RING_RCB;
 	for (i = 0; i < limit; i++) {
@@ -927,16 +986,29 @@ bge_blockinit(struct bge_softc *sc)
 	if (BGE_IS_5755_PLUS(sc))
 		val |= BGE_WDMAMODE_STATUS_TAG_FIX;
 
+	if (BGE_ASICREV(sc->bge_chipid) == BGE_ASICREV_BCM5785)
+		val |= BGE_WDMAMODE_BURST_ALL_DATA;
+
 	/* Turn on write DMA state machine */
 	CSR_WRITE_4(sc, BGE_WDMA_MODE, val);
 	DELAY(40);
 
 	val = BGE_RDMAMODE_ENABLE|BGE_RDMAMODE_ALL_ATTNS;
 
+	if (BGE_ASICREV(sc->bge_chipid) == BGE_ASICREV_BCM5784 ||
+	    BGE_ASICREV(sc->bge_chipid) == BGE_ASICREV_BCM5785 ||
+	    BGE_ASICREV(sc->bge_chipid) == BGE_ASICREV_BCM57780)
+		val |= BGE_RDMAMODE_BD_SBD_CRPT_ATTN |
+		       BGE_RDMAMODE_MBUF_RBD_CRPT_ATTN |
+		       BGE_RDMAMODE_MBUF_SBD_CRPT_ATTN;
+
 	if (sc->bge_flags & BGE_PCIE)
 		val |= BGE_RDMAMODE_FIFO_LONG_BURST;
 
-	if (BGE_IS_5717_PLUS(sc) || BGE_IS_57765_PLUS(sc)) {
+	if (BGE_ASICREV(sc->bge_chipid) == BGE_ASICREV_BCM5784 ||
+	    BGE_ASICREV(sc->bge_chipid) == BGE_ASICREV_BCM5785 ||
+	    BGE_ASICREV(sc->bge_chipid) == BGE_ASICREV_BCM57780 ||
+	    BGE_IS_5717_PLUS(sc) || BGE_IS_57765_PLUS(sc)) {
 		rdmareg = BGE_RDMA_RSRVCTRL;
 		dmactl = CSR_READ_4(sc, rdmareg);
 		/*
@@ -1052,15 +1124,31 @@ bge_reset(struct bge_softc *sc)
 	    BGE_PCIMISCCTL_INDIRECT_ACCESS | BGE_PCIMISCCTL_MASK_PCI_INTR |
 	    BGE_PCIMISCCTL_ENDIAN_WORDSWAP | BGE_PCIMISCCTL_PCISTATE_RW);
 
-	CSR_WRITE_4(sc, BGE_FASTBOOT_PC, 0);	/* BGE_IS_5755_PLUS */
+	/* Disable fastboot on controllers that support it. */
+	if (BGE_ASICREV(sc->bge_chipid) == BGE_ASICREV_BCM5752 ||
+	    BGE_IS_5755_PLUS(sc))
+		CSR_WRITE_4(sc, BGE_FASTBOOT_PC, 0);
 
 	bge_writemem_ind(sc, BGE_SOFTWARE_GENCOMM, BGE_MAGIC_NUMBER);
 
 	reset = BGE_MISCCFG_RESET_CORE_CLOCKS | BGE_32BITTIME_66MHZ;
 
 	if (sc->bge_flags & BGE_PCIE) {
-		CSR_WRITE_4(sc, BGE_MISC_CFG, (1<<29));
-		reset |= (1<<29);
+		if (BGE_ASICREV(sc->bge_chipid) != BGE_ASICREV_BCM5785 &&
+		    !BGE_IS_5717_PLUS(sc)) {
+			if (CSR_READ_4(sc, 0x7e2c) == 0x60) {
+				/* PCI Express 1.0 system */
+				CSR_WRITE_4(sc, 0x7e2c, 0x20);
+			}
+		}
+		if (sc->bge_chipid != BGE_CHIPID_BCM5750_A0) {
+			/*
+			 * Prevent PCI Express link training
+			 * during global reset.
+			 */
+			CSR_WRITE_4(sc, BGE_MISC_CFG, (1<<29));
+			reset |= (1<<29);
+		}
 	}
 
 	if (BGE_IS_5705_PLUS(sc) &&
@@ -1077,6 +1165,15 @@ bge_reset(struct bge_softc *sc)
 		return (-1);
 
 	if (sc->bge_flags & BGE_PCIE) {
+		if (sc->bge_chipid == BGE_CHIPID_BCM5750_A0) {
+			u_int32_t v;
+
+			DELAY(500000); /* wait for link training to complete */
+			v = pci_conf_read(pa->pa_pc, pa->pa_tag, 0xc4);
+			if (v != 0xffffffff)
+				pci_conf_write(pa->pa_pc, pa->pa_tag, 0xc4, v | (1<<15));
+		}
+
 		devctl = pci_conf_read(pa->pa_pc, pa->pa_tag, sc->bge_expcap +
 		    PCI_PCIE_DCSR);
 		devctl &= ~(PCI_PCIE_DCSR_ERO | PCI_PCIE_DCSR_ENS);
@@ -1117,13 +1214,43 @@ bge_reset(struct bge_softc *sc)
 		BGE_SAY(sc, "firmware handshake timed out");
 	if (sc->bge_chipid == BGE_CHIPID_BCM57765_A0)
 		DELAY(10 * 1000);       /* XXX */
+	if (sc->bge_flags & BGE_PCIE &&
+	    !BGE_IS_5717_PLUS(sc) &&
+	    sc->bge_chipid != BGE_CHIPID_BCM5750_A0 &&
+	    BGE_ASICREV(sc->bge_chipid) != BGE_ASICREV_BCM5785 &&
+	    BGE_WAITS(sc)) {
+		/* Enable Data FIFO protection. */
+		val = CSR_READ_4(sc, 0x7c00);
+		if (val != 0xffffffff)
+			CSR_WRITE_4(sc, 0x7c00, val | (1<<25));
+	}
 	return (BGE_WAITS(sc) ? 0 : -1);
+}
+
+static int
+bge_can_use_msi(struct bge_softc *sc)
+{
+	int can_use_msi = 0;
+
+	switch (BGE_ASICREV(sc->bge_chipid)) {
+	case BGE_ASICREV_BCM5750:
+		if (BGE_CHIPREV(sc->bge_chipid) != BGE_CHIPREV_5750_AX &&
+		    BGE_CHIPREV(sc->bge_chipid) != BGE_CHIPREV_5750_BX)
+			can_use_msi = 1;
+		break;
+	default:
+		if (BGE_IS_575X_PLUS(sc))
+			can_use_msi = 1;
+	}
+
+	return (can_use_msi);
 }
 
 /*
  * Identify the chip and get it ready (the hardware part of if_bge.c
  * bge_attach). The caller has set bge_bhandle, bge_pa, bge_expcap,
- * bge_mps/bge_expmrq for PCIe and BGE_MSI when MSI is used.
+ * bge_mps/bge_expmrq for PCIe and BGE_MSI when there is an MSI; BGE_MSI is
+ * gone afterwards on the chips whose MSI does not work.
  */
 int
 bge_attach_chip(struct bge_softc *sc)
@@ -1157,28 +1284,94 @@ bge_attach_chip(struct bge_softc *sc)
 	     (pci_conf_read(pa->pa_pc, pa->pa_tag, BGE_PCI_MISC_CTL)
 	      >> BGE_PCIMISCCTL_ASICREV_SHIFT);
 
-	if (BGE_ASICREV(sc->bge_chipid) == BGE_ASICREV_USE_PRODID_REG)
-		sc->bge_chipid = pci_conf_read(pa->pa_pc, pa->pa_tag,
-		    BGE_PCI_GEN15_PRODID_ASICREV);
-
-	if (BGE_ASICREV(sc->bge_chipid) != BGE_ASICREV_BCM57765 &&
-	    BGE_ASICREV(sc->bge_chipid) != BGE_ASICREV_BCM57766) {
-		BGE_SAY(sc, "chip id 0x%x is not a BCM57765/57766", sc->bge_chipid);
-		return (ENXIO);
+	if (BGE_ASICREV(sc->bge_chipid) == BGE_ASICREV_USE_PRODID_REG) {
+		switch (sc->sc_product) {
+		case PCI_PRODUCT_BROADCOM_BCM57761:
+		case PCI_PRODUCT_BROADCOM_BCM57762:
+		case PCI_PRODUCT_BROADCOM_BCM57765:
+		case PCI_PRODUCT_BROADCOM_BCM57766:
+		case PCI_PRODUCT_BROADCOM_BCM57781:
+		case PCI_PRODUCT_BROADCOM_BCM57782:
+		case PCI_PRODUCT_BROADCOM_BCM57785:
+		case PCI_PRODUCT_BROADCOM_BCM57786:
+		case PCI_PRODUCT_BROADCOM_BCM57791:
+		case PCI_PRODUCT_BROADCOM_BCM57795:
+			sc->bge_chipid = pci_conf_read(pa->pa_pc, pa->pa_tag,
+			    BGE_PCI_GEN15_PRODID_ASICREV);
+			break;
+		default:
+			sc->bge_chipid = pci_conf_read(pa->pa_pc, pa->pa_tag,
+			    BGE_PCI_PRODID_ASICREV);
+			break;
+		}
 	}
 
 	sc->bge_phy_addr = 1;	/* bge_phy_addr() for these chips */
 
 	/* Save chipset family. */
-	sc->bge_flags |= BGE_57765_PLUS;
-	sc->bge_flags |= BGE_5717_PLUS | BGE_5755_PLUS | BGE_575X_PLUS |
-	    BGE_5705_PLUS | BGE_JUMBO_CAPABLE | BGE_JUMBO_RING |
-	    BGE_JUMBO_FRAME;
+	switch (BGE_ASICREV(sc->bge_chipid)) {
+	case BGE_ASICREV_BCM57765:
+	case BGE_ASICREV_BCM57766:
+		sc->bge_flags |= BGE_57765_PLUS;
+		sc->bge_flags |= BGE_5717_PLUS | BGE_5755_PLUS | BGE_575X_PLUS |
+		    BGE_5705_PLUS | BGE_JUMBO_CAPABLE | BGE_JUMBO_RING |
+		    BGE_JUMBO_FRAME;
+		break;
+
+	case BGE_ASICREV_BCM5755:
+	case BGE_ASICREV_BCM5784:
+	case BGE_ASICREV_BCM5785:
+	case BGE_ASICREV_BCM5787:
+	case BGE_ASICREV_BCM57780:
+		sc->bge_flags |= BGE_5755_PLUS | BGE_575X_PLUS | BGE_5705_PLUS;
+		break;
+
+	case BGE_ASICREV_BCM5750:
+	case BGE_ASICREV_BCM5752:
+		sc->bge_flags |= BGE_575X_PLUS | BGE_5705_PLUS;
+		break;
+
+	default:
+		/* the BCM5906 (a controller of its own), the chips with an APE, and those older than PCI Express */
+		BGE_SAY(sc, "chip id 0x%x is not one this driver knows", sc->bge_chipid);
+		return (ENXIO);
+	}
 
 	sc->bge_rx_std_len = BGE_BUF_SIZE;
 
+	if (sc->sc_product == PCI_PRODUCT_BROADCOM_BCM5751F ||
+	    sc->sc_product == PCI_PRODUCT_BROADCOM_BCM5753F ||
+	    sc->sc_product == PCI_PRODUCT_BROADCOM_BCM5787F ||
+	    sc->sc_product == PCI_PRODUCT_BROADCOM_BCM57790 ||
+	    sc->sc_product == PCI_PRODUCT_BROADCOM_BCM57791 ||
+	    sc->sc_product == PCI_PRODUCT_BROADCOM_BCM57795)
+		sc->bge_phy_flags |= BGE_PHY_10_100_ONLY;
+
+	if ((BGE_IS_5705_PLUS(sc)) &&
+	    BGE_ASICREV(sc->bge_chipid) != BGE_ASICREV_BCM5785 &&
+	    BGE_ASICREV(sc->bge_chipid) != BGE_ASICREV_BCM57780 &&
+	    !BGE_IS_5717_PLUS(sc)) {
+		if (BGE_ASICREV(sc->bge_chipid) == BGE_ASICREV_BCM5755 ||
+		    BGE_ASICREV(sc->bge_chipid) == BGE_ASICREV_BCM5784 ||
+		    BGE_ASICREV(sc->bge_chipid) == BGE_ASICREV_BCM5787) {
+			if (sc->sc_product != PCI_PRODUCT_BROADCOM_BCM5722 &&
+			    sc->sc_product != PCI_PRODUCT_BROADCOM_BCM5756)
+				sc->bge_phy_flags |= BGE_PHY_JITTER_BUG;
+			if (sc->sc_product == PCI_PRODUCT_BROADCOM_BCM5755M)
+				sc->bge_phy_flags |= BGE_PHY_ADJUST_TRIM;
+		} else
+			sc->bge_phy_flags |= BGE_PHY_BER_BUG;
+	}
+
 	/* Identify the chips that use an CPMU. */
-	sc->bge_flags |= BGE_CPMU_PRESENT;
+	if (BGE_IS_5717_PLUS(sc) ||
+	    BGE_ASICREV(sc->bge_chipid) == BGE_ASICREV_BCM5784 ||
+	    BGE_ASICREV(sc->bge_chipid) == BGE_ASICREV_BCM5785 ||
+	    BGE_ASICREV(sc->bge_chipid) == BGE_ASICREV_BCM57780)
+		sc->bge_flags |= BGE_CPMU_PRESENT;
+
+	if (bge_can_use_msi(sc) == 0)
+		sc->bge_flags &= ~BGE_MSI;
 
 	/*
 	 * All controllers except BCM5700 supports tagged status but
@@ -1233,7 +1426,10 @@ bge_attach_chip(struct bge_softc *sc)
 	sc->bge_tx_max_coal_bds = 400;
 
 	/* 5705 limits RX return ring to 512 entries. */
-	sc->bge_return_ring_cnt = BGE_RETURN_RING_CNT;
+	if (BGE_IS_5717_PLUS(sc))
+		sc->bge_return_ring_cnt = BGE_RETURN_RING_CNT;
+	else
+		sc->bge_return_ring_cnt = BGE_RETURN_RING_CNT_5705;
 
 	if (bge_readmem_ind(sc, BGE_SOFTWARE_GENCOMM_SIG) == BGE_MAGIC_NUMBER)
 		hwcfg = bge_readmem_ind(sc, BGE_SOFTWARE_GENCOMM_NICCFG);
@@ -1272,8 +1468,21 @@ bge_rxcsum(struct bge_softc *sc, struct bge_rx_bd *cur_rx)
 {
 	int csum = 0;
 
-	/* BGE_IS_5717_PLUS */
-	if ((cur_rx->bge_flags & BGE_RXBDFLAG_IPV6) == 0) {
+	if (!BGE_IS_5717_PLUS(sc)) {
+		/* here the chip hands over the sums and leaves the verdict to the driver */
+		if (cur_rx->bge_flags & BGE_RXBDFLAG_IP_CSUM &&
+		    cur_rx->bge_ip_csum == 0xFFFF)
+			csum |= BGE_RXCSUM_IP4 | BGE_RXCSUM_IP4_OK;
+
+		if (cur_rx->bge_flags & BGE_RXBDFLAG_TCP_UDP_CSUM &&
+		    cur_rx->bge_len - ETHER_CRC_LEN >=
+		    ETHER_MIN_LEN - ETHER_CRC_LEN &&
+		    cur_rx->bge_tcp_udp_csum == 0xFFFF) {
+			csum |= BGE_RXCSUM_L4_OK;
+			if (cur_rx->bge_flags & BGE_RXBDFLAG_TCP_UDP_IS_TCP)
+				csum |= BGE_RXCSUM_TCP;
+		}
+	} else if ((cur_rx->bge_flags & BGE_RXBDFLAG_IPV6) == 0) {
 		if (cur_rx->bge_flags & BGE_RXBDFLAG_IP_CSUM) {
 			csum |= BGE_RXCSUM_IP4;
 			if ((cur_rx->bge_error_flag &
