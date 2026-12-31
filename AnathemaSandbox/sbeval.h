@@ -108,6 +108,14 @@ struct anx_rews {
     uint32_t big;   /* the shared one it holds, + 1 */
 };
 
+/* one end of a connection, for the network filters (§1.7): not an internet address, unreadable, or its port and whether it is
+ * this computer */
+#define ANX_SBA_OTHER 0
+#define ANX_SBA_UNREAD 3
+#define ANX_SBA_V4 1
+#define ANX_SBA_V6 2
+struct anx_sbaddr { uint8_t state, here; uint16_t port; };
+
 /* one question */
 struct anx_sbq {
     int op;
@@ -124,6 +132,10 @@ struct anx_sbq {
     /* the target process (filter target 0x0e): bit v set when it relates to the acting process as target value v
      * (self 1, pgrp 2, others 3, children 4, same-sandbox 5, initproc 6); 0: the question names no target */
     uint8_t target_rel;
+    uint8_t ask_target; /* the asker has a target and wants target_rel worked out */
+    const char *xname;  /* a file question about this extended attribute, else NULL */
+    int sock, dom, stype, proto; /* sock: the question is about a socket, of this domain, type and protocol */
+    struct anx_sbaddr near, far;
     /* anything else about the subject or the process: 1 match, 0 no match, -1 not known (then: no match, logged) */
     int (*filter)(void *cx, const struct anx_sbp *p, int id, int rx, uint16_t arg, uint32_t *unsure);
     /* the regex matcher's workspace: from ws_get(ws, words) for each match, given back with ws_put (rews.h), or, with no
@@ -823,7 +835,30 @@ static inline int anx_sb_filter(const struct anx_sbp *p, const struct anx_sbq *q
             if ((q->target_rel >> v & 1) && anx_sbp_bitmask(p, arg, (uint64_t)v)) return 1;
         return 0;
     }
-    if (k == 'S' || k == 'T') return 0; /* no socket questions, and no other target-process filter, are asked yet */
+    if (k == 'S') {
+        if (!q->sock) return 0;
+        if (id != 8 && id != 9) {
+            uint64_t v = (uint64_t)(id == 0x0b ? q->dom : id == 0x0c ? q->stype : q->proto);
+            return rx ? anx_sbp_bitmask(p, arg, v) : arg == v;
+        }
+        const struct anx_sbaddr *a = id == 8 ? &q->near : &q->far;
+        uint32_t o = rx ? 0 : anx_sbp_data(p, arg, 4);
+        if (a->state == ANX_SBA_OTHER) return 0;
+        if (!o || a->state == ANX_SBA_UNREAD) return ANX_FERR(22);
+        uint16_t port = anx_le16(p->b + o + 2);
+        /* 1 IPv4, 2 IPv6, 4 TCP, 8 UDP (neither: any protocol). Read off what 27.3's own compiler writes: "ip" 03, "tcp" 07, the same
+         * for local and remote, so the side is only in the filter's number. */
+        int pr = p->b[o] & 0xc, tcp = q->stype == 1, udp = q->stype == 2 && (!q->proto || q->proto == 17); /* SOCK_STREAM, SOCK_DGRAM, IPPROTO_UDP */
+        if (pr && !((pr & 4) && tcp) && !((pr & 8) && udp)) return 0;
+        return (p->b[o] & a->state) && (!p->b[o + 1] || a->here) && (!port || port == a->port);
+    }
+    if (k == 'T' && !q->target_rel) return 0;
+    if (id == 3) { /* xattr */
+        if (!q->xname) return 0;
+        uint32_t n = 0;
+        while (q->xname[n]) n++;
+        return anx_sb_string_filter(p, q, rx, arg, q->xname, n, t, &r->unsure);
+    }
     if (id == ANX_F_PATH) return anx_sb_string_filter(p, q, rx, arg, q->path, q->plen, t, &r->unsure);
     if (id == ANX_F_VNODE_TYPE) {
         if (!q->vtype) goto ask;
@@ -856,6 +891,12 @@ ask:
         return 0;
     }
     return m;
+}
+
+/* does the profile allow op whatever the subject: its entry is a return node that allows? */
+static inline int anx_sbp_allows(const struct anx_sbp *p, int op) {
+    const uint8_t *n = anx_sbp_node(p, anx_le16(p->b + p->t_ops + 2 * (uint32_t)op));
+    return n && n[0] == 1 && !((n[1] | (uint32_t)n[2] << 8 | (uint32_t)n[3] << 16) & ANX_A_NOT_ALLOWED);
 }
 
 /* a call-2 question that names no second process asks about the target itself: self, its own process group and

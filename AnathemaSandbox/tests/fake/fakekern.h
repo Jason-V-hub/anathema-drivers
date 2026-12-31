@@ -109,4 +109,28 @@ int fk_out(struct sysctl_req *req, const void *p, size_t n);
 #define SYSCTL_INT(p, o, n, f, a, v, d) struct sysctl_oid sysctl_##p##_##n
 #define SYSCTL_PROC(p, o, n, f, a, v, h, t, d) struct sysctl_oid sysctl_##p##_##n = { h }
 void sysctl_register_oid(struct sysctl_oid *);
+
+/* sockets, as on macOS: the length first, then the family */
+#define sockaddr fk_sockaddr
+#define sockaddr_storage fk_sockaddr_storage
+struct sockaddr { uint8_t sa_len, sa_family; char sa_data[14]; };
+struct sockaddr_storage { uint8_t ss_len, ss_family; char pad[126]; } __attribute__((aligned(8)));
+#undef AF_UNIX
+#undef AF_INET
+#undef AF_INET6
+#define AF_UNIX 1
+#define AF_INET 2
+#define AF_ROUTE 17
+#define AF_INET6 30
+#define AF_SYSTEM 32
+typedef struct fsock *socket_t;
+typedef struct fifaddr *ifaddr_t;
+int sock_gettype(socket_t so, int *dom, int *type, int *proto);
+int sock_getsockname(socket_t so, struct sockaddr *a, int len);
+int sock_getpeername(socket_t so, struct sockaddr *a, int len);
+ifaddr_t ifaddr_withaddr(const struct sockaddr *a);
+void ifaddr_release(ifaddr_t i);
+struct attrlist { uint16_t bitmapcount, reserved; uint32_t commonattr, volattr, dirattr, fileattr, forkattr; };
+int proc_ppid(struct proc *p);
+int proc_pgrpid(struct proc *p);
 #endif
