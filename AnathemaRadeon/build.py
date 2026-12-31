@@ -65,9 +65,9 @@ RENAMES = {
     'amdgpu_vm_tlb_fence.c': {'amdgpu_gmc_flush_gpu_tlb_pasid': 'xkpi_flush_pasid'},
     'amdgpu_vm_pt.c': {'amdgpu_bo_create_vm': 'xkpi_bo_create_vm', 'amdgpu_bo_unref': 'xkpi_pt_unref'},
     'amdgpu_job.c': {'amdgpu_device_gpu_recover': 'xkpi_gpu_lost', 'drm_sched_stop': 'xkpi_sched_stop',
-                     'drm_sched_entity_error': 'xkpi_entity_error',
+                     'amdgpu_ring_soft_recovery': 'xkpi_soft_recovery', 'drm_sched_entity_error': 'xkpi_entity_error',
                      'amdgpu_fence_driver_force_completion': 'xkpi_ring_done'},
-    'sched_entity.c': {'drm_sched_rq_update_fifo_locked': 'xkpi_rq_update_fifo'},
+    'sched_entity.c': {'drm_sched_rq_update_fifo_locked': 'xkpi_rq_update_fifo', 'drm_sched_fence_finished': 'xkpi_killed'},
     'amdgpu_ctx.c': {'drm_sched_entity_error': 'xkpi_entity_error', 'drm_sched_entity_fini': 'xkpi_entity_fini',
                      'drm_sched_entity_destroy': 'xkpi_entity_destroy'},
     'amdgpu_cs.c': {'amdgpu_ctx_get_entity': 'xkpi_ctx_get_entity',
@@ -91,6 +91,24 @@ EDITS = {
 				return r;
 			ndw = p->num_dw_left;
 		}
+''')],
+    # after one failed job the wait answered with the context's error for every job, also for those that had finished before it
+    'amdgpu_cs.c': [('''	r = amdgpu_ctx_get_entity(ctx, wait->in.ip_type, wait->in.ip_instance,
+				  wait->in.ring, &entity);
+''', '''	r = xkpi_ctx_ask_entity(ctx, wait->in.ip_type, wait->in.ip_instance,
+				  wait->in.ring, &entity);
+'''), ('''int amdgpu_cs_wait_ioctl(struct drm_device *dev, void *data,
+''', '''int xkpi_ctx_ask_entity(struct amdgpu_ctx *ctx, u32 hw_ip, u32 instance,
+			u32 ring, struct drm_sched_entity **entity);
+int amdgpu_cs_wait_ioctl(struct drm_device *dev, void *data,
+''')],
+    # a program that had filled its queue behind the job that was put out got one more in, over the only note that it had failed
+    'amdgpu_ctx.c': [('''		DRM_ERROR("Error (%ld) waiting for fence!\\n", r);
+
+''', '''		DRM_ERROR("Error (%ld) waiting for fence!\\n", r);
+	if (r == 0 && other->error)
+		r = atomic_read(&ctx->guilty) ? other->error : drm_sched_entity_error(entity);
+
 ''')],
 }
 
@@ -145,6 +163,8 @@ def fbsd_flags(obj, sysdir, shim):
          '-include', f'{sysdir}/compat/linuxkpi/common/include/linux/compiler_types.h',
          '-include', f'{sysdir}/compat/linuxkpi/common/include/linux/kconfig.h']
     f += ['-DCONFIG_' + k for k in KCONFIG]
+    if os.environ.get('RADEON_WIPE_TRIAL'):     # the round that finds out which wipe the chip hangs on (xkpi_wipe.c, radeonwipetry=1): never to be shipped
+        f.append('-DXKPI_WIPE_TRIAL')
     return f + prefix_maps() + ['-MD', '-ivfsoverlay', overlay(shim)]
 
 
@@ -242,7 +262,7 @@ def drmkmod_jobs(drm, sysdir, obj_root):
                     extra += ['-include', os.path.join(HERE, FIRST[os.path.basename(s)])]
             jobs.append((mod, edited(src, obj), os.path.join(obj, s[:-2] + '.o'), fl + extra))
         # ours, built like the module they look into
-        for src in {'drm': ['tests/selftest_drm.c'], 'amd/amdgpu': ['xkpi_amdgpu.c', 'xkpi_guard.c', 'xkpi_trace.c', 'xkpi_gate.c', 'xkpi_apps.c', 'xkpi_bomem.c', 'xkpi_sched.c', 'xkpi_block.c', 'xkpi_present.c', 'xkpi_sleep.c',
+        for src in {'drm': ['tests/selftest_drm.c'], 'amd/amdgpu': ['xkpi_amdgpu.c', 'xkpi_guard.c', 'xkpi_trace.c', 'xkpi_gate.c', 'xkpi_apps.c', 'xkpi_bomem.c', 'xkpi_sched.c', 'xkpi_block.c', 'xkpi_wipe.c', 'xkpi_present.c', 'xkpi_sleep.c',
                                                                          'xkpi_absent.c', 'xkpi_regs_dcn35.c', 'xkpi_regs_dcn21.c',
                                                                          'xkpi_regs_dcn10.c']}.get(mod, []):
             jobs.append((mod, os.path.join(HERE, src), os.path.join(obj, 'x_' + os.path.basename(src)[:-2] + '.o'), fl))
@@ -380,7 +400,7 @@ def host_test(out, chip=False):
     drm, sysdir, obj_root, base = setup(out)
     hdir = os.path.join(out, 'host')
     os.makedirs(hdir, exist_ok=True)
-    hbase = host_flags(base)
+    hbase = host_flags(base) + ['-DXKPI_WIPE_TRIAL']
     srcs = layer_sources(sysdir, tests=True)
     jobs = [(s, os.path.join(hdir, n + '.o'), []) for s, n in srcs]
     bad = compile_all(jobs, lambda src: layer_flags(hbase, sysdir, src) if src else hbase, 'host', hdir,

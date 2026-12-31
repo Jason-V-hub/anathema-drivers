@@ -31,6 +31,7 @@ enum {
 	CEZ_PSP_DEAD = 128,	/* the security processor answers nothing */
 	CEZ_PSP_STUCK = 256,	/* it sets up its ring, but takes no command from it: no firmware is loaded */
 	CEZ_NO_POST = 512,	/* the PC's firmware has not set the chip up: cez_power_lost with it */
+	CEZ_KILL_NEXT = 1024,	/* the kill of a shader's waves also takes the shader right behind on that ring, of the same address space (real 5900HS, 2026-12-30) */
 	CEZ_NO_IRQ = 64,	/* the interrupt doesn't arrive, though the chip notes it in memory */
 };
 
@@ -41,6 +42,7 @@ void cez_mmio_write(struct cez *c, uint32_t off, uint32_t v);
 void cez_doorbell(struct cez *c, uint32_t off, uint64_t v, int size);
 /* runs the rings a little; 1: more to do at once, 2: something waits (call again after a moment), 0: idle */
 int cez_run(struct cez *c);
+extern int cez_open;		/* CEZ_OPEN: see cez.c */
 /* the machine took this page back: an error if the chip still has a translation to it */
 void cez_page_freed(struct cez *c, uint64_t pa);
 void cez_break(struct cez *c, unsigned int how);
@@ -54,6 +56,9 @@ struct cez_stats {
 	unsigned int nsmu;
 	struct cez_smu_msg smu[1024];
 	unsigned int fw_types;	/* images the PSP took */
+	unsigned int wipes;	/* of every register and all shared memory of every unit, by the driver, with no program at work */
+	unsigned int found;	/* shaders of a program that began with something of another's in the units, or beside it, and command buffers that began with
+				 * another's start values */
 	int hung;		/* rings standing in an endless shader now */
 };
 const struct cez_stats *cez_stats(struct cez *c);

@@ -36,14 +36,14 @@ static void indirect(const ProbeRecord &capture)
         const uint32_t bytes=planDiscoveredIB(capture,capture.owner,scratch,f,vm,src,spans,2,
                                               dst,head,ib,out,capacity);
         assert(bytes==4*length);
-        if (bytes) assert(xkg_ib_ok(ib.storage.va,bytes));
+        if (bytes) assert(xkg_ib_ok(ib.storage.va,bytes,0));
         for (size_t i=0;i<64;++i) {
             if (i>=length) assert(out[i]==UINT32_MAX);
             else assert(out[i]==(i<f.h*words ? raw[i] : 0));
         }
     };
-    assert(xkg_ib_ok(good.storage.va,ibWordLimit*4));
-    assert(!xkg_ib_ok(good.storage.va,(ibWordLimit+1)*4));
+    assert(xkg_ib_ok(good.storage.va,ibWordLimit*4,0));
+    assert(!xkg_ib_ok(good.storage.va,(ibWordLimit+1)*4,0));
     for (unsigned n=1;n<=8;++n) {
         f.h=head.height=n;
         f.need=uint64_t(n-1)*f.stride+4096;
@@ -125,7 +125,7 @@ static void commandSize(const ProbeRecord &record)
                 assert(!made && part==before);
                 return;
             }
-            assert(made==bytes && xkg_ib_ok(small.storage.va,made));
+            assert(made==bytes && xkg_ib_ok(small.storage.va,made,0));
             assert(std::equal(part.begin(),part.begin()+packets*words,out.begin()+first*words));
             for (size_t i=packets*words;i<made/4;++i) assert(!part[i]);
             assert(std::equal(part.begin()+made/4,part.end(),before.begin()+made/4));

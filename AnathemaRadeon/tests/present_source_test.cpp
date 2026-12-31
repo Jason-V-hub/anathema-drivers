@@ -33,10 +33,11 @@ struct gate_call {
     void *cookie;
     uint64_t *data;
     unsigned size;
+    bool died;
 };
 static unsigned binds, unbinds;
 static uint64_t singlePage=3*PAGE_SIZE;
-static bool gateDead, failBind, failUnbind;
+static bool failBind, failUnbind;
 static int gate_enter(gate_call *c) {
     if (c->what==gate_call::BIND) {
         assert(c->size==1 || c->size==2);

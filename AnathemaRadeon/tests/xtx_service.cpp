@@ -57,6 +57,8 @@ struct amdgpu_device {
 static drm_device *gate_dev;
 static drm_device *adev_to_drm(amdgpu_device *a) { return &a->drm; }
 #define smp_store_release(dst, value) (*(dst) = (value))
+static int wipe_result, wipe_asked;
+static int xkpi_wipe_init(amdgpu_device *) { ++wipe_asked; return wipe_result; }
 int
 #include "enable.inc"
 
@@ -122,10 +124,17 @@ int main()
     for (int i = 0; i < 16; i++) {
         amdgpu_ring g{{bool(i & 1)}, &gfx}, d{{bool(i & 2)}, &sdma};
         amdgpu_device a{{i & 4 ? &g : nullptr}, int(bool(i & 8)), 3, {&d, nullptr, &g}};
-        gate_dev = nullptr;
-        assert(xkpi_gate_enable(&a) == (i == 15));
-        assert(gate_dev == (i == 15 ? &a.drm : nullptr));
+        for (int wipe : {0, -5}) {      // units that can't be wiped between programs keep the gate shut
+            gate_dev = nullptr;
+            wipe_result = wipe;
+            wipe_asked = 0;
+            const bool open = i == 15 && wipe == 0;
+            assert(xkpi_gate_enable(&a) == open);
+            assert(gate_dev == (open ? &a.drm : nullptr));
+            assert(wipe_asked == (i == 15));
+        }
     }
+    wipe_result = 0;
     // A ready SDMA ring in the middle suffices. A second ready ring is also valid.
     for (bool extra : {false, true}) {
         amdgpu_ring g{{true}, &gfx}, d{{true}, &sdma}, second{{true}, &sdma};
@@ -135,5 +144,5 @@ int main()
         assert(gate_dev == &a.drm);
     }
     check_vm();
-    puts("Host only: default probe, chip list, 8 display guard, 18 ring gate and 4 VM setup combinations passed");
+    puts("Host only: default probe, chip list, 8 display guard, 34 ring and wipe gate and 4 VM setup combinations passed");
 }

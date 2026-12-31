@@ -30,9 +30,13 @@ struct ring {
 	int depth;
 	struct ib ib[IBDEPTH];
 	uint32_t sh[NSH];	/* SET_SH_REG */
+	uint64_t sh_by[NSH];	/* and whose command it was: a program's address space, 0 the driver */
+	int kill_next;		/* CEZ_KILL_NEXT: 1 + the VMID whose next shader is lost */
 	int hung, hung_vmid;	/* 1 in an endless shader, 2 the processor stopped, 3 the same at a refused register: only a reset of the graphics block helps */
 	int waiting;
 	uint32_t wait[7];	/* the packet it stands at */
+	uint64_t seen_pa;	/* a program's wait for a word in cached memory: where it is, 0 for none, and what the cache holds of it */
+	uint32_t seen;
 	uint32_t skip;		/* COND_EXEC: dwords to pass over */
 	int dropping;		/* after CP_VMID_RESET: passes over whatever stands in the ring, up to a fence with EXECUTE */
 	int no_report;		/* the next RELEASE_MEM does nothing */
@@ -65,6 +69,9 @@ struct cez {
 	uint8_t fw[128];	/* by gfx_fw_type: loaded */
 	uint32_t ih_wptr;
 	int ih_masked;
+	uint64_t left_by;	/* the address space whose shaders used the units last (its page directory); 0: wiped since */
+	uint32_t wiped[2], wiping[2];	/* units: vector registers and shared memory, scalar registers; begun and not waited for yet */
+	uint64_t marked_by;	/* whose leave shader (cez_progs.c) filled the units; 0: wiped since */
 	int waves_left;		/* the processors were reset under running waves, but not the shader units */
 	unsigned int how;
 	struct cez_stats st;
@@ -79,6 +86,8 @@ uint32_t cez_rreg(struct cez *c, uint32_t reg);
 void cez_wreg(struct cez *c, uint32_t reg, uint32_t v);
 /* memory as a client of the hub sees it. 0, or -1 after reporting a fault */
 int cez_vm(struct cez *c, int hub, int vmid, uint64_t va, void *buf, uint32_t len, int write, const char *who);
+/* the page's place in memory if the graphics block keeps it in its cache, 0 if it is mapped uncached or not there */
+uint64_t cez_cached(struct cez *c, int vmid, uint64_t va);
 void cez_flush(struct cez *c, int hub, int vmid);
 void cez_iv(struct cez *c, int client, int src, int ringid, int vmid, const uint32_t *data);
 /* cez_cp.c */

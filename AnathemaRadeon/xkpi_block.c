@@ -243,6 +243,62 @@ xkpi_standing(struct amdgpu_ring *r)
 	mutex_unlock(&adev->srbm_mutex);
 }
 
+/* What stands in the shader units, and what the processors last read. Before a reset: afterwards nothing of it is left. code: where the wipe's
+ * two shaders are. No wave at all: none was ever started. Waves whose place (PC) doesn't move past the first words: their code can't be read */
+void
+xkpi_units_stand(struct amdgpu_device *adev, u64 code)
+{
+	static const struct { const char *name; u32 base, reg; } q[] = {
+#define Q(n) { #n, mm##n##_BASE_IDX, mm##n }
+		Q(GRBM_STATUS), Q(GRBM_STATUS2), Q(GRBM_STATUS_SE0), Q(CP_STAT), Q(CP_STALLED_STAT1), Q(CP_STALLED_STAT2), Q(CP_STALLED_STAT3),
+		Q(CP_CPC_STATUS), Q(CP_CPC_BUSY_STAT), Q(CP_CPC_STALLED_STAT1), Q(CP_CPF_STATUS), Q(CP_CPF_BUSY_STAT), Q(CP_CPF_STALLED_STAT1),
+		Q(CP_IB1_BASE_LO), Q(CP_IB1_BASE_HI), Q(CP_IB1_BUFSZ), Q(CP_IB1_OFFSET), Q(CP_ME_HEADER_DUMP), Q(CP_PFP_HEADER_DUMP),
+		Q(COMPUTE_PGM_LO), Q(COMPUTE_PGM_HI), Q(COMPUTE_PGM_RSRC1), Q(COMPUTE_PGM_RSRC2), Q(COMPUTE_NUM_THREAD_X), Q(COMPUTE_RESOURCE_LIMITS),
+		Q(COMPUTE_STATIC_THREAD_MGMT_SE0), Q(SPI_CSQ_WF_ACTIVE_STATUS), Q(SPI_CSQ_WF_ACTIVE_COUNT_0), Q(SPI_CSQ_WF_ACTIVE_COUNT_1),
+		Q(SPI_CSQ_WF_ACTIVE_COUNT_2), Q(SPI_CSQ_WF_ACTIVE_COUNT_3)
+#undef Q
+	};
+	enum { STATUS = 1, PC_LO, PC_HI, EXEC_LO, EXEC_HI, HW_ID, INST0, INST1, GPR, LDS, TRAPSTS, IB_STS, FIELDS = 32, SHOWN = 48 };
+	u32 w[FIELDS];
+	int k, se, sh, cu, simd, wave, n, all = 0;
+
+	if (xkpi_chip->gc != XKPI_GC9 || adev->gfx.funcs == NULL || adev->gfx.funcs->read_wave_data == NULL)
+		return;
+	for (k = 0; k < ARRAY_SIZE(q); k += 4)
+		printf("AnathemaRadeon: units: %s %#x %s %#x %s %#x %s %#x\n",
+#define V(i) k + i < ARRAY_SIZE(q) ? q[k + i].name : "", k + i < ARRAY_SIZE(q) ? RREG32(adev->reg_offset[GC_HWIP][0][q[k + i].base] + q[k + i].reg) : 0
+		    V(0), V(1), V(2), V(3));
+#undef V
+	mutex_lock(&adev->grbm_idx_mutex);
+	for (se = 0; se < adev->gfx.config.max_shader_engines; se++)
+		for (sh = 0; sh < adev->gfx.config.max_sh_per_se; sh++)
+			for (cu = 0; cu < adev->gfx.config.max_cu_per_sh; cu++) {
+				int here = 0;
+
+				if (!(adev->gfx.cu_info.bitmap[0][se][sh] >> cu & 1))
+					continue;
+				amdgpu_gfx_select_se_sh(adev, se, sh, cu, 0);
+				for (simd = 0; simd < 4; simd++)
+					for (wave = 0; wave < 10; wave++) {
+						n = 0;
+						adev->gfx.funcs->read_wave_data(adev, 0, simd, wave, w, &n);
+						if (!(w[STATUS] & SQ_WAVE_STATUS__VALID_MASK))
+							continue;
+						here++;
+						if (all++ >= SHOWN)
+							continue;
+						printf("AnathemaRadeon: unit %d.%d.%d simd %d wave %d: STATUS %#x PC %#llx (code%+lld) EXEC %#x%08x HW_ID %#x INST %#x %#x "
+						    "GPR %#x LDS %#x TRAPSTS %#x IB_STS %#x\n", se, sh, cu, simd, wave, w[STATUS], (unsigned long long)w[PC_HI] << 32 | w[PC_LO],
+						    (long long)(((u64)w[PC_HI] << 32 | w[PC_LO]) - code), w[EXEC_HI], w[EXEC_LO], w[HW_ID], w[INST0], w[INST1], w[GPR], w[LDS],
+						    w[TRAPSTS], w[IB_STS]);
+					}
+				printf("AnathemaRadeon: unit %d.%d.%d: %d waves\n", se, sh, cu, here);
+			}
+	amdgpu_gfx_select_se_sh(adev, 0xffffffff, 0xffffffff, 0xffffffff, 0);
+	mutex_unlock(&adev->grbm_idx_mutex);
+	printf("AnathemaRadeon: units: %d waves stand there in all\n", all);
+}
+
 static int
 registers(struct amdgpu_device *adev, struct amdgpu_ip_block *gfx)
 {
@@ -365,6 +421,7 @@ xkpi_ring_restart(struct amdgpu_ring *ring, u32 pasid)
 	keep_behind(ring, pasid, keep, ARRAY_SIZE(keep));
 	amdgpu_fence_driver_force_completion(ring);
 	xkpi_fault_done(ring);		/* before the next job runs: it may be refused as well */
+	xkpi_wipe_back(ring);
 	ring->current_ctx = 0;		/* nobody's state is there any more */
 	for (k = 0; k < ARRAY_SIZE(keep) && keep[k] != NULL; k++)
 		n += run_again(ring, keep[k]);
@@ -383,9 +440,14 @@ xkpi_block_reset(struct amdgpu_device *adev, struct amdgpu_job *bad, u32 pasid)
 	uint64_t t0 = xb_uptime_ns();
 	static unsigned int count;
 	int i, n, ret, lost = 0, again = 0;
+	const int wiping = xkpi_wipe_hung();
 
 	if (xkpi_chip->gc != XKPI_GC9 || gfx == NULL || gfx->version->funcs->resume == NULL)
 		return (-EOPNOTSUPP);
+	/* The job behind a wipe that hung never began. amdgpu has it down as timed out, and its context would take no more jobs for that
+	 * (xkpi_entity_error). It is lost like those of others: its program is told, and goes on */
+	if (wiping)
+		dma_fence_set_error(&bad->base.s_fence->finished, -ECANCELED);
 	for (i = 0; i < adev->num_rings; i++)
 		if (user_ring(adev->rings[i]))
 			drm_sched_wqueue_stop(&adev->rings[i]->sched);
@@ -400,6 +462,11 @@ xkpi_block_reset(struct amdgpu_device *adev, struct amdgpu_job *bad, u32 pasid)
 	WRITE_ONCE(resetter, curthread);
 	atomic_set(&adev->reset_domain->in_gpu_reset, 1);	/* the queues' descriptors come from their copies then (gfx_v9_0_kiq_init_queue) */
 	ret = registers(adev, gfx);
+	if (ret == -EIO) {
+		/* a compute queue the reset met inside a command buffer refused its first packet (a real Cezanne, 2026-12-28). Its next reset meets it empty */
+		printf("AnathemaRadeon: a ring does not work after the reset of the graphics block, which is reset once more\n");
+		ret = registers(adev, gfx);
+	}
 	atomic_set(&adev->reset_domain->in_gpu_reset, 0);
 	xkpi_block_resets++;					/* one at a time: kiq_lock */
 	atomic_inc(&adev->gpu_reset_counter);			/* every address space is set up anew at its next job */
@@ -412,6 +479,11 @@ xkpi_block_reset(struct amdgpu_device *adev, struct amdgpu_job *bad, u32 pasid)
 		return (ret);
 	}
 
+	xkpi_wipe_unknown(NULL);	/* the first job wipes. No queue is left waiting for a wipe that got lost: all were emptied */
+	if (wiping && (ret = xkpi_wipe_again(adev)) != 0) {
+		printf("AnathemaRadeon: the shader units can't be wiped after the reset either (%d): no program is let on\n", ret);
+		return (ret);
+	}
 	for (i = 0; i < adev->num_rings; i++) {
 		r = adev->rings[i];
 		if (!user_ring(r))

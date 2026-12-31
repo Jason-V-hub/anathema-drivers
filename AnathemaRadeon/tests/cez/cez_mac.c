@@ -164,12 +164,19 @@ void cez_prog_exit(void) { }
 int
 main(int argc, char **argv)
 {
+	void *c;
 	int bad;
 
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	if (argc < 2)
 		return (2);
-	alarm(300);
+	alarm(getenv("CEZ_ALARM") != NULL ? atoi(getenv("CEZ_ALARM")) : 300);
+	/* the tests go on after a failed CHECK, to addresses they never got: a Mac without the chip filed a crash report (12-31) */
+	if (xkpi_gate_open(getpid(), 0, &c) != 0) {
+		printf("cezmac %s needs the driver with its gate open (radeon=sdma radeonapps=1 or 2), and it isn't there: FAILED\n", argv[1]);
+		return (1);
+	}
+	xkpi_gate_close(c);
 	bad = cez_test(argv[1]);
 	printf("cezmac %s as uid %d: %s\n", argv[1], getuid(), bad ? "FAILED" : "ok");
 	return (bad != 0);

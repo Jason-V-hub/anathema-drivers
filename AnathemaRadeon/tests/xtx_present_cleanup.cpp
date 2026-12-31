@@ -16,7 +16,7 @@ enum { PAGE_SIZE = 4096, kIODirectionOut = 1, kIOMemoryMapperNone = 0 };
 struct IOMemoryDescriptor;
 static IOMemoryDescriptor *pending;
 static unsigned attempts, frees, binds, unbinds;
-static bool failNext, gateDead;
+static bool failNext;
 static void *allocation;
 
 static void *IOMallocData(size_t size)
@@ -88,6 +88,7 @@ struct gate_call {
     void *cookie;
     uint64_t *data;
     unsigned size;
+    bool died;
 };
 
 static int gate_enter(gate_call *call)

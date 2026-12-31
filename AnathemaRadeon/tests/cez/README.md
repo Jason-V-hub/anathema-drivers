@@ -24,6 +24,13 @@ invalidation, a ring entry read before it was written, a write pointer inside a 
 | `endless`, `stubborn`, `stuck`, `double`, `queue` | a job that never ends: ended by its waves, by a reset of the ring; two in a row; what others have on the same queue behind it runs after the reset |
 | `lost` | nothing helps: programs are told, nobody claims a reset |
 | `exit`, `hog` | a program dies with work under way; one program's share of the memory |
+| `vmid`, `reach`, `regread` | what one program's commands can name of another's: its address space, addresses nobody mapped for it, registers |
+| `nonsense` | commands that are none, too long, not there, call themselves, or are the kernel's (`CEZ_K` 0 to 5) |
+| `leftover`, `wiped` | what a program finds of the one before it: in the shader units (the model plays the two shaders for this, only a real chip runs them), in memory |
+| `apart` | the same while the other program's job is still at work, and that the units change hands only wiped. With `CEZ_NOWIPE=1` the driver leaves the wipe out: `leftover` and `apart` must fail |
+| `seen` | whether a waiting job sees what the CPU writes: it must in uncached memory; in cached memory it is only said (the model: never) |
+| `apart` | the driver's wipe between two programs: in place, complete, waited for, on both kinds of queue, after an end and a hang. That it empties the registers only `leftover` on a real chip shows |
+| `flood`, `maps` | jobs without end; mappings without end, and lists of sync objects |
 | `fuzz`, `work` | random calls, and calls that are nearly right (`CEZ_SEED`, `CEZ_CALLS`) |
 
 `CEZ_DEVICE=15e7`: the chip says it is Barcelo, Cezanne's sister (`CEZ_DEVICE=15e7 tests/run.sh SRC OUT`: the whole list on it); `CEZ_VFCT`: the chip its BIOS table is for.
@@ -38,6 +45,7 @@ invalidation, a ring entry read before it was written, a write pointer inside a 
 | `cez_vbios.c` | a BIOS image with nothing in it but what amdgpu asks for |
 | `cez_progs.c`, `cez_test.c` | the programs, main |
 | `cez_mac.c` | the same programs in macOS, against the kext, with the model as a QEMU device |
+| `run_nochip.sh`, `nochip/` | `cez_mac.c` on a Linux host in a Mac without the chip: it has to say so |
 
 Block versions and register bases are those Linux shows for a real Ryzen 9 5900HX. Two things are deduced from what amdgpu expects, and not from a document: WAIT_REG_MEM
 with a write compares under its mask, and WRITE_DATA to destination 8 (the save area) is ignored.

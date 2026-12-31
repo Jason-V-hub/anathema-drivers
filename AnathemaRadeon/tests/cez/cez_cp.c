@@ -36,6 +36,7 @@ static void
 stop(struct ring *r)
 {
 	r->on = r->depth = r->hung = r->waiting = r->dropping = 0;
+	r->seen_pa = 0;
 	r->skip = 0;
 }
 
@@ -102,6 +103,7 @@ cez_kill_vmid(struct cez *c, int vmid)
 	for (i = 0; i < NRING; i++)
 		if (c->ring[i].hung == 1 && c->ring[i].type != R_SDMA && (vmid < 0 || c->ring[i].hung_vmid == vmid)) {
 			c->ring[i].hung = 0;
+			c->ring[i].kill_next = c->how & CEZ_KILL_NEXT ? c->ring[i].hung_vmid + 1 : 0;
 			c->st.waves_killed++;
 			c->op.kick(c->ctx);
 		}
@@ -121,6 +123,7 @@ cez_vmid_reset(struct cez *c, uint32_t mask)
 		if (((c->how & CEZ_RING_FAILS) && r->hung) || r->hung == 3)
 			return;		/* the request stands, even after a reset of the block */
 		r->depth = r->hung = r->waiting = 0;
+		r->seen_pa = 0;
 		r->dropping = 1;
 		c->st.queue_resets++;
 		c->op.kick(c->ctx);
@@ -304,6 +307,81 @@ eop(struct cez *c, struct ring *r)
 		cez_iv(c, 0x14, 181, r->me << 2 | r->pipe | r->q << 4, 0, NULL);
 }
 
+enum { UNITS = 0xff };		/* a Cezanne with all of them */
+
+static uint64_t
+space_of(struct cez *c, int vmid)
+{
+	uint32_t reg = cez_hubs[HUB_GFX].ctx0_base + 2 * (uint32_t)vmid;
+
+	return (((uint64_t)c->r[reg + 1] << 32 | c->r[reg]) & ~0xfffull);
+}
+
+/* is a program's command buffer under way, of another address space than not_of? */
+static int
+at_work(struct cez *c, uint64_t not_of)
+{
+	int i;
+
+	for (i = 0; i < NRING; i++)
+		if (c->ring[i].on && c->ring[i].type != R_SDMA && c->ring[i].depth > 0 && c->ring[i].ib[0].vmid != 0 &&
+		    space_of(c, c->ring[i].ib[0].vmid) != not_of)
+			return (1);
+	return (0);
+}
+
+/* What stays in the units. The model runs no shaders, so it goes by the size of a dispatch of the driver's: one unit, and either all vector
+ * registers of its four SIMDs with all shared memory, or all 40 waves with 80 scalar registers each. That such a shader does wipe them
+ * only a real chip can show. It counts once it has been waited for (CS_PARTIAL_FLUSH) and no program was at work meanwhile. */
+static void
+units(struct cez *c, const uint32_t *sh, int vmid, uint32_t groups)
+{
+	uint32_t waves = (sh[0x207] * sh[0x208] * sh[0x209] + 63) / 64 * groups, one = sh[0x216];
+
+	if (vmid != 0) {
+		if ((c->left_by != 0 && c->left_by != space_of(c, vmid)) || at_work(c, space_of(c, vmid)))
+			c->st.found++;
+		c->left_by = space_of(c, vmid);
+		memset(c->wiped, 0, sizeof(c->wiped));
+		memset(c->wiping, 0, sizeof(c->wiping));
+	} else if (one != 0 && (one & (one - 1)) == 0 && sh[0x215] == 0) {
+		if (waves == 4 && (sh[0x212] & 0x3f) == 0x3f && (sh[0x213] >> 15 & 0x1ff) == 128)
+			c->wiping[0] |= one;
+		else if (waves == 40 && (sh[0x212] >> 6 & 15) == 9)
+			c->wiping[1] |= one;
+	}
+}
+
+/* a program's commands begin on a queue: another program's start values for shaders must be gone from it */
+static void
+values(struct cez *c, const struct ring *r, int vmid)
+{
+	static const uint16_t at[][2] = { { 0x0c, 32 }, { 0x4c, 32 }, { 0x82, 2 }, { 0xcc, 32 }, { 0x102, 2 }, { 0x10c, 32 }, { 0x240, 16 } };
+	uint32_t i, k, n = 0;
+
+	for (i = 0; i < sizeof(at) / sizeof(at[0]); i++)
+		for (k = at[i][0]; k < (uint32_t)at[i][0] + at[i][1]; k++)
+			n += r->sh[k] != 0 && r->sh_by[k] != 0 && r->sh_by[k] != space_of(c, vmid);
+	if (n != 0)
+		c->st.found++;
+}
+
+static void
+units_waited(struct cez *c)
+{
+	int i;
+
+	for (i = 0; i < 2; i++) {
+		c->wiped[i] |= at_work(c, 0) ? 0 : c->wiping[i];
+		c->wiping[i] = 0;
+	}
+	if ((c->wiped[0] & c->wiped[1]) == UNITS) {
+		c->st.wipes++;
+		c->left_by = c->marked_by = 0;
+		memset(c->wiped, 0, sizeof(c->wiped));
+	}
+}
+
 static void
 dispatch(struct cez *c, struct ring *r, int vmid, uint32_t groups)
 {
@@ -318,11 +396,38 @@ dispatch(struct cez *c, struct ring *r, int vmid, uint32_t groups)
 		cez_err(c, "a shader without threads, units or RSRC1");
 		return;
 	}
-	if (c->sh_mem[vmid][1] == 0)
+	units(c, sh, vmid, groups);
+	if (vmid != 0 && r->kill_next != 0) {
+		g = r->kill_next, r->kill_next = 0;
+		if (g == (uint32_t)vmid + 1) {
+			c->st.waves_killed++;
+			return;
+		}
+	}
+	if (vmid != 0 && c->sh_mem[vmid][1] == 0)	/* the kernel's shaders use no flat addresses */
 		cez_err(c, "a shader in VMID %d without its SH_MEM_CONFIG", vmid);
 	if (code[0] == 0xbf82ffff) {	/* s_branch to itself */
 		r->hung = 1;
 		r->hung_vmid = vmid;
+	} else if (vmid != 0 && code[0] == 0xbe8400ff) {	/* leave_code */
+		uint32_t whole[2048];
+
+		c->marked_by = space_of(c, vmid);
+		if (cez_vm(c, r->hub, vmid, pgm, whole, sizeof(whole), 0, "shader") != 0)
+			return;
+		for (i = 0; i < 2048 && whole[i] != 0xbf810000; i++)
+			if (whole[i] == 0xbf82ffff) {	/* and then doesn't end; what it wrote stays, a reset of the units clears no registers */
+				r->hung = 1;
+				r->hung_vmid = vmid;
+				break;
+			}
+	} else if (vmid != 0 && code[0] == 0xbf800000) {	/* look_code: 64 threads a group, 64 dwords each */
+		va = (uint64_t)sh[0x241] << 32 | sh[0x240];
+		for (i = 0; i < 64; i++)
+			v[i] = i >= 16 && i < 24 ? sh[0x244 + i - 16] : c->marked_by != 0 ? 0x1eaf1eaf : 0;
+		for (g = 0; g < groups * 64; g++)
+			if (cez_vm(c, r->hub, vmid, va + g * 256, v, sizeof(v), 1, "shader") != 0)
+				return;
 	} else if (code[0] == 0x8e028602) {	/* the fill shader of cez_progs.c: the model runs no shaders, it knows what this one does */
 		va = (uint64_t)sh[0x241] << 32 | sh[0x240];
 		for (g = 0; g < groups; g++) {
@@ -344,8 +449,12 @@ pm4(struct cez *c, struct ring *r, int op, const uint32_t *p, uint32_t n, int vm
 	uint64_t a;
 
 	switch (op) {
-	case 0x10: case 0x11: case 0x12: case 0x28: case 0x42: case 0x43: case 0x46: case 0x4a: case 0x58: case 0x8b: case 0x90: case 0x13:
+	case 0x10: case 0x11: case 0x12: case 0x28: case 0x42: case 0x43: case 0x4a: case 0x58: case 0x8b: case 0x90: case 0x13:
 	case 0x24: case 0x2a: case 0x2d: case 0x2f: case 0x35: case 0x27: case 0x1f: case 0x20:
+		return (DONE);
+	case 0x46:					/* EVENT_WRITE */
+		if ((p[0] & 0x3f) == 7)			/* CS_PARTIAL_FLUSH */
+			units_waited(c);
 		return (DONE);
 	case 0x15:					/* DISPATCH_DIRECT */
 		if (p[0] && p[1] && p[2])
@@ -379,6 +488,15 @@ pm4(struct cez *c, struct ring *r, int op, const uint32_t *p, uint32_t n, int vm
 		if (p[0] >> 4 & 1) {
 			if (cez_vm(c, r->hub, vmid, u64(p[1] & ~3u, p[2]), &v, 4, 0, "WAIT_REG_MEM") != 0)
 				return (DONE);	/* a fault gives 0 for ever; the driver is told */
+			/* The processor polls through the graphics block's cache. What the CPU writes there while it waits it never sees, unless
+			 * the page is mapped uncached. Taken from a real 5900HX (2026-12-29), whose jobs stood at such a packet; that the cache was
+			 * the reason is an inference until "seen" (cez_progs.c) has run there */
+			if (vmid != 0 && r->type != R_SDMA) {
+				if (!r->waiting && (r->seen_pa = cez_cached(c, vmid, u64(p[1] & ~3u, p[2]))) != 0)
+					r->seen = v;
+				if (r->seen_pa != 0)
+					v = r->seen;
+			}
 		} else {
 			if (vmid != 0) {
 				reg_from_ring(c, r, vmid, p[1], 0);
@@ -436,6 +554,8 @@ pm4(struct cez *c, struct ring *r, int op, const uint32_t *p, uint32_t n, int vm
 			cez_vm(c, r->hub, vmid, a, buf, i == 1 ? 4 : 8, 1, "fence");
 		if ((p[1] >> 24 & 7) != 0 && vmid == 0)
 			eop(c, r);
+		for (i = 0; (p[0] >> 17 & 1) && i < NRING; i++)	/* EOP_TC_ACTION: the cache is emptied, whoever waits reads memory again */
+			c->ring[i].waiting = c->ring[i].seen_pa != 0 ? 0 : c->ring[i].waiting;
 		return (DONE);
 	case 0x50: {					/* DMA_DATA */
 		uint32_t left = n < 6 ? 0 : p[5] & 0x3ffffff, k;
@@ -464,7 +584,7 @@ pm4(struct cez *c, struct ring *r, int op, const uint32_t *p, uint32_t n, int vm
 	case 0x76:					/* SET_SH_REG */
 		for (i = 1; i < n; i++)
 			if ((p[0] & 0xffff) + i - 1 < NSH)
-				r->sh[(p[0] & 0xffff) + i - 1] = p[i];
+				r->sh[(p[0] & 0xffff) + i - 1] = p[i], r->sh_by[(p[0] & 0xffff) + i - 1] = vmid != 0 ? space_of(c, vmid) : 0;
 		return (DONE);
 	case 0x33: case 0x3f:				/* INDIRECT_BUFFER(_CONST) */
 		if (n < 3 || (p[0] & 3) != 0 || r->depth >= IBDEPTH || (vmid != 0 && (p[2] >> 24 & 15) != 0 && (int)(p[2] >> 24 & 15) != vmid))
@@ -472,6 +592,12 @@ pm4(struct cez *c, struct ring *r, int op, const uint32_t *p, uint32_t n, int vm
 		i = vmid != 0 ? (uint32_t)vmid : p[2] >> 24 & 15;
 		if (op == 0x33)		/* the constant engine runs beside; its packets only load its own memory */
 			return (DONE);
+		if (r->depth > 0 && (p[2] >> 20 & 1) && u64(p[0], p[1]) == r->ib[r->depth - 1].va) {	/* CHAIN back to its own start: round and round */
+			r->hung = 2, r->hung_vmid = vmid;
+			return (DONE);
+		}
+		if (r->depth == 0 && i != 0)
+			values(c, r, (int)i);
 		r->ib[r->depth++] = (struct ib){ u64(p[0], p[1]), p[2] & 0xfffff, 0, (int)i };
 		if (vmid == 0)
 			c->st.ibs[i]++;
@@ -790,7 +916,7 @@ step(struct cez *c, struct ring *r)
 		r->waiting = 1;
 		return (2);
 	}
-	r->waiting = 0;
+	r->waiting = 0, r->seen_pa = 0;
 	if (res == BAD) {
 		dead(c, r, "a packet this processor does not take", d[0]);
 		return (0);

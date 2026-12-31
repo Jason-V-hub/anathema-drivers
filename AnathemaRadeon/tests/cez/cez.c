@@ -125,6 +125,8 @@ vm_fault(struct cez *c, int hub, int vmid, uint64_t va, int write, int perm, con
 	}
 }
 
+int cez_open;	/* a broken chip on purpose: a program's address inside the carve-out goes past its page tables. "reach" must fail then */
+
 int
 cez_vm(struct cez *c, int hub, int vmid, uint64_t va, void *buf, uint32_t len, int write, const char *who)
 {
@@ -140,7 +142,7 @@ cez_vm(struct cez *c, int hub, int vmid, uint64_t va, void *buf, uint32_t len, i
 
 		if (n > len)
 			n = len;
-		if (vmid == 0 && va >= fb && va <= top) {
+		if ((vmid == 0 || cez_open) && va >= fb && va <= top) {
 			if (va < (uint64_t)c->r[h->sys_lo] << 18 || va > ((uint64_t)c->r[h->sys_hi] << 18 | 0x3ffff)) {
 				cez_err(c, "%s: %#llx is outside the system aperture", who, (unsigned long long)va);
 				return (-1);
@@ -180,6 +182,9 @@ cez_vm(struct cez *c, int hub, int vmid, uint64_t va, void *buf, uint32_t len, i
 			} else if (!(pte & PTE_SNOOP))
 				cez_err(c, "%s: VMID %d page %#llx: system memory without the snoop bit", who, vmid, (unsigned long long)va);
 		}
+		for (int i = 0; write && hub == HUB_GFX && i < NRING; i++)	/* through the cache a waiting ring looks into */
+			if (c->ring[i].seen_pa >= pa && c->ring[i].seen_pa + 4 <= pa + n)
+				memcpy(&c->ring[i].seen, p + (c->ring[i].seen_pa - pa), 4);
 		if (phys(c, pa, p, n, write) != 0) {
 			cez_err(c, "%s: VMID %d page %#llx leads to %#llx, which is not the driver's memory", who, vmid, (unsigned long long)va,
 			    (unsigned long long)pa);
@@ -190,6 +195,14 @@ cez_vm(struct cez *c, int hub, int vmid, uint64_t va, void *buf, uint32_t len, i
 		len -= n;
 	}
 	return (0);
+}
+
+uint64_t
+cez_cached(struct cez *c, int vmid, uint64_t va)
+{
+	uint64_t pte = walk(c, HUB_GFX, vmid, va & 0xffffffffffffull);
+
+	return (!(pte & PTE_VALID) || (pte >> 57 & 3) == 3 ? 0 : (pte & 0x0000fffffffff000ull) + (va & 4095));	/* 3: MTYPE_UC */
 }
 
 void
@@ -674,7 +687,7 @@ discovery(struct cez *c)
 	uint8_t *t = c->vram + CEZ_VRAM - (64 << 10), *p, *h, *g;
 	unsigned int i, k, n = sizeof(ip) / sizeof(ip[0]);
 	uint16_t sum;
-	static const uint32_t gc[19] = { 1, 4, 4, 2, 0, 256, 32, 32, 1792, 1024, 1, 64, 10, 32, 128, 1, 1, 1, 0 };	/* gc_info_v1_0 */
+	static const uint32_t gc[19] = { 1, 4, 0, 2, 0, 256, 32, 32, 1792, 1024, 1, 64, 10, 32, 128, 1, 1, 1, 0 };	/* gc_info_v1_0; 4 pairs of units, as the real one says */
 
 #define P16(q, v) do { uint16_t x_ = (uint16_t)(v); memcpy(q, &x_, 2); } while (0)
 #define P32(q, v) do { uint32_t x_ = (uint32_t)(v); memcpy(q, &x_, 4); } while (0)

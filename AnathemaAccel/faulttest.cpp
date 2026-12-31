@@ -11,6 +11,10 @@
 #include <thread>
 #include "copywindow.h"
 #include "dpframe.h"
+#ifndef ANA_METAL_MARK          // the mark itself plays no part here
+#define ANA_METAL_MARK "0123456789abcdef"
+#endif
+#include "metal_policy.h"
 
 static std::string file(const char *path)
 {
@@ -28,6 +32,21 @@ static void unloadRefused()
 {
 	for (const char *p : {"Info.plist", "../AnathemaMetalNub/Info.plist"})
 		assert(file(p).find("<key>OSBundleAllowUserTerminate</key><false/>") != std::string::npos);
+}
+
+// A Cezanne with another framebuffer on its screen (anfb=0, two monitors lit by the firmware): programs get Metal, no pipes, and the log says so
+static void radeonBesideAnotherScreen()
+{
+	const AnaMetalWay way = anaMetalWay(false, 0, true, false);
+	assert(anaMetalOn(way) && !anaPipesOn(true, false, false, 0));
+	const std::string radeon = anaOtherScreen(0x1002), intel = anaOtherScreen(0x8086);
+	assert(radeon.find("no accelerator") == std::string::npos && radeon.find("no display pipes") == 0);
+	assert(intel == "no accelerator from us");
+	// the line is the function's, not a fixed text
+	const std::string ga = file("AnathemaGA.cpp");
+	const size_t line = ga.find("anathema-ga: %s on %s, provider 0x%llx: %s\\n\", anaScreenWaitEnded(other, starting)");
+	assert(line != std::string::npos);
+	assert(ga.find("anaOtherScreen(pci->configRead16(kIOPCIConfigVendorID))", line) != std::string::npos);
 }
 
 static void failedInit()
@@ -256,6 +275,7 @@ static void logs()
 int main()
 {
 	unloadRefused();
+	radeonBesideAnotherScreen();
 	failedInit();
 	heldFrames();
 	replacedFlip();

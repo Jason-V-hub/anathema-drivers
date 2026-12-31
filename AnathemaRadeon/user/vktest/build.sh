@@ -11,6 +11,7 @@ CC=(clang -target x86_64-apple-macos13 -isysroot "$SDK" -fuse-ld=lld -O1 -Wall -
 glslangValidator -V --quiet --vn vktest_spv -o "$t/vktest_spv.h" "$here/vktest.comp"
 "${CC[@]}" "$here/vktest.c" -o "$P/bin/vktest"
 "${CC[@]}" "$here/waitonly.c" -o "$P/bin/waitonly"
+"${CC[@]}" "$here/jobtold.c" -o "$P/bin/jobtold"
 "${CC[@]}" -dynamiclib -fvisibility=hidden -install_name /Library/Anathema/Vulkan/lib/libvulkan.1.dylib \
 	"$here/vulkan_loader.c" -o "$P/lib/libvulkan.1.dylib"
 # vktest at the first boot with radeonapps=1, once, logged (vktest-once.sh)

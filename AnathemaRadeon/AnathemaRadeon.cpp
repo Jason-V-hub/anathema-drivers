@@ -402,6 +402,7 @@ struct gate_call {
 	uint64_t offset, size, addr;
 	uint32_t row, w, h;
 	int pid, system;
+	bool died;		// this very call ended in a contained panic
 };
 
 static int
@@ -442,7 +443,7 @@ gate_enter(gate_call *c)
 		return EIO;
 	r = xb_guarded_call(gate_awake, c, &aborted);
 	if (aborted) {
-		gateDead = true;
+		gateDead = c->died = true;
 		IOLog("AnathemaRadeon: a program's call %d (%#x) ended in a contained panic: no program gets in any more, "
 		    "reboot\n", (int)c->what, c->cmd);
 		return EIO;	// the thread's records stay: something may still point to them
@@ -572,7 +573,9 @@ present_source_for(IOMemoryDescriptor *md, uint64_t off, uint64_t need, present_
 	if (phys != NULL)
 		IOFreeData(phys, n * sizeof(*phys));
 	if (r != 0) {
-		if (!gateDead)	// after a contained panic the pages may be in GART: they stay wired
+		if (c.died)	// the pages may be in GART: they stay wired, and the descriptor, whose end would let go of them, stays too
+			md->retain();
+		else
 			md->complete(kIODirectionOut);
 		return r;
 	}

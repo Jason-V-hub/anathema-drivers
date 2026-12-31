@@ -23,6 +23,14 @@
 // on the PCI device of an Intel GPU whose engine runs (AnathemaHSW): an accelerator with display pipes may be tried there
 #define kAnaIntelKey "AnathemaIntelGPU"
 
+// What follows if another framebuffer (IONDRV's) has the screen of a GPU whose picture AnathemaFB can show. An Intel GPU is refused.
+// A Radeon is not: its 3D side is found all the same, so programs get Metal beside that screen (seen on a real Cezanne).
+static inline const char *anaOtherScreen(unsigned vendor)
+{
+	return vendor == 0x1002 ? "no display pipes, the desktop is drawn by the processor; Metal for programs: see the next line"
+	                        : "no accelerator from us";
+}
+
 // VMware's display, and the boot argument that turns its 3D on (AnathemaFB/svga3d.cpp: only 1 does)
 #define kAnaVMwarePCI 0x040515adu
 #define kAnaVMwareArg "ansvga3d"

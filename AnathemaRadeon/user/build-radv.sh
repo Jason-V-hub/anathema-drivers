@@ -56,6 +56,7 @@ tar -C "$S" -xf "$OUT/dl/mesa-$MESA.tar.xz"
 tar -C "$S" -xf "$OUT/dl/libdrm-$DRM.tar.xz"
 patch -d "$S/libdrm-$DRM" -p1 --forward -s <"$here/patches/libdrm-anathema.patch"
 patch -d "$S/mesa-$MESA" -p1 --forward -s <"$here/patches/mesa-radv-anathema.patch"
+patch -d "$S/mesa-$MESA" -p1 --forward -s <"$here/patches/mesa-radv-jobstatus.patch"
 patch -d "$S/mesa-$MESA" -p1 --forward -s <"$(ls "$NVK"/patches/0004-*.patch)"
 cp "$here"/andrm.c "$here"/andrm.h "$here"/andrm_backend.h "$here"/andrm_iokit.c "$here"/AnathemaRadeonUser.h "$S/libdrm-$DRM/"
 
