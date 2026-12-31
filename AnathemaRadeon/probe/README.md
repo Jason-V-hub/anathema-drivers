@@ -36,10 +36,13 @@ rule. A reported version or file name does not show that an engine started.
 
 After successful discovery, `DisplayBases` reports three parsed register
 bases for die 0, instance 0. Brackets identify the segment. Hex values
-are in 32-bit words. In this example the second MMHUB base is present
-and zero.
+are in 32-bit words. The [Cezanne fixture](../tests/cez/cez.c) uses
+register bases reported by Linux `ip_discovery` on a Ryzen 9 5900HX.
+The host parser prints this line for that fixture.
 
-    dwords DCN[2] 0x34c0 MMHUB[0] 0x1100 MMHUB[1] 0x0
+    dwords DCN[2] 0x34c0 MMHUB[0] 0x1a000 MMHUB[1] 0x2408800
+
+A present zero prints as `0x0`.
 
 Wide records retain the low 30 bits. Where `Versions` takes the first
 primary row, `DisplayBases` says `multiple` if several match. Other
