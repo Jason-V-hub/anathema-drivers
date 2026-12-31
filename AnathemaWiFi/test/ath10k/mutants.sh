@@ -62,6 +62,8 @@ try 'an offloaded frame longer than its buffer' odd $K/htt_rx.c 'if (__le16_to_c
 try 'an address of nobody goes unnoticed' stray src/ath10k/ath10k_card.c 'if (ar->state == ATH10K_STATE_ON && ar->htt.rx_confused) {' 'if (false) {'
 try 'an unfinished frame goes unnoticed' undone src/ath10k/ath10k_card.c 'if (ar->state == ATH10K_STATE_ON && ar->htt.rx_confused) {' 'if (false) {'
 try 'LLC taken for a packet number' odd src/ath10k/ath10k_mac.c '!(iv[3] & 0x20) || ' ''
+try 'a scan that only listens has the time of Realtek' base src/rtw89/rtw89_sta.c '#ifndef RTW_LISTEN_MS' '#undef RTW_LISTEN_MS
+#ifndef RTW_LISTEN_MS'
 try 'the station itself takes a group key for us alone' odd src/rtw89/rtw89_sta.c 'if (!(h->addr1[0] & 1) && iv[3] >> 6) {' 'if (false) {'
 try 'an A-MSDU with another key number' odd src/ath10k/ath10k_mac.c 'if (prot && first->data[hl + 3] >> 6)' 'if (false)'
 try 'a fragment without an address' odd $K/htt_rx.c '		if (htt->rx_ring.in_ord_rx) {

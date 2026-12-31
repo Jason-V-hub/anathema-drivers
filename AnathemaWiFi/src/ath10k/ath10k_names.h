@@ -9,6 +9,7 @@
 #define ATH10K_NAMES_H
 #define RTW_LOG_NAME "ath10k"
 #define ANX_RTW_PROTECTS false			/* protected management frames and WPA3: the firmware decides, and it isn't known before the first start (powerOn() in Ath10kBackend.cpp) */
+#define RTW_LISTEN_MS 0				/* a scan that only listens: the 150 ms of ath10k_wmi_start_scan_init() */
 #define RTW_CARD_SEALS_MGMT 1			/* the firmware seals and opens them */
 #define rtw_sta_hush a10_rtw_sta_hush
 #define rtw_sta_move a10_rtw_sta_move

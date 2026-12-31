@@ -333,7 +333,7 @@ static void wmi_down(const u8 *p, u32 len)
 		x = tlv(p, len, WMI_TLV_TAG_ARRAY_UINT32, 0, &m);
 		if (scan.on) FAULT("a scan while one runs");
 		memset(&scan, 0, sizeof scan); scan.on = true; card_n.scans++;
-		scan.id = get_unaligned_le32(c); scan.req = get_unaligned_le32(c + 4); scan.vdev = get_unaligned_le32(c + 8); scan.n = min_t(u32, m / 4, 64);
+		scan.id = get_unaligned_le32(c); scan.req = get_unaligned_le32(c + 4); scan.vdev = get_unaligned_le32(c + 8); card_n.listen_ms = get_unaligned_le32(c + offsetof(struct wmi_start_scan_common, dwell_time_passive)); scan.n = min_t(u32, m / 4, 64);
 		if (x) memcpy(scan.freq, x, scan.n * 4);
 		scan_says(WMI_SCAN_EVENT_STARTED, WMI_SCAN_REASON_COMPLETED, 0); break;
 	case WMI_TLV_STOP_SCAN_CMDID: if (scan.on) { scan_says(WMI_SCAN_EVENT_COMPLETED, WMI_SCAN_REASON_CANCELLED, 0); scan.on = false; } break;
