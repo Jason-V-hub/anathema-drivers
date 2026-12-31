@@ -202,6 +202,16 @@ static void crowd()
 	printf("a desktop with 20 jobs a picture beside 12 programs with empty jobs (%llu): %.1f pictures/s; a job: %.0f us to send, %.0f to wait for; %u of %u loads of a directory in a program's call\n", (unsigned long long)jobs, rate, sends / (double)k * 1e3, waits / (double)k * 1e3, inCalls, all);
 	if (inCalls) { printf("FAIL open: a program's EXEC changes the client, and all others wait for the lock meanwhile\n"); fails++; }
 }
+// Connections that never ask for an address space cost no place in the engine, but there is an end to them too: for a program, and for a user before others find none
+static void conns()
+{
+	test_uid = 501; std::vector<std::unique_ptr<Conn>> all; int first = 0, spaces = 0;
+	for (uintptr_t p = 100; p < 140; p++) { program = (task_t)p; for (;;) { std::unique_ptr<Conn> c(new Conn()); if (c->rc || !c->c) break; all.push_back(std::move(c)); } if (p == 100) first = (int)all.size(); }
+	const int user = (int)all.size(); for (int i = 0; i < first; i++) spaces += !all[i]->vm();
+	program = (task_t)200; test_uid = 88; Conn d; CHECK(d.ready()); d.store(); if (!d.rc && d.cpu) frames(d, 0.2);
+	printf("connections: %d for one program, %d of them with an address space, %d for one user; another user's program %s\n", first, spaces, user, d.rc ? "finds none" : "draws");
+	CHECK(first == 32 && spaces == HGT_OWN_SPACES && user == 384);
+}
 // Several programs of one user make one chain together, each with as many transfers as it gets: a single signal, or the end of the first object, goes through all of them
 static void chains()
 {
@@ -376,6 +386,7 @@ int main(int argc, char **argv)
 	if (asked(argc, argv, "twin")) { twin(false); twin(true); }
 	if (asked(argc, argv, "chain")) for (uint32_t n : {1000u, 25000u, 50000u, 100000u}) chain(n);
 	if (asked(argc, argv, "chains")) chains();
+	if (asked(argc, argv, "conns")) conns();
 	if (asked(argc, argv, "left")) for (uint32_t n : {1000u, 100000u, 400000u}) left(n);
 	if (asked(argc, argv, "heap")) heap();
 	if (asked(argc, argv, "killed")) { killed(false); killed(true); killedInside(); }

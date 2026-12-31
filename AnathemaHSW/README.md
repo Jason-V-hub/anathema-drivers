@@ -121,10 +121,12 @@ moment later. Around a job such a reading is logged with its values and counted;
 We take it for a value read while it changes; what changes there isn't known. Never another bit, never another address. Counted as a fault it would have ended an honest program's connection every ten seconds or so in the two Linux runs.
 
 ## What one program may take
-A process gets 8 connections, 64 jobs and 9 MB of batch copies at a time, the processes of one user together three quarters of what there is (127 connections, 256
+A process gets 8 connections with an address space (VM_INIT), 64 jobs and 9 MB of batch copies at a time, the processes of one user together three quarters of what there is (127 connections, 256
 jobs, 48 MB). A submission beyond that waits; if others hold what it lacks, it counts as waiting for the engine. The last quarter of a user's share is for processes that
 have nothing yet. That makes it harder, not impossible, for a user's programs to shut out that user's others: 33 processes can hold all of a user's 96 connections (9 of
 them take 72, the rest one each); jobs and copies likewise. Other users, WindowServer among them, keep their share. A program that ends doesn't wait for room, however it ends.
+A connection that never asks for an address space takes none of these places: a Vulkan driver keeps one for each instance, only to ask what the chip is. There may be 32 of a program, 384 of one user's
+programs and 512 in all (AGPU_CONNECTIONS in build.sh), so 12 programs that open all they get shut out their user's others, as with the 8 and 90 there were before; another user still finds 128.
 
 Memory for buffers, channels and connections of the user client: a quarter of the PC's memory for a program, half for all, and of each total three quarters for one user's programs together, so that WindowServer, another
 user, always finds some.

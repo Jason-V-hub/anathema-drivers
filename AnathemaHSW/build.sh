@@ -7,7 +7,7 @@ F="-arch x86_64 -mkernel -fno-builtin -nostdinc -I$H -DKERNEL -DKERNEL_PRIVATE -
 CXX="-fapple-kext -std=gnu++17 -fno-rtti -fno-exceptions -Wno-unused-parameter"
 for f in AnathemaHSW hgt hgt_eu hgt_parse; do clang++ $F $CXX -c $f.cpp -o $f.o; done
 # the user client is NVClean's, under names of its own: both kexts can be in one collection
-N="-DNVCleanGPU=HSWGpuBase -DNVCleanGPUClient=AnathemaHSWClient -DNVCleanPanic=HSWPanicUnused -DAGPU_THIS_DRIVER=AGPU_DRIVER_HASWELL -DAGPU_CONNECTIONS=8,120 -DAGPU_USER_MEMORY=0x8000000ull -DAGPU_USER_QUARTERS=3 -DAGPU_USER_ID=hswUserOf -DAGPU_LEAVES -DAGPU_UNMAP_PART -DAGPU_NO_SURFACE_FENCES -DAGPU_SURFACE_MARKS"       # hgt.h has 127 places
+N="-DNVCleanGPU=HSWGpuBase -DNVCleanGPUClient=AnathemaHSWClient -DNVCleanPanic=HSWPanicUnused -DAGPU_THIS_DRIVER=AGPU_DRIVER_HASWELL -DAGPU_CONNECTIONS=32,512 -DAGPU_USER_MEMORY=0x8000000ull -DAGPU_USER_QUARTERS=3 -DAGPU_USER_ID=hswUserOf -DAGPU_LEAVES -DAGPU_UNMAP_PART -DAGPU_NO_SURFACE_FENCES -DAGPU_SURFACE_MARKS"       # hgt.h has 127 places
 clang++ $F $CXX $N -Wno-unused-private-field -c gpu.cpp -o gpu.o
 clang++ $F $CXX $N -c accel_hsw.cpp -o accel.o
 # whether the desktop is drawn on the chip, kept from start to start: NVClean's record, in a file of its own and for this very build
