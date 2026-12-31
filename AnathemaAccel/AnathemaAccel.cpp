@@ -33,7 +33,8 @@ bool AnathemaAccel::start(IOService *provider)
 #include "dpframe.h"
 #include "AGDC.h"
 #include "AnaScanout.h"
-#include "../shared/xe_chips.h"
+#include "metal_policy.h"
+#include "../shared/xe_driver.h"
 #include <IOKit/graphics/IOFramebuffer.h>
 // AnathemaGA.cpp
 bool anathemaDisplayPipesOn(IOService *pci);
@@ -62,14 +63,13 @@ bool AnathemaAGDC::start(IOService *provider)
 	}
 	// VMware's display without its 3D (ansvga3d=1) keeps what it had: neither this nor an accelerator
 	if (pci && anathemaVMwareWithout3D(pci)) return false;
-	// Intel Xe (AnathemaXe), experimental: only with anametal, as its accelerator, and only where the screen is AnathemaFB's
+	// Intel Xe (AnathemaXe), experimental: only with anametal and AnathemaXe there, as its accelerator, and only where the screen is AnathemaFB's.
+	// Otherwise these chips are Intel chips like the others, which our entry for all of them only takes with kAnaIntelKey on the device
 	const uint16_t vendor = pci ? pci->configRead16(kIOPCIConfigVendorID) : 0, device = pci ? pci->configRead16(kIOPCIConfigDeviceID) : 0;
-	if (xeChip(vendor, device)) {
-		uint32_t anametal = 0, anxefb = 0;
-		if (!PE_parse_boot_argn("anametal", &anametal, sizeof anametal)) anametal = 0;
-		if (!PE_parse_boot_argn("anxefb", &anxefb, sizeof anxefb)) anxefb = 0;
-		if (!xeScreen(vendor, device, anametal, anxefb)) return false;
-	}
+	uint32_t anametal = 0, anxefb = 0;
+	if (!PE_parse_boot_argn("anametal", &anametal, sizeof anametal)) anametal = 0;
+	if (!PE_parse_boot_argn("anxefb", &anxefb, sizeof anxefb)) anxefb = 0;
+	if (xeOn(vendor, device, anametal) ? !xeScreen(vendor, device, anametal, anxefb) : xeChip(vendor, device) && !pci->getProperty(kAnaIntelKey)) return false;
 	bool ok = AppleGraphicsDeviceControl::start(provider);
 	IOLog("anathema-agdc: start on %s -> %d\n", provider->getName(), ok);
 	return ok;

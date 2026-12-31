@@ -48,6 +48,7 @@ typedef uint32_t IOPMDriverAssertionLevel;
 #include "../shared/anx_off.h"
 #include "../shared/radeon_desk.h"
 #include "../shared/radeon_sleep.h"
+#include "../shared/xe_driver.h"
 #include <sys/proc.h>
 
 // the display pipe hands its frame over as an AnaScanoutFrame; virtio-gpu reads it as a VPipeFrame
@@ -370,7 +371,7 @@ IOService *AnathemaFB::probe(IOService *provider, SInt32 *score)
 	if (vendor == 0x1234 && hw.deviceID == 0x1111) {
 		hw.kind = kFBBochs;
 		ok = bochsProbe(&hw);
-	} else if (fbIsGen12(vendor, hw.deviceID, metalArg(), xeScreenArg())) {
+	} else if (fbIsGen12(vendor, hw.deviceID, metalArg(), xeScreenArg()) && xeOn(vendor, hw.deviceID, metalArg())) {
 		hw.kind = kFBIntelGen12;
 		ok = gen12Probe(&hw);
 	} else if (vendor == 0x8086 && (hw.kind = intelKind(hw.deviceID)) != kFBNone) {

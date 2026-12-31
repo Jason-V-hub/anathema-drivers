@@ -10,5 +10,5 @@ d}" | sed -E '/^static inline (uint32_t R|void W)\(/d; s/__asm__ volatile\([^;]*
 sed -nE 's/^#include <([^>]*\/[^>]*)>.*/\1/p' "$O/driver.inc" | while read -r h; do mkdir -p "$O/$(dirname "$h")"; : > "$O/$h"; done
 ${CXX:-clang++} -std=gnu++17 -g -O1 -w -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-sanitize=vptr,function,alignment \
     -I"$O" -I"$S" -I.. -o "$O/t" driver_test.cpp
-[ -n "${SRC:-}" ] || bash chips_test.sh
+[ -n "${SRC:-}" ] || { bash chips_test.sh; bash off_test.sh; }
 ASAN_OPTIONS=detect_leaks=0:hard_rss_limit_mb=3000 "$O/t" "$@"

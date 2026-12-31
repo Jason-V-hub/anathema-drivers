@@ -24,7 +24,7 @@
 #include "RuntimeVT.h"
 #include "metal_policy.h"
 #include "../shared/radeon_desk.h"
-#include "../shared/xe_chips.h"
+#include "../shared/xe_driver.h"
 #include "copywindow.h"
 #include "dpframe.h"
 #include "AnaScanout.h"
@@ -406,23 +406,19 @@ static uintptr_t startOn(void *self, uintptr_t provider)
 		IOLog("anathema-ga: NVIDIA %08x is not an AnathemaNouveau card: no accelerator from us\n", pciID);
 		return false;
 	}
-	// Intel Xe-LP (AnathemaXe drives the GPU), experimental: only with anametal
-	const bool intelXe = xeChip(pciID & 0xffff, pciID >> 16);
+	// Intel Xe-LP (AnathemaXe drives the GPU), experimental: only with anametal and AnathemaXe there
+	uint32_t anametal = 0, anaiop = 0, anvgpu3d = 0, ansvga3d = 0;
+	const bool hasMetal = PE_parse_boot_argn("anametal", &anametal, sizeof anametal);
+	const bool intelXe = xeOn(pciID & 0xffff, pciID >> 16, hasMetal ? anametal : 0);
 	const bool intel = (pciID & 0xffff) == 0x8086 && !intelXe;
 	if (intel && !(pci->getProperty(kAnaIntelKey) && intelWithOurScreen(pci, 10000))) return false;
 	// a Radeon whose programs may use it (radeonapps=1): on a chip whose panel AnathemaFB can show only with that picture, on any other without pipes
 	const bool radeonPanel = radeonPanelChip(pciID & 0xffff, pciID >> 16);
 	const bool radeon = (pciID & 0xffff) == 0x1002 && pci->getProperty(kRadeonGPUKey) && (!radeonPanel || intelWithOurScreen(pci, 10000));
 	const bool path = virtio || nouveau || intelXe;
-	uint32_t anametal = 0, anaiop = 0, anvgpu3d = 0, ansvga3d = 0;
 	// VMware's display: Metal for programs with ansvga3d=1, and the pipes AnathemaFB implements for it (svgaFlipShow); else no accelerator, as before
 	const bool vmware = pciID == kAnaVMwarePCI;
 	if (vmware && !anaVMware3D(pciID, PE_parse_boot_argn(kAnaVMwareArg, &ansvga3d, sizeof ansvga3d), ansvga3d)) return false;
-	const bool hasMetal = PE_parse_boot_argn("anametal", &anametal, sizeof anametal);
-	if (intelXe && !anametal) {
-		IOLog("anathema-ga: Intel %08x without anametal: no accelerator from us\n", pciID);
-		return false;
-	}
 	// where our display part never ran (no anxefb=1) the screen stays the firmware's: Metal for programs, no display pipe, whatever anaiop says
 	uint32_t anxefb = 0;
 	const bool xePipes = intelXe && xeScreen(pciID & 0xffff, pciID >> 16, anametal, PE_parse_boot_argn("anxefb", &anxefb, sizeof anxefb) ? anxefb : 0);
