@@ -50,3 +50,7 @@ sed -n -e '/^struct source {/,/^#define NODE(/p' \
     sed 's/^xkpi_present_copy(/int xkpi_present_copy(/' > "$tmp/present_copy.inc"
 "${CC:-cc}" -std=gnu11 "${flags[@]}" tests/xtx_present_copy.c -o "$tmp/copy"
 "$tmp/copy" | sed '/^AnathemaRadeon: present: copy failed /d'
+
+sed -n '/^flush_work_fn(/,/^}$/p' xkpi_bomem.c > "$tmp/flush.inc"
+"${CC:-cc}" -std=gnu11 "${flags[@]}" tests/xtx_flush.c -o "$tmp/flush"
+"$tmp/flush"
