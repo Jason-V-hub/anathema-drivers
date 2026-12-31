@@ -16,6 +16,7 @@ public:
 	void send(int kind, const uint8_t *p, uint32_t len);
 	void restart();
 	void sound(uint8_t alt);
+	uint8_t wide(uint8_t *bytes);           /* the setting for a call in 16 kHz, see btv_voice_setting() */
 	/* from the system, not under any lock of ours: ends all traffic before a sleep (waits for it, at most 2 s), starts it after one */
 	void sleep(bool down);
 private:

@@ -27,6 +27,7 @@ struct Middle : VirtBack {
 	struct btv_past *past(uint32_t place, uint32_t ids);    /* of the adapter there; only the one that take() let in asks */
 	void host(int kind, const uint8_t *p, uint32_t len);
 	void tick();
+	void speak();                           /* under lock */
 	void arm();                             /* under lock */
 	void show();
 	void nameBack(uint64_t ms);
@@ -43,6 +44,7 @@ struct Middle : VirtBack {
 	uint32_t resets;
 	uint32_t pastPlace, pastIds; uint8_t pastRoom[2];
 	uint8_t setting;                        /* of the sound interface, as macOS wants it */
+	uint8_t wideSetting, said;              /* what the real adapter wants for a call in 16 kHz (0: it can't); what it was told last */
 };
 extern Middle gMid;
 bool virtWanted();                      /* the boot argument anbtvirt=1 */

@@ -12,6 +12,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "msbc.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -80,7 +81,7 @@ struct btv {
 	struct { uint8_t cmd[BTV_CMD]; uint16_t n; uint8_t mine, ended, again; uint64_t until; } fl;   /* sent, not answered */
 	struct { uint8_t cmd[BTV_CMD]; uint16_t n; uint64_t at; } q[BTV_QUEUE];
 	uint8_t qat, qn;
-	struct btv_conn { uint16_t handle; uint8_t type, addr[6]; uint16_t out; } conn[BTV_CONNS];
+	struct btv_conn { uint16_t handle; uint8_t type, addr[6]; uint16_t out; uint8_t wide; } conn[BTV_CONNS];  /* wide: a call in 16 kHz: 1 coded here, 2 the coder is taken */
 	struct btv_pend { uint16_t op; uint8_t addr[6], type, real; uint64_t at, until; } pend[BTV_PENDS];
 	uint8_t le_create[BTV_CMD];     /* the LE connection asked for, to ask a chip that comes back again */
 	uint16_t le_create_n;
@@ -94,6 +95,10 @@ struct btv {
 	uint64_t turn_at, advert_at;    /* when the next one gets its turn; not before this after the chip refused (0: now) */
 	uint64_t no_at;                 /* the next start waits until then: the chip refused the last ones, noes of them in a row */
 	uint8_t noes;
+	uint8_t piece;                  /* bytes of a coded call in one packet to the chip, see btv_piece() */
+	uint16_t call_h;                /* the connection the coder works for */
+	uint8_t call_b[3 + MSBC_HOST];
+	struct msbc call;
 	uint8_t out[BTV_CMD], ret[260]; /* scratch: a kernel's stack is small */
 };
 
@@ -102,6 +107,15 @@ void btv_init(struct btv *v, const struct btv_ops *ops, void *ctx);
  * commands here. From the revision (0: not this look) the service knows the kind: 66 is the one of the USB numbers; b8, a7, af get a mouse with
  * Bluetooth LE a report every 7.5 ms where 66 gets 15. The USB side has to show that maker's numbers and names too. Before btv_host_open(), and never changed while it is open */
 void btv_maker(struct btv *v, uint8_t revision);
+/* Calls in 16 kHz. In the maker look the service hands over raw samples and leaves the coding to the chip, as that maker's chips do it; other chips
+ * want them coded. Such a connection (its air mode is "transparent") is coded here, one at a time. The packets to the chip carry `bytes` then: 60, a
+ * frame, for a USB setting with 63 bytes a frame; 24 (also without this call) for the one with 9. While btv_wide() the chip wants that setting, whatever
+ * the service has chosen at our device. Calls in telephone quality pass as they are */
+void btv_piece(struct btv *v, uint8_t bytes);
+bool btv_wide(const struct btv *v);
+/* which setting of a chip's sound interface (number 1) such a call goes over, from its configuration descriptor, and the bytes for btv_piece().
+ * 0: none is of use */
+uint8_t btv_voice_setting(const uint8_t *config, uint32_t len, uint8_t *bytes);
 /* the service took our device, or let it go. After close nothing goes to_host, and nothing from before shows after open */
 void btv_host_open(struct btv *v, uint64_t now);
 void btv_host_close(struct btv *v, uint64_t now);

@@ -403,6 +403,13 @@ void AnathemaBTVReal::restart()
 	IOLockWakeup(lock, &gone, false);
 	IOLockUnlock(lock);
 }
+uint8_t AnathemaBTVReal::wide(uint8_t *bytes)
+{
+	const StandardUSB::ConfigurationDescriptor *cd = dev->getConfigurationDescriptor(0);
+	uint8_t s = btv_voice_setting((const uint8_t *)cd, cd ? OSSwapLittleToHostInt16(cd->wTotalLength) : 0, bytes);
+	LOG("real adapter: 16 kHz calls over sound setting %u, %u bytes a packet", s, *bytes);
+	return s;
+}
 void AnathemaBTVReal::sound(uint8_t alt)
 {
 	IOLockLock(lock);

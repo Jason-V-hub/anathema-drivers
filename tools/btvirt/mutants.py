@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""mutants.py [ROUNDS]: plants one mistake after the other in btv.c and btv_up.c; the host tests have to catch every one. A mistake that does
+"""mutants.py [ROUNDS]: plants one mistake after the other in btv.c, btv_up.c and msbc.c; the host tests have to catch every one. A mistake that does
 not compile, or whose text is not there exactly once, stops the run: it would prove nothing."""
 import os, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -132,8 +132,42 @@ UP = [        # in btv_up.c, against test_up.c
 	("no use taken for a failure", "case BTFW_REFUSED: return BTV_UP_NO_USE;", "case BTFW_REFUSED: return again(past);"),
 ]
 FW = here + "/../../AnathemaBTFirmware"
-SRC = { "btv.c": (src, "test_btv.c"), "btv_up.c": (open(here + "/btv_up.c").read(), "test_up.c") }
-M = [m + ("btv.c",) for m in M] + [m + ("btv_up.c",) for m in UP]
+CALL = [        # calls in 16 kHz: the layer around the coder
+	("numbers do not count", "kSeq[m->seq++ & 3]", "kSeq[m->seq & 3]"),
+	("the pool worked out", "	e->s16BitPool = 26; ", "	"),
+	("old bytes in the frame", "		memset(f, 0, MSBC_AIR); ", "		"),
+	("a frame twice is played twice", "		if (gap == 3)\n			return; ", "		if (gap == 3)\n			gap = 0; "),
+	("a gap is not filled", "		for (; gap; gap--)\n			fill(m, now);", "		;"),
+	("a headset that counts wrongly is not heard", "gap && m->odd <= 2", "gap"),
+	("an adapter that marks everything is not heard", "marked && m->marks <= 8", "marked"),
+	("marked bytes are played", "marked |= m->marked[i];", ";"),
+	("a hole is not faded", "return t >= FADE ? 0 : m->hole[t % m->lag] * (int32_t)(FADE - t) / FADE;", "return m->hole[t % m->lag];"),
+	("the decoder's answer not looked at", " != OI_OK ||", " == 12345 ||"),
+	("a head across two pieces not found", "		if (m->in_n < sizeof m->in) ", "		if (0) "),
+	("nothing taken out", "	if (!much || now - t->at < THIN_MS)", "	if (1)"),
+	("taken out all the time", "	if (!much || now - t->at < THIN_MS)", "	if (now - t->at < THIN_MS)"),
+	("taken out with a step", "m->pcm[i] = blend(t->was[i], m->pcm[i], i, MSBC_PCM);", ";"),
+	("counts with one direction silent", "	m->ahead = 0;\n	return false;", "	return true;"),
+	("the decoder's first samples played", "i < SETTLE ? (int16_t)old : blend(old, m->pcm[i], (int32_t)i - SETTLE, BLEND)", "m->pcm[i]"),
+	("the period of the voice not looked for", "		if (c > 0 && c * c / e > best) {", "		if (0) {"),
+]
+M += [
+	("16 kHz without the maker look", "if (!p[0] && v->maker && p[16] == 3)", "if (!p[0] && p[16] == 3)"),
+	("16 kHz for every voice link", "if (!p[0] && v->maker && p[16] == 3)", "if (!p[0] && v->maker)"),
+	("raw samples to the chip", "		if (k->wide == 1)\n			msbc_down(&v->call, b + 3, n - 3, v->now);\n		else if (!k->wide)", ""),
+	("coded bytes to the service", "		if (k->wide == 1)\n			msbc_up(&v->call, b + 3, n - 3, b[1] >> 4 & 3, v->now);\n		else if (!k->wide)", ""),
+	("two calls in one coder", "	k->wide = btv_wide(v) ? 2 : 1;", "	k->wide = 1;"),
+	("a second call is noise", "	k->wide = btv_wide(v) ? 2 : 1;\n	if (k->wide == 2)", "	k->wide = btv_wide(v) ? 0 : 1;\n	if (k->wide == 0)"),
+	("our packets counted as the service's", "				m = k->out;             /*", "				;             /*"),
+	("the maker's word for 16 kHz not known", "	case 0xfc7e: break; ", "	"),
+]
+SRC = { "msbc.c": (open(here + "/msbc.c").read(), "test_msbc.c"), "btv.c": (src, "test_btv.c"), "btv_up.c": (open(here + "/btv_up.c").read(), "test_up.c") }
+M = [m + ("btv.c",) for m in M] + [m + ("btv_up.c",) for m in UP] + [m + ("msbc.c",) for m in CALL]
+import atexit, glob, shutil
+CODER = tempfile.mkdtemp(); atexit.register(shutil.rmtree, CODER)
+INC = ["-isystem", here + "/sbc/encoder/include", "-isystem", here + "/sbc/decoder/include"]
+for f in glob.glob(here + "/sbc/*/srce/*.c"): subprocess.run(["clang", "-w", "-O1", "-fwrapv", *INC, "-c", f, "-o", CODER + "/" + os.path.basename(f) + ".o"], check=True)
+CODERS = sorted(glob.glob(CODER + "/*.o"))
 ONLY = os.environ.get("ONLY")                    # one of them by its name
 if ONLY: M = [m for m in M if m[0] == ONLY]
 def run(m):
@@ -141,7 +175,7 @@ def run(m):
 	if src.count(a) != 1: return name, "TEXT THERE %d TIMES" % src.count(a)
 	with tempfile.TemporaryDirectory() as d:
 		open(d + "/" + file, "w").write(src.replace(a, b))
-		c = subprocess.run(["clang", "-std=gnu2x", "-O1", "-g", "-w", "-fsanitize=address,undefined", "-fno-sanitize-recover", "-I" + here, "-I" + FW, d + "/" + file, here + "/" + test, "-o", d + "/t"], capture_output=True, text=True)
+		c = subprocess.run(["clang", "-std=gnu2x", "-O1", "-g", "-w", "-fsanitize=address,undefined", "-fno-sanitize-recover", "-I" + here, "-I" + FW, *INC, d + "/" + file, here + "/" + test, *([here + "/msbc.c"] if file == "btv.c" else []), *(CODERS if file != "btv_up.c" else []), "-lm", "-o", d + "/t"], capture_output=True, text=True)
 		if c.returncode: return name, "DOES NOT COMPILE\n" + c.stderr
 		try: r = subprocess.run([d + "/t", sys.argv[1] if len(sys.argv) > 1 else "60"], capture_output=True, text=True, timeout=300)
 		except subprocess.TimeoutExpired: return name, None

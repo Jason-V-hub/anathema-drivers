@@ -446,6 +446,7 @@ static void maker(struct btv *v, const uint8_t *c)
 	uint8_t r[10] = { 0 };
 	switch (v->maker ? le16(c) : 0) {
 	case 0xfc79: r[1] = v->maker; break;            /* the revision: from it the service knows the kind of chip */
+	case 0xfc7e: break;                             /* the next voice link is one in 16 kHz, or no longer: its air mode says so too */
 	case 0xfcfe:                                    /* what it has: the service ends itself without the 02 */
 		r[1] = c[2] ? c[3] : 0;
 		r[3] = 0x02;
@@ -1426,6 +1427,60 @@ static void bad(struct btv *v, uint32_t what)
 		v->bads = 0, fail(v);
 }
 
+/* ---- calls in 16 kHz ---- */
+static void coded(void *ctx, bool up, const uint8_t *b, uint32_t n)
+{
+	struct btv *v = ctx;
+	uint8_t *p = v->call_b;                         /* n is MSBC_HOST at most */
+	put16(p, v->call_h);
+	p[2] = (uint8_t)n;
+	memcpy(p + 3, b, n);
+	if (up)
+		to_host(v, BTV_SCO, p, 3 + n);
+	else
+		v->ops->to_chip(v->ctx, BTV_SCO, p, 3 + n);
+}
+static void call(struct btv *v, uint16_t h)
+{
+	struct btv_conn *k = conn(v, h);
+	k->wide = btv_wide(v) ? 2 : 1;
+	if (k->wide == 2)
+		return;
+	v->call_h = h;
+	msbc_start(&v->call, v->piece ? v->piece : 24, v->now, coded, v);
+}
+void btv_piece(struct btv *v, uint8_t bytes) { v->piece = bytes; }
+bool btv_wide(const struct btv *v)
+{
+	for (int i = 0; i < BTV_CONNS; i++)
+		if (v->conn[i].handle != 0xffff && v->conn[i].wide == 1)
+			return true;
+	return false;
+}
+
+uint8_t btv_voice_setting(const uint8_t *c, uint32_t len, uint8_t *bytes)
+{
+	uint8_t setting = 0, best = 0;
+	uint32_t in = 0, out = 0, size = 0;
+	*bytes = 24;
+	for (; len >= 2 && c[0] >= 2 && c[0] <= len; len -= c[0], c += c[0]) {
+		if (c[1] == 4 && c[0] >= 9) {
+			setting = c[2] == 1 ? c[3] : 0;
+			in = out = 0;
+		} else if (c[1] == 5 && c[0] >= 7 && setting && (c[3] & 3) == 1) {
+			*(c[2] & 0x80 ? &in : &out) = le16(c + 4) & 0x7ff;
+			if (in != out || in < 9 || size == 63)
+				continue;
+			if (in == 63 || !best || in < size) {   /* a frame of the call in one of USB; else the least that carries 8 bytes a ms */
+				best = setting;
+				size = in;
+				*bytes = in == 63 ? 60 : 24;
+			}
+		}
+	}
+	return best;
+}
+
 /* ---- from the chip ---- */
 static bool new_conn(struct btv *v, const uint8_t *h, uint8_t type, const uint8_t *addr)
 {
@@ -1520,6 +1575,8 @@ DEEP static bool sound_event(struct btv *v, uint8_t *e, uint32_t *len, bool *bro
 	case 0x2c00:
 		if (!p[0] && !new_conn(v, p + 1, T_SCO, p + 3))
 			break;
+		if (!p[0] && v->maker && p[16] == 3)
+			call(v, (uint16_t)le16(p + 1));
 		if ((d = pend(v, 0x0428, p + 3)) || (d = pend(v, 0x0429, p + 3)))
 			d->op = 0;
 		else if (p[0])
@@ -1542,7 +1599,9 @@ DEEP static bool sound_event(struct btv *v, uint8_t *e, uint32_t *len, bool *bro
 		sets = 0;
 		for (uint32_t i = 0; i < p[0]; i++) {
 			uint32_t h = le16(p + 1 + 4 * i), m = le16(p + 3 + 4 * i);
-			if (!(k = conn(v, h)) || !(m = min32(m, k->out)))
+			if ((k = conn(v, h)) && k->wide)
+				m = k->out;             /* the service counts its packets, not ours */
+			if (!k || !(m = min32(m, k->out)))
 				continue;
 			k->out = (uint16_t)(k->out - m);
 			put16(p + 1 + 4 * sets, h);
@@ -1662,10 +1721,16 @@ static void whole(struct btv *v, int kind, bool up, uint8_t *b, uint32_t n)
 		return;                                 /* the connection ended while it was on its way */
 	if (up) {
 		v->doubt = 0;
-		to_host(v, kind, b, n);
+		if (k->wide == 1)
+			msbc_up(&v->call, b + 3, n - 3, b[1] >> 4 & 3, v->now);
+		else if (!k->wide)
+			to_host(v, kind, b, n);
 	} else {
 		k->out += k->out < 0xffff;
-		v->ops->to_chip(v->ctx, kind, b, n);
+		if (k->wide == 1)
+			msbc_down(&v->call, b + 3, n - 3, v->now);
+		else if (!k->wide)
+			v->ops->to_chip(v->ctx, kind, b, n);
 	}
 }
 

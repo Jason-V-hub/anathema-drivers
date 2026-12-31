@@ -56,6 +56,7 @@ static void put(int to, int kind, const uint8_t *b, size_t n, uint32_t delay)
 static void forget(int to) { for (struct msg **p = &queue; *p;) if ((*p)->to == to) { struct msg *m = *p; *p = m->next; free(m); } else p = &(*p)->next; }
 
 static struct chip chip;
+static uint8_t voice[258]; static uint32_t nvoice, voices; static bool loop;      /* the last sound packet to the chip, how many; the other end sends it back */
 static struct btv v;
 static bool direct;             /* without btv, to show what goes wrong then */
 static void chip_says(struct chip *c, const uint8_t *e, uint32_t n)
@@ -213,6 +214,7 @@ static void chip_cmd(struct chip *c, const uint8_t *b, uint32_t n)
 		memcpy(c->resolve[c->nresolve++], p, 39); complete1(c, op, 0); return;
 	case 0x0401: if (c->inquiry) { status(c, op, 0x0c); return; } c->inquiry = p[3]; status(c, op, 0); return;
 	case 0x0402: complete1(c, op, c->inquiry ? 0 : 0x0c); c->inquiry = 0; return;
+	case 0x0428: status(c, op, 0); return;
 	case 0x0405: if (c->page_pending) { status(c, op, 0x0c); return; } c->page_pending = 1; memcpy(c->page, p, 6); status(c, op, 0); return;
 	case 0x200d: if (c->le_pending || (c->single && c->advert)) { status(c, op, 0x0c); return; }
 		if (c->strict && p[12] & 1 && !c->addr_set) { c->refusals++; status(c, op, 0x12); return; }
@@ -341,6 +343,7 @@ static void deliver(struct msg *m)
 		}
 	} else if (m->to == 1) {
 		to_chips++;
+		if (m->kind == BTV_SCO) { voices++; CHECK(m->n <= sizeof voice); memcpy(voice, m->b, nvoice = m->n); if (loop) put(2, BTV_SCO, m->b, m->n, 1); }
 		if (watch) watch(m->b, m->n);
 		if (!chip.there) return;
 		if (m->kind == BTV_COMMAND) { chip_cmd(&chip, m->b, m->n); return; }
@@ -1380,6 +1383,86 @@ static void t_random(int rounds)
 	following = false; seed0 = 0;
 }
 
+/* calls in 16 kHz: only in the maker look, only when the link is "transparent"; everything else passes as it is */
+static void call_up(uint8_t h, uint8_t st, uint8_t air)
+{
+	uint8_t e[19] = { 0x2c, 17, st, h, 0, 1, 2, 3, 4, 5, 6, 2, 12, 4, 60, 0, 60, 0, air };
+	if (!st) chip.link[h & 7].on = chip.link[h & 7].sco = true;
+	chip_says(&chip, e, 19); run(5);
+}
+static uint32_t speak(uint8_t h, int packets)          /* as macOS sends it: 3 + 96 bytes every 3 ms, here a tone of 500 Hz; returns the loudest sample that came back */
+{
+	uint32_t most = 0, had = svc.sco;
+	for (int i = 0; i < packets; i++) {
+		uint8_t b[99] = { h, 0, 96 };
+		for (int k = 0; k < 48; k++) { int s = (i * 48 + k) % 32, x = (s < 16 ? s - 8 : 24 - s) * 1000; b[3 + 2 * k] = (uint8_t)x; b[4 + 2 * k] = (uint8_t)(x >> 8); }
+		BTV(btv_host(&v, BTV_SCO, b, 99, now)); run(3);
+		if (svc.sco != had) { CHECK(svc.nacl == 99 && svc.data[0] == h && !svc.data[1] && svc.data[2] == 96); for (int k = 0; k < 48; k++) { int x = (int16_t)le16(svc.data + 3 + 2 * k); most = (uint32_t)abs(x) > most ? (uint32_t)abs(x) : most; } }
+	}
+	return most;
+}
+static void call_begin(bool look, const char *name)
+{
+	static const uint8_t phone[6] = { 1, 2, 3, 4, 5, 6 };
+	if (look) maker_begin(name); else begin(name, true);
+	loop = false; open_up(); if (look) maker_start(); else service_start();
+	CHECK(cmd(0x0405, "01020304050618cc0100000001") == 0); link_up(&chip, 0, false, phone); run(5);
+	CHECK(cmd(0x0428, "4000401f0000401f00000c0063000280" "03") == 0);
+}
+static void setting(int sizes, uint8_t want, uint8_t bytes)     /* one setting for each bit: 0, 9, 17, 25, 33, 49, 63 */
+{
+	static const uint8_t size[7] = { 0, 9, 17, 25, 33, 49, 63 };
+	uint8_t d[400] = { 9, 2, 0, 0, 2, 1, 0, 0xe0, 50, 9, 4, 0, 0, 3, 0xe0, 1, 1, 0, 7, 5, 0x81, 3, 16, 0, 1, 7, 5, 2, 2, 64, 0, 1, 7, 5, 0x82, 2, 64, 0, 1 }, got; uint32_t n = 39;
+	for (uint8_t i = 0; i < 7; i++) if (sizes >> i & 1) { uint8_t s[23] = { 9, 4, 1, i, 2, 0xe0, 1, 1, 0, 7, 5, 3, 1, size[i], 0, 1, 7, 5, 0x83, 1, size[i], 0, 1 }; memcpy(d + n, s, 23); n += 23; }
+	d[2] = (uint8_t)n; CHECK(btv_voice_setting(d, n, &got) == want && got == bytes);
+	uint8_t *cut = malloc(n);                               /* cut off anywhere, and with nonsense in it */
+	for (uint32_t k = 0; k < n; k++) { uint8_t *e = cut + n - k; memcpy(e, d, k); (void)btv_voice_setting(e, k, &got); }
+	for (int k = 0; k < 2000; k++) { memcpy(cut, d, n); for (int j = 0; j < 4; j++) cut[rnd(n)] = (uint8_t)rnd(256); (void)btv_voice_setting(cut, n, &got); CHECK(got == 24 || got == 60); }
+	free(cut);
+}
+static void t_call(void)
+{
+	setting(0x7f, 6, 60); setting(0x3f, 1, 24); setting(0x3d, 2, 24); setting(0x01, 0, 24); setting(0x41, 6, 60); setting(0, 0, 24); CHECK(btv_voice_setting(NULL, 0, (uint8_t[1]){ 0 }) == 0);
+	/* telephone quality, and any look but the maker's: byte for byte */
+	for (int i = 0; i < 3; i++) {
+		call_begin(i > 0, "a call as ever"); btv_piece(&v, 60); call_up(0x47, 0, i == 2 ? 2 : i ? 0 : 3); CHECK(svc.link[0x47] && !btv_wide(&v));
+		uint32_t n = voices, s = svc.sco; data(BTV_SCO, 0x47, 48, true); run(2); CHECK(voices == n + 1 && nvoice == 51 && voice[4] == 7 && voice[50] == (uint8_t)(47 * 7));
+		data(BTV_SCO, 0x47, 48, false); run(5); CHECK(svc.sco == s + 1 && svc.nacl == 51 && svc.data[4] == 7);
+	}
+	for (int with = 24; with <= 60; with += 36) {
+		call_begin(true, "a call in 16 kHz"); btv_piece(&v, (uint8_t)with); CHECK(cmd(0xfc7e, "010200") == 0);
+		call_up(0x47, 0x0d, 3); CHECK(!btv_wide(&v)); CHECK(cmd(0x0428, "4000401f0000401f00000c006300028003") == 0);     /* refused; asked again */
+		call_up(0x47, 0, 3); CHECK(svc.link[0x47] && btv_wide(&v));
+		loop = true; uint32_t n = voices, s = svc.sco, most = speak(0x47, 200);
+		CHECK(voices - n == 200u * 24 / (uint32_t)with && nvoice == 3u + (uint32_t)with && voice[0] == 0x47 && !voice[1] && voice[2] == with);
+		CHECK(svc.sco - s >= 194 && svc.sco - s <= 200 && most > 7000 && most < 9000 && !notes[BTV_N_NONSENSE]);
+		CHECK(!v.call.n_filled && !v.call.n_odd && !v.call.n_thin);
+		/* the service counts its own packets */
+		uint8_t nocp[7] = { 0x13, 5, 1, 0x47, 0, 1, 0 }; uint32_t c = svc.count[0x13]; chip_says(&chip, nocp, 7); run(5); CHECK(svc.count[0x13] == c + 1 && le16(svc.last + 5) == 200);
+		/* a second one: the coder is taken, so nothing at all is heard of it, never noise */
+		chip.link[6].on = true; CHECK(cmd(0x0428, "4000401f0000401f00000c006300028003") == 0); call_up(0x46, 0, 3); n = voices; s = svc.sco;
+		data(BTV_SCO, 0x46, 96, true); data(BTV_SCO, 0x46, 60, false); run(5); CHECK(voices == n && svc.sco == s);
+		ends(0x46); run(5); CHECK(btv_wide(&v)); CHECK(speak(0x47, 50) > 7000);
+		/* how it ends: hung up, chip gone, service gone; each time the next call starts new */
+		for (int how = 0; how < 3; how++) {
+			loop = true; CHECK(speak(0x47, 33) > (how ? 7000u : 0u));
+			if (how == 0) { ends(0x47); run(5); }
+			if (how == 1) { BTV(btv_chip_lost(&v, now)); CHECK(!btv_wide(&v)); run(5); }
+			if (how == 2) { BTV(btv_host_close(&v, now)); }
+			CHECK(!btv_wide(&v)); n = voices; s = svc.sco;
+			uint8_t late[99] = { 0x47, 0, 96 }; BTV(btv_host(&v, BTV_SCO, late, 99, now)); if (how != 1) BTV(btv_chip(&v, BTV_SCO, late, 63, now)); run(5);
+			CHECK(voices == n && svc.sco == s && !svc.dead);
+			if (how == 2) break;
+			call_begin(true, "a call in 16 kHz, the next one"); btv_piece(&v, (uint8_t)with); call_up(0x47, 0, 3); CHECK(btv_wide(&v) && !v.call.n_down && !v.call.seq);
+		}
+		loop = false;
+	}
+	/* anything for sound, in any pieces */
+	call_begin(true, "a call full of rubbish"); call_up(0x47, 0, 3);
+	for (int i = 0; i < 3000; i++) { uint8_t b[258] = { 0x47, (uint8_t)(rnd(4) << 4), (uint8_t)rnd(256) }; for (int k = 3; k < 258; k++) b[k] = (uint8_t)rnd(256); if (rnd(2)) BTV(btv_chip(&v, BTV_SCO, b, 3u + b[2], now)); else BTV(btv_host(&v, BTV_SCO, b, 3u + b[2], now)); run(rnd(9)); }
+	CHECK(btv_wide(&v) && !svc.dead && svc.nacl == 99);
+}
+
 int main(int argc, char **argv)
 {
 	int rounds = argc > 1 ? atoi(argv[1]) : 300;
@@ -1399,7 +1482,7 @@ int main(int argc, char **argv)
 	t_ends(); t_sleeps(); t_spared(); t_rules();
 	t_mad();
 	t_reopen();
-	t_maker(); t_kind24(); t_maker_random(rounds);
+	t_call(); t_maker(); t_kind24(); t_maker_random(rounds);
 	t_random(rounds);
 	forget(0); forget(1); forget(2);
 	printf("btv: %lu checks\n", checks);
