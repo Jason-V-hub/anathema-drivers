@@ -37,9 +37,11 @@ apply. Everything is written from the security clean room's specs and public xnu
   `-n no-network`, `no-internet`, `no-write` and `pure-computation` are our own profiles, written from sandbox_init(3); every other
   name is refused and the program is not started, `no-write-except-temporary` too, since the kext doesn't know the user's temporary folder.
   sandbox-exec from a program that already has a sandbox fails with EPERM, as on a Mac.
+  Set-id bits need an `(allow file-write-setugid ...)` of their own, `(allow default)` isn't enough. chmod(3) of the system then tries again
+  without them, so `chmod 4755` ends well and the file has 0755.
 - What `sandbox-exec` does NOT hold: operations without a hook here, as `file-ioctl`, `file-lock`, `file-mknod`, `file-mount*`,
   `file-test-existence`, `fs-*`, `iokit-*`, `ipc-posix-*`, `ipc-sysv-*`, `mach-*` except `mach-lookup` and `mach-register` (launchd asks),
-  `necp-client-open`, `nvram-*`, `process-info-*`, `pseudo-tty`, `socket-option-*`, `syscall-*` and the other `system-*`. Whenever a profile limits one of
+  `necp-client-open`, `nvram-*`, `process-exec-interpreter`, `process-info-*`, `pseudo-tty`, `qtn-*`, `socket-option-*`, `storage-class-map`, `syscall-*` and the other `system-*`. Whenever a profile limits one of
   them, the kernel log says so as the program starts: `sandbox-exec: NOT HELD, the profile limits these and nothing here asks: ...`
 - **`ansb_off=1` is for a PC that does not start or runs badly, and it TURNS THE PROTECTION OFF**: only the sysctls and
   the Sandbox calls are registered, no hook at all. No profile is applied, checked or reported, children do not inherit
