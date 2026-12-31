@@ -1213,10 +1213,16 @@ static HgtUser *userOf(Hgt *h, const HgtOwner &o)          // nobody's programs 
 	return u;
 }
 
+int hgtMayOpen(Hgt *h, const HgtOwner &owner)
+{
+	if (h->lost || !h->up) return HGT_ELOST;
+	return HGT_OK;
+}
+
 HgtSpace *hgtOpen(Hgt *h, int *err, const HgtOwner &owner)
 {
-	*err = h->lost || !h->up ? HGT_ELOST : HGT_EFULL;
-	if (*err == HGT_ELOST) return nullptr;
+	if ((*err = hgtMayOpen(h, owner))) return nullptr;
+	*err = HGT_EFULL;
 	uint32_t mine = 0, users = 0;
 	HgtProgram *p = nullptr, *none = nullptr;
 	for (HgtProgram &x : h->program) {
