@@ -165,12 +165,13 @@ static int mock_method(uint32_t port, uint32_t sel, const uint64_t *in, uint32_t
             ((union drm_amdgpu_ctx *)arg)->in.op == AMDGPU_CTX_OP_QUERY_STATE2)
             ++queries;
         if (cmd == DRM_IOCTL_AMDGPU_BO_LIST) ++lists;
+        if (cmd == DRM_IOCTL_AMDGPU_CS) assert(queries == 2 && lists == 1);
         if (cmd == DRM_IOCTL_AMDGPU_GEM_CREATE)
             assert(((union drm_amdgpu_gem_create *)arg)->in.domain_flags & XKG_ALWAYS_VALID);
         if (cmd == DRM_IOCTL_AMDGPU_WAIT_CS) {
             union drm_amdgpu_wait_cs *w = arg;
             ++waits;
-            assert(submitted == 1 && queries == 1 && !released && waits <= 2);
+            assert(submitted == 1 && queries == 2 && !released && waits <= 2);
             assert(w->in.ctx_id == 17 && w->in.handle == 42);
             assert(w->in.ip_type == AMDGPU_HW_IP_DMA && !w->in.ip_instance && !w->in.ring);
             if (test == TIMEOUT && waited) {
@@ -222,7 +223,7 @@ static void check_waits(void)
         assert(lists == 1 && submitted == 1 && released == NOBJ);
         assert(waits == (wait_case == WAIT_ERROR ? 1u : 2u));
         assert(retries == (wait_case != WAIT_ERROR));
-        assert(queries == (wait_case == FINAL_COPY || wait_case == FINAL_SHORT ? 2u : 1u));
+        assert(queries == (wait_case == FINAL_COPY || wait_case == FINAL_SHORT ? 3u : 2u));
         assert(unmap_errors == (wait_case == TIMEOUT_UNMAP));
         assert(!andrm_close(fd) && closed == before + 1 && opened == closed);
         // Replay the client's exit decision with successful and failed closes.
@@ -269,6 +270,8 @@ static const char *expected(enum scenario which)
     case MISSING_IP: case MIXED_IP: return "missing or conflicting hardware IP discovery versions";
     case SHORT_VM: case BAD_ALIGN: return "incompatible VM or IB alignment";
     case ALIAS: case CPU_ALIAS: case MAP_NULL: return "private buffer allocation, mapping or identity failed";
+    case RESET_AFTER_LIST: case QUERY_ERROR_AFTER_LIST: case HANG_AFTER_LIST:
+        return "context check failed before submission";
     case NO_LIST: return "residency list failed";
     case NO_FENCE: case MAX_FENCE: return "submission failed or missing fence";
     case TIMEOUT: return "fence wait failed or timed out";
@@ -321,13 +324,15 @@ int main(void)
         if (test == CPU_ALIAS || test == MAP_NULL) continue;
         ++replayed;
         created = mapped = released = submitted = waited = retries = requests = 0;
-        waits = queries = 0;
+        waits = queries = lists = 0;
         int fd = xtx_open_node();
         assert(fd >= 0);
         const char *err = xtx_run(fd, test != PROBE, 0x12597631u + test);
         const char *want = expected(test);
         assert(want ? err && !strcmp(err, want) : !err);
         assert(mapped == released);
+        if (test == RESET_AFTER_LIST || test == QUERY_ERROR_AFTER_LIST || test == HANG_AFTER_LIST)
+            assert(lists == 1 && queries == 2 && released == NOBJ && !submitted && !waits);
         if (test == FAIL_DEVICE || test == IGPU || test == WRONG_BOARD)
             assert(requests == 1 && !created);
         else if (test == FAIL_GFX)

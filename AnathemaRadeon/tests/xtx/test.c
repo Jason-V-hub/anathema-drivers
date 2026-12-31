@@ -5,12 +5,15 @@
 #include <stdio.h>
 #include "copy.h"
 enum scenario { OK,PROBE,IGPU,NO_RING,NO_BLOCKS,FAIL_DEVICE,FAIL_GFX,FAIL_DMA,
-    WRONG_ENGINE,MISSING_IP,MIXED_IP,WRONG_BOARD,SHORT_VM,BAD_ALIGN,ALIAS,CPU_ALIAS,MAP_NULL,NO_LIST,NO_FENCE,MAX_FENCE,TIMEOUT,RESET,NO_OP,SHORT_COPY,
+    WRONG_ENGINE,MISSING_IP,MIXED_IP,WRONG_BOARD,SHORT_VM,BAD_ALIGN,ALIAS,CPU_ALIAS,MAP_NULL,NO_LIST,
+    RESET_AFTER_LIST,QUERY_ERROR_AFTER_LIST,HANG_AFTER_LIST,NO_FENCE,MAX_FENCE,TIMEOUT,RESET,NO_OP,SHORT_COPY,
     SOURCE_HIT,GUARD_HIT,COMMAND_HIT,UNMAP_FAIL,COUNT };
 static enum scenario test;
 static unsigned created,mapped,released,submitted,waited;
 static uint64_t va[NOBJ];
 static unsigned fail_object;
+static int list_ready;
+static unsigned command_byte=19;
 static unsigned alias_at=DEST, alias_of=SOURCE;
 static unsigned long fail_ioctl;
 // Per-object tokens deliberately unrelated to allocation order and GPU VA.
@@ -65,10 +68,17 @@ static int call(int fd,unsigned long cmd,void *arg) {
         }
     } else if (cmd==DRM_IOCTL_AMDGPU_CTX) {
         union drm_amdgpu_ctx *q=arg;
-        if (q->in.op==AMDGPU_CTX_OP_ALLOC_CTX) q->out.alloc.ctx_id=17;
-        else {
+        if (q->in.op==AMDGPU_CTX_OP_ALLOC_CTX) {
+            list_ready=0;
+            q->out.alloc.ctx_id=17;
+        } else {
             assert(q->in.op==AMDGPU_CTX_OP_QUERY_STATE2 && q->in.ctx_id==17);
             memset(q,0,sizeof *q);
+            if (list_ready && !submitted) {
+                if (test==QUERY_ERROR_AFTER_LIST) return -1; // zeroed output is invalid
+                if (test==RESET_AFTER_LIST) q->out.state.flags=AMDGPU_CTX_QUERY2_FLAGS_RESET;
+                if (test==HANG_AFTER_LIST) q->out.state.hangs=1;
+            }
             if (waited && test==RESET) q->out.state.flags=AMDGPU_CTX_QUERY2_FLAGS_RESET;
         }
     } else if (cmd==DRM_IOCTL_AMDGPU_GEM_CREATE) {
@@ -101,6 +111,7 @@ static int call(int fd,unsigned long cmd,void *arg) {
         struct drm_amdgpu_bo_list_entry *e=(void*)(uintptr_t)l->in.bo_info_ptr;
         for(unsigned i=0;i<NOBJ;i++) assert(e[i].bo_handle==handles[i]);
         if (test==NO_LIST) return -1;
+        list_ready=1;
         l->out.list_handle=8;
     } else if (cmd==DRM_IOCTL_AMDGPU_CS) {
         union drm_amdgpu_cs *cs=arg;
@@ -110,7 +121,7 @@ static int call(int fd,unsigned long cmd,void *arg) {
         assert(chunk->chunk_id==AMDGPU_CHUNK_ID_IB && chunk->length_dw==8);
         struct drm_amdgpu_cs_chunk_ib *ib=(void*)(uintptr_t)chunk->chunk_data;
         assert(ib->ip_type==AMDGPU_HW_IP_DMA && !ib->ring && !ib->ip_instance);
-        assert(ib->va_start==va[IB] && ib->ib_bytes==32);
+        assert(!ib->flags && ib->va_start==va[IB] && ib->ib_bytes==32);
         cs->out.handle=test==NO_FENCE ? 0 : (test==MAX_FENCE ? UINT64_MAX : 42);
     } else if (cmd==DRM_IOCTL_AMDGPU_WAIT_CS) {
         union drm_amdgpu_wait_cs *w=arg;
@@ -125,7 +136,7 @@ static int call(int fd,unsigned long cmd,void *arg) {
         memcpy(data[DEST]+(b-va[DEST]),data[SOURCE]+(a-va[SOURCE]),p[1]+1-(test==SHORT_COPY));
         if (test==SOURCE_HIT) data[SOURCE][1234]^=1;
         if (test==GUARD_HIT) data[DEST][XTX_SIZE-1]^=1;
-        if (test==COMMAND_HIT) data[IB][19]^=1;
+        if (test==COMMAND_HIT) data[IB][command_byte]^=1;
     } else assert(0);
     return 0;
 }
@@ -146,6 +157,10 @@ int main(void) {
         } else {
             assert(mapped==released && (test!=PROBE||!created));
         }
+        if (test==RESET_AFTER_LIST || test==QUERY_ERROR_AFTER_LIST || test==HANG_AFTER_LIST) {
+            assert(list_ready && released==NOBJ && !submitted && !waited);
+            assert(e && !strcmp(e,"context check failed before submission"));
+        }
         if (test==UNMAP_FAIL) {
             assert(released==NOBJ && e && !strcmp(e,"CPU mapping release failed"));
         }
@@ -155,6 +170,15 @@ int main(void) {
         }
         assert(submitted==(test==OK||test>=NO_FENCE));
         assert(waited==(test==OK||test>=TIMEOUT));
+    }
+    // Corruption after the mock wait must be detected for every IB byte,
+    // including the four bytes of NOP padding.
+    test=COMMAND_HIT;
+    for (command_byte=0;command_byte<32;command_byte++) {
+        created=mapped=released=submitted=waited=0;
+        const char *e=run_copy(&t,1,0x12597631u);
+        assert(e && !strcmp(e,"readback, source, guard or packet mismatch"));
+        assert(submitted==1 && waited==1 && released==NOBJ);
     }
     // The third handle must be distinct from both preceding handles.
     test=ALIAS;
