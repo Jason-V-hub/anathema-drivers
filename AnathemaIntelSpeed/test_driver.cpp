@@ -151,7 +151,7 @@ int main() {
         { "no speed steps in CPUID", [] { ecx1 = 0; } },
         { "speed steps switched off", [] { put(1, 0x1a0, 0); } },
         { "anspeed=0", [] { speedArg = 0; } },
-        { "anx_off=speed", [] { offArg = "hda,speed"; } },
+        { "anx_off=intelspeed", [] { offArg = "hda,intelspeed"; } },
         { "all zero", [] { for (int c = 0; c < 4; c++) put(c, 0xce, 0); } },
         { "all ones", [] { for (int c = 0; c < 4; c++) for (uint32_t m : names) put(c, m, ~0ull); } },
         { "one processor all ones", [] { for (uint32_t m : names) put(3, m, ~0ull); } },

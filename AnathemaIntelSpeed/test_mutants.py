@@ -49,7 +49,7 @@ M = [
     (C, "!on || ", ""),
     (C, "    if (saidNo) return false;\n", ""),
     (C, "        saidNo = ready;\n", ""),
-    (C, ' || anxOff("speed")', ""),
+    (C, ' || anxOff("intelspeed")', ""),
     (C, "r[1] != 0x756e6547 || ", ""),
     (C, "if (timer && loop)", "if (timer)"),
     (C, "    if (lock) IOLockFree(lock);\n", ""),

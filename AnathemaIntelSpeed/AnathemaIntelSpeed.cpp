@@ -2,7 +2,7 @@
 // (it stops PCs that aren't Macs), so a processor stayed at the step its firmware left behind. Processors that manage their speed
 // themselves (HWP) get their own full range; older ones get powerd's rule: the highest step under load, the firmware's
 // step otherwise. How warm it gets and how much it draws is still the processor's own business: no limit is touched.
-// Not in a virtual machine. Boot-arg anspeed=0 or anx_off=speed leaves the processor as the firmware set it up.
+// Not in a virtual machine. Boot-arg anspeed=0 or anx_off=intelspeed leaves the processor as the firmware set it up.
 #include <IOKit/IOLib.h>
 #include <IOKit/IOService.h>
 #include <IOKit/IOTimerEventSource.h>
@@ -203,7 +203,7 @@ bool AnathemaIntelSpeed::start(IOService *provider) {
     if (saidNo) return false;
     PE_parse_boot_argn("anspeed", &on, sizeof(on));
     cpuid(0, r);
-    if (!on || r[1] != 0x756e6547 || r[3] != 0x49656e69 || r[2] != 0x6c65746e || anxOff("speed")) {    // GenuineIntel
+    if (!on || r[1] != 0x756e6547 || r[3] != 0x49656e69 || r[2] != 0x6c65746e || anxOff("intelspeed")) {    // GenuineIntel
         saidNo = true;
         return false;
     }
