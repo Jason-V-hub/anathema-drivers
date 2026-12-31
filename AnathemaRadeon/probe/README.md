@@ -79,7 +79,7 @@ P0 of the Radeon plan: reads what amdgpu reads before any initialisation and log
 class display (`IOPCIClassMatch 0x03000000&0xff000000`, `IOPCIMatch 0x00001002&0x0000ffff`) with its own
 IOMatchCategory, so it does not get in the way of other display drivers.
 
-- PCI IDs from the nub's properties, BARs by tag. Only the dedicated xtx-dark and xtx-vga modes also use IOPCIDevice configuration reads.
+- PCI IDs from the nub's properties, BARs by tag. Only the dedicated xtx-dark, xtx-vga and xtx-vga-db modes also use IOPCIDevice configuration reads.
 - BAR5 (registers) mapped **read-only**: `RCC_CONFIG_MEMSIZE`, `MP0_SMN_C2PMSG_33`, `IP_DISCOVERY_VERSION`.
 - The 64 KiB IP discovery table below the end of VRAM: through the BAR0 window when it lies there; otherwise only with
   `radeonprobe=mmindex`, through MM_INDEX/MM_DATA like `amdgpu_device_mm_access` (two index registers, restored after).
@@ -275,7 +275,7 @@ memory training, load firmware or start a graphics queue.
 Build with `RADEON_P0_XTX_ONLY=1` and the usual XNU, IOKit and linker paths.
 The separate build-xtx output forces aperture-only discovery. It requires
 1002:744c revision c8, subsystem 1eae:7901 and function zero. A normal P0
-build declines both dedicated arguments. Never load both probes together.
+build declines all dedicated arguments. Never load both probes together.
 
 * `radeonprobe=xtx` reports discovery only. A profile mismatch records
   ProfileIssue and the failing ProfileHWID when applicable.
@@ -292,6 +292,29 @@ build declines both dedicated arguments. Never load both probes together.
   The guest cannot attest that the host uses its integrated GPU. Verify
   the host separately. Neither mode falls back to the other. If firmware
   left memory decoding disabled the read-only build refuses the device.
+
+* `radeonprobe=xtx-vga-db` also checks the PSP runtime directory on the
+  observed C8 layout. Only a `blank-status-only` refusal with the guest
+  console still inside that VGA BAR can trigger the two read-only mappings.
+  The original guard result stays in force. The added `RuntimeDB` property
+  reports a reason for declining the sample or the observed status word.
+
+  This mode requires memory decoding with bus mastering and I/O decoding
+  off, a 32 GiB aperture, 24,560 MiB reported VRAM, the observed MP0 13.0.0
+  loader state and the four observed display control and power words.
+  Each mapping starts 1 MiB below the reported end of VRAM and requests
+  524 bytes. It reads at most five dwords from fixed positions. Both reads
+  must agree on a version 1 directory with just one four-byte SCPM entry
+  at offset 520. A changed owner, unstable status, all-ones status or
+  different layout prevents publication of the value.
+
+  The observed fields yield `scpm=40000000 boot=absent issue=unknown`
+  in the host test. Bit 30 has no assigned meaning here. A missing boot
+  configuration leaves training policy unresolved. The probe never sends
+  a message or grants permission to train memory, change display state,
+  start the rings or submit DMA. Run `bash host-tests/run_xtx_p0.sh`
+  from this directory to test both the P0 fixture and the portable C11
+  and C++17 directory parser without a device.
 
 Inspect Result and OffscreenGuard on AnathemaRadeonP0. Only
 offscreen-observed-only with idle-samples-only means both samples passed.

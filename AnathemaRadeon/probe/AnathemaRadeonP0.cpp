@@ -157,16 +157,18 @@ bool AnathemaRadeonP0::start(IOService *provider)
 	char arg[16] = "";
 	PE_parse_boot_argn("radeonprobe", arg, sizeof(arg));
 #ifdef RADEON_P0_XTX_ONLY
-	bool vga = !strncmp(arg, "xtx-vga", sizeof(arg));
+	bool runtime = !strncmp(arg, "xtx-vga-db", sizeof(arg));
+	bool vga = runtime || !strncmp(arg, "xtx-vga", sizeof(arg));
 	bool dark = vga || !strncmp(arg, "xtx-dark", sizeof(arg));
 	if ((!dark && strncmp(arg, "xtx", sizeof(arg))) || !xtxBoard(provider)) return false;
 	setProperty("ProbeMode", "xtx-read-only");
-	setProperty("Result", xtxInspect(this, provider, dark, vga));
+	setProperty("Result", xtxInspect(this, provider, dark, vga, runtime));
 	registerService();
 	return true;
 #else
 	if (!strncmp(arg, "off", sizeof(arg)) || !strncmp(arg, "xtx", sizeof(arg)) ||
-	    !strncmp(arg, "xtx-dark", sizeof(arg)) || !strncmp(arg, "xtx-vga", sizeof(arg))) return false;
+	    !strncmp(arg, "xtx-dark", sizeof(arg)) || !strncmp(arg, "xtx-vga", sizeof(arg)) ||
+	    !strncmp(arg, "xtx-vga-db", sizeof(arg))) return false;
 #ifdef RADEON_P0_APERTURE_ONLY
 	constexpr bool allowIndex = false, bar2 = false;
 	constexpr auto writeReg = nullptr;
