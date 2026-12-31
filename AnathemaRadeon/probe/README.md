@@ -264,6 +264,8 @@ build declines both dedicated arguments. Never load both probes together.
 
 Inspect Result and OffscreenGuard on AnathemaRadeonP0. Only
 offscreen-observed-only with idle-samples-only means both samples passed.
+A `display-fault` refusal means a HUBP reports soft reset, segment allocation
+error, timeout or underflow. The observation never clears these bits.
 A `blank-not-drained` refusal means all four blank requests are set, but at
 least one pipe lacks in-blank, no-outstanding-request or XRQ-empty status.
 A `blank-status-only` refusal means the timing request and current timing

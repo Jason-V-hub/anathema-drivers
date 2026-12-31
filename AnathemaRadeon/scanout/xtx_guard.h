@@ -117,7 +117,9 @@ xtx_guard_in_use(uint64_t requested, uint32_t lo, uint32_t hi)
  * The display planner still uses the programmed state, never these hints. */
 enum {
 	XTX_HUBP_NO_REQ = 0x2, XTX_HUBP_IN_BLANK = 0x8,
-	XTX_HUBP_XRQ_EMPTY = 0xf0000, XTX_OTG_CURRENT = 0x10000
+	XTX_HUBP_XRQ_EMPTY = 0xf0000, XTX_OTG_CURRENT = 0x10000,
+	XTX_HUBP_RESET = 0x4, XTX_HUBP_SEG_ERR = 0x800,
+	XTX_HUBP_TIMEOUT = 0xf00000, XTX_HUBP_UNDERFLOW = 0x70000000
 };
 struct xtx_pipe_controls {
 	uint32_t hubp[XTX_PIPES], otg[XTX_PIPES];

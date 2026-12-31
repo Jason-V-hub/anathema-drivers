@@ -23,6 +23,8 @@ xtx_control_issue(const struct xtx_pipe_controls *raw)
 		uint32_t h = raw->hubp[i], t = raw->otg[i];
 		if (t == UINT32_MAX || h == UINT32_MAX) return "display-unreadable";
 		if (t & (XTX_OTG_CURRENT | 1)) return "display-active";
+		if (h & (XTX_HUBP_RESET | XTX_HUBP_SEG_ERR | XTX_HUBP_TIMEOUT | XTX_HUBP_UNDERFLOW))
+			return "display-fault";
 		if (!(h & 1)) missing = 1;
 		if ((h & drained) != drained) quiet = 0;
 	}
