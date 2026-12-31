@@ -392,6 +392,9 @@ int main() {
     vga("idle-samples-only");
     for (unsigned n=0;n<4;n++) {
         auto &h=regs[xtxDcn+XTX_HUBP_CNTL+n*XTX_HUBP_STRIDE];
+        // Lose just this pipe's blank request during the sampling interval.
+        flip=&h; vga("blank-status-only"); flip=nullptr;
+        assert(!(h & 1)); h |= 1;
         for (unsigned bit : {1u,3u,16u,17u,18u,19u}) {
             h ^= 1u<<bit; vga("blank-not-drained"); h ^= 1u<<bit;
         }
