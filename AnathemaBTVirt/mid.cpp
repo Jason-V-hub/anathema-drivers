@@ -154,13 +154,31 @@ void Middle::host(int kind, const uint8_t *p, uint32_t len)
 {
 	tell("asked", kind, p, len);
 	IOLockLock(lock);
-	if (on) { btv_host(v, kind, p, len, virtMs()); arm(); }
+	if (on) {
+		uint64_t t = mach_absolute_time();
+		btv_host(v, kind, p, len, virtMs());
+		if (kind == BTV_SCO)
+			wideTime += mach_absolute_time() - t;
+		arm();
+	}
 	IOLockUnlock(lock);
 }
 /* the real adapter's sound setting: the one macOS chose at ours; for a call in 16 kHz its own, for macOS's is the one for raw samples */
 void Middle::speak()
 {
-	uint8_t to = !setting || !btv_wide(v) ? setting : wideSetting;
+	bool w = btv_wide(v);
+	uint8_t to = !setting || !w ? setting : wideSetting;
+	if (w != wide) {
+		wide = w;
+		uint64_t ns;
+		absolutetime_to_nanoseconds(wideTime, &ns);
+		if (w)
+			LOG("a call in 16 kHz, coded here, over sound setting %u", wideSetting);
+		else
+			LOG("the call in 16 kHz is over: %u frames out, %u in, %u of them filled in, %u with a wrong number, %u left out, %u ms of processor time",
+			    v->call.n_down, v->call.n_up, v->call.n_filled, v->call.n_odd, v->call.n_thin, (uint32_t)(ns / 1000000));
+		wideTime = 0;
+	}
 	if (!real || !there || to == said)
 		return;
 	said = to;
@@ -203,7 +221,10 @@ void Middle::chip(AnathemaBTVReal *r, int kind, const uint8_t *p, uint32_t len)
 {
 	IOLockLock(lock);
 	if (on && real == r && there) {
+		uint64_t t = mach_absolute_time();
 		btv_chip(v, kind, p, len, virtMs());
+		if (kind == BTV_SCO)
+			wideTime += mach_absolute_time() - t;
 		if (!dev && btv_known(v))
 			thread_call_enter(shower);
 		arm();

@@ -44,6 +44,8 @@ struct Middle : VirtBack {
 	uint32_t resets;
 	uint32_t pastPlace, pastIds; uint8_t pastRoom[2];
 	uint8_t setting;                        /* of the sound interface, as macOS wants it */
+	bool wide;                              /* such a call is going on */
+	uint64_t wideTime;                      /* processor time of its sound, everything up to USB included */
 	uint8_t wideSetting, said;              /* what the real adapter wants for a call in 16 kHz (0: it can't); what it was told last */
 };
 extern Middle gMid;
