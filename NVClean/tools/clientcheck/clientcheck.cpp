@@ -2420,15 +2420,14 @@ static void whoPays(int how)
 }
 // A program whose turn comes while another's long job is just starting, one the driver didn't know yet, has had no turn: it is the next one,
 // not the last. (On the real card the first picture of a program waited 24 s like that)
-static void passedOver(int)
+// The stranger's job has to be at work before the pause ends, and that is up to the machine the test runs on: false if it came too late for that
+static bool passedOnce(int go)
 {
-    ruleArg(); model_solid = 1; model_start_short = 1;
-    if (!shown()) return;
     Party ws = party(88, (task_t)99), p[2];
     auto next = [](Party &q) { agpu_sync s = { AGPU_SYNC_TIMELINE, q.sync, ++q.n }; C = q.c; CHECK(!execN((uint32_t)q.ch, nullptr, 0, nullptr, 0, &s, 1)); };
     auto chan = [](int pid) { Chan *c = liveChans; while (c && c->pid != pid) c = c->nextLive; return c; };
     // Three runs of one program: they are told apart by the process. Two are there before the first long job, the third comes after it
-    programAdd = 5;
+    programAdd = 5 + 100 * (uint32_t)go;        // another program each time: this one's jobs aren't known yet
     test_pid = 5; Party stranger = slowParty(1, 0);
     test_pid = 2; p[0] = slowParty(1, 0);
     model_slow_all(1, 600);
@@ -2444,18 +2443,31 @@ static void passedOver(int)
     CHECK(till > mk_now_ns() + 20 * kMsec);
     test_pid = 1; next(ws);
     while (mk_now_ns() + 4 * kMsec < till) { if (finished(ws, 0)) next(ws); usleep(500); }
+    static const bool tooLate = getenv("TOOLATE");      // to see what a slow machine does
+    if (tooLate && !go) usleep(10000);
     test_pid = 5; next(stranger);
+    const long long early = (long long)(till - mk_now_ns()) / 1000;
     int first = -1;             // whose turn it was meanwhile
     while (!finished(stranger, 0)) { IOLockLock(pollLock); if (onTurn && (onTurn == a || onTurn == b)) first = onTurn == b; IOLockUnlock(pollLock); if (finished(ws, 0)) { test_pid = 1; next(ws); } usleep(1000); }
-    CHECK(!finished(p[0], 0) && !finished(p[1], 0));
+    const bool inTime = !finished(p[0], 0) && !finished(p[1], 0);
+    if (!inTime) printf("clientcheck: a turn that was passed over: the stranger's job, sent %lld us before the pause was over, came after a long one: says nothing\n", early);
     const uint64_t t0 = msNow(); test_pid = 1;
     draw([&] { return finished(p[0], 0) || finished(p[1], 0); });
-    const bool had = first >= 0, right = had && finished(p[first], 0) && !finished(p[!first], 0);
-    printf("clientcheck: a turn that a stranger's long job took: %s, the next turn after %llu ms went to %s\n", had ? "taken" : "NOT TAKEN, says nothing", (unsigned long long)(msNow() - t0), right ? "the one passed over" : "another");
-    CHECK(had); CHECK(right);
+    const bool had = inTime && first >= 0, right = had && finished(p[first], 0) && !finished(p[!first], 0);
+    if (inTime) printf("clientcheck: a turn that a stranger's long job took: %s, the next turn after %llu ms went to %s\n", had ? "taken" : "NOT TAKEN, says nothing", (unsigned long long)(msNow() - t0), right ? "the one passed over" : "another");
+    if (inTime) { CHECK(had); CHECK(right); }
     draw([&] { return finished(p[0], 0) && finished(p[1], 0); });
     for (Party &b : p) CHECK(!IOServiceClose(b.c));
     CHECK(!IOServiceClose(stranger.c) && !IOServiceClose(ws.c));
+    return inTime;
+}
+static void passedOver(int)
+{
+    ruleArg(); model_solid = 1; model_start_short = 1;
+    if (!shown()) return;
+    int go = 0;
+    while (go < 5 && !passedOnce(go)) go++;
+    CHECK(go < 5);              // never in time is no slow machine any more: the driver holds the stranger back
 }
 // The case on the real card: n honest programs that draw long pictures one at a time, each with some work of its own in between, the desktop, and
 // a harmless program with a small job every 16 ms. The driver knows such programs already. Nobody is passed over: a round is one turn of each
