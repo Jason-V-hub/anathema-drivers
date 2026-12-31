@@ -195,7 +195,10 @@ table '	h->bdw = primary->bdw;
 table 'if (in->lead == in && h->flags & kANFBModes) makeMore(h);' 'if (in->lead == in) makeMore(h);'
 table 'if (in->lead == in && h->flags & kANFBModes) makeMore(h);' ''
 table 'if (h->bdw && idi::fenceOver(' 'if (false && idi::fenceOver('
-table 'if (in->d.fence.used && !in->setsModes) return false;' ''
+table 'if (I(h)->d.fence.used && !I(h)->setsModes) {' 'if (false) {'
+table '? c0 | idi::TILED : c0 & ~idi::TILED;' '? c0 : c0 & ~idi::TILED;'
+table 'iWr(h, PLANE_LINOFF + po, c1 & idi::TILED ? off : 0);' ''
+table '(!(in->d.fence.used && !in->setsModes) && planeMoved(h, PLANE_LINOFF))' 'planeMoved(h, PLANE_LINOFF)'
 table 'if (I(h)->d.fence.used) {' 'if (false) {'
 table '	intelFenceBack(h);
 ' ''
