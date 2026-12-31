@@ -50,7 +50,7 @@ static const struct { const char *name; int st; } ST[] = {
     {"ALGORITHM", ANX_DV_ALGORITHM}, {"CHAIN", ANX_DV_CHAIN}, {"ANCHOR", ANX_DV_ANCHOR}, {"LINK", ANX_DV_LINK},
     {"CA", ANX_DV_CA}, {"EXTENSION", ANX_DV_EXTENSION}, {"POLICY", ANX_DV_POLICY}, {"KIND", ANX_DV_KIND},
     {"TEAM", ANX_DV_TEAM}, {"ENT_FORMAT", ANX_DV_ENT_FORMAT}, {"ENT_PLATFORM", ANX_DV_ENT_PLATFORM},
-    {"ENT_PROFILE", ANX_DV_ENT_PROFILE},
+    {"ENT_PROFILE", ANX_DV_ENT_PROFILE}, {"APPLE_FORM", ANX_DV_APPLE_FORM},
 };
 static int status_of(const char *s) {
     for (size_t i = 0; i < sizeof ST / sizeof ST[0]; i++)
@@ -153,6 +153,13 @@ static void hex_is(const unsigned char *h, size_t n, const char *want, const cha
     CHECK(!strcmp(got, want), "%s: %s", what, got);
 }
 
+/* where the CMS blob starts: mkdevid.py writes the CodeDirectory, the entitlements, then the CMS */
+static size_t ents_end(const unsigned char *sb) {
+    unsigned n = sb[11];
+    const unsigned char *e = sb + 12 + 8 * (n - 1) + 4;
+    return (size_t)e[0] << 24 | e[1] << 16 | e[2] << 8 | e[3];
+}
+
 int main(int argc, char **argv) {
     const char *dir = argc > 1 ? argv[1] : ".";
     size_t rn, n;
@@ -229,10 +236,13 @@ int main(int argc, char **argv) {
         CHECK(got == want, "%s: status %s (%d), want %s", name, anx_devid_reason(got), got, st);
         CHECK(r.category == cat && r.cs_add == add, "%s: category %u cs_add %#x, want %lu %#lx", name, r.category, r.cs_add, cat, add);
         CHECK((r.kind != ANX_DEVID_NONE) == (want == ANX_DV_OK), "%s: kind %d", name, r.kind);
-        if (want == ANX_DV_OK) CHECK(!strcmp(r.team, team), "%s: team '%s'", name, r.team);
+        if (want == ANX_DV_OK) CHECK(!strcmp(r.team, strcmp(team, "-") ? team : ""), "%s: team '%s'", name, r.team);
         CHECK(r.signer_type == (cat == 4 ? 6u : 0u), "%s: signer type %u", name, r.signer_type);
         CHECK(anx_devid_has_cms(sb, n) == (want != ANX_DV_NO_CMS), "%s: has_cms", name);
-        if (want != ANX_DV_OK && want > ANX_DV_ENT_FORMAT) CHECK(r.key[0], "%s: no key named", name);
+        if (r.kind == ANX_DEVID_APPLE) CHECK(anx_devid_cms_marks_apple(sb, n), "%s: the marker scan misses it", name);
+        if (!strncmp(name, "devid_", 6)) CHECK(!anx_devid_cms_marks_apple(sb, n), "%s: a marker found", name);
+        CHECK((r.kind == ANX_DEVID_APPLE) == (cat == 1), "%s: Apple's own: kind %d", name, r.kind);
+        if (want > ANX_DV_ENT_FORMAT && want != ANX_DV_APPLE_FORM) CHECK(r.key[0], "%s: no key named", name);
         /* what the exec hook refuses when it has no memory for the check: Apple extensions named in the CMS */
         if (want == ANX_DV_NO_CMS) CHECK(!anx_devid_cms_names_apple(sb, n), "%s: names apple without a cms", name);
         /* ... and its answer then (anx_devid_oom_verdict): ENOMEM with a fatal description exactly for those */
@@ -263,7 +273,7 @@ int main(int argc, char **argv) {
             got = anx_devid_check(sb, n, sb + cd_at, &none, work, &r);
             CHECK(got == ANX_DV_ANCHOR && r.kind == ANX_DEVID_NONE, "%s without roots: %s", name, anx_devid_reason(got));
         }
-        if (!strcmp(name, "devid_ok")) {
+        if (!strcmp(name, "devid_ok") || !strcmp(name, "apple_ok")) {
             /* cut short anywhere, and every byte changed */
             unsigned char *c = malloc(n);
             size_t cd_len = (size_t)sb[cd_at + 4] << 24 | sb[cd_at + 5] << 16 | sb[cd_at + 6] << 8 | sb[cd_at + 7], k;
@@ -271,7 +281,7 @@ int main(int argc, char **argv) {
             for (k = 0; k < n; k++) {
                 memcpy(c, sb, k);
                 got = anx_devid_check(c, k, c + (cd_at < k ? cd_at : 0), &roots, work, &r);
-                CHECK(got != ANX_DV_OK, "devid_ok cut to %zu still verifies", k);
+                CHECK(got != ANX_DV_OK, "%s cut to %zu still verifies", name, k);
             }
             for (k = 0; k < n; k++) {
                 memcpy(c, sb, n);
@@ -280,7 +290,30 @@ int main(int argc, char **argv) {
                 if (k >= cd_at && k < cd_at + cd_len) CHECK(got != ANX_DV_OK, "CodeDirectory byte %zu changed still verifies", k);
                 ok_flips += got == ANX_DV_OK;
             }
-            printf("devid_ok: %zu bytes; %d one-byte changes still verify (none inside the CodeDirectory)\n", n, ok_flips);
+            printf("%s: %zu bytes; %d one-byte changes still verify (none inside the CodeDirectory)\n", name, n, ok_flips);
+            /* random damage: 1 to 8 bytes anywhere, in a buffer of exactly its size; what still verifies has its
+             * CodeDirectory whole, and an entitlements blob of Apple's own is never another than the signed one */
+            {
+                unsigned rnd = 0x2026;
+                int still = 0, rounds = getenv("ANX_ROUNDS") ? atoi(getenv("ANX_ROUNDS")) : 8000;
+                for (int round = 0; round < rounds; round++) {
+                    memcpy(c, sb, n);
+                    rnd = rnd * 1103515245u + 12345u;
+                    for (unsigned j = 0, m = 1 + (rnd >> 16) % 8; j < m; j++) {
+                        rnd = rnd * 1103515245u + 12345u;
+                        size_t at = (rnd >> 8) % n;
+                        rnd = rnd * 1103515245u + 12345u;
+                        c[at] = (unsigned char)(rnd >> 16);
+                    }
+                    anx_devid_cms_marks_apple(c, n);
+                    if (anx_devid_check(c, n, c + cd_at, &roots, work, &r) != ANX_DV_OK) continue;
+                    still++;
+                    CHECK(!memcmp(c + cd_at, sb + cd_at, cd_len), "%s: random round %d verifies with another CodeDirectory", name, round);
+                    if (r.kind == ANX_DEVID_APPLE)
+                        CHECK(!memcmp(c + cd_at + cd_len, sb + cd_at + cd_len, ents_end(sb) - cd_at - cd_len), "%s: round %d: other entitlements", name, round);
+                }
+                printf("%s: %d random damages, %d still verify\n", name, rounds, still);
+            }
             free(c);
         }
         free(sb);

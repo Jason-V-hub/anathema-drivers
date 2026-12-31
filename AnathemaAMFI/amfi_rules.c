@@ -112,7 +112,7 @@ static int find(struct xp *x, const u8 *p, u64 n, const char *key)
 /* The families, as key prefixes, each ended by a NUL; an empty one ends the list. One block per family, so a family is
  * added or removed on its own lines. Each lets the holder reach past a check meant for the system itself, so a program
  * that signs itself ad hoc with one must not get it. With the trust cache mark "platform" means the program's cdhash
- * is in our build's list. Without the mark (anx_tc_platform=0, or no usable list) no process is platform, so the table
+ * is in our build's list, or Apple's own certificate chain signed it (policy.c, anx_apple_attach). Without the mark (anx_tc_platform=0, or no usable list) no process is platform, so the table
  * is not applied at all: Apple's own daemons would lose these keys too, and every program holds what it declares, as
  * before the mark existed. */
 static const char gated[] =
@@ -293,8 +293,9 @@ int anx_drop_unbacked_team_id(const u8 *sb, u64 n, u8 *cd)
  * window picker for a responsible program whose signature says so. Every other reader of the field (exec's
  * IOVnodeHasEntitlement, DriverKit, any kext's copyClientEntitlements) finds none of its own keys in it, as before.
  * Who gets it:
- *  - only platform code: its cdhash is in our build's trust cache list and the mark is on. Never ad-hoc, linker-signed,
- *    Developer ID or App Store programs, whatever they declare;
+ *  - only platform code while the mark is on: its cdhash is in our build's trust cache list, or Apple's own certificate
+ *    chain signed it (anx_apple; on a Mac such a program has its rights too). Never ad-hoc, linker-signed, Developer ID
+ *    or App Store programs, whatever they declare;
  *  - only what its own signature declares, and only when the whole dictionary reads strictly (tcc_rights);
  *  - no DriverKit driver: xnu's IOUserServer refuses one without any object earlier than one whose object lacks a key, and
  *    those stay refused exactly where they are today.
@@ -453,7 +454,7 @@ static void pass_rights(struct cs_blob *blob)
 }
 
 /*
- * Slot 0x1a8. With the mark on: platform code (CS_PLATFORM_BINARY, which our trust cache mark set in
+ * Slot 0x1a8. With the mark on: platform code (CS_PLATFORM_BINARY, which our trust cache mark or Apple's certificate set in
  * vnode_check_signature before _ubc_cs_blob_add copied the flags into the blob) gets PLATFORM; any other signature
  * loses an unbacked team id and gets NONE ("matches no other category"), unless vnode_check_signature already gave it
  * one (devid.c: Developer ID 6, App Store 4, for a CMS chain it verified), as AMFI only fills the category while it is

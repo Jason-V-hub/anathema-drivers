@@ -103,6 +103,9 @@ extern uint32_t cs_entitlement_flags(struct proc *p);
 extern int cs_restricted(struct proc *p);
 extern int proc_isinitproc(struct proc *p);
 extern int csproc_get_platform_binary(struct proc *p);
+struct cs_blob;
+extern struct cs_blob *csproc_get_blob(struct proc *p);
+extern unsigned int csblob_get_flags(struct cs_blob *b);
 extern boolean_t proc_is_translated(struct proc *p);
 extern bool proc_is_rsr(struct proc *p);
 extern const char *cs_identity_get(struct proc *p);
@@ -295,16 +298,24 @@ static int anx_own(struct proc *p) {
     lck_mtx_unlock(anx_Pl);
     return own;
 }
+/* Platform code by Apple's certificate, not by the trust list (AnathemaAMFI, devid.c): the only platform code whose
+ * signature has CS_ENTITLEMENTS_VALIDATED, which a program can neither declare nor set. */
+static int anx_certified(struct proc *p) {
+    struct cs_blob *b = csproc_get_blob(p);
+    return b && (csblob_get_flags(b) & 0x4000);
+}
 /* Does the rule hold for p, which hands in a profile of its own now? Not for the system's programs: platform code, known by
- * its hash in the trust list, never by a name, except those of rules 2 and 4. Without that list nobody is platform code, launchd neither, and then the
+ * its hash in the trust list, never by a name, except those of rules 2 and 4. Apple's own programs that are not in the list (developer tools) are held
+ * like everybody else's, as on a Mac. Without that list nobody is platform code, launchd neither, and then the
  * rule holds for nobody. Not for an app with the app sandbox: secinitd wrote that profile, and it brings a container. */
 static int anx_own_rule(struct proc *p, int container) {
     if (!anx_enforce_own) return 0;
     if (csproc_get_platform_binary(p)) {
-        /* by the identifier its signature carries; the hash of that signature is in the trust list */
+        /* by the identifier its signature carries; the trust list or Apple's certificate vouches for that signature */
         const char *id = cs_identity_get(p);
         if ((anx_enforce_own & 4) && id && anx_gives_sandbox(id)) return ANX_OWN_GIVEN;
-        return (anx_enforce_own & 2) && id && anx_hostile_input(id) ? ANX_OWN_SELF : 0;
+        if ((anx_enforce_own & 2) && id && anx_hostile_input(id)) return ANX_OWN_SELF;
+        if (!anx_certified(p)) return 0;
     }
     if (!(anx_enforce_own & 1) || container) return 0;
     struct proc *init = proc_find(1);

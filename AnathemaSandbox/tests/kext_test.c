@@ -100,7 +100,10 @@ int proc_ppid(struct proc *p) { return p->ppid; }
 int proc_pgrpid(struct proc *p) { return p->pgrp; }
 int proc_isinitproc(struct proc *p) { return p->pid == 1; }
 static struct proc *platform_;
+/* tc: 1 platform code by the trust list, 2 by Apple's certificate (CS_ENTITLEMENTS_VALIDATED) */
 int csproc_get_platform_binary(struct proc *p) { return p == platform_ || p->tc; }
+struct cs_blob *csproc_get_blob(struct proc *p) { static struct cs_blob b[3]; return p->tc ? &b[p->tc] : 0; }
+unsigned int csblob_get_flags(struct cs_blob *b) { return b == csproc_get_blob(&(struct proc){ .tc = 2 }) ? 0x24004300 : 0x24000300; }
 boolean_t proc_is_translated(struct proc *p) { return 0; }
 bool proc_is_rsr(struct proc *p) { return 0; }
 const char *cs_identity_get(struct proc *p) { return p->ident; }
@@ -662,6 +665,12 @@ static void test_own(void) {
     assert(!apply(sys, 0) && opens(sys, f));
     assert(!apply(boxed, "/Users/a/Library/Containers/z") && opens(boxed, f));
     assert(!apply(ent, 0) && opens(ent, f));
+    /* Apple's own, but not in the trust list: held as before its certificate counted; not when it is an app with a container */
+    struct proc *tool = mkproc("tool", 501), *toolbox = mkproc("toolbox", 501);
+    tool->tc = toolbox->tc = 2, tool->ident = toolbox->ident = "com.apple.dt.tool";
+    assert(!apply(tool, 0) && !opens(tool, f));
+    assert(!apply(toolbox, "/Users/a/Library/Containers/t") && opens(toolbox, f));
+    exits(tool), exits(toolbox);
     /* rule 2: the system's page process, known by its signature; not a program that only claims the identifier, and not with rule 1 */
     struct proc *web = mkproc("web", 501), *web1 = mkproc("web1", 501), *fake = mkproc("fake", 501);
     web->tc = web1->tc = 1, web->ident = web1->ident = fake->ident = "com.apple.WebKit.WebContent", sys->ident = "com.apple.mdworker";
