@@ -21,6 +21,7 @@ int xkpi_tt_alloc(struct ttm_pool *pool, struct ttm_tt *tt, struct ttm_operation
 int
 xkpi_tt_alloc(struct ttm_pool *pool, struct ttm_tt *tt, struct ttm_operation_ctx *ctx)
 {
+	struct vm_page *first;
 	size_t i;
 
 	if (tt->caching != ttm_cached || pool->use_dma_alloc)	/* KCONFIG has no X86_PAT, so amdgpu never asks for it */
@@ -33,9 +34,18 @@ xkpi_tt_alloc(struct ttm_pool *pool, struct ttm_tt *tt, struct ttm_operation_ctx
 		tt->dma_address[i] = dma_map_page(pool->dev, tt->pages[i], 0, PAGE_SIZE, DMA_BIDIRECTIONAL);
 		if (!dma_mapping_error(pool->dev, tt->dma_address[i]))
 			continue;
-		while (i-- > 0)
+		while (i != 0) {
+			--i;
 			dma_unmap_page(pool->dev, tt->dma_address[i], PAGE_SIZE, DMA_BIDIRECTIONAL);
-		xkpi_buffer_free(tt->pages[0]);
+		}
+		first = tt->pages[0];
+		/* The TT can be retried. Drop every pointer and DMA address, including
+		 * the failed mapping and any untouched slots from an earlier use. */
+		for (i = 0; i < tt->num_pages; i++) {
+			tt->pages[i] = NULL;
+			tt->dma_address[i] = 0;
+		}
+		xkpi_buffer_free(first);
 		return (-EFAULT);
 	}
 	return (0);
