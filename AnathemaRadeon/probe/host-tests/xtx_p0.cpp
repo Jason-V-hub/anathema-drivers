@@ -20,7 +20,12 @@ struct PE_Video { uint64_t v_baseAddr, v_rowBytes, v_height, v_length, v_offset,
 static PE_Video console{0x90000001,7680,1080,0,0,1920,32};
 static int PE_current_console(PE_Video *v) { *v=console; return 0; }
 static uint32_t *flip;
-static void IOSleep(unsigned n) { sleeps+=n; if (flip && n==20) *flip ^= 1; }
+static bool changeRow;
+static void IOSleep(unsigned n) {
+    sleeps+=n;
+    if (flip && n==20) *flip ^= 1;
+    if (changeRow && n==20) console.v_rowBytes+=64;
+}
 static void *IOMalloc(size_t n) { return ++allocs==fail ? nullptr : malloc(n); }
 static void IOFree(void *p, size_t) { ++frees; free(p); }
 enum {kernel_task=0, kIOMapAnywhere=1, kIOMapInhibitCache=2, kIOMapReadOnly=4};
@@ -375,6 +380,9 @@ int main() {
     console.v_baseAddr=zero.getPhysicalAddress()|1; vga("picture-outside-vga");
     console.v_baseAddr=0x80000001;
     console.v_length=igpu.size; vga("idle-samples-only");
+    // The full BAR contains both pitches. Only the row comparison can reject this.
+    changeRow=true; vga("changed"); changeRow=false;
+    assert(console.v_rowBytes==7744); console.v_rowBytes=7680;
     ++console.v_length; vga("picture-outside-vga"); console.v_length=0;
     for (unsigned timing : {0u, 0x300u}) {
         for (unsigned mask=0;mask<16;mask++) {
