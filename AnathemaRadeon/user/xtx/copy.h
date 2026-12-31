@@ -27,12 +27,16 @@ static int query(struct transport *t,unsigned query,unsigned ip,void *out,uint32
     q.query_hw_ip.type=ip;
     return REQUEST(INFO,q);
 }
-static int allocate(struct transport *t,struct object *o,unsigned i) {
+static int allocate(struct transport *t,struct object *objects,unsigned i) {
+    struct object *o=&objects[i];
     union drm_amdgpu_gem_create a={0};
     a.in.bo_size=XTX_SIZE;
     a.in.alignment=4096;
     a.in.domains=AMDGPU_GEM_DOMAIN_GTT;
     if (REQUEST(GEM_CREATE,a) || !a.out.handle) return -1;
+    // Never map an existing handle again with another role's permissions.
+    for (unsigned j=0;j<i;j++)
+        if (a.out.handle==objects[j].handle) return -1;
     o->handle=a.out.handle;
     o->va=START_VA+(uint64_t)i*XTX_SIZE;
     struct drm_amdgpu_gem_va v={0};
@@ -90,10 +94,9 @@ static const char *run_copy_with_report(struct transport *t,int submit,uint32_t 
     struct drm_amdgpu_bo_list_entry entries[NOBJ]={0};
     const char *error="private buffer allocation, mapping or identity failed";
     for (unsigned i=0;i<NOBJ;i++) {
-        if (allocate(t,&o[i],i)) goto done;
+        if (allocate(t,o,i)) goto done;
         for (unsigned j=0;j<i;j++) {
             if (o[i].cpu==o[j].cpu) { o[i].cpu=NULL; goto done; }
-            if (o[i].handle==o[j].handle) goto done;
         }
         entries[i].bo_handle=o[i].handle;
     }
