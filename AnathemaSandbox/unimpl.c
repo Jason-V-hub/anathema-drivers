@@ -92,6 +92,18 @@ int anx_log_full(struct anx_log *l, int kind) {
     return 1;
 }
 
+uint32_t anx_said_again(struct anx_said *s, uint64_t key) {
+    uint32_t i = (uint32_t)(key % ANX_SAID_SLOTS);
+    for (int n = 0; n < ANX_LOG_PROBE; n++, i = (i + 1) % ANX_SAID_SLOTS) {
+        uint64_t k = 0;
+        if (!__atomic_compare_exchange_n(&s->key[i], &k, key, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED) && k != key) continue;
+        uint32_t c = __atomic_add_fetch(&s->n[i], 1, __ATOMIC_RELAXED), t = c;
+        while (t >= 10 && t % 10 == 0) t /= 10;
+        return c <= ANX_SAID_FIRST || (c >= 10 && t == 1) ? c : 0;
+    }
+    return 1;
+}
+
 int anx_log_add(struct anx_log *l, uint64_t key, int kind, int id, const char *who, int pid, const char *what,
                 const char *args, int answer, const char *ans, uint64_t now) {
     uint32_t i = (uint32_t)(key % ANX_LOG_SLOTS);
@@ -128,6 +140,11 @@ int anx_log_add(struct anx_log *l, uint64_t key, int kind, int id, const char *w
     __atomic_store_n(&e->key, key, __ATOMIC_RELEASE);
     __atomic_store_n(&l->used, l->used + 1, __ATOMIC_RELAXED);
     if (!l->serial) return 0;
+    uint32_t nth = anx_said_again(&l->said, anx_log_key(what, kind, id, (uint64_t)(uint32_t)answer));
+    if (!nth && l->serial < 2) {
+        l->suppressed++;
+        return 0;
+    }
     if (now != l->window) {
         l->window = now;
         l->in_window = 0;
@@ -138,7 +155,7 @@ int anx_log_add(struct anx_log *l, uint64_t key, int kind, int id, const char *w
     }
     l->in_window++;
     l->printed++;
-    return 1;
+    return nth ? (int)nth : 1;
 }
 
 size_t anx_log_line(const struct anx_log_ent *e, char *buf, size_t cap) {

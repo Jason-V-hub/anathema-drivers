@@ -32,13 +32,38 @@ int main(void) {
     /* a busy second prints at most ANX_LOG_LINES_PER_SEC new entries; the rest are still recorded */
     int printed = 0;
     for (int i = 0; i < 100; i++) {
-        char who[20];
-        snprintf(who, sizeof who, "p%d", i);
-        printed += note(who, ANX_HOOK, 267, 0, "vnode_check_open", 200);
+        char what[20];
+        snprintf(what, sizeof what, "call%d", i);
+        printed += note("cfprefsd", ANX_HOOK, 100 + i, 0, what, 200);
     }
     assert(printed == ANX_LOG_LINES_PER_SEC);
     assert(L.suppressed == 100 - ANX_LOG_LINES_PER_SEC && L.used == 101);
     assert(note("next-second", ANX_HOOK, 267, 0, "vnode_check_open", 201) == 1);
+
+    /* the same call from one program after the other: the first three, then the 10th, 100th and 1000th with their number,
+     * however slowly they come; all are in the table, and another answer or another call counts for itself */
+    uint32_t used = L.used;
+    char said[64] = "";
+    for (int i = 1; i <= 1200; i++) {
+        char who[20];
+        snprintf(who, sizeof who, "p%d", i);
+        int r = note(who, ANX_SYSCALL, 2, 9, "check file-read-data", 1000 + i);
+        if (r) snprintf(said + strlen(said), sizeof said - strlen(said), "%d ", r);
+    }
+    assert(!strcmp(said, "1 2 3 10 100 1000 ") && L.used == used + 1200);
+    assert(anx_log_add(&L, 77, ANX_SYSCALL, 2, "p1", 1, "check file-read-data", "", 1, "1 deny", 3000) == 1);
+    assert(note("p1", ANX_SYSCALL, 2, 10, "check file-write-data", 3000) == 1);
+    /* anx_sbx_serial=2 prints them all, as before */
+    L.serial = 2;
+    for (int i = 0; i < 30; i++) {
+        char who[20];
+        snprintf(who, sizeof who, "all%d", i);
+        assert(note(who, ANX_SYSCALL, 2, 9, "check file-read-data", 4000) > 0);
+    }
+
+    /* a full table of kinds prints rather than hides */
+    static struct anx_said s;
+    for (uint64_t k = 1; k <= 3 * ANX_SAID_SLOTS; k++) assert(anx_said_again(&s, k * 0x9e3779b97f4a7c15ull) == 1);
 
     /* serial off: recorded, never printed */
     L.serial = 0;

@@ -29,12 +29,26 @@ struct anx_log_ent {
     char who[20], what[40], args[72], ans[32];
 };
 
+/* How often the kernel log has had a line of one key: the first ANX_SAID_FIRST times it is printed, then at the 10th, 100th,
+ * 1000th ... with that number. Every process name meets about the same calls, and a line for each pair filled the whole
+ * kernel log (512 KB, of which this kext wrote half) within minutes after each login. */
+#define ANX_SAID_FIRST 3
+#define ANX_SAID_SLOTS 512
+struct anx_said {
+    uint64_t key[ANX_SAID_SLOTS];
+    uint32_t n[ANX_SAID_SLOTS];
+};
+/* Counts one more line of this key (not 0) and returns its number if it is to be printed, else 0. Lock-free; when the table
+ * is full, the lines of further keys are all printed. */
+uint32_t anx_said_again(struct anx_said *s, uint64_t key);
+
 struct anx_log {
     struct anx_log_ent ent[ANX_LOG_SLOTS];
     uint32_t used, overflow, printed, suppressed;
     uint64_t window; /* second of the current rate window */
     uint32_t in_window;
-    int serial; /* print new entries */
+    int serial; /* print new entries: 1 the first ones of each call (anx_said), 2 all */
+    struct anx_said said; /* by call and answer, whoever the caller is */
 };
 
 /* The key of one (caller, kind, id, sub): never 0. */
@@ -44,8 +58,8 @@ int anx_log_seen(struct anx_log *l, uint64_t key);
 /* No room for another entry of this kind: the call was counted in `overflow`, and the caller spares itself making the
  * entry's texts (a path lookup) and the insertion lock. Lock-free. */
 int anx_log_full(struct anx_log *l, int kind);
-/* Adds (or, if another CPU won the race, counts) the entry. Returns 1 when the entry is new and should be printed,
- * which the rate limit may have turned into 0 (then `suppressed` grew). `now` is in seconds. Call with the
+/* Adds (or, if another CPU won the race, counts) the entry. Returns how many callers this call has had with this
+ * answer when the entry is new and should be printed, else 0 (`suppressed` counts the new ones not printed). `now` is in seconds. Call with the
  * insertion lock held. */
 int anx_log_add(struct anx_log *l, uint64_t key, int kind, int id, const char *who, int pid, const char *what,
                 const char *args, int answer, const char *ans, uint64_t now);

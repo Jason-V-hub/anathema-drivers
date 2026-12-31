@@ -144,6 +144,15 @@ static lck_spin_t *anx_lock;
 
 static uint64_t anx_now(void) { return mach_absolute_time() / 1000000000ull; /* x86 timebase is 1 ns */ }
 
+/* what a line says that stands for all since the last one of its kind */
+static void anx_many(char *b, size_t cap, uint32_t n) {
+    b[0] = 0;
+    if (n <= ANX_SAID_FIRST) return;
+    size_t at = anx_strlcpy(b, " (number ", cap);
+    at += anx_fmt_u(b + at, cap - at, n);
+    anx_strlcpy(b + at, " of its kind)", cap - at);
+}
+
 /* Records one unimplemented answer whose key was not seen yet; prints it (rate-limited) when new. */
 static void anx_new(uint64_t key, int kind, int id, const char *who, const char *what, const char *args, int answer,
                     const char *ans) {
@@ -154,10 +163,12 @@ static void anx_new(uint64_t key, int kind, int id, const char *who, const char 
     if (print) {
         /* printf reaches the kernel log (dmesg, log show); after early boot only kprintf still reaches the serial
          * port, and only where the boot-args ask for it (debug & 0x8, our test machines) */
-        printf("AnathemaSandbox: unimplemented %s %s from %d %s -> %s%s%s\n", anx_kind_name(kind), what, proc_selfpid(),
-               who, ans, args[0] ? " | " : "", args);
-        kprintf("AnathemaSandbox: unimplemented %s %s from %d %s -> %s%s%s\n", anx_kind_name(kind), what,
-                proc_selfpid(), who, ans, args[0] ? " | " : "", args);
+        char many[40] = "";
+        anx_many(many, sizeof many, (uint32_t)print);
+        printf("AnathemaSandbox: unimplemented %s %s from %d %s -> %s%s%s%s\n", anx_kind_name(kind), what, proc_selfpid(),
+               who, ans, args[0] ? " | " : "", args, many);
+        kprintf("AnathemaSandbox: unimplemented %s %s from %d %s -> %s%s%s%s\n", anx_kind_name(kind), what,
+                proc_selfpid(), who, ans, args[0] ? " | " : "", args, many);
     }
 }
 
@@ -850,7 +861,8 @@ static int anx_v_rename(kauth_cred_t cred, struct vnode *dvp, void *dlabel, stru
  * built-in of that name, and a name that is no built-in kills the exec with EINVAL, as on a Mac.
  * ansb_spawnattr=0: nothing is refused (the decision is only logged). */
 static int anx_spawnattr_on = 1;
-static int anx_sa_lines = 1500; /* every exec with an attribute is printed, up to this many */
+static int anx_sa_lines = 1500; /* an exec with an attribute is printed, up to this many */
+static struct anx_said anx_sa_said; /* of one program with the same outcome only the first ones, unless it is killed */
 static const char anx_ent_spawnattrs[] = "com.apple.private.security.sandbox-spawnattrs";
 static const char anx_ent_prof_macos[] = "com.apple.private.sandbox.profile:macos";
 static const char anx_ent_prof[] = "com.apple.private.sandbox.profile";
@@ -862,21 +874,26 @@ static void anx_scopy(char *d, size_t cap, const char *s, uint32_t n) {
 }
 static void anx_exec_line(struct proc *p, struct vnode *vp, const struct anx_spawnattr *a, const char *name, uint32_t nlen,
                           const char *ent, int app, int plat, const char *what, int e) {
-    if (__atomic_fetch_sub(&anx_sa_lines, 1, __ATOMIC_RELAXED) <= 0) return;
-    char path[160], an[ANX_SA_NAME_MAX + 1], ac[100], pn[ANX_SA_NAME_MAX + 1];
+    char many[40] = "", path[160], an[ANX_SA_NAME_MAX + 1], ac[100], pn[ANX_SA_NAME_MAX + 1];
     int pl = sizeof path;
     if (!vp || vn_getpath(vp, path, &pl)) anx_strlcpy(path, "?", sizeof path);
     size_t n = strlen(path);
     const char *tail = n > 100 ? path + n - 100 : path;
+    if (!e) {
+        uint32_t nth = anx_said_again(&anx_sa_said, anx_log_key(path, app, plat, anx_log_key(what, 0, 0, 0)));
+        if (!nth) return;
+        anx_many(many, sizeof many, nth);
+    }
+    if (__atomic_fetch_sub(&anx_sa_lines, 1, __ATOMIC_RELAXED) <= 0) return;
     anx_scopy(an, sizeof an, a ? a->name : "", a ? a->nlen : 0);
     anx_scopy(ac, sizeof ac, a ? a->ctr : "", a ? a->clen : 0);
     anx_scopy(pn, sizeof pn, name ? name : "", name ? nlen : 0);
-    anx_say(printf, "AnathemaSandbox: exec pid %d %s: spawn attribute name \"%s\" container \"%s\"; profile \"%s\"%s%s%s, app-sandbox %d, platform %d -> %s%s\n",
+    anx_say(printf, "AnathemaSandbox: exec pid %d %s: spawn attribute name \"%s\" container \"%s\"; profile \"%s\"%s%s%s, app-sandbox %d, platform %d -> %s%s%s\n",
            proc_pid(p), tail, an, ac, pn, ent ? " (" : "", ent ? ent : "", ent ? ")" : "", app, plat, what,
-           e ? (anx_spawnattr_on ? ": exec killed (EINVAL)" : ": would kill the exec (EINVAL), ansb_spawnattr=0") : "");
-    anx_say(kprintf, "AnathemaSandbox: exec pid %d %s: spawn attribute name \"%s\" container \"%s\"; profile \"%s\"%s%s%s, app-sandbox %d, platform %d -> %s%s\n",
+           e ? (anx_spawnattr_on ? ": exec killed (EINVAL)" : ": would kill the exec (EINVAL), ansb_spawnattr=0") : "", many);
+    anx_say(kprintf, "AnathemaSandbox: exec pid %d %s: spawn attribute name \"%s\" container \"%s\"; profile \"%s\"%s%s%s, app-sandbox %d, platform %d -> %s%s%s\n",
             proc_pid(p), tail, an, ac, pn, ent ? " (" : "", ent ? ent : "", ent ? ")" : "", app, plat, what,
-            e ? (anx_spawnattr_on ? ": exec killed (EINVAL)" : ": would kill the exec (EINVAL), ansb_spawnattr=0") : "");
+            e ? (anx_spawnattr_on ? ": exec killed (EINVAL)" : ": would kill the exec (EINVAL), ansb_spawnattr=0") : "", many);
 }
 
 /* mpo_cred_check_label_update_execve: an exec with our attribute changes the label (the kernel then calls the hook
