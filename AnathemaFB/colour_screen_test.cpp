@@ -103,8 +103,13 @@ static void bootScreen()
 	CHECK(!b->setGammaTable(3, 256, 8, table));
 	runTimer(timer, 1000);
 	CHECK(b->shown && timer->at && ws->touch() != mem->data());
+	unsigned stops = 0;
+	b->onStop = [&] {
+		++stops;
+		CHECK(!b->shown && !timer->at && ws->touch() == mem->data());
+	};
 	b->stop(nullptr);
-	CHECK(b->stopped && !b->shown && !timer->at && ws->touch() == mem->data());
+	CHECK(stops == 1 && !b->shown && !timer->at && ws->touch() == mem->data());
 	CHECK(!memcmp(mem->data(), before, 24) && !memcmp(mem->data() + 24, &changed, 4));
 	cursor->release(); ws->release(); v->release(); a->release(); b->release();
 	CHECK(!IOWorkLoop::attached);

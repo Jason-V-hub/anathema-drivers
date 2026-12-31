@@ -3,6 +3,7 @@
 // picture and the longer aperture separately, as on a firmware display.
 #pragma once
 #include "../../colour_kit.h"
+#include <functional>
 #include <utility>
 
 using SInt32 = int32_t;
@@ -24,11 +25,12 @@ struct IONDRVFramebuffer : IOService {
 	IOPixelInformation pixel{32, 8, 3, 2, 16};
 	IOReturn enabled = 0, modeResult = 0, infoResult = 0;
 	IODeviceMemory *aperture = nullptr, *video = nullptr;
-	bool sleep = true, canStart = true, stopped = false;
+	bool sleep = true, canStart = true;
+	std::function<void()> onStop;
 	int gammaWidth = -1, gammaCount = -1, gammaHeader = -1;
 	virtual IOService *probe(IOService *, SInt32 *score) { ++*score; return this; }
 	virtual bool start(IOService *) { return canStart; }
-	virtual void stop(IOService *) { stopped = true; }
+	virtual void stop(IOService *) { if (onStop) onStop(); }
 	virtual IOReturn enableController() { return enabled; }
 	// The caller supplies one reference for each get.
 	virtual IODeviceMemory *getApertureRange(IOPixelAperture) { return std::exchange(aperture, nullptr); }
