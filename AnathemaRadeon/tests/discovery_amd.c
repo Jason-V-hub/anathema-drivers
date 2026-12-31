@@ -2,21 +2,29 @@
 /* Compiled with amdgpu's flags for the Linux host test only. */
 #include "amdgpu.h"
 #include "amdgpu_discovery.h"
+#include "gfxhub_v2_1.h"
+#include "mmhub_v2_3.h"
+#include "mmhub_v3_0.h"
 
 extern int discovery_requests;
 static struct amdgpu_device gpu;
 static struct pci_dev pci;
 static struct device dev;
 static const uint8_t *table;
-static unsigned int ready, size_reads, copies, unexpected;
+static unsigned int ready, size_reads, copies, unexpected, fb_reads;
 enum { VRAM_MB = 512 };
 
-/* Supply the two reads at the start of amdgpu_discovery_read_binary_from_mem. */
+/* Discovery and the framebuffer callbacks read only these synthetic words. */
 uint32_t __wrap_amdgpu_device_rreg(struct amdgpu_device *adev, uint32_t reg, uint32_t flags)
 {
 	if (adev == &gpu && !flags) {
 		if (reg == 0x16061) { ready++; return 0x80000000; } /* MP0_SMN_C2PMSG_33 */
 		if (reg == 0xde3) { size_reads++; return VRAM_MB; } /* RCC_CONFIG_MEMSIZE */
+		/* Segment 0 of the fixture's GC and MMHUB blocks, in dwords.
+		 * gc_10_3_0 GCMC_VM_FB_LOCATION_BASE and _OFFSET, mmhub_3_0_0 MMMC_VM_FB_LOCATION_BASE. */
+		if (reg == 0x1000 + 0x16fc) { fb_reads++; return 0xab012345; }
+		if (reg == 0x1000 + 0x16e7) { fb_reads++; return 0x6789a; }
+		if (reg == 0x7000 + 0x08ec) { fb_reads++; return 0xcd045678; }
 	}
 	unexpected++;
 	return 0;
@@ -38,6 +46,34 @@ static unsigned int triple(unsigned int v)
 }
 
 #define CHECK(c) do { if (!(c)) { printf("discovery comparison failed at %d: %s\n", __LINE__, #c); return 1; } } while (0)
+
+/* GMC early_init selects the hub callbacks. No sw_init or hw_init. The
+ * address words come from independent test data, never a BAR. */
+static int framebuffer(int apu)
+{
+	struct amdgpu_ip_block *gmc = &gpu.ip_blocks[1];
+	CHECK(gmc->adev == &gpu && gmc->version->type == AMD_IP_BLOCK_TYPE_GMC);
+	CHECK(!strcmp(gmc->version->funcs->name, apu ? "gmc_v10_0" : "gmc_v11_0"));
+	CHECK(amdgpu_ip_version(&gpu, MMHUB_HWIP, 0) == (apu ? IP_VERSION(2, 3, 0) : IP_VERSION(3, 0, 0)));
+	CHECK(gmc->version->funcs->early_init && !gmc->version->funcs->early_init(gmc));
+	CHECK(!gmc->status.sw && !gmc->status.hw && gpu.mmhub.funcs);
+	CHECK(!unexpected && !fb_reads);
+	if (apu) {
+		/* For this non-passthrough x86-64 APU model, GMC takes the CPU aperture base from GFXHUB. */
+		CHECK(gpu.gfxhub.funcs == &gfxhub_v2_1_funcs && gpu.mmhub.funcs == &mmhub_v2_3_funcs);
+		CHECK(!gpu.mmhub.funcs->get_fb_location);
+		CHECK(gpu.gfxhub.funcs->get_fb_location && gpu.gfxhub.funcs->get_mc_fb_offset);
+		CHECK(gpu.gfxhub.funcs->get_fb_location(&gpu) == 0x12345000000ULL && fb_reads == 1);
+		CHECK(gpu.gfxhub.funcs->get_mc_fb_offset(&gpu) == 0x6789a000000ULL);
+	} else {
+		/* gmc_v11_0 gets the discrete MC base from MMHUB. The CPU aperture is a separate PCI resource. */
+		CHECK(gpu.mmhub.funcs == &mmhub_v3_0_funcs && gpu.mmhub.funcs->get_fb_location);
+		CHECK(gpu.mmhub.funcs->get_fb_location(&gpu) == 0x45678000000ULL);
+	}
+	CHECK(fb_reads == (apu ? 2 : 1) && !unexpected);
+	printf("GMC framebuffer location from %s (simulated register reads)\n", apu ? "GFXHUB 2.1" : "MMHUB 3.0");
+	return 0;
+}
 
 int amd_discovery_test(const uint8_t *input, size_t n, unsigned int gc, unsigned int sdma, int apu)
 {
@@ -63,12 +99,14 @@ int amd_discovery_test(const uint8_t *input, size_t n, unsigned int gc, unsigned
 	CHECK(!strcmp(copy->version->funcs->name, apu ? "sdma_v5_2" : "sdma_v6_0"));
 	CHECK(apu || gpu.ip_blocks[9].version->type == AMD_IP_BLOCK_TYPE_MES);
 
-	/* Call just the selected SDMA block's early_init. The host checks the name and supplies no file. */
+	CHECK(!framebuffer(apu));
+
+	/* Call the selected SDMA block's early_init. The host checks the name and supplies no file. */
 	CHECK(!discovery_requests);
 	CHECK(copy->version->funcs->early_init != NULL);
 	CHECK(copy->version->funcs->early_init(copy) == -ENODEV);
 	CHECK(discovery_requests == 1);
 	CHECK(!gpu.sdma.instance[0].fw && !copy->status.sw && !copy->status.hw);
-	CHECK(ready == 1 && size_reads == 1 && copies == 1 && !unexpected);
+	CHECK(ready == 1 && size_reads == 1 && copies == 1 && fb_reads == (apu ? 2 : 1) && !unexpected);
 	return 0;
 }
