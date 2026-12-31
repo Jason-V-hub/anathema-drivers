@@ -5,7 +5,7 @@
 #include <string.h>
 
 enum { code=261632, total=256+code };
-static uint8_t file[total];
+static uint8_t file[total + 16];
 static void put(unsigned offset, uint32_t v)
 {
     for (unsigned i=0;i<4;++i) file[offset+i]=(uint8_t)(v>>(8*i));
@@ -27,6 +27,23 @@ int main(void)
     assert(!PLAN() && !memcmp(&p,&expected,sizeof p));
     put(16,0x4e8700);
     assert(!PLAN() && !memcmp(&p,&expected,sizeof p));
+    // Directory membership is independent of staging the SMU code payload.
+    // One synthetic four-byte table after a twelve-byte directory entry.
+    struct rp_xtx_part part;
+    put(0,sizeof file); put(36,1);
+    put(total,3664); put(total+4,total+12); put(total+8,4);
+    assert(rp_xtx_smu_candidate(file,sizeof file,3900,&part));
+    for (unsigned i=0; i<2; ++i) {
+        put(total,i ? 3900 : 3664);
+        assert(!rp_xtx_smu_candidate(file,sizeof file,i ? 3900 : 3664,&part));
+        memset(&p,0xff,sizeof p);
+        assert(!rp_xtx_plan_smu(file,sizeof file,base,size,image,cmd,fence,ring,16,&p));
+        assert(!memcmp(&p,&expected,sizeof p));
+    }
+    put(total+8,5); // An invalid directory must still stop the plan.
+    assert(rp_xtx_plan_smu(file,sizeof file,base,size,image,cmd,fence,ring,16,&p));
+    assert(!memcmp(&p,&expected,sizeof p));
+    put(0,total); put(36,0);
     put(16,0x4e8800);
     assert(PLAN());
     put(16,0x4e8500);
