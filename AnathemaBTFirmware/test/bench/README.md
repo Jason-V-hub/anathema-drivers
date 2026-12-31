@@ -14,6 +14,11 @@ A switch is an empty file in `DIR`; it works at once.
 
 Why it matters: on a slow first start macOS 27.3 sends 0c0d directly after the reset, before it has read the mask. Refused, that service process
 reports the adapter as failed and Bluetooth stays off until macOS restarts (6 of 10 slowed first starts); answered like the UB500, 10 of 10 came on. A refusal
-is a fault of the bench unless a real chip is shown to refuse. Other makers' chips have not been asked.
+is a fault of the bench unless a real chip is shown to refuse.
+
+Other makers, only from btmon traces people have posted (read 2026-12-31, nothing asked by us): all list 0c0d and answer 00.
+Intel, Bluetooth 4.2, room for 5 (gist.github.com/mbolivar/d0ea16d55ffaf9d05482eea36175a967); Qualcomm, 4.1, room for 8 (gist.github.com/haampie/573d5cf82e38134d397a296ff3e26631);
+MediaTek MT7622, room for 4 (lkml 2018-05, "Add new quirk for non-persistent setup settings"). Newer chips of these makers and Broadcom's: no trace found.
+One refusal found: an ISSC adapter, 1131:1001, lists 0c0d and answers 0x11 (bbs.archlinux.org, topic 267998). It is not on our driver's list; what macOS does with that is untested.
 
 `test_keys.py` checks both sides (`BENCH=` the folder with rootcanal, py and site).
