@@ -500,6 +500,8 @@ int model_setup(struct model *m, uint8_t type, uint8_t request, uint16_t value, 
 	uint32_t reg = (uint32_t)value << 16 | index;
 	if (gone(m))
 		return M_GONE;
+	if (m->kind == M_QCA && type == 0x21 && !request && !value && !index && m->wcn)
+		return m->no_iface ? M_STALL : model_control(m, buf, len);
 	if (m->kind == M_QCA)
 		return qualcomm(m, type, request, value, index, buf, len);
 	if (m->kind != M_MTK)

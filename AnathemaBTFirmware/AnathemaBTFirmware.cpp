@@ -53,7 +53,7 @@ typedef uint32_t IOPMDriverAssertionLevel;
 enum { kBuf = 1024, kIo = 4096, kIn = 512, kVendorIntel = 0x8087, kVendorRealtek = 0x0bda, kVendorMediaTek = 0x0e8d };
 
 /* on the device object: it lives exactly as long as the chip keeps what we gave it */
-static const char kReady[] = "AnathemaBTReady", kAsked[] = "AnathemaBTAsked";
+static const char kReady[] = "AnathemaBTReady", kAsked[] = "AnathemaBTAsked", kAnew[] = "AnathemaBTAnew";
 /* on it too: the service will be told a board's name for it. The launcher of the service (r273/btstub) looks here */
 static const char kBoard[] = "AnathemaBTBoard";
 
@@ -1165,6 +1165,12 @@ bool AnathemaBTFirmware::take(IOUSBHostDevice *d, bool again)
 	}
 	devOpen = true;
 	/* without `matchInterfaces` no other driver sees the interfaces while they are ours */
+	/* Between two readers, in the very millisecond the last one closed it: the read that one had waiting is only just being ended,
+	 * and macOS takes ours without an error and never begins it, so the chip seems mute (seen in a USB trace, 2026-12-30, about
+	 * one first hand-over in three of a simulated WCN6855; never in 200 of the other simulated makers, so theirs stays as it was).
+	 * Setting the configuration it has already changes nothing. Without one first, the endpoints are made anew */
+	if (this == gSettling && d->getProperty(kAnew) && d->setConfiguration(0, false) != kIOReturnSuccess)
+		goto no;
 	cd = d->getConfigurationDescriptor(0);
 	if (!cd || d->setConfiguration(cd->bConfigurationValue, false) != kIOReturnSuccess)
 		goto no;
@@ -1172,7 +1178,7 @@ bool AnathemaBTFirmware::take(IOUSBHostDevice *d, bool again)
 	while (OSObject *o = it ? it->getNextObject() : nullptr) {
 		auto *i = OSDynamicCast(IOUSBHostInterface, o);
 		const StandardUSB::InterfaceDescriptor *id = i ? i->getInterfaceDescriptor() : nullptr;
-		if (id && id->bInterfaceNumber == 0) {
+		if (id && id->bInterfaceNumber == 0 && !i->isInactive()) {   /* the one of the configuration before may still be on its way out */
 			i->retain();
 			intf = i;
 			break;
@@ -1605,6 +1611,8 @@ bool AnathemaBTFirmware::start(IOService *provider)
 			remember({ location, ids, 0, 0, 0 });
 			showAs();
 			nameAs(dev);
+			if (core.anew)
+				dev->setProperty(kAnew, kOSBooleanTrue);
 			given(dev, true);
 		}
 		giveBack();
@@ -1759,6 +1767,8 @@ again:
 		dev->setProperty(kReady, kOSBooleanTrue);
 		showAs();
 		nameAs(dev);
+		if (core.anew)
+			dev->setProperty(kAnew, kOSBooleanTrue);
 		given(dev, true);
 		giveBack();
 		if (!endLoad() && terminate(kIOServiceSynchronous))
