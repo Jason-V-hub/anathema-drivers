@@ -10,6 +10,8 @@
 int xkpi_init(int);
 int amd_discovery_test(const uint8_t *, size_t, unsigned gc, unsigned sdma, int apu, unsigned slot);
 
+int discovery_coherent_trial(void);
+
 static const struct ipdef apu[] = {
 	{11, 0, 10, 3, 6, 0, 0, 3}, {271, 0, 3, 1, 5, 0, 0, 3}, {255, 0, 13, 0, 5, 0, 0, 3},
 	{1, 0, 13, 0, 5, 0, 0, 3}, {42, 0, 5, 2, 6, 0, 0, 3}, {12, 0, 3, 1, 2, 0, 0, 3},
@@ -64,6 +66,11 @@ int __wrap_xb_firmware(const char *name, const void **data, size_t *size)
 int main(int argc, char **argv)
 {
 	struct rp_result result;
+	if (argc == 2 && !strcmp(argv[1], "coherent-pages")) {
+		if (xkpi_init(0) || discovery_coherent_trial()) return 1;
+		puts("CPU DMA contiguity and clean retries passed");
+		return 0;
+	}
 	char error[128], prefix[32];
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	if ((argc != 2 && argc != 3) || (strcmp(argv[1], "apu") && strcmp(argv[1], "dgpu"))) return 2;

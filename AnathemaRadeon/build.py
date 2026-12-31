@@ -453,6 +453,7 @@ def host_test(out, chip=False):
 def link_discovery(out, hdir, hbase, cjobs, ren, hobjs):
     """Compare P0 with the linked amdgpu on Linux, using only in-memory fixtures."""
     tests = os.path.join(HERE, 'tests')
+    hobjs = hobjs + ['-Wl,--wrap=xb_vtophys,--wrap=xb_pages_alloc,--wrap=xb_pages_free']
     src, amd_obj, extra = next(job for job in cjobs if os.path.basename(job[0]) == 'amdgpu_discovery.c')
     obj = os.path.join(hdir, 'discovery_amd.o')
     subprocess.run(hbase + extra + ['-I' + os.path.dirname(src), os.path.join(tests, 'discovery_amd.c'),

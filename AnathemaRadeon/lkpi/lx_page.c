@@ -465,12 +465,19 @@ linux_dma_alloc_coherent(struct device *dev, size_t size, dma_addr_t *dma_handle
 	if (a == NULL)
 		return (NULL);
 	phys = xb_vtophys(a->va);
-	if (!dma_span_ok(phys, size, mask)) {
-		kmem_free(a->va, a->size);
-		return (NULL);
-	}
+	/* One coherent DMA handle represents the whole allocation. The
+	 * backend requested contiguous pages. Confirm each translation
+	 * before publishing the first address. The span check bounds phys+off. */
+	if ((phys & (PAGE_SIZE - 1)) || !dma_span_ok(phys, size, mask))
+		goto invalid;
+	for (size_t off = PAGE_SIZE; off < size; off += PAGE_SIZE)
+		if (xb_vtophys((char *)a->va + off) != phys + off)
+			goto invalid;
 	*dma_handle = phys;
 	return (a->va);
+invalid:
+	kmem_free(a->va, a->size);
+	return (NULL);
 }
 
 dma_addr_t
