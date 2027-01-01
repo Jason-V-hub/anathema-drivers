@@ -28,6 +28,8 @@ struct chip {
 	uint8_t pages;          /* the last page of its features, 0: 2 */
 	bool single;            /* no advertising beside a search or a call */
 	bool boast;             /* it can do everything there is or will be */
+	bool ar3012;            /* a real one of Bluetooth 4.0: what it said about itself on 2026-12-31, and it refuses what it did not list */
+	uint32_t unknown;       /* commands it refused for that */
 	uint16_t sick_op; uint8_t sick;                 /* what it does wrong with this command, see t_insists() */
 	uint8_t fault;          /* to LE Set Random Address: 1 refuses it, 2 says nothing (until it is reset) */
 	uint8_t lacks;          /* 1: the command for a voice link; else the bit of its features less 1 that is missing */
@@ -92,7 +94,7 @@ static void chip_reset(struct chip *c)
 {
 	struct chip k = *c;
 	memset(c, 0, sizeof *c);
-	c->strict = k.strict; c->mute = k.mute; c->no_credit = k.no_credit; c->twice = k.twice; c->there = k.there; c->boast = k.boast; c->single = k.single; c->longer = k.longer; c->sick_op = k.sick_op; c->sick = k.sick; c->pages = k.pages; c->big = k.big; c->lacks = k.lacks;
+	c->strict = k.strict; c->mute = k.mute; c->no_credit = k.no_credit; c->twice = k.twice; c->there = k.there; c->boast = k.boast; c->ar3012 = k.ar3012; c->unknown = k.unknown; c->single = k.single; c->longer = k.longer; c->sick_op = k.sick_op; c->sick = k.sick; c->pages = k.pages; c->big = k.big; c->lacks = k.lacks;
 	memcpy(c->bd, k.bd, 6); memcpy(c->ver, k.ver, 8);
 	c->refusals = k.refusals; c->cmds = k.cmds; c->rough = k.rough; c->confirms = k.confirms; c->resets = k.resets; c->own = k.own; memcpy(c->own_seen, k.own_seen, 6);
 }
@@ -121,6 +123,16 @@ static void chip_cmd(struct chip *c, const uint8_t *b, uint32_t n)
 	c->cmds++;
 	CHECK(n >= 3 && n == 3u + b[2]);
 	c->confirms += op == 0x042c;
+	if (c->ar3012) {
+		static const struct { uint16_t op; const char *ret; } says[] = {
+			{ 0x1001, "000602010645000100" }, { 0x1003, "00fffe0dfed87f7b87" }, { 0x2003, "000100000000000000" },
+			{ 0x1002, "00bffffb03ceffefff3fffff9ff30fe8fe3cf78fff0c00000001ffffff7f0000000000000000000000000000000000000000000000000000000000000000000000" },
+		};
+		for (unsigned i = 0; i < 4; i++) if (says[i].op == op) { n = hex(says[i].ret, r); complete(c, op, r, n); return; }
+		hex(says[3].ret, r);
+		for (unsigned i = 0; i < sizeof cmds / sizeof *cmds; i++) if (cmds[i].op == op && cmds[i].bit && !(r[1 + cmds[i].bit / 10] >> cmds[i].bit % 10 & 1)) { c->unknown++; complete1(c, op, 0x01); return; }
+		memset(r, 0, sizeof r);
+	}
 	if (c->sick && op == c->sick_op)
 		switch (c->sick) {
 		case SILENT_ONCE: c->sick = 0; return;
@@ -394,6 +406,7 @@ static uint8_t cmd(uint16_t op, const char *params)
 	CHECK(!svc.waits || svc.dead);
 	return svc.st;
 }
+static uint32_t bit_of(uint16_t op) { for (unsigned i = 0; i < sizeof cmds / sizeof *cmds; i++) if (cmds[i].op == op) return cmds[i].bit; return 0; }
 static void begin(const char *name, bool strict)
 {
 	test = name; now = 1000 + rnd(100000); next_tick = 0; back_at = 0;
@@ -430,6 +443,34 @@ static void service_start(void)
 }
 
 /* ---- the tests ---- */
+#define is(a, b) do { uint8_t x_ = (a); if (x_ != (b)) { fprintf(stderr, "%02x, not %02x\n", x_, (b)); CHECK(!#a); } } while (0)
+/* Apple's service holds back a command whose bit is missing in the answer to 1002, and with any of these its start ends there, reason 108,
+ * for good (OBSERVED.md 3c; the real AR3012 in run v3 of bt-our-pcs: nothing after 0c56, which is where 0c6d belongs) */
+static void t_lists(void)
+{
+	static const uint16_t must[] = { 0x0c01, 0x0c13, 0x0c24, 0x0c31, 0x0c33, 0x0c52, 0x0c56, 0x0c63, 0x0c6d, 0x1003, 0x1004, 0x1005, 0x2001, 0x2003, 0x200b, 0x200c, 0x200f, 0x201c };
+	static const struct { uint16_t op; const char *p; } sets[] = { { 0x0c01, "ffffffffffffff3f" }, { 0x0c13, "4d6163" }, { 0x0c24, "040100" }, { 0x0c31, "00" },
+		{ 0x0c33, "0304ff01000100" }, { 0x0c52, "0104094d6163" }, { 0x0c56, "01" }, { 0x0c63, "0000000000000000" }, { 0x0c6d, "0101" }, { 0x2001, "1f00000000000000" } };
+#define LISTED(o) (svc.ev[6 + bit_of(o) / 10] >> bit_of(o) % 10 & 1)
+	begin("a real AR3012: older than two commands the service must have", true); chip.ar3012 = true; open_up(); is(cmd(0x1001, ""), 0); CHECK(svc.ev[6] == 0x06);
+	for (int there = 1; there >= 0; there--) {
+		if (!there) pull();
+		is(cmd(0x1002, ""), 0);
+		for (unsigned i = 0; i < sizeof must / sizeof *must; i++) { if (!LISTED(must[i])) fprintf(stderr, "%04x is not announced\n", must[i]); CHECK(LISTED(must[i])); }
+		CHECK(!LISTED(0x2031) && !LISTED(0x2060) && !LISTED(0x0c7a) && !LISTED(0x2036));    /* the service lives without them: the truth */
+		chip.unknown = 0;
+		for (unsigned i = 0; i < sizeof sets / sizeof *sets; i++) is(cmd(sets[i].op, sets[i].p), 0);
+		CHECK(!chip.unknown);
+	}
+	plug(); run(2000); CHECK(!chip.unknown && btv_known(&v)); is(cmd(0x0c6d, "0101"), 0); CHECK(!chip.unknown && !svc.dead);      /* nor afterwards, when the settings come again */
+	for (unsigned i = 0; i < sizeof sets / sizeof *sets; i++) {
+		begin("one of the settings is missing", true); chip.sick_op = sets[i].op; chip.sick = UNLISTED; open_up();
+		is(cmd(0x1002, ""), 0); CHECK(LISTED(sets[i].op)); uint32_t was = to_chips; is(cmd(sets[i].op, sets[i].p), 0); CHECK(to_chips == was);
+	}
+	begin("no LE at all", true); chip.sick_op = 0x0c6d; chip.sick = UNLISTED; chip.lacks = 4 * 8 + 6 + 1; open_up();
+	is(cmd(0x1002, ""), 0); CHECK(!LISTED(0x0c6d));
+#undef LISTED
+}
 /* One bad answer to any of these and the service switches Bluetooth off for good, or starts again every 10 s for ever (recorded, bt-virtual/OBSERVED.md 3b).
  * So whatever the chip does with one of them: a good answer, in time; or, when it does not even say what it is, no adapter at all */
 static void t_insists(void)
@@ -607,7 +648,6 @@ static uint8_t tell(uint16_t op, const uint8_t *p, uint32_t n)
 }
 static uint8_t tells(uint16_t op, const char *hexs) { uint8_t p[255]; uint32_t n = hex(hexs, p); return tell(op, p, n); }
 
-#define is(a, b) do { uint8_t x_ = (a); if (x_ != (b)) { fprintf(stderr, "%02x, not %02x\n", x_, (b)); CHECK(!#a); } } while (0)
 /* no chip there: every command there is gets a true answer, and the chip that comes knows everything */
 static void t_absent(void)
 {
@@ -1548,6 +1588,7 @@ int main(int argc, char **argv)
 	seed0 = rng;
 	if (argc > 2) { t_random(rounds); return 0; }  /* one that failed, again */
 	t_intel();
+	t_lists();
 	t_insists();
 	t_own_ages();
 	t_own_beside_a_call();

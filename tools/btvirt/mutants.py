@@ -5,6 +5,12 @@ import os, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 here = os.path.dirname(os.path.abspath(__file__)); src = open(here + "/btv.c").read()
 M = [
+	("needed settings not announced", "if (need(v, needed[k]))\n", "if (0)\n"),
+	("a needed setting goes to a chip without it", " || stands_in(v, le16(c)))) {", ")) {"),
+	("refused for lack of it although ours", "!stands_in(v, op) && (was_refused", "(was_refused"),
+	("replay sends it to a chip without it", " && !stands_in(v, t->op);", ";"),
+	("LE settings announced without LE", "!(v->told_c.b[i + 9] & 0x40)))", "0))"),
+	("ours although the chip has it", "&& !supported(v, find(op)->bit); }", "; }"),
 	("a reset in the middle of a search", "		if (hushed(v))\n			return true;\n", ""),
 	("searches forgotten in a sleep", "	if (v->fl.n)                                    /* v->air stays", "	v->air = 0; if (v->fl.n)                        /* v->air stays"),
 	("a search just started forgotten in a sleep", "		v->air |= search(le16(v->fl.cmd));", "		;"),
@@ -62,7 +68,7 @@ M = [
 	("LE buffers made up", "			memcpy(r + 1, v->told_c.b + i + 5, 3);", "			;"),
 	("a refused Reset is told", "le16(c) == 0x0c03 && (!n || ret[0]))", "0)"),
 	("a refused address is never tried again", "v->now - ADDRESS_MS + 1000;     /*", "v->now; /*"),
-	("a mute command is given again", "turn = turn && !is_mute(v, t->op);", ";"),
+	("a mute command is given again", "turn = turn && !is_mute(v, t->op) &&", "turn = turn &&"),
 	("1003 only when it is on the list", "supported(v, t->bit) || t->op == 0x1003 || t->op == 0x1005", "supported(v, t->bit)"),
 	("one silence costs every connection", "now >= v->fl.until && spared(v))", "now >= v->fl.until && 0)"),
 	("spared again and again", "|| v->fl.again || v->doubt", "|| v->doubt"),

@@ -211,6 +211,25 @@ static uint8_t maker_len(const struct btv *v, uint16_t op)
 }
 
 /* the answer to command c, from what the chip or we have: the right event, the right length, one more command welcome */
+static bool supported(const struct btv *v, uint32_t bit);
+/* Settings Apple's service can't start without: where the list of supported commands lacks one, it gives the adapter up for good ("HCI
+ * initialization failed", OBSERVED.md 3c), although it lives with the same command refused. Chips older than Bluetooth 4.1 lack some. So
+ * they are always announced, and what the chip doesn't know stays with us: it loses nothing, each of them only chooses among things the
+ * chip has or hasn't. Not 2060: a real AX200 lacks it and starts. */
+static const uint16_t needed[] = { 0x0c01, 0x0c13, 0x0c24, 0x0c31, 0x0c33, 0x0c52, 0x0c56, 0x0c63, 0x0c6d, 0x2001 };
+static bool need(const struct btv *v, uint16_t op)
+{
+	uint32_t i = st_find(&v->told_c, 0x1003, NULL, 0, 0);
+	if ((op == 0x0c6d || op == 0x2001) && (i == NONE || !(v->told_c.b[i + 9] & 0x40)))
+		return false;                           /* no LE: none of its commands comes then */
+	for (unsigned k = 0; k < sizeof needed / sizeof *needed; k++)
+		if (needed[k] == op)
+			return true;
+	return false;
+}
+/* the chip said what it knows, and this isn't on its list: the service gets its answer from us */
+static bool stands_in(const struct btv *v, uint16_t op) { return need(v, op) && st_find(&v->told_c, 0x1002, NULL, 0, 0) != NONE && !supported(v, find(op)->bit); }
+
 static void answer(struct btv *v, const uint8_t *c, const uint8_t *ret, uint32_t n)
 {
 	const struct cmd *t = find(le16(c));
@@ -239,6 +258,10 @@ static void answer(struct btv *v, const uint8_t *c, const uint8_t *ret, uint32_t
 		memcpy(e + 6, c + 3, t->echo);
 	if (v->maker && le16(c) == 0x1002 && !st)
 		e[6 + 18] |= 0x0c;                      /* 0c5a, 0c5b: without them the service never gets On; see errdata() */
+	if (le16(c) == 0x1002 && !st)
+		for (unsigned k = 0; k < sizeof needed / sizeof *needed; k++)
+			if (need(v, needed[k]))
+				e[6 + find(needed[k])->bit / 10] |= (uint8_t)(1 << find(needed[k])->bit % 10);
 	to_host(v, BTV_EVENT, e, 5 + n);
 }
 static void answer1(struct btv *v, const uint8_t *c, uint8_t status) { answer(v, c, &status, 1); }
@@ -783,7 +806,7 @@ static void emulate(struct btv *v, const uint8_t *c)
 		advert_alone(v, c);
 		return;
 	}
-	if (!errdata(v, op) && (was_refused(v, c) || (v->known && !supported(v, t->bit)))) {
+	if (!errdata(v, op) && !stands_in(v, op) && (was_refused(v, c) || (v->known && !supported(v, t->bit)))) {
 		answer1(v, c, 0x01);
 		return;
 	}
@@ -1083,7 +1106,7 @@ static bool step(struct btv *v)
 					continue;
 				}
 				bool turn = (t->flags & LAST) == (v->phase == P_LAST ? LAST : 0);
-				turn = turn && !is_mute(v, t->op);
+				turn = turn && !is_mute(v, t->op) && !stands_in(v, t->op);
 				if (turn && own_first(v, t->op, p + 4, le16(p) - 4u))
 					return true;
 				v->rp += le16(p);
@@ -1390,7 +1413,7 @@ static bool pump(struct btv *v)
 		if (v->hold && v->hold != SEARCHING && advert_send(v))
 			return true;
 		bool said = simple(v, c);
-		if (!said && (is_mute(v, le16(c)) || errdata(v, le16(c)))) {
+		if (!said && (is_mute(v, le16(c)) || errdata(v, le16(c)) || stands_in(v, le16(c)))) {
 			emulate(v, c);
 			said = true;
 		}
