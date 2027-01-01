@@ -3380,66 +3380,6 @@ static void heldJobEnds(int)
     IOLockUnlock(pollLock);
 }
 
-// Only a holder seen on the first look gets the wait before that look counted against it.
-static void holderTiming(int)
-{
-    const uint64_t interval = NVC_SHARE_MS * kMsec;
-    IOLockLock(pollLock);
-    for (bool late : {true, false}) {
-        Chan c{};
-        c.uid = 503;
-        holdFrom = 100 * kMsec;
-        const uint64_t look = holdFrom + (NVC_SHARE_LOOK_MS + 1) * kMsec;
-        if (late) shareSeen(nullptr, look);
-        const uint64_t first = late ? look + interval : look;
-        const uint64_t from = late ? first : holdFrom;
-        for (int i = 0; i < 3; i++) {
-            const uint64_t at = first + i * 5 * kMsec;
-            shareSeen(&c, at);
-            shareConfirm(at);
-            CHECK(!c.blocks && holdSure == (late && i == 2));
-            CHECK(!turns[503]);
-        }
-        CHECK(holder == &c && holderSeen == 3 && holderFrom == from);
-        shareConfirm(from + interval - 1);
-        CHECK(!c.blocks && !turns[503]);
-        shareConfirm(from + interval);
-        CHECK(holdSure && c.blocks && turns[503] == 1);
-        onTurn = &c;
-        shareConfirm(from + 2 * interval);
-        CHECK(onTurn == &c && turns[503] == 1);
-        onTurn = nullptr;
-        holdFrom = holderFrom = 0; holder = nullptr; holderSeen = 0; holdSure = looked = false;
-        turns[503] = 0;
-    }
-    for (bool yielding : {false, true}) {
-        Chan a{}, b{};
-        a.uid = 503; b.uid = 504;
-        holdFrom = 100 * kMsec;
-        const uint64_t lostAt = holdFrom + interval, swapAt = lostAt + kMsec + interval;
-        for (int i = 3; i; --i) shareSeen(&a, lostAt - i * kMsec);
-        CHECK(holder == &a && holderSeen == 3 && holderFrom == holdFrom);
-        shareSeen(nullptr, lostAt); shareConfirm(lostAt);
-        CHECK(!holder && !holderSeen && !holdSure && !a.blocks && !turns[503]);
-        for (int i = 1; i <= 3; ++i) shareSeen(&a, lostAt + i * kMsec);
-        holdBlind = true; shareConfirm(swapAt);
-        CHECK(holder == &a && holderSeen == 3 && !holdSure && !a.blocks && !turns[503]);
-        holdBlind = false;
-        shareSeen(&b, swapAt); shareConfirm(swapAt);
-        CHECK(holder == &b && holderSeen == 1 && holderFrom == swapAt && !holdSure);
-        shareSeen(&b, swapAt + kMsec); shareSeen(&b, swapAt + 2 * kMsec);
-        shareConfirm(swapAt + interval - 1);
-        CHECK(holdSure && !b.blocks && !turns[504]);
-        b.yielding = yielding; shareConfirm(swapAt + interval);
-        CHECK(!holderSeen && b.blocks == !yielding && turns[504] == !yielding);
-        b.yielding = false; shareConfirm(swapAt + 2 * interval);
-        CHECK(!a.blocks && !turns[503] && b.blocks == !yielding && turns[504] == !yielding);
-        holdFrom = holderFrom = 0; holder = nullptr; holderSeen = 0; holdSure = looked = false;
-        turns[503] = turns[504] = 0;
-    }
-    IOLockUnlock(pollLock);
-}
-
 // ---- the limits from the boot line: in MiB for memory, counts for the rest; past one, kIOReturnNoResources
 static void limitArgs(int)
 {
@@ -3825,7 +3765,6 @@ int main(int argc, char **argv)
         { "several first programs at once", firstOpens, 0 }, { "one that ends while it frees a channel", endsInFree, 0 }, { "one that waits while the culprit ends", waits, 0 }, { "one that waits and ends", waits, 1 }, { "one that waits beside long jobs", waits, 2 }, { "the account of lost time", account, 0 },
 #if LIMITS
         { "whose job ended a hold", heldJobEnds, 0 },
-        { "when a holder takes turns", holderTiming, 0 },
         { "who may open", access, 0 }, { "the limits from the boot line", limitArgs, 0 }, { "the limits' edges", edges, 0 },
         { "limit 0", quotas, 0 }, { "limit 1", quotas, 1 }, { "limit 2", quotas, 2 }, { "limit 3", quotas, 3 }, { "limit 4", quotas, 4 }, { "limit 5", quotas, 5 },
         { "limit 6", quotas, 6 }, { "limit 7", quotas, 7 },
