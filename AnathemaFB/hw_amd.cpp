@@ -48,7 +48,8 @@ static const uint64_t kDueNS = 500000000;        // the lamp is tried again this
 static const uint64_t kFirstFrameNS = 2000000000;  // a wake without a new frame is lit all the same after this long: never dark for good
 static const uint64_t kSleepPaintNS = 200000000;   // the PC's sleep waits no longer than this for a black screen
 static const uint64_t kStepNS = 1000000;         // painting in steps: so long with the lock held, every 10 ms
-static const uint64_t kOldHomeNS = 1000000000;   // a display asked for so long ago without a new picture: what is left of the old one is painted over. Where
+static const uint64_t kLastPaintNS = 900000000;   // so much longer than kFirstFrameNS at most: 3 s with the last look and the lamp
+static const uint64_t kOldHomeNS = 800000000;   // a display asked for so long ago without a new picture: what is left of the old one is painted over. Where
                                                  // that memory is slow this may take 1 s longer than kFirstFrameNS, no more
 static Amd *A(FBHW *h) { return (Amd *)h->amd; }
 
@@ -327,8 +328,9 @@ static void firstFrame(FBHW *h)
 		if (!a->fresh && !(a->p.newest == a->p.home && drawn(h))) {
 			// the old one may still be there in part (no time before the sleep), or have been put back
 			if (a->slept && a->p.newest == a->p.home && !h->textOnly && now + kFirstFrameNS - kOldHomeNS >= a->holdNS && !changed(h) && !homeBlack(h)) {
-				if (homeThere(h)) paintOn(h, a->p.home, &a->homeDone, 4 * kLookNS);
-				if (now < a->holdNS + kOldHomeNS) return;
+				if (homeThere(h)) paintOn(h, a->p.home, &a->homeDone, 6 * kLookNS);
+				if (now < a->holdNS + kLastPaintNS) return;     // 3 s are the end, this look and the lamp included
+				FB_LOG("radeon: 3 s without a new picture, %llu of %llu KB of the old one painted over: lit as it is", a->homeDone >> 10, h->surfMax >> 10);
 			}
 			if (now < a->holdNS) return;
 			FB_LOG("radeon: no new picture since the display was asked for: lit without");

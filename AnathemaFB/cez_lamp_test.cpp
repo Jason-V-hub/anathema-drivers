@@ -1,7 +1,7 @@
 // What is seen after the PC's sleep, and after the display's? The pretend Cezanne (cez_panel_test.cpp's fixture) as somebody in front of the panel sees it, looked
 // at after every register write and every step of the clock. In three stretches: until the driver is called (none of its code runs then; the 300 ms are assumed),
 // its wake until the display is to be on, and from there.
-// RED: a picture from before, at any time; anything lit in a background wake; dark for more than 2.1 s after the display was asked for (3.1 s where the memory is slow and the old picture in it); or not the new picture at last.
+// RED: a picture from before, at any time; anything lit in a background wake; dark for more than 2.1 s after the display was asked for (3.0 s where the memory is slow and the old picture in it); or not the new picture at last.
 // BLACK: nothing old, but the panel was lit with nothing to see: by the firmware before the driver runs, or because no new picture came. Counted for itself.
 #include <stdint.h>
 #include <stdlib.h>
@@ -104,7 +104,7 @@ static int run(const Case &k, int *blacks)
 	}
 	live(3000);
 	onStep = nullptr;
-	const int late = litAt ? (int)((litAt - on) / 1000000) : -1, limit = k.frame < 0 ? (perKB && (k.software || k.family == 2) ? 3100 : 2100) : (int)((drawnAt - on) / 1000000) + (k.software ? 100 : 50);
+	const int late = litAt ? (int)((litAt - on) / 1000000) : -1, limit = k.frame < 0 ? (perKB && (k.software || k.family == 2) ? 3000 : 2100) : (int)((drawnAt - on) / 1000000) + (k.software ? 100 : 50);
 	if (k.frame < 0 && late > longest) longest = late;
 	if (k.frame >= 0 && late - (int)((drawnAt - on) / 1000000) > slowest) slowest = late - (int)((drawnAt - on) / 1000000);
 	const bool end = k.frame < 0 || (seen(9) && (external || panel().lamp));
