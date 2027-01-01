@@ -9,6 +9,7 @@ TOP = os.path.dirname(HERE)
 OUT = os.path.abspath(sys.argv[1])
 ONLY = sys.argv[2] if len(sys.argv) > 2 else ''
 FB, LIM, INTEL = 'AnathemaFB/AnathemaFB.cpp', 'AnathemaFB/paint_limit.h', 'AnathemaFB/hw_intel.cpp'
+ID, PANEL, GEN9 = 'AnathemaFB/idisp.cpp', 'AnathemaFB/idisp_panel.cpp', 'AnathemaFB/idisp_gen9.cpp'
 AMD, NV, FW, ASL = 'AnathemaFB/hw_amd.cpp', 'NVClean/src/kext/displaysleep.h', 'AnathemaFB/firmware_dark.cpp', 'AnathemaFB/paint_asleep.h'
 IDISP = ['idisp.cpp', 'idisp_edid.cpp', 'idisp_gen9.cpp', 'idisp_panel.cpp']
 TESTS = {'hsw': ['lock_hsw_test.cpp'] + IDISP, 'bdw': ['lock_bdw_test.cpp'] + IDISP, 'gen9': ['lock_gen9_test.cpp'] + IDISP,
@@ -33,6 +34,10 @@ PLANTS = {
     'not painted at a system sleep': (GLUE, [(FB, '\tdropPicture("system sleep");', '\t')]),
     'no word of a wake in the dark': (GLUE, [(FB, '\toldPicture = !lit;\n', '\tif (lit) oldPicture = false;\n')]),
     'a lit wake still counts as off': (GLUE, [(FB, '\toldPicture = !lit;\n', '\tif (!lit) oldPicture = true;\n')]),
+    'lit by the firmware and left on (HD 4600)': (['hsw'], [(ID, 'all off"); idAllOff(d); }', 'all off"); }')]),
+    'lit by the firmware and left on (HD 6000)': (['bdw'], [(PANEL, '\tif (!lightOff(d)) return false;\n\td->on = true;\n', '\treturn true;\n\td->on = true;\n')]),
+    'lit by the firmware and left on (Gen9)': (['gen9'], [(GEN9, '\tconst bool dark = off(d);\n', '\tconst bool dark = true;\n\td->on = false;\n')]),
+    'nobody asks what the firmware did': (['bdw', 'gen9'], [(ID, '\tif (d->on || !d->g9.armed || ', '\tif (true || ')]),
     'the flipped screen stays (HSW)': (['hsw'], [(FB, '\tif (hw.kind == kFBIntelHSW) intelFlipHome(&hw, true);\n', ''), (INTEL, '\tintelFlipHome(h, false);\n\th->curVisible', '\th->curVisible'),
                                                  (INTEL, '\t\tif (!on) intelFlipHome(h, true); ', '\t\t')]),
     'the flipped screen stays (Gen12)': (['gen12'], [(FB, '\tif (hw.kind == kFBIntelGen12) gen12FlipRestore(&hw); ', '\t')]),
@@ -68,7 +73,9 @@ def overlay(root, files):
         if os.path.islink(p): os.unlink(p)
         os.makedirs(p, exist_ok=True)
     for f, text in files.items():
-        with open(os.path.join(root, f), 'w') as o: o.write(text)
+        p = os.path.join(root, f)
+        if os.path.lexists(p): os.unlink(p)          # a link of an earlier run leads into the sources
+        with open(p, 'w') as o: o.write(text)
     for d in sorted(dirs): link(d)
 
 
@@ -80,6 +87,7 @@ def make(n, name, edits):
         if s.count(old) != 1 and not (len(e) == 4 and s.count(old)): sys.exit(f'{name}: {s.count(old)} times in {f}: {old!r}')
         files[f] = s.replace(old, new)
     root = os.path.join(OUT, f'm{n}')
+    if os.path.lexists(root): sys.exit(f'{root} is there already: a new OUTDIR for each run')
     overlay(root, files)
     for h in ('IOLib', 'IOService', 'IOWorkLoop', 'IOTimerEventSource', 'IODeviceMemory', 'IOMemoryDescriptor', 'IOBufferMemoryDescriptor', 'pci/IOPCIDevice', 'IOReturn', 'IOLocks',
               'IOPlatformExpert', 'IOMessage', 'graphics/IOFramebuffer'):
@@ -101,7 +109,7 @@ def run(job):
     bad = [l for l in r.stdout.splitlines() if l.startswith('LOCK ')]
     first = bad[0][:170] if bad else ''
     if not want: return f'{"ok        " if not r.returncode else "RED       "} {name} / {t} {first}', not r.returncode
-    why = [l for l in bad if re.search(r'old rows|lit and not black|"on" once more', l)]
+    why = [l for l in bad if re.search(r'old rows|lit and not black|stays lit|"on" once more', l)]
     return f'{"caught    " if r.returncode and why else "NOT CAUGHT"} {name} / {t}: {len(bad)} lines, {(why or [first])[0][:170]}', bool(r.returncode and why)
 
 

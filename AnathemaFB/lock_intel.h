@@ -49,10 +49,12 @@ void fbClearSurface(FBHW *, uint64_t) {}
 static IOPCIDevice lockPci;
 static uint32_t shownColour;                    // of the frame that came through the display pipe last
 static std::vector<uint32_t> frame, screenMem;  // the chip's picture when the plane is set to that frame; the firmware's screen
+static std::vector<uint32_t> startMem;          // the same where macOS has a screen of our own: what the start left there, never a desktop
 static const uint32_t *planeScans()
 {
 	const uint32_t at = chipPeek(PLANE_SURF + pipeOff(fb.hw.pipe)) & ~0xfffu;
-	return at == (fb.hw.surfOffset & ~0xfffull) ? (const uint32_t *)fb.fFrameBuffer : frame.data();
+	if (at == (fb.hw.surfOffset & ~0xfffull)) return (const uint32_t *)fb.fFrameBuffer;
+	return I(&fb.hw)->fb && at == (I(&fb.hw)->fwSurf & ~0xfffull) ? startMem.data() : frame.data();
 }
 static void intelUp(FBKind kind, uint16_t device, bool bdw, uint32_t flags)
 {
@@ -89,6 +91,7 @@ static int intelRuns(const char *name, bool (*lit)(), LockPath p, uint64_t measu
 	lock.stride = h->stride / 4; lock.width = m.srcW; lock.rows = m.srcH;
 	lock.card = (const uint8_t *)fb.fFrameBuffer; lock.cardLen = (uint64_t)h->stride * m.srcH;
 	frame.assign((size_t)lock.stride * lock.rows, 0);
+	startMem = frame;
 	lockBad = 0;
 	p.draw = [](uint32_t c) { lockFill(fb.fFrameBuffer, c); };
 	if (p.flip) p.home = [] { intelFlipHome(&fb.hw, true); };

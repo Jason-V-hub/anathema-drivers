@@ -27,7 +27,7 @@ struct LockScreen {
 	// what was seen
 	bool watch = false;
 	const char *during = "";
-	uint64_t looks = 0, litLooks = 0, seenOld = 0, paintNS = 0;
+	uint64_t looks = 0, litLooks = 0, seenOld = 0, paintNS = 0, fwLit = 0;
 	uint32_t gaps = 0;                         // LockPath::gaps that were met
 	char first[260] = "";
 };
@@ -150,8 +150,10 @@ struct LockPath {
 	bool onlyFlipped = false;                  // software's own screen has a run of its own
 	void (*home)() = nullptr;                  // the pipe is given back: software draws again
 	void (*frames)() = nullptr;                // a few refreshes go by
+	bool firmwareOnly = false;                 // without that light there is no picture after a system sleep, and nothing to test
 	bool plain = false;                        // the output is never dark (a VM's window): a late frame is on show until "on" has painted
 	void (*slept)() = nullptr;                 // what a system sleep does to the chip; null: no system sleep on this path
+	void (*firmware)() = nullptr;              // after slept: the PC's firmware lights the screen by itself, with the picture memory it had at the start, before macOS runs
 #ifdef LOCK_OWN
 	const volatile void *(*soft)();            // software's screen
 	void (*off)();
@@ -179,11 +181,13 @@ static const uint64_t kLockSlow = 160000;                           // ns: a Rad
 #define LOCK_LATE(s) (1u << (s))
 #define LOCK_ANY(s) (1u << ((s) + 4) | LOCK_LATE(s))
 #define LOCK_SLOW(s) (1u << ((s) + 8))
+// what the firmware has lit stays lit in a wake in the dark, and what macOS draws in it is seen
+static const uint32_t kLockGapLit = 1u << 12;
 
-static void lockRound(const LockPath &p, LockSleep how, bool flipped, bool late, uint64_t *paint)
+static void lockRound(const LockPath &p, LockSleep how, bool flipped, bool late, bool firmware, uint64_t *paint)
 {
-	char what[140];
-	snprintf(what, sizeof what, "%s%s%s", kLockSleeps[how], flipped ? ", flipped screen" : "", late ? ", late frame" : "");
+	char what[170];
+	snprintf(what, sizeof what, "%s%s%s%s", kLockSleeps[how], flipped ? ", flipped screen" : "", late ? ", late frame" : "", firmware ? ", lit by the firmware" : "");
 	lock.during = what;
 	lock.watch = false;
 	lock.seenOld = 0;
@@ -194,21 +198,40 @@ static void lockRound(const LockPath &p, LockSleep how, bool flipped, bool late,
 	if (!lock.lit() || lockRows(kOld) != lock.rows) { LOCK_BAD("%s: the desktop isn't shown before the sleep (%slit, %u of %u rows), nothing is tested", what, lock.lit() ? "" : "not ", lockRows(kOld), lock.rows); return; }
 	if (how != kLockStraightDark) p.off();
 	if (p.frames) p.frames();
+	if (firmware && late && how != kLockStraightDark) {       // one more frame on the way into the sleep: the firmware would show it
+		p.draw(kOld);
+		if (flipped) p.flip(kOld);
+		if (p.frames) p.frames();
+	}
 	if (how != kLockDisplay) { p.sleep(); p.slept(); }
+	if (firmware) {
+		p.firmware();
+		if (!lock.lit()) { LOCK_BAD("%s: the firmware doesn't light the screen, nothing is tested", what); return; }
+		lock.fwLit++;
+	}
 	// gone when the screen goes off already, in software's screen and in what the chip has: whatever lights it behind our back doesn't show it
 	const uint32_t lateBit = LOCK_LATE(how), anyBit = 1u << (how + 4), slowBit = LOCK_SLOW(how);
-	if (!(p.gaps & anyBit)) {
+	// the frame after "off" and memory too slow for all of it on the way into the sleep: as listed
+	if (firmware && late && p.gaps & slowBit && lock.nsPerKB == kLockSlow && lockRowsAt((const uint32_t *)p.soft(), kOld)) {
+		if (!(lock.gaps & slowBit)) printf("%s: KNOWN GAP: %s: a frame drawn after \"off\" is left in the memory\n", lock.name, what);
+		lock.gaps |= slowBit;
+	} else if (!(p.gaps & anyBit)) {
 		if (const uint32_t n = lockRowsAt((const uint32_t *)p.soft(), kOld)) LOCK_BAD("%s: %u of %u old rows are in the memory after \"off\"", what, n, lock.rows);
 		if (const uint32_t n = lockRows(kOld)) LOCK_BAD("%s: the chip has %u of %u old rows after \"off\"", what, n, lock.rows);
 		if (lock.lit() && lockRows(0) != lock.rows) LOCK_BAD("%s: lit and not black after \"off\"", what);
 	}
 	lock.watch = true;
-	lockLook("off");
+	lockLook(firmware ? "the firmware has lit the screen" : "off");
 	if (how != kLockDisplay) {
 		const uint64_t t0 = lock.paintNS;
 		p.wake(how == kLockSystem);
 		*paint = lock.paintNS - t0;
 		lockLook("the system is awake");
+		// macOS draws in a wake in the dark: whoever lit the screen, the driver has made it dark by now
+		if (how != kLockSystem && !p.plain && lock.lit()) {
+			if (firmware && p.gaps & kLockGapLit) { if (!(lock.gaps & kLockGapLit)) printf("%s: KNOWN GAP: %s: the screen stays lit\n", lock.name, what); lock.gaps |= kLockGapLit; }
+			else LOCK_BAD("%s: the screen stays lit in a wake in the dark", what);
+		}
 	}
 	if (late) {
 		if (p.plain) lock.watch = false;
@@ -229,7 +252,7 @@ static void lockRound(const LockPath &p, LockSleep how, bool flipped, bool late,
 	if (p.frames) p.frames();
 	lockLook("on, nothing new drawn yet");
 	lock.watch = false;
-	const uint32_t is = !late ? anyBit : p.gaps & lateBit || lock.nsPerKB != kLockSlow ? lateBit : slowBit;
+	const uint32_t is = firmware && p.gaps & kLockGapLit ? kLockGapLit : !late ? anyBit : p.gaps & lateBit || lock.nsPerKB != kLockSlow ? lateBit : slowBit;
 	if (lock.seenOld && p.gaps & is) {
 		if (!(lock.gaps & is)) printf("%s: KNOWN GAP: %s\n", lock.name, lock.first);
 		lock.gaps |= is;
@@ -259,19 +282,22 @@ static int lockRun(const LockPath &p, uint64_t measured, LockGap gap)
 		lock.nsPerKB = i ? kLockSlow : measured;
 		for (int f = p.onlyFlipped; f <= (p.flip ? 1 : 0); f++) for (int late = 0; late < 2; late++) for (int s = 0; s <= (p.slept ? 3 : 0); s++) {
 			if (s == kLockSystem && late) continue;          // nobody draws while the PC sleeps
-			uint64_t t = 0;
-			lockRound(p, (LockSleep)s, f, late, &t);
-			if (t > worst[i]) worst[i] = t;
+			for (int fw = p.firmwareOnly && s != kLockDisplay; fw <= (p.firmware && s != kLockDisplay ? 1 : 0); fw++) {
+				uint64_t t = 0;
+				lockRound(p, (LockSleep)s, f, late, fw, &t);
+				if (t > worst[i]) worst[i] = t;
+			}
 		}
 	}
 	printf("%s: %llu looks, %llu of them at a lit screen; \"on\" paints %.1f ms as measured, %.1f ms with slow memory (pretend clock)\n", lock.name,
 	       (unsigned long long)lock.looks, (unsigned long long)lock.litLooks, (double)worst[0] / 1e6, (double)worst[1] / 1e6);
 	if (!lock.litLooks) LOCK_BAD("never looked at a lit screen");
+	if (p.slept) printf("%s: lit by the firmware before the driver wakes: %llu rounds\n", lock.name, (unsigned long long)lock.fwLit);
 	const LockGap is = worst[0] > kLockPaintMax ? kLockGapAlways : worst[1] > kLockPaintMax ? kLockGapSlow : kLockNoGap;
 	if (is > gap) LOCK_BAD("\"on\" paints more than 100 ms%s", is == kLockGapSlow ? " when the memory is slow" : "");
 	else if (is < gap) LOCK_BAD("a known gap (time to paint) is closed: take it off the list");
 	else if (is) printf("%s: KNOWN GAP: \"on\" paints more than 100 ms%s\n", lock.name, is == kLockGapSlow ? " when the memory is slow" : "");
-	const uint32_t want = p.gaps & (p.slept ? 0xfff : 0x111);
+	const uint32_t want = p.gaps & (p.slept ? 0x1fff : 0x111);
 	if (lock.gaps != want) LOCK_BAD("a known gap (the old picture, %x) is closed: take it off the list", want & ~lock.gaps);
 	printf("%s: %s\n", lock.name, lockBad ? "FAILED" : "ok");
 	return lockBad != 0;

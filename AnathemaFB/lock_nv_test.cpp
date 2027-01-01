@@ -75,7 +75,8 @@ struct SleepIo {
 	bool lit() { return true; }
 	bool keeps() { return nv.keeps; }
 	void rest() { head(false); nv.running = false; }
-	bool again(bool) { nv.running = true; if (!nv.staysDark) head(true); return true; }
+	// NVKMS's resume shuts every head down first, those the card's own firmware has lit too (nvResumeDevEvo)
+	bool again(bool) { nv.running = true; if (nv.lit) head(false); if (!nv.staysDark) head(true); return true; }
 	void hold() {}
 	void release() {}
 	void displayOff() { head(false); }
@@ -121,6 +122,10 @@ static int run(const char *name, bool sleeps, bool keeps)
 	p.sleep = [] { power(0); };
 	p.wake = [](bool lit) { power(lit ? 2 : 1); };
 	if (sleeps) p.slept = [] {};
+	// the worst case: where its picture lies in the card's memory isn't known, here it is software's screen
+	if (sleeps) p.firmware = [] { nv.second = nv.waits = false; nv.lit = true; };
+	// nvc_sleep=1 leaves the card stopped in a wake in the dark, and only NVIDIA's own code could switch its heads off: no cure yet
+	if (sleeps && !keeps) p.gaps = kLockGapLit;
 	return lockRun(p, 2200, kLockGapSlow);         // 8100 KB in 18 ms, the slowest display sleep measured on a card
 }
 

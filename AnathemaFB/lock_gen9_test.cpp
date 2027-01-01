@@ -43,8 +43,10 @@ int main()
 		CHECK(monitorLit());
 		LockPath p = {};
 		p.plain = !w.flags;                            // nothing of ours switches it off
+		p.slept = [] { const double us = chip.us; chip = sim::nothing(sim::kReset, 2, false); chip.us = us; };
+		p.firmware = [] { const double us = chip.us; chip = sim::shown(2, (sim::Kind)-1); chip.us = us; };
 		// with 64 alone, or nothing, a chip that lost its clocks in a system sleep isn't started again: no picture, no test
-		if (w.flags & kANFBModes) p.slept = [] { const double us = chip.us; chip = sim::nothing(sim::kReset, 2, false); chip.us = us; };
+		p.firmwareOnly = !(w.flags & kANFBModes);
 		r |= intelRuns(w.name, monitorLit, p, 55, kLockGapSlow);      // the HD 4600's time: none measured here
 	}
 	return r;

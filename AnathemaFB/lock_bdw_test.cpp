@@ -37,6 +37,7 @@ int main()
 		LockPath p = {};
 		p.plain = stays;                               // anfbbdw=2, the default: the panel stays on, and this Mac doesn't go to sleep
 		if (!stays) p.slept = [] { chip.sleepLoses(); };
+		p.firmware = [] { const uint64_t now = chip.now; chip = Chip{}; laptop(&chip); chip.now += now; chip.powerAt = now; };
 		r |= intelRuns(stays ? "HD 6000, the panel stays on" : "HD 6000, the panel goes off", panelLit, p, 55, kLockGapSlow);      // the HD 4600's time: none measured here
 		if (chip.broke || chip.foul) { printf("FAILED: the chip's rules: %s, touched %05x\n", chip.broke ? chip.broke : "-", chip.foulAt); r = 1; }
 	}

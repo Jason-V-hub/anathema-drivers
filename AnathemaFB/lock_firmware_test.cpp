@@ -96,6 +96,7 @@ static int run(const char *name, uint64_t perKB, LockGap gap)
 	p.on = [] { power(2); };
 	p.frames = [] { waitMS(50); };
 	p.slept = [] {};
+	p.firmware = [] {};                                // lit all the time here; it shows the same memory again
 	p.sleep = [] { power(0); };
 	p.wake = [](bool lit) { power(lit ? 2 : 1); };
 	// a wake leaves what it can't paint in its time

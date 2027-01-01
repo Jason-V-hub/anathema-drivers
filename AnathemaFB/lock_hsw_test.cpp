@@ -42,13 +42,23 @@ static uint64_t chipUs() { return (uint64_t)chip.us; }
 
 static bool monitorLit() { return chip.runs() && chip.get(0x70180) >> 31; }
 
+// a chip fresh from its reset, with its monitor on the same socket; the firmware lights it as at the start
+static bool byDP;
+static void firmwareAgain()
+{
+	sim::Sim c;
+	c.us = chip.us; c.frames = chip.frames; c.edidPin = chip.edidPin; c.dpcd[0] = 0x11; c.dpcd[1] = 10; c.dpcd[2] = 0x82;
+	sim::firmware(&c, byDP);
+	chip = c;
+}
+
 int main()
 {
 	(void)sim::idisp_main;
 	int r = 0;
 	for (int dp = 0; dp < 2; dp++) {
 		chip = sim::Sim{};
-		sim::firmware(&chip, dp);
+		sim::firmware(&chip, byDP = dp);
 		chip.edidPin = 5;                              // port B's
 		chip.dpcd[0] = 0x11; chip.dpcd[1] = 10; chip.dpcd[2] = 0x82;      // a monitor with two lanes of 2.7 GHz
 		intelUp(kFBIntelHSW, 0x0412, false, kANFBModes);
@@ -56,6 +66,7 @@ int main()
 		LockPath p = {};
 		p.flip = intelFlips;
 		p.slept = [] { };
+		p.firmware = firmwareAgain;
 		r |= intelRuns(dp ? "HD 4600, DisplayPort" : "HD 4600, HDMI", monitorLit, p, 55, kLockGapSlow);      // 8100 KB in 0.44 ms on the real chip
 	}
 	chip = sim::Sim{};
@@ -65,5 +76,9 @@ int main()
 	LockPath p = {};
 	p.plain = true;                                        // the firmware's timing: nothing of ours switches the output off
 	p.flip = intelFlips;
+	byDP = false;
+	p.slept = [] { };
+	p.firmware = firmwareAgain;
+	p.firmwareOnly = true;
 	return r | intelRuns("HD 4600, the firmware's picture", monitorLit, p, 55, kLockGapSlow);
 }
