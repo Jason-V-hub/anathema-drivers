@@ -1,27 +1,44 @@
-1554	JOBS=2 test/mutants_sae.sh
-948	test/mutants_pmf_drv.sh
-689	PART=2/4 test/mutants_wpa3_qwx.sh
-677	PART=3/4 test/mutants_wpa3_qwx.sh
-671	PART=1/4 test/mutants_wpa3_qwx.sh
-598	PART=2/4 test/mutants_wpa3_mt76.sh
-574	PART=1/4 test/mutants_wpa3_mt76.sh
-502	PART=3/4 test/mutants_wpa3_mt76.sh
-495	PART=4/4 test/mutants_wpa3_mt76.sh
-450	test/mutants_groupkey.sh
-293	test/mutants_btm.sh iwl
-273	test/mutants_ask_iwl.sh
-197	test/mutants_rekey.sh
-190	test/mutants_stall.sh
-190	test/mutants_iwl_pieces.sh
-186	test/mutants_btm.sh qwx
-179	test/mutants_btm.sh mt76
-141	test/mutants_storm.sh
-135	test/mutants_lost_qwx.sh
-135	test/mutants_lost.sh
-113	test/mutants_pieces.sh
-85	test/mutants_hole.sh
-79	test/mutants_stall_qwx.sh
-79	test/mutants_secrets.sh INTEL iwl
-52	test/mutants_start.sh
-20	test/mutants_pmf.sh
-18	test/card_back.sh
+1423	test/mutants_pmf_drv.sh
+1293	PART=4/4 test/mutants_wpa3_qwx.sh
+2410	JOBS=2 test/mutants_sae.sh
+1169	test/mutants_master.sh
+1066	PART=1/2 test/mutants_7000.sh
+1066	PART=2/2 test/mutants_7000.sh
+987	PART=2/4 test/mutants_wpa3_qwx.sh
+965	PART=3/4 test/mutants_wpa3_qwx.sh
+962	PART=1/4 test/mutants_wpa3_qwx.sh
+940	test/mutants_bz.sh
+931	PART=2/4 test/mutants_wpa3_mt76.sh
+882	PART=1/4 test/mutants_wpa3_mt76.sh
+868	test/join_tries.sh
+770	PART=1/2 test/nomem_qwx.sh
+770	PART=2/2 test/nomem_qwx.sh
+729	PART=3/4 test/mutants_wpa3_mt76.sh
+704	PART=4/4 test/mutants_wpa3_mt76.sh
+651	test/mutants_leave.sh
+607	test/mutants_groupkey.sh
+437	test/mutants_btm.sh iwl
+431	test/mutants_ring.sh
+421	test/mutants_ask_iwl.sh
+307	test/mutants_rekey.sh
+275	test/mutants_stall.sh
+261	test/mutants_iwl_pieces.sh
+260	test/mutants_keyreset.sh INTEL iwl
+255	test/mutants_btm.sh qwx
+251	test/mutants_btm.sh mt76
+200	test/mutants_storm.sh
+193	test/mutants_lost.sh
+182	test/mutants_lost_qwx.sh
+173	test/mutants_report.sh INTEL iwl
+154	test/mutants_keyreset.sh QUALCOMM qwx
+152	test/mutants_qwx_pieces.sh
+151	test/mutants_pieces.sh
+116	test/mutants_secrets.sh INTEL iwl
+112	test/mutants_hole.sh
+111	test/mutants_stall_qwx.sh
+70	test/mutants_start.sh
+68	test/mutants_report.sh MEDIATEK mt76
+51	test/mutants_secrets.sh MEDIATEK mt76
+47	test/mutants_secrets.sh QUALCOMM qwx
+26	test/mutants_pmf.sh
+25	test/card_back.sh

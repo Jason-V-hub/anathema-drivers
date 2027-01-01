@@ -24,7 +24,7 @@ name_of() {	# COMMAND as later holds it: its name, the same on every computer
 	for w; do case $w in env | bash | *.o | OBJS=* | OBJS_MT=* | OBJS_QWX=* | OI=* | OM=* | OQ=* | OR=* | INC=* | NOINC=*) ;; *) what+="${what:+ }$w" ;; esac; done
 	printf '%s' "$what"
 }
-# LATER becomes share k of n: longest first, each to the share with the least so far (list_times: seconds of one processor; not in it: 300).
+# LATER becomes share k of n: longest first, each to the share with the least so far (list_times: seconds on GitHub's runner; not in it: 300).
 # Every list is in exactly one share, a new one too
 share() {	# k n
 	local i w name secs load=() least j

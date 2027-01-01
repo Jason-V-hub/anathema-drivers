@@ -285,7 +285,7 @@ for x in RINGS IMAGE; do
 done
 later qwx env NOINC=$t/noinc bash test/mutants_qwx_pieces.sh
 # no memory for the Qualcomm card's rings and buffers: each request refused once (qwx_xnu.c: its packets and its memory)
-later qwx env NOINC=$t/noinc bash test/nomem_qwx.sh
+for p in 1 2; do later qwx env NOINC=$t/noinc PART=$p/2 bash test/nomem_qwx.sh; done
 later all env OI="$OI" OM="$OM" OQ="$OQ" OR= INC=$t/rekey bash test/mutants_master.sh
 # the Bz transport (BE200, BE201) on a made-up chip: start, stop, power loss, no answer, all ones
 tst clang++ -std=gnu++17 $CF -O1 -w -fno-access-control -I"$t/rekey" -Isrc/crypto -Isrc/iwl test/host/test_bz.cpp $OI -o "$t/test_bz"
@@ -298,7 +298,7 @@ tst clang++ -std=gnu++17 $CF -O1 -w -fno-access-control -I"$t/rekey" -Isrc/crypt
 ASAN_OPTIONS=detect_leaks=0 tst "$t/test_country"
 later iwl env OBJS="$OI" INC=$t/rekey bash test/mutants_bz.sh
 # the 7000 family: power, firmware, commands held awake, NVM, scan
-later iwl env OBJS="$OI" bash test/mutants_7000.sh
+for p in 1 2; do later iwl env OBJS="$OI" PART=$p/2 bash test/mutants_7000.sh; done
 # every byte that a card is given has been written by somebody
 tst bash test/unset.sh
 # both front ends match the same cards, each Intel one has a row
