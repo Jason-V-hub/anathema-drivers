@@ -27,6 +27,9 @@ echo "== desktop display register layouts"
 echo "== SDMA copies against the AMD writers"
 python3 -IB "$T/xtx/compare_sdma.py"
 
+echo "== pending jobs on close"
+CC="$CC" bash "$T/run_close_scan.sh"
+
 echo "== rules of single files"
 cd "$T"
 for t in screens_test gate_rules smu_rules; do

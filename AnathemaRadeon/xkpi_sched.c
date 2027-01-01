@@ -869,7 +869,7 @@ let_go(struct xkpi_app *a)
 void
 xkpi_app_close(struct amdgpu_device *adev, struct xkpi_app *a)
 {
-	uint64_t t0 = xb_uptime_ns(), t;
+	uint64_t t0 = xb_uptime_ns(), t, scanned = 0;
 	unsigned long f;
 	int i, n, marked = 0;
 
@@ -891,6 +891,7 @@ xkpi_app_close(struct amdgpu_device *adev, struct xkpi_app *a)
 			mark_guilty(a->fpriv);
 			the_dev = adev;
 			schedule_delayed_work(&kill_work, 0);
+			scanned = t;
 			marked = 1;
 		} else if (marked && (n == 0 || lost || t > 3000000000ull)) {
 			if (n != 0 && !lost)
@@ -900,6 +901,13 @@ xkpi_app_close(struct amdgpu_device *adev, struct xkpi_app *a)
 			if (n != 0 && !lost)
 				printf("AnathemaRadeon: %d jobs of process %d are still on the chip after three seconds\n", n, a->pid);
 			break;
+		} else if (marked && t - scanned >= 20000000ull) {
+			/* on_rings counts every unfinished job of this connection. A finished
+			 * head awaiting removal can hide one from kill_heads, ending the scan.
+			 * While close still sees work, ask again at the slow scan interval.
+			 * Only the worker decides which head, if any, belongs to us. */
+			schedule_delayed_work(&kill_work, 0);
+			scanned = t;
 		}
 again:
 		xb_sleep_ns(1000000);
