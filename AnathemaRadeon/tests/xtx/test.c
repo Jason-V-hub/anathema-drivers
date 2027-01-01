@@ -7,9 +7,10 @@
 enum scenario { OK,PROBE,IGPU,NO_RING,NO_BLOCKS,FAIL_DEVICE,FAIL_GFX,FAIL_DMA,
     WRONG_ENGINE,MISSING_IP,MIXED_IP,WRONG_BOARD,SHORT_VM,BAD_ALIGN,
     ZERO_VM_ALIGN,LARGE_VM_ALIGN,ODD_VM_ALIGN,ALIAS,CPU_ALIAS,MAP_NULL,NO_LIST,
-    RESET_AFTER_LIST,QUERY_ERROR_AFTER_LIST,HANG_AFTER_LIST,NO_FENCE,MAX_FENCE,TIMEOUT,RESET,NO_OP,SHORT_COPY,
+    RESET_AFTER_LIST,QUERY_ERROR_AFTER_LIST,HANG_AFTER_LIST,NO_FENCE,MAX_FENCE,TIMEOUT,TIMEOUT_COPIED,RESET,NO_OP,SHORT_COPY,
     SOURCE_HIT,GUARD_HIT,COMMAND_HIT,UNMAP_FAIL,COUNT };
 static enum scenario test;
+static unsigned busy_fence(void) { return test==TIMEOUT || test==TIMEOUT_COPIED; }
 static unsigned created,mapped,released,submitted,waited;
 static struct drm_amdgpu_gem_va views[NOBJ];
 static unsigned fail_object;
@@ -137,7 +138,8 @@ static int call(int fd,unsigned long cmd,void *arg) {
         union drm_amdgpu_wait_cs *w=arg;
         assert(submitted && !waited++ && w->in.ctx_id==17 && w->in.handle==42);
         assert(w->in.ip_type==AMDGPU_HW_IP_DMA && !w->in.ring && w->in.timeout>ticks());
-        w->out.status=test==TIMEOUT;
+        // TIMEOUT_COPIED makes the whole payload visible without completion.
+        w->out.status=busy_fence();
         if (test==TIMEOUT || test==NO_OP) return 0;
         uint32_t p[8]; memcpy(p,data[IB],sizeof p);
         assert(p[0]==1 && !p[2] && !p[7] && p[1]+1==XTX_BYTES);
@@ -177,6 +179,11 @@ int main(void) {
         if (test==RESET_AFTER_LIST || test==QUERY_ERROR_AFTER_LIST || test==HANG_AFTER_LIST) {
             assert(list_ready && released==NOBJ && !submitted && !waited);
             assert(e && !strcmp(e,"context check failed before submission"));
+        }
+        if (busy_fence()) {
+            assert(e && !strcmp(e,"fence wait failed or timed out"));
+            assert(submitted==1 && waited==1 && mapped==NOBJ && released==NOBJ);
+            assert(!xtx_check(data[SOURCE],data[DEST],0x12597631u+test,test==TIMEOUT_COPIED));
         }
         if (test==UNMAP_FAIL) {
             assert(released==NOBJ && e && !strcmp(e,"CPU mapping release failed"));

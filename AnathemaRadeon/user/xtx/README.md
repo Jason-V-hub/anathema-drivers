@@ -36,14 +36,16 @@ submission-copy function, gate rules and andrm library with test doubles.
 
 - Check 52 encoder plans and 160 refusals across SDMA 5.2 and 6.0.
 - Exercise 10 valid and 14 rejected submission copies. Count all 23 frees.
-- Exercise 34 mock transports, including rejected VM alignments of 0,
+- Exercise 35 mock transports, including rejected VM alignments of 0,
   3,072 and 8,192 bytes, failed queries, all-zero IP replies,
   an aliased mapping, a missing command-buffer mapping, invalid fence
-  values, a timeout, a reset, an unmap failure and corrupted bytes.
-- Replay 32 cases through andrm with simulated IOKit calls. The two direct
+  values, a reset, an unmap failure and corrupted bytes. A timeout must
+  fail both with an untouched destination and with all 56 KiB visible.
+- Replay 33 cases through andrm with simulated IOKit calls. The two direct
   pointer failures stay in the transport test. The replay separately
   checks 11 service or identity refusals and fails each of the three
-  mappings before any submission.
+  mappings before any submission. Both timeout cases require a busy
+  final poll, a clean close and exit status 3.
 - Exercise four more fence cases through andrm. A final poll can report
   completion, but a one-byte short copy must still fail verification.
   A transport error ends the wait immediately. A timeout remains the
