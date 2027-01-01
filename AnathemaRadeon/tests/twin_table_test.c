@@ -52,6 +52,13 @@ int main(void)
 	twin_gone(&t, &ws); drain(); CHECK(alive == 0);				/* died in the middle */
 	CHECK(frame(20, 3 * S, &c) == TWIN_NONE && frame(7, 3 * S, &c) == TWIN_NONE);
 	twin_gone(&t, &ws);
+	frame(30, 3 * S, &c); frame(31, 3 * S, &c);				/* a surface whose frames are all dropped: the others are still known */
+	for (uint64_t i = 1; i < 40; i++) { frame(32, 3 * S + i, &c); twin_missed(&t, 32); }
+	for (uint64_t i = 1; i < 40; i++) twin_frame(&t, 33, ROW, H, i & 1, 3 * S + i, &c);
+	CHECK(twin_state(&t, &ws, 30, 4 * S) == TWIN_SHOWN && twin_state(&t, &ws, 31, 4 * S) == TWIN_SHOWN);
+	for (uint32_t i = 40; i < 46; i++) frame(i, 4 * S, &c);			/* eight at most, the oldest goes */
+	frame(31, 4 * S, &c); frame(46, 5 * S, &c);
+	CHECK(twin_state(&t, &ws, 30, 5 * S) == 0 && twin_state(&t, &ws, 31, 5 * S) == TWIN_SHOWN && twin_state(&t, &ws, 40, 5 * S) == TWIN_SHOWN);
 	CHECK(twin_set(&t, &ws, 7, SIZE, ROW + 4, &c, 3 * S) == TWIN_BAD && twin_set(&t, &ws, 7, ROW - 64, ROW, &c, 3 * S) == TWIN_BAD &&
 	    twin_set(&t, &ws, 7, TWIN_LARGEST + 1, ROW, &c, 3 * S) == TWIN_BAD && twin_set(&t, &ws, 0, SIZE, ROW, &c, 3 * S) == TWIN_BAD);
 

@@ -46,4 +46,8 @@ mutant "a failed copy is shown again" "	if (i >= 0)
 mutant "the old ones pile up" "if (t->ndead >= TWIN_SLOTS)" "if (0)"
 mutant "the screen's light wakes the chip" "t->off &= ~off;" "t->off = 0; (void)off;"
 mutant "the processor copies old pages" "return (twin_slot(t, sid) >= 0);" "return (0);"
+mutant "dropped frames push the others out" "t->seen[k].sid = 0, t->seen[k].at = 0;" "t->seen[k].sid = 0;"
+mutant "frames that don't fit push the others out" "fits ? now : 0;" "now;"
+mutant "a program that ended leaves its places taken" "t->seen[k].at = t->seen[k].sid = 0;" "t->seen[k].sid = 0;"
+mutant "not the oldest goes" "t->seen[k].at < t->seen[old].at" "t->seen[k].at > t->seen[old].at"
 echo "twin table: $n planted mistakes found"
