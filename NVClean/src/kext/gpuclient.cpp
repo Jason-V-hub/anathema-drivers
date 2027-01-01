@@ -624,6 +624,23 @@ static int shareAsk(Chan *c, int on)
     IOLockWakeup(pollLock, &c->sharing, false);
     return r;
 }
+static void shareSeen(Chan *seen, uint64_t now)
+{
+    if (seen && seen == holder) holderSeen++;
+    else { holderFrom = looked ? now : holdFrom; holder = seen; holderSeen = seen ? 1 : 0; }
+    looked = true;
+}
+// It is that one: found there three times in a row, last by the question asked now. One that came during the wait starts taking turns only once its own
+// part of it reaches the limit: what came before is not its doing. Called with each question that finds it, so not for one that has gone meanwhile
+static void shareConfirm(uint64_t now)
+{
+    if (!holdFrom || holdBlind || !holder || holderSeen < 3 || now < holdFrom + NVC_SHARE_MS * kMsec) return;
+    if (!holdSure) { holdSure = true; after = nullptr; }
+    holderTill = now;
+    if (now < holderFrom + NVC_SHARE_MS * kMsec) return;
+    holderSeen = 0;                    // consume this observation only once
+    if (!holder->yielding) blocksLocked(holder);        // off already now: its next job, queued behind this one, must not start
+}
 static void shareLook(void)
 {
     Chan *seen = nullptr, *next = nullptr;      // at work; at work or the next one
@@ -666,7 +683,7 @@ static void shareLook(void)
     // An end that isn't looked at yet: the poller is next
     if (seen && nvc_accel_chan_completed(seen->nv) != seen->jobDone) { IOLockWakeup(pollLock, &pollEvent, false); return; }
     if (holdSure) {
-        if (seen == holder) { holderTill = asked; after = nullptr; }
+        if (seen == holder) { holderTill = asked; after = nullptr; shareConfirm(asked); }
         else if (seen && seen != after) after = seen;
         else if (seen) {
             // Its job is over, though its end isn't written: that comes when its channel is let on again. Or it has more pieces, and one of another is in
@@ -677,12 +694,8 @@ static void shareLook(void)
         }
         return;
     }
-    if (seen && seen == holder) holderSeen++;
-    else { holderFrom = looked ? mk_now_ns() : holdFrom; holder = seen; holderSeen = seen ? 1 : 0; }
-    looked = true;
-    if (!holder || holderSeen < 3 || asked < holdFrom + NVC_SHARE_MS * kMsec) return;
-    holdSure = true; holderTill = asked; after = nullptr;
-    if (!holder->yielding) blocksLocked(holder);        // off already now: its next job, queued behind this one, must not start
+    shareSeen(seen, mk_now_ns());
+    shareConfirm(asked);
 }
 // Is another channel at work on the card? c is kept meanwhile. Nor is anybody asked here who waits at a gate: in a pause that may be all of them
 static bool othersAtWork(Chan *c)
