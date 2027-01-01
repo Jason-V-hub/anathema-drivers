@@ -15,17 +15,17 @@ IDISP = ['idisp.cpp', 'idisp_edid.cpp', 'idisp_gen9.cpp', 'idisp_panel.cpp']
 TESTS = {'hsw': ['lock_hsw_test.cpp'] + IDISP, 'bdw': ['lock_bdw_test.cpp'] + IDISP, 'gen9': ['lock_gen9_test.cpp'] + IDISP,
          'amd': ['lock_amd_test.cpp', 'adisp.cpp', 'adisp_edid.cpp'], 'virtio': ['-Ihosttest', 'lock_virtio_test.cpp', 'edid.cpp'],
          'nv': ['lock_nv_test.cpp'], 'firmware': ['lock_firmware_test.cpp'], 'gen12': ['lock_gen12_test.cpp']}
-GLUE = ['hsw', 'bdw', 'gen9', 'amd', 'virtio']
+GLUE = ['hsw', 'bdw', 'gen9', 'virtio']         # dropPicture paints; the Radeon leaves it alone and paints by itself (firstFrame), its mistakes are below
 DISPLAY = GLUE + ['gen12']                     # a display sleep; Gen12 has no system sleep and its output stays on
-CARDS = ['hsw', 'bdw', 'gen9', 'amd']           # an output that goes dark; virtio's window never does, so there "after the light" is nothing
+CARDS = ['hsw', 'bdw', 'gen9']           # an output that goes dark; virtio's window never does, so there "after the light" is nothing
 DROP = '\tif (!on || oldPicture) dropPicture(on ? "display on" : "display asleep");\n'
 
 # name: tests that must notice, [(file, old text, new text)]. The old text must be there exactly once
 PLANTS = {
     'nothing': ([], []),
     'painted after the light': (CARDS, [(FB, DROP, '\tconst bool after = on && oldPicture;\n\tif (!on) dropPicture("display asleep");\n'),
-                                        (FB, '\t\tif (displayOn && amdPower(&hw, on)) FB_LOG("radeon: display %s", on ? "on" : "asleep");\n\t}\n',
-                                         '\t\tif (displayOn && amdPower(&hw, on)) FB_LOG("radeon: display %s", on ? "on" : "asleep");\n\t}\n\tif (after) dropPicture("display on");\n')]),
+                                        (FB, '\t\tif (displayOn && amdPower(&hw, on)) FB_LOG("radeon: display %s", on ? "on, lit with the first new picture" : "asleep");\n\t\tif (on && refreshTimer) refreshTimer->setTimeoutMS(1);     // looks for it\n\t}\n',
+                                         '\t\tif (displayOn && amdPower(&hw, on)) FB_LOG("radeon: display %s", on ? "on, lit with the first new picture" : "asleep");\n\t\tif (on && refreshTimer) refreshTimer->setTimeoutMS(1);     // looks for it\n\t}\n\tif (after) dropPicture("display on");\n')]),
     'nothing painted': (DISPLAY + ['nv'], [(LIM, '\t\tmemset((void *)(p + done), 0, (size_t)n);\n', '')]),
     'half painted': (DISPLAY + ['nv'], [(LIM, '\twhile (done < bytes) {\n\t\tconst uint64_t n = bytes - done', '\twhile (done < bytes / 2) {\n\t\tconst uint64_t n = bytes - done')]),
     'last step not painted': (DISPLAY + ['nv'], [(LIM, '\twhile (done < bytes) {\n\t\tconst uint64_t n = bytes - done', '\twhile (done + kPaintStep < bytes) {\n\t\tconst uint64_t n = bytes - done')]),
@@ -42,6 +42,9 @@ PLANTS = {
                                                  (INTEL, '\t\tif (!on) intelFlipHome(h, true); ', '\t\t')]),
     'the flipped screen stays (Gen12)': (['gen12'], [(FB, '\tif (hw.kind == kFBIntelGen12) gen12FlipRestore(&hw); ', '\t')]),
     'the flipped screen stays (Radeon)': (['amd'], [(AMD, 0, 'a->p.newest = a->p.home;', '')]),
+    'Radeon: nothing painted': (['amd'], [(AMD, 'if (homeThere(h)) paintOn(h, a->p.home, &a->homeDone, 6 * kLookNS);', '')]),
+    'Radeon: painted only after a sleep of the PC': (['amd'], [(AMD, '\t\t\tif (a->p.newest == a->p.home && !h->textOnly && now +', '\t\t\tif (a->slept && a->p.newest == a->p.home && !h->textOnly && now +')]),
+    'Radeon: lit at once': (['amd'], [(AMD, '\t\tif (!a->fresh && !(', '\t\tif (false && !(')]),
     'the flipped screen stays (virtio)': (['virtio'], [(FB, '\tif (hw.kind == kFBVirtio) virtioPipeRelease(&hw);\n\tif', '\tif')]),
     'NVIDIA: painted after the light': (['nv'], [(NV, '\t\tfor (int i = 0; i < 32; i++) if (those & 1u << i) io.forget(i);\n\t\tif (dark) io.dark(false);\n'.replace('\t\t', '        '),
                                                   '        if (dark) io.dark(false);\n        for (int i = 0; i < 32; i++) if (those & 1u << i) io.forget(i);\n')]),
