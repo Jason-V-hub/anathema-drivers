@@ -66,8 +66,12 @@ echo "== SMU 13.0.0 combo-table mailbox (CPU only)"
 echo "== the same programs in a Mac without the chip"
 bash "$T/cez/run_nochip.sh" "$DRMKMOD" "$out/nochip"
 
+echo "== C8 training page offsets against linked TTM (synthetic, no firmware)"
+"$out/chip/discovery" training-layout
+
 echo "== rollback after DMA mapping failure"
 "$out/chip/discovery" tt-rollback
+"$out/chip/discovery" tt-pairs
 
 echo "== P0 and amdgpu on the same discovery records"
 "$out/chip/discovery" coherent-pages
@@ -79,6 +83,7 @@ for profile in apu dgpu; do
 done
 "$out/chip/discovery" dgpu mes
 "$out/chip/discovery" sdma-order
+"$out/chip/discovery" sdma-idle
 if [[ -n ${XTX_C8_DIR:-} ]]; then
   echo "== linked SDMA 6 startup and copies (CPU model only)"
   bash "$T/run_xtx_sdma_model.sh" "$out/chip/discovery" "$XTX_C8_DIR"
@@ -99,9 +104,12 @@ cez() {
   fi
 }
 ulimit -c 0
+echo "== SDMA trap controls through startup and shutdown in RAM"
+timeout -k 2s 30s "$out/chip/ih6" traps
 echo "== IH6 and two pending SDMA fences in RAM"
-"$out/chip/ih6"
-"$out/chip/ih6" reverse
+# A broken deferred IB reclaim can wait for a fence that this test itself must signal.
+timeout -k 2s 30s "$out/chip/ih6"
+timeout -k 2s 30s "$out/chip/ih6" reverse
 
 rm -f "$out"/*.failed
 echo "== PSP 13.0.0 boot staging and KM failure cleanup in RAM"

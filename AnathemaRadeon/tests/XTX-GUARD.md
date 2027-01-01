@@ -37,6 +37,13 @@ A match says nothing about training overlap, allocation or access to VRAM.
   Idle pipes with stale addresses require no XTX framebuffer reservation
   in that example. They give no information about copy engine readiness.
 * **Identity.** A provider change or reset invalidates the mock sample.
+  The CPU test checks the owner before and after the aperture copy and
+  again after comparing the firmware-ready and memory-size words. A
+  changed owner at the copy boundary stops both status rereads. A change
+  to either word ends the check even if both sizes are plausible or the
+  ready bit stays set. The profile requires both SDMA engines. Only the
+  XTX result layout can distinguish an empty harvest table from a missing
+  one. A generic profile match cannot establish block availability.
   A production probe still needs a live provider locked against detach and
   reset. Require a matching boot, PCI function and reset epoch before and
   after discovery. Keep indexed writes disabled during passive discovery.
@@ -112,3 +119,12 @@ checks that pair again, compares the new pair and checks continuity
 between the two. A gap, duplicate, rollover, changed identity or failed
 comparison ends the trace. A new observation interval needs new records
 and a new zeroed cursor.
+
+If a check uses the retained pair later, save a copy of the cursor just
+before the advance. Call `xtx_blank_revalidate(&cursor, &previous)`
+before using the result. For example, changing the owner on both retained
+records leaves their tags in agreement while breaking continuity with
+the preceding records. Revalidation replays that comparison without
+advancing either cursor. A failure ends the current trace. The saved copy
+is only a reference for comparison. It cannot resume a failed trace or
+substitute for fresh evidence after another operation.

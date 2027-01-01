@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: MIT */
 /* One exact host-only IB, never a bus address or a hardware completion. */
-int discovery_payload_trial(const u32 *, const u64 *, u64, unsigned, unsigned, unsigned *);
 
 static struct {
 	struct amdgpu_ring *ring;
@@ -31,7 +30,8 @@ trial_transfer(struct amdgpu_ring *r)
 	const u64 addr = (u64)words[9] | (u64)words[10] << 32;
 	if (!vm_wb_slot(addr, 4) || shadow[r->fence_offs] == cookie || !fence_store(r, words+8, vm_lookup(addr), shadow))
 		return false;
-	if (discovery_payload_trial(publish.ib, ring_ptes, ring_base, r->me, cookie, &publish.copied)) return false;
+	if (!backing_valid() || discovery_payload_trial(publish.ib, ring_ptes, ring_base, r->me,
+	    cookie, &publish.copied, &owned[r->me])) return false;
 	memcpy(publish.image, shadow, sizeof(shadow));
 	publish.completed++;
 	return true;
@@ -56,6 +56,8 @@ trial_doorbell(struct amdgpu_device *adev, u32 index, u64 bytes)
 		CHECK(r->ring[fence+6+i] == (!i && gpu.sdma.instance[r->me].burst_nop ? 9u << 16 : 0));
 	memcpy(before, publish.image, sizeof(before));
 
+	const unsigned prior = (1u << r->me)-1;
+	CHECK(backing_mapped() && backing_bytes(prior));
 	/* All adversarial trials observe the exact same published command. */
 	u64 *pair = &ring_ptes[vm_pair(r->me)];
 	for (unsigned i=0; i<32; ++i) {
@@ -116,6 +118,7 @@ trial_doorbell(struct amdgpu_device *adev, u32 index, u64 bytes)
 	publish.mapped[fence/1024][fence%1024] ^= 1;
 	publish.faults += 2;
 	CHECK(!publish.completed && !publish.copied && !memcmp(before, publish.image, sizeof(before)));
+	CHECK(backing_mapped() && backing_bytes(prior));
 	/* Conversely, corrupt the producer after the snapshot. Only the
 	 * translated pages and the published IB may supply commands now. */
 	r->ring[op] ^= 1;
@@ -126,6 +129,7 @@ trial_doorbell(struct amdgpu_device *adev, u32 index, u64 bytes)
 	before[r->fence_offs] = 0x58400000u | r->me;
 	CHECK(!memcmp(before, publish.image, sizeof(before)));
 	CHECK(!trial_transfer(r) && publish.completed == 1 && publish.copied == 14);
+	CHECK(backing_bytes(prior | (1u << r->me)));
 	/* Publish into the fake writeback only after a validated copy. */
 	writeback[r->fence_offs]=publish.image[r->fence_offs];
 	shadow_ptr(writeback, r->rptr_offs, n+16);

@@ -9,10 +9,13 @@
 #include <assert.h>
 #include <stdio.h>
 #include "probe/host-tests/discovery_fixture.h"
+#include "xtx_training_layout.h"
 
 int discovery_model_order(void);
+int discovery_sdma_idle(void);
 int xkpi_init(int);
 int discovery_tt_trial(void);
+int discovery_pairs_trial(void);
 int amd_discovery_test(const uint8_t *, size_t, unsigned gc, unsigned sdma, int apu, unsigned slot);
 
 int discovery_coherent_trial(void);
@@ -85,11 +88,15 @@ int __wrap_xb_firmware(const char *name, const void **data, size_t *size)
 
 int main(int argc, char **argv)
 {
+	if (argc == 2 && !strcmp(argv[1], "tt-pairs"))
+		return xkpi_init(0) || discovery_pairs_trial();
 	if (argc == 2 && !strcmp(argv[1], "tt-rollback")) {
 		if (xkpi_init(0) || discovery_tt_trial()) return 1;
 		puts("CPU TT rollback passed at every page, including clean retries");
 		return 0;
 	}
+	if (argc == 2 && !strcmp(argv[1], "training-layout"))
+		return xkpi_init(0) || training_comparison();
 	struct rp_result result;
 	if (argc == 2 && !strcmp(argv[1], "coherent-pages")) {
 		if (xkpi_init(0) || discovery_coherent_trial()) return 1;
@@ -98,6 +105,8 @@ int main(int argc, char **argv)
 	}
 	char error[128], prefix[32];
 	setvbuf(stdout, NULL, _IOLBF, 0);
+	if (argc == 2 && !strcmp(argv[1], "sdma-idle"))
+		return xkpi_init(0) || discovery_sdma_idle();
 	if (argc == 2 && !strcmp(argv[1], "sdma-order")) {
 		if (discovery_model_order()) return 1;
 		puts("CPU model rejected high-bit truncation, late programming and an early halt");

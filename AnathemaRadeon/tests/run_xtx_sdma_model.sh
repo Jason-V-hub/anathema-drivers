@@ -30,19 +30,22 @@ check() {
             if ($0 !~ /^CPU only: sdma[01] committed post-start IB, rejected 53 faults and duplicate, modeled 57344 guarded bytes and one private fence$/) bad = 1
             reports++
         }
-        /Unexpected CPU|CPU model refused|comparison failed/ { bad = 1 }
+        /Unexpected CPU|CPU model refused|comparison failed|xtx tt fail_at=/ { bad = 1 }
         /hw_init fixture/ {
             # On timeout the mock logger may leave its prefix on this line.
             if (!copies) sub(/^\?: \[drm\] \*ERROR\* /, "")
             if (++init != 1 || $0 !~ summary) bad = 1
         }
+        /^CPU TT:/ {
+            if (!init || ++tt != 1 || $0 != "CPU TT: 64 pages, 56 mapped, 8 guards absent, both pairs checked and released after halt") bad = 1
+        }
         /Host C8:/ {
-            if (!init || ++released != 1 || $0 != "Host C8: provider closed before SDMA consumed the private image, released once") bad = 1
+            if (!init || !tt || ++released != 1 || $0 != "Host C8: provider closed before SDMA consumed the private image, released once") bad = 1
         }
         /CPU discovery comparison/ {
             if (!released || ++passed != 1 || $0 != ("CPU discovery comparison passed (" mode ", pinned SDMA image, no hardware)")) bad = 1
         }
-        END { exit (bad || reports+0 != copies || !init || !released || !passed) }
+        END { exit (bad || reports+0 != copies || !init || !tt || !released || !passed) }
     ' || { echo "CPU-only SDMA model failed for $mode" >&2; exit 1; }
 }
 

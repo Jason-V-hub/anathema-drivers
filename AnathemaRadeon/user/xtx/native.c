@@ -3,11 +3,12 @@
 // Only one AnathemaRadeon service is accepted. The client separately checks
 // the connected function's PCI identity before sending DRM requests.
 #include <dlfcn.h>
+#include <errno.h>
 #include <mach/mach.h>
 #include <time.h>
 #include <stdio.h>
 #include "../andrm_backend.h"
-#include "../AnathemaRadeonUser.h"
+#include "../andrm.h"
 
 typedef uint32_t port;
 static int (*close_service)(port);
@@ -44,7 +45,20 @@ int andrm_be_open(port *out) {
     if (status) fprintf(stderr,"Radeon client unavailable (0x%x).\n",(unsigned)status);
     return status ? -1 : 0;
 }
-void andrm_be_close(port conn) { close_service(conn); }
+// This client owns one connection. After the CPU unmaps, andrm_close must
+// drop its last reference here, but only returns the descriptor close status.
+static _Thread_local int service_closed;
+void andrm_be_close(port conn) {
+    int status=close_service(conn);
+    if (status) fprintf(stderr,"IOServiceClose failed (0x%x).\n",(unsigned)status);
+    service_closed=!status;
+}
+int xtx_native_close(int fd) {
+    service_closed=0;
+    if (andrm_close(fd)) return -1;
+    if (!service_closed) { errno=EIO; return -1; }
+    return 0;
+}
 int andrm_be_call(port conn,uint32_t selector,const uint64_t *in,uint32_t nin,
                   uint64_t *out,uint32_t nout,void *sout,size_t len) {
     uint32_t n=nout;

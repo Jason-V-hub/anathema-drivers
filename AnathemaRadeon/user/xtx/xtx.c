@@ -24,10 +24,11 @@ static int xtx_open_node(void) {
     }
     return fd;
 }
+int xtx_native_close(int fd);
 #define do_ioctl andrm_ioctl
 #define do_map andrm_mmap
 #define do_unmap andrm_munmap
-#define do_close andrm_close
+#define do_close xtx_native_close
 #define BACKEND "Anathema"
 #elif defined(__linux__)
 #include "linux_node.h"

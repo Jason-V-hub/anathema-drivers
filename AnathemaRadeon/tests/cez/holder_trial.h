@@ -1,12 +1,70 @@
 /* SPDX-License-Identifier: MIT */
 
-static int
-holder_trial(int winner, int ready)
+/* No other jobs run in this host process. Fill every eligible place
+ * before asking the scheduler for another job's actual dependency.
+ * With pauses off, before_vmid never consults the ring. */
+static struct dma_fence *
+holder_before(struct dma_fence **input, int n)
 {
-	struct dma_fence *input[2], *dep = NULL;
+	struct amdgpu_job job = {0};
+	struct drm_sched_fence *sf;
+	struct dma_fence *dep = NULL;
+	unsigned long flags;
+	int third = xkpi_wipe_third, pauses = xkpi_wipe_pauses;
+
+	job.vm = kzalloc(sizeof(*job.vm), GFP_KERNEL);
+	if (job.vm == NULL)
+		return (NULL);
+	sf = kzalloc(sizeof(*sf), GFP_KERNEL);
+	if (sf == NULL) {
+		kfree(job.vm);
+		return (NULL);
+	}
+	/* line_ops frees the allocation at the address of the fence. */
+	_Static_assert(offsetof(struct drm_sched_fence, scheduled) == 0, "first member");
+	dma_fence_init(&sf->scheduled, &line_ops, &pause_lock, dma_fence_context_alloc(1), 1);
+	job.vm->pasid = job.pasid = 123;
+	job.base.s_fence = sf;
+	spin_lock_irqsave(&lock, flags);
+	if (holds[0] != NULL || holds[1] != NULL || holds[2] != NULL || open_yet(turn)) {
+		spin_unlock_irqrestore(&lock, flags);
+		goto out;
+	}
+	for (int i = 0; i < n; i++)
+		keep(&holds[i], input[i]);
+	/* A returning holder keeps just one place after a change of
+	 * eligibility. A newcomer still cannot claim the extra one. */
+	if (holder_place(&sf->scheduled, HOLDERS) != -1 ||
+	    (n == 3 && holder_place(input[2], HOLDERS) != -2))
+		goto clear;
+	spin_unlock_irqrestore(&lock, flags);
+
+	xkpi_wipe_pauses = 0;
+	xkpi_wipe_third = n == 3;
+	dep = before_vmid(&job.base, NULL);
+	xkpi_wipe_third = third;
+	xkpi_wipe_pauses = pauses;
+	spin_lock_irqsave(&lock, flags);
+clear:
+	for (int i = 0; i < n; i++)
+		keep(&holds[i], NULL);
+	spin_unlock_irqrestore(&lock, flags);
+out:
+	dma_fence_signal(&sf->scheduled);
+	dma_fence_put(&sf->scheduled);
+	kfree(job.vm);
+	return (dep);
+}
+
+enum holder_path { DIRECT, VIA_VMID, NO_PAIR, NO_ARRAY };
+
+static int
+holder_trial(int n, int winner, int ready, enum holder_path path)
+{
+	struct dma_fence *input[3] = {0}, *dep = NULL;
 	int i, r = -ENOMEM;
 
-	for (i = 0; i < 2; i++) {
+	for (i = 0; i < n; i++) {
 		input[i] = kzalloc(sizeof(*input[i]), GFP_ATOMIC);
 		if (input[i] == NULL)
 			goto out;
@@ -14,11 +72,27 @@ holder_trial(int winner, int ready)
 	}
 	if (ready == 1)
 		dma_fence_signal(input[winner]);
-	/* either_holder takes both references, even on its one-place fallback. */
-	dep = either_holder(dma_fence_get(input[0]), dma_fence_get(input[1]));
-	if (dep == NULL || dep == input[0])
-		goto out;
 	r = -EIO;
+	if (path == DIRECT)
+		dep = any_holder(dma_fence_get(input[0]), dma_fence_get(input[1]), NULL);
+	else {
+		holder_fail_at = path == NO_PAIR ? 1 : path == NO_ARRAY ? 2 : 0;
+		dep = holder_before(input, n);
+		if (path != VIA_VMID) {
+			/* Keep exactly one extra reference to the original
+			 * fallback, even when it was the third place. */
+			int k = n == 3 ? 2 : 0;
+			int ok = !holder_fail_at && dep == input[k];
+
+			for (int j = 0; j < n; j++)
+				ok &= kref_read(&input[j]->refcount) == (j == k ? 2u : 1u);
+			holder_fail_at = 0;
+			r = ok ? 0 : -EIO;
+			goto out;
+		}
+	}
+	if (dep == NULL || dep == input[0] || dep == input[1] || dep == input[2])
+		goto out;
 	/* Exercise the callback route used by a waiting entity, too. */
 	if (ready == 2)
 		dma_fence_enable_sw_signaling(dep);
@@ -27,9 +101,12 @@ holder_trial(int winner, int ready)
 			goto out;
 		dma_fence_signal(input[winner]);
 	}
-	if (dma_fence_wait_timeout(dep, false, HZ) > 0 && dma_fence_is_signaled(input[winner]) &&
-	    !dma_fence_is_signaled(input[1 - winner]))
-		r = 0;
+	if (dma_fence_wait_timeout(dep, false, HZ) <= 0)
+		goto out;
+	for (int j = 0; j < n; j++)
+		if (!!dma_fence_is_signaled(input[j]) != (j == winner))
+			goto out;
+	r = 0;
 out:
 	while (i > 0) {
 		struct dma_fence *f = input[--i];
@@ -42,15 +119,150 @@ out:
 	return (r);
 }
 
+/* Ask both scheduler paths while an ordinary job, then a system
+ * job, has the turn. The waiting job never goes on the ring. */
+static int
+turn_routes(struct dma_fence *expected)
+{
+	struct amdgpu_job job = {0};
+	struct drm_sched_rq rq = {0};
+	struct drm_sched_entity entity = { .rq = &rq };
+	struct drm_sched_fence *sf;
+	struct dma_fence *pre, *post;
+	struct amdgpu_ring *ring;
+	unsigned long flags;
+	int ok;
+
+	if (the_adev == NULL || bo == NULL)
+		return (0);
+	ring = &the_adev->gfx.gfx_ring[0];
+	rq.sched = &ring->sched;
+	job.vm = kzalloc(sizeof(*job.vm), GFP_KERNEL);
+	if (job.vm == NULL)
+		return (0);
+	sf = kzalloc(sizeof(*sf), GFP_KERNEL);
+	if (sf == NULL) {
+		kfree(job.vm);
+		return (0);
+	}
+	dma_fence_init(&sf->scheduled, &line_ops, &pause_lock, dma_fence_context_alloc(1), 1);
+	job.vm->pasid = job.pasid = 123;
+	job.base.s_fence = sf;
+	pre = before_vmid(&job.base, ring);
+	kfree(job.vm);
+	job.vm = NULL;
+	job.vmid = 1;
+	post = xkpi_wipe_prepare(&job.base, &entity);
+	spin_lock_irqsave(&lock, flags);
+	ok = pre == expected && post == expected && passed[ring->idx] != &sf->scheduled &&
+	    holds[0] != &sf->scheduled && holds[1] != &sf->scheduled && holds[2] != &sf->scheduled;
+	spin_unlock_irqrestore(&lock, flags);
+	dma_fence_put(pre);
+	dma_fence_put(post);
+	dma_fence_signal(&sf->scheduled);
+	dma_fence_put(&sf->scheduled);
+	return (ok);
+}
+
+/* Only holderwake runs here. Start from an idle scheduler and restore
+ * the old turn, including its reference, after both signal orders. */
+static int
+turn_trial(int scheduled_first)
+{
+	struct dma_fence *job[2], *a = NULL, *b = NULL, *next = NULL, *plain = NULL, *saved;
+	struct turn_wait *old;
+	unsigned long flags;
+	int saved_system, routes, i, r = -ENOMEM;
+
+	for (i = 0; i < 2; i++) {
+		job[i] = kzalloc(sizeof(*job[i]), GFP_ATOMIC);
+		if (job[i] == NULL)
+			goto out;
+		dma_fence_init(job[i], &line_ops, &pause_lock, dma_fence_context_alloc(1), 1);
+	}
+	r = -EIO;
+	spin_lock_irqsave(&lock, flags);
+	if (watch != NULL || open_yet(turn) || !xkpi_wipe_system_first) {
+		spin_unlock_irqrestore(&lock, flags);
+		goto out;
+	}
+	saved = turn;
+	saved_system = turn_system;
+	turn = dma_fence_get(job[0]);
+	turn_system = 0;
+	holder_fail_at = 3;
+	plain = wait_turn(1);
+	if (holder_fail_at || watch != NULL || plain != job[0])
+		goto restore;
+	dma_fence_put(plain);
+	a = wait_turn(1);
+	b = wait_turn(1);
+	plain = wait_turn(0);
+	if (plain != job[0] || a != b || a == job[0] || !watch || dma_fence_is_signaled(a))
+		goto restore;
+	spin_unlock_irqrestore(&lock, flags);
+
+	routes = turn_routes(a);
+	if (scheduled_first)
+		dma_fence_signal(job[0]);
+	spin_lock_irqsave(&lock, flags);
+	if (!!dma_fence_is_signaled(a) != scheduled_first)
+		goto restore;
+	old = take_turn(job[1], 1);
+	next = wait_turn(1);
+	spin_unlock_irqrestore(&lock, flags);
+	turn_changed(old);
+	routes &= turn_routes(job[1]);
+
+	spin_lock_irqsave(&lock, flags);
+	/* Rechecking must find the desktop's own pending fence. Only the
+	 * surrogate wakes when a system job replaces a pending turn. */
+	if (routes && watch == NULL && next == job[1] && !dma_fence_is_signaled(next) && dma_fence_is_signaled(a) &&
+	    !!dma_fence_is_signaled(job[0]) == scheduled_first && kref_read(&a->refcount) == 2 &&
+	    kref_read(&job[0]->refcount) == 2)
+		r = 0;
+restore:
+	holder_fail_at = 0;
+	old = watch;
+	watch = NULL;
+	dma_fence_put(turn);
+	turn = saved;
+	turn_system = saved_system;
+	spin_unlock_irqrestore(&lock, flags);
+	turn_changed(old);
+out:
+	dma_fence_put(plain);
+	dma_fence_put(next);
+	dma_fence_put(a);
+	dma_fence_put(b);
+	while (i > 0) {
+		struct dma_fence *f = job[--i];
+
+		if (!dma_fence_is_signaled(f))
+			dma_fence_signal(f);
+		dma_fence_put(f);
+	}
+	return (r);
+}
+
 int xkpi_test_holders(void);
 int
 xkpi_test_holders(void)
 {
 	int r;
 
-	if ((r = holder_trial(1, 0)) != 0 || (r = holder_trial(0, 0)) != 0)
+	if ((r = turn_trial(0)) != 0 || (r = turn_trial(1)) != 0)
 		return (r);
-	if ((r = holder_trial(1, 1)) != 0 || (r = holder_trial(1, 2)) != 0)
-		return (r);
-	return (holder_trial(0, 2));
+	for (int n = 2; n <= 3; n++) {
+		if ((r = holder_trial(n, 0, 0, NO_PAIR)) != 0 || (r = holder_trial(n, 0, 0, NO_ARRAY)) != 0)
+			return (r);
+		for (int j = 0; j < n; j++)
+			if ((r = holder_trial(n, j, 2, VIA_VMID)) != 0)
+				return (r);
+	}
+	for (int ready = 0; ready <= 2; ready++)
+		for (int j = 0; j < 2; j++)
+			if ((r = holder_trial(2, j, ready, DIRECT)) != 0)
+				return (r);
+	return (0);
 }

@@ -12,7 +12,7 @@ driver matching, load a driver, initialize hardware or access the display.
 | --- | --- |
 | Fedora, physical card with amdgpu | The original XTX-04 client completed one SDMA copy. The fence signaled and the payload, source and both guards passed verification. Linux reported GC 11.0.0 and SDMA 6.0.0. |
 | Native Anathema, same board | The original client exited with status 2 before submission. No AnathemaRadeon service was available. A firmware framebuffer alone cannot run the test. |
-| This revision on Fedora | Linux build and host tests passed with GCC and Clang, including host tests under ASan and UBSan. This revision has no live result or macOS build result yet. |
+| Payload-only data mappings | Host tests check the requested ranges and offsets. Physical execution remains unverified on both systems. |
 
 The Fedora result establishes a system-memory copy under Linux. Native
 driver initialization, VRAM bandwidth, graphics rendering and Metal remain
@@ -36,19 +36,53 @@ submission-copy function, gate rules and andrm library with test doubles.
 
 - Check 52 encoder plans and 160 refusals across SDMA 5.2 and 6.0.
 - Exercise 10 valid and 14 rejected submission copies. Count all 23 frees.
-- Exercise 28 mock transports, including failed queries, all-zero IP replies,
+- Exercise 35 mock transports, including rejected VM alignments of 0,
+  3,072 and 8,192 bytes, failed queries, all-zero IP replies,
   an aliased mapping, a missing command-buffer mapping, invalid fence
-  values, a timeout, a reset, an unmap failure and corrupted bytes.
-- Replay 26 cases through andrm with simulated IOKit calls. The two direct
+  values, a reset, an unmap failure and corrupted bytes. A timeout must
+  fail both with an untouched destination and with all 56 KiB visible.
+- Replay 33 cases through andrm with simulated IOKit calls. The two direct
   pointer failures stay in the transport test. The replay separately
   checks 11 service or identity refusals and fails each of the three
-  mappings before any submission.
+  mappings before any submission. Both timeout cases require a busy
+  final poll, a clean close and exit status 3.
 - Exercise four more fence cases through andrm. A final poll can report
   completion, but a one-byte short copy must still fail verification.
   A transport error ends the wait immediately. A timeout remains the
   reported error even if the first CPU unmap fails. All four cases
   check that the client attempts every unmap and closes once. If a
   simulated close error follows the timeout, both diagnostics must appear.
+
+## Read-only inventory
+
+To collect a report without opening a render service, run this from the
+repository root on Linux or Anathema. The script is also self-contained
+if copied to another machine. No elevated privileges are needed.
+
+```sh
+sh AnathemaRadeon/user/xtx/xtx-inventory.sh
+```
+
+On Linux, compare the PCI function, driver and display connector state.
+The report lists BAR sizes and selected versions for die 0, instance 0.
+An absent driver link can indicate an unbound function.
+A device bound to vfio-pci may have no amdgpu discovery files. A missing
+field or IP record gives no evidence about availability of that block.
+
+On Anathema, the script uses ioreg. It numbers PCI displays in this
+report only. A service gets a display number only for a direct PCI
+display parent. Repeated names and device IDs cannot identify which
+card produced a report. Keep the parent numbers with the rest of the
+capture. Do not use them to select a device or across boots.
+
+P0 properties can be cached at startup. An early refusal and a later
+result describe different checks. A queue read marked unknown remains
+inconclusive even if all four words are zero. The presence of P0 alone
+does not establish a render service, a blank request or a working ring.
+
+Run the synthetic inventory tests with
+`python3 -IB AnathemaRadeon/tests/test_xtx_inventory.py`. They use
+invented registry and sysfs trees, including two identical cards.
 
 ## Optional client
 
@@ -61,6 +95,11 @@ The build never runs the client. On Linux it uses a single matching
 amdgpu render node. On macOS it requires exactly one accessible
 AnathemaRadeon service. The client uses its own IOKit binding to count
 services before opening one and the repository's andrm code for requests.
+Before reporting success, the standalone native client requires both a
+successful descriptor close and a successful `IOServiceClose` on that
+call. A service error or a reference that defers the final close gives
+exit status 4. The client still reports an earlier copy or wait error.
+This checks the host-side close results only. It cannot prove GPU idle.
 
 On Anathema, a successful `andrm_info` reply prints the connected function
 to stderr before the board check. For example, if the only service belongs
@@ -79,12 +118,23 @@ completed.
 
 The client checks the board, GC 11.0, SDMA 6.0, ring 0 and address and
 packet alignment without allocating buffers or submitting.
-Stop if the probe fails. A successful probe alone cannot prove execution.
+The reported VM alignment must divide 4 KiB so the data mappings can
+start one page into each object. Stop if the probe fails. A successful
+probe alone cannot prove execution.
 
 Only `--copy` requests hardware work. Reserve that option for a known
 supported driver and save work first. It repeats the probe, allocates
 three private 64 KiB GTT objects and submits one COPY_LINEAR packet with
-a trailing NOP. It sets a two-second fence deadline. Driver calls can
+a trailing NOP. The CPU maps each whole object. The GPU virtual address
+space gets just the middle 56 KiB of the source and destination, leaving
+both 4 KiB guards on each object outside the requested mappings. The
+command buffer stays mapped from byte zero for all 64 KiB. Only the
+first 32 bytes are submitted. The client clears the remaining 65,504
+bytes and checks the full command object immediately before submission
+and after a successful wait and context check. A write that leaves the
+same bytes cannot be detected by comparing their values.
+
+The client sets a two-second fence deadline. Driver calls can
 still stall beyond that deadline. Success requires a healthy context,
 the full payload, unchanged 4 KiB guards at each end, an intact source
 and command, and successful mapping cleanup. Check exit status as well

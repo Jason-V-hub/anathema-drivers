@@ -39,7 +39,7 @@ sed -n '/^#define LINUX_IOCTL_MIN_PTR /p; /^struct submission {/,/^}$/p' xkpi_ga
 "$cc" -std=gnu11 "${flags[@]}" tests/xtx/submission_copy.c -o "$tmp/submission"
 "$tmp/submission"
 sed '/^int main(void)/,$d' tests/xtx/test.c > "$tmp/transport.inc"
-sed -n '/^static int xtx_open_node(void)/,/^}$/p' user/xtx/xtx.c > "$tmp/client_open.inc"
+sed -n '/^static int xtx_open_node(void)/,/^#define do_close /p' user/xtx/xtx.c > "$tmp/client_open.inc"
 sed -n '/^static int issue(/,/^}$/p; /^static void \*map_bo(/,/^}$/p; /^static int unmap_bo(/,/^}$/p' user/xtx/xtx.c > "$tmp/client_maps.inc"
 sed -n '/^static void report_ip(/,/^}$/p; /^static const char \*xtx_run(/,/^}$/p; /^static int xtx_result(/,/^}$/p' user/xtx/xtx.c > "$tmp/client_result.inc"
 sed -n '/^typedef uint32_t port;/,/^int64_t andrm_be_user_now(/{ /^int64_t /!p; }' user/xtx/native.c > "$tmp/native.inc"
@@ -49,8 +49,10 @@ if ! "$tmp/client" 2>"$tmp/diagnostics"; then
     exit 1
 fi
 [[ $(grep -Fxc 'Mock XTX: readback, source, guard or packet mismatch' "$tmp/diagnostics") == 1 ]]
-[[ $(grep -Fxc 'Mock XTX: fence wait failed or timed out' "$tmp/diagnostics") == 1 ]]
+# Two clean closes with busy fences, then the failed unmap and close.
+[[ $(grep -Fxc 'Mock XTX: fence wait failed or timed out' "$tmp/diagnostics") == 3 ]]
 [[ $(grep -c '^render connection close:' "$tmp/diagnostics") == 2 ]]
+[[ $(grep -Fxc 'IOServiceClose failed (0x5).' "$tmp/diagnostics") == 2 ]]
 grep -Fxq 'No AnathemaRadeon service. No GPU submission.' "$tmp/diagnostics"
 grep -Fxq 'Ambiguous Radeon services.' "$tmp/diagnostics"
 # The first identity refusal is a failed ABI check. No PCI fields are valid yet.
@@ -61,8 +63,8 @@ first=$(grep -Em1 '^(AnathemaRadeon PCI |Unexpected PCI identity)' "$tmp/diagnos
 [[ $(grep -Fxc 'AnathemaRadeon PCI 2a:1b.0 1002:744c rev c8 subsystem 1eae:7901' "$tmp/diagnostics") == 1 ]]
 grep -Fxq 'AnathemaRadeon PCI 03:00.0 1002:744c rev c8 subsystem 1eae:7901' "$tmp/diagnostics"
 
-# 29 cases, minus two wrong devices and three failed queries. Zero data is a successful reply.
-[[ $(grep -c '^Mock XTX GC ' "$tmp/diagnostics") == 24 ]]
+# 33 cases, minus two wrong devices and three failed queries. Zero data is a successful reply.
+[[ $(grep -c '^Mock XTX GC ' "$tmp/diagnostics") == 28 ]]
 grep -Fxq 'Mock XTX GC 0.0 discovery 0x000000, SDMA 0.0 discovery 0x000000, SDMA ring mask 0x00000000, SDMA IB start/size alignment 0/0 bytes' "$tmp/diagnostics"
 report='Mock XTX GC 11.0 discovery 0x0b0000, SDMA 6.0 discovery 0x060000, SDMA ring mask'
 grep -Fxq "$report 0x00000000, SDMA IB start/size alignment 256/4 bytes" "$tmp/diagnostics"

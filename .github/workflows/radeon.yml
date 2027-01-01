@@ -89,6 +89,7 @@ jobs:
         working-directory: AnathemaRadeon
         run: |
           perl tests/xtx_boot.pl --test
+          python3 -IB tests/test_xtx_inventory.py
           for test in tests/bar32/test_*.py; do
             python3 -IB "$test"
           done
