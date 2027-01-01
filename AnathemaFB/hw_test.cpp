@@ -2212,6 +2212,19 @@ static void paints()
 	paintStepNS = 130000000;                                  // 64 KB in 0.13 s
 	const uint64_t done = paintBlack((volatile uint8_t *)m, room, paintNow);
 	CHECK(done == 16 * kPaintStep && paintClock - t0 < 2 * kClearNS && !m[0] && !m[done / 8 - 1] && m[done / 8]);
+	// a quick chip, and a processor that something else holds up for 0.2 s at three steps of four: the whole picture all the same,
+	// but not when every step is that late, and never longer than kHeldNS
+	auto held = [&](uint64_t quick, uint64_t slow) {
+		for (uint64_t i = 0; i < 1 << 18; i++) m[i] = ~0ull;
+		const uint64_t from = paintClock;
+		int step = 0;
+		const uint64_t got = paintBlack((volatile uint8_t *)m, room, [&] { return paintClock += ++step & 3 ? slow : quick; });
+		CHECK(paintClock - from < kHeldNS + 2 * slow && !m[got / 8 - 1] && (got == room || m[got / 8]));
+		return got;
+	};
+	CHECK(held(20000, 200000000) == room);
+	CHECK(held(200000000, 200000000) < room / 2);
+	CHECK(held(20000, 1000000000) < room / 2);
 	paintStepNS = 10000;
 	CHECK(paintBlack((volatile uint8_t *)m, room - 100, paintNow) == room - 100 && !m[(room - 104) / 8 - 1] && m[(1 << 18) - 1]);
 }
