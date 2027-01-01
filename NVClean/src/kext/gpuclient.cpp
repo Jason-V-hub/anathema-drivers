@@ -133,6 +133,7 @@ struct Chan {
     bool cut;                   // and it is off the runlist as well
     bool mid;                   // its jobs keep WindowServer waiting, none of them for long (midLocked)
     uint64_t owes;              // ns: WindowServer waited so long for the job it is at, whose end isn't seen yet
+    uint64_t endJob, endTill;   // that job, counted from 1, and how long it stays on the runlist to tell its end (endsLocked)
     uint64_t paidJob;           // the last job that is in the account, counted from 1: one job, one charge, whoever sees its end first
     bool sharing;               // the thread is at it: pollRemove waits for it
     bool leaving;               // chanDestroy waits for its last job: neither buffers nor turns any more, but still asked who is on the card
@@ -403,6 +404,11 @@ static bool midLocked(const Chan *c, uint64_t now)
 {
     return c->mid && c->blocks && !c->suspect && !c->owes && nvc_accel_rule(NVC_RULE_NEW) && !slowPrograms.has(c->program.id, now) && !lostTime.over(c->program.id, now);
 }
+// WindowServer waited for its job and has the card again: most likely the job is done, and only the word of it is still in the ring, behind the job of
+// another that got in first. Off the runlist for the pause it can't tell that before the pause is over: 400 ms took 7.9 s beside a program with 60 ms,
+// which has its turns in that pause. So it stays on for as long as such a job of another may take. Once for a job: if it was only a piece of it, the
+// next piece is the last that gets in like that. Its gate is shut meanwhile, nothing new of it starts
+static bool endsLocked(const Chan *c, uint64_t now) { return c->owes && c->endJob == c->jobDone + 1 && now < c->endTill; }
 static void blocksLocked(Chan *c)
 {
     // no long job is known of it yet. Its first turns may begin at 30.0 ms and that job count as 29.9 in the end: nothing else would say so then
@@ -471,7 +477,10 @@ static void holdOver(uint64_t end, Chan *ended)
         const bool dear = ns >= NVC_SHARE_LONG_MS * kMsec;
         c->mid = !dear;
         if (dear && c->jobSince > from) finishedLocked(c, ns);
-        else if (dear) c->owes = ns;    // its end isn't seen yet: it was interrupted, or the card has ended it, which its error will say
+        else if (dear) {                // its end isn't seen yet: it was interrupted, or the card has ended it, which its error will say
+            c->owes = ns;
+            if (c->endJob != c->jobDone + 1) { c->endJob = c->jobDone + 1; c->endTill = mk_now_ns() + 2 * NVC_SHARE_LONG_MS * kMsec; }
+        }
         if (!c->yielding) {             // else it is about to get buffers
             blocksLocked(c); c->mid = !dear;
             if (onTurn && onTurn->pid != c->pid) onTurn->passed = true;
@@ -768,6 +777,7 @@ static void shareThread(void *)
             if (x->cut) return true;
             if (!nvc_accel_chan_inside(x->nv)) return false;
             if (x == holder) return aside && samePiecesLocked(x, now);
+            if (endsLocked(x, now)) return false;
             return aside || now < (midLocked(x, now) ? midUntil : offUntil);
         };
         for (c = liveChans; c; c = c->nextLive) if (!c->yielding && !c->lost && !c->leaving && c->cut != cut(c) && now >= c->runAt) break;
