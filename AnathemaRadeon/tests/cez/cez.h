@@ -42,6 +42,7 @@ void cez_mmio_write(struct cez *c, uint32_t off, uint32_t v);
 void cez_doorbell(struct cez *c, uint32_t off, uint64_t v, int size);
 /* runs the rings a little; 1: more to do at once, 2: something waits (call again after a moment), 0: idle */
 int cez_run(struct cez *c);
+extern int cez_lull;		/* ns from the end of killed waves to the ring's next program's commands: no more than a moment, and the next job is not hit by the same kill */
 extern int cez_open;		/* CEZ_OPEN: see cez.c */
 /* the machine took this page back: an error if the chip still has a translation to it */
 void cez_page_freed(struct cez *c, uint64_t pa);

@@ -56,6 +56,7 @@
 #undef xb_copyout
 #undef xb_backtrace
 #include <errno.h>
+#include <stdbool.h>
 #include <signal.h>
 #include <ucontext.h>
 #include <asm/prctl.h>
@@ -214,6 +215,56 @@ __wrap_dma_fence_add_callback(void *f, void *cb, void *func)
 	    __real_dma_fence_add_callback(f, l, held_up) != 0)
 		free(l);
 	return (__real_dma_fence_add_callback(f, cb, func));
+}
+
+/* ---- a processor that is late ---- */
+
+/* The scheduler frees an ended job on a thread of its own. Here that thread gets to the job the driver has just ended this much later (ms), as on
+ * a busy PC: the driver has looked at its rings by then */
+int cez_host_late_free, cez_host_late_frees;
+static __thread int ended_one;
+struct late_work { void *wq, *w; int cpu, ms; };
+bool __real_xkpi_soft_recovery(void *ring, unsigned int vmid, void *fence);
+bool __wrap_xkpi_soft_recovery(void *ring, unsigned int vmid, void *fence);
+bool __real_linux_queue_work_on(int cpu, void *wq, void *w);
+bool __wrap_linux_queue_work_on(int cpu, void *wq, void *w);
+
+bool
+__wrap_xkpi_soft_recovery(void *ring, unsigned int vmid, void *fence)
+{
+	bool r = __real_xkpi_soft_recovery(ring, vmid, fence);
+
+	ended_one |= r;
+	return (r);
+}
+
+static void *
+late_work(void *p)
+{
+	struct late_work l = *(struct late_work *)p;
+
+	free(p);
+	usleep((useconds_t)l.ms * 1000);
+	__real_linux_queue_work_on(l.cpu, l.wq, l.w);
+	return (NULL);
+}
+
+bool
+__wrap_linux_queue_work_on(int cpu, void *wq, void *w)
+{
+	struct late_work *l;
+	pthread_t t;
+
+	if (ended_one && cez_host_late_free != 0 && (l = malloc(sizeof(*l))) != NULL) {	/* put_back (xkpi_sched.c), in the time-out's thread */
+		*l = (struct late_work){ wq, w, cpu, cez_host_late_free };
+		if (pthread_create(&t, NULL, late_work, l) == 0) {
+			pthread_detach(t);
+			__sync_fetch_and_add(&cez_host_late_frees, 1);
+			return (true);
+		}
+		free(l);
+	}
+	return (__real_linux_queue_work_on(cpu, wq, w));
 }
 
 /* ---- pages ---- */

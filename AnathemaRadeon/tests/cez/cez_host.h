@@ -17,6 +17,7 @@ uint64_t cez_host_mem(void);		/* the machine's memory, in MiB */
 extern uint64_t cez_more_mem;		/* so much more of it since the driver's start, in MiB (the pretend chip only) */
 extern int cez_host_scatter;		/* 1: no page of a buffer made now lies behind the one before it, as often in macOS */
 extern int cez_host_slow;		/* 1: now and then the thread that ends an invalidation is held up for 100 ms before it tells amdgpu */
+extern int cez_host_late_free, cez_host_late_frees;	/* ms: the job the driver has just ended is freed that much later; how many were */
 unsigned int cez_host_late(void);	/* pieces of memory written to after they were given back, so far (macOS panics) */
 unsigned long cez_host_pages(void);	/* pages the driver holds now */
 

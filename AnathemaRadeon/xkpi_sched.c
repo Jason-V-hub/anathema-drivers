@@ -294,6 +294,21 @@ at_its_end(struct amdgpu_ring *ring)
 
 int xkpi_ring_empty(struct amdgpu_ring *ring) { return (at_its_end(ring)); }
 
+/* the ring stands still for the PC's sleep, and its first job has ended: the time-out frees it (job_timedout), and the next one is looked at */
+void
+xkpi_ring_ended(struct amdgpu_ring *ring)
+{
+	struct drm_sched_job *j;
+	int ended;
+
+	spin_lock(&ring->sched.job_list_lock);
+	j = list_first_entry_or_null(&ring->sched.pending_list, struct drm_sched_job, list);
+	ended = j != NULL && dma_fence_is_signaled(&j->s_fence->finished);
+	spin_unlock(&ring->sched.job_list_lock);
+	if (ended)
+		call(ring);
+}
+
 /* the first job of each ring, when its program is out or closing: no need to wait for its time-out. Returns how many there are */
 static int
 kill_heads(struct amdgpu_device *adev)
@@ -323,6 +338,12 @@ kill_heads(struct amdgpu_device *adev)
 		}
 		if (j != NULL && !dma_fence_is_signaled(&j->s_fence->finished))
 			kill = whose(to_amdgpu_job(j)->pasid, 0, &pid, &system) == 2;
+		else if (j != NULL)	/* ended and not freed yet, so a call would be about it. Is there one to end behind it? Then look again */
+			list_for_each_entry_continue(j, &ring->sched.pending_list, list)
+				if (!dma_fence_is_signaled(&j->s_fence->finished)) {
+					n += whose(to_amdgpu_job(j)->pasid, 0, &pid, &system) == 2;
+					break;
+				}
 		spin_unlock(&ring->sched.job_list_lock);
 		if (kill) {
 			/* again at each scan: a job that starts or ends sets the scheduler's timer back to the full time */
@@ -633,7 +654,13 @@ job_timedout(struct drm_sched_job *s_job)
 	if (dma_fence_is_signaled(&s_job->s_fence->finished) || (parent != NULL && dma_fence_is_signaled(parent))) {
 		if (refused && (by == 0 || !has_job(ring, by)))
 			xkpi_fault_done(ring);
-		put_back(s_job);
+		/* While the PC goes to sleep the scheduler frees nothing (pause_submit, xkpi_sleep.c). The ended job would stay the first one, every
+		 * time-out would be about it, and one behind it that hangs would never be looked at. It is off the list: freed here, as the
+		 * scheduler does with a guilty one. Not before "finished": drm_sched_job_done still has the job until then */
+		if (READ_ONCE(s_job->sched->pause_submit) && dma_fence_is_signaled(&s_job->s_fence->finished))
+			s_job->sched->ops->free_job(s_job);
+		else
+			put_back(s_job);
 		return (DRM_GPU_SCHED_STAT_NOMINAL);
 	}
 	wiping = !READ_ONCE(lost) && xkpi_wipe_hung();
@@ -869,7 +896,7 @@ let_go(struct xkpi_app *a)
 void
 xkpi_app_close(struct amdgpu_device *adev, struct xkpi_app *a)
 {
-	uint64_t t0 = xb_uptime_ns(), t;
+	uint64_t t0 = xb_uptime_ns(), t, scanned = 0;
 	unsigned long f;
 	int i, n, marked = 0;
 
@@ -891,6 +918,7 @@ xkpi_app_close(struct amdgpu_device *adev, struct xkpi_app *a)
 			mark_guilty(a->fpriv);
 			the_dev = adev;
 			schedule_delayed_work(&kill_work, 0);
+			scanned = t;
 			marked = 1;
 		} else if (marked && (n == 0 || lost || t > 3000000000ull)) {
 			if (n != 0 && !lost)
@@ -900,6 +928,13 @@ xkpi_app_close(struct amdgpu_device *adev, struct xkpi_app *a)
 			if (n != 0 && !lost)
 				printf("AnathemaRadeon: %d jobs of process %d are still on the chip after three seconds\n", n, a->pid);
 			break;
+		} else if (marked && t - scanned >= 20000000ull) {
+			/* on_rings counts every unfinished job of this connection. A finished
+			 * head awaiting removal can hide one from kill_heads, ending the scan.
+			 * While close still sees work, ask again at the slow scan interval.
+			 * Only the worker decides which head, if any, belongs to us. */
+			schedule_delayed_work(&kill_work, 0);
+			scanned = t;
 		}
 again:
 		xb_sleep_ns(1000000);

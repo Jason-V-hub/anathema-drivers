@@ -59,6 +59,7 @@ void xkpi_end(struct amdgpu_device *adev, const char *why);	/* gives the GPU up:
 struct work_struct;
 void xkpi_settle(struct work_struct *w);			/* until w neither runs nor is queued */
 int xkpi_ring_empty(struct amdgpu_ring *ring);
+void xkpi_ring_ended(struct amdgpu_ring *ring);			/* frees its first job when that has ended */
 /* xkpi_block.c */
 void xkpi_flush_vmid(struct amdgpu_device *adev, uint32_t vmid, uint32_t hub, uint32_t type);
 int xkpi_fault_of(struct amdgpu_ring *ring, u32 *pasid);	/* the ring stopped at something the chip refuses */

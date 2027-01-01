@@ -39,6 +39,7 @@ struct ring {
 	uint32_t seen;
 	uint32_t skip;		/* COND_EXEC: dwords to pass over */
 	int dropping;		/* after CP_VMID_RESET: passes over whatever stands in the ring, up to a fence with EXECUTE */
+	uint64_t lull;		/* cez_lull: no program's commands before this time */
 	int no_report;		/* the next RELEASE_MEM does nothing */
 	struct queue *hq;
 	uint32_t last_op;
