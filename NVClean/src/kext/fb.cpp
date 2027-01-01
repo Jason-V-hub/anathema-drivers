@@ -154,8 +154,9 @@ class NVCleanFB : public IOFramebuffer {
     // The monitor before this one had it: macOS asks until it has read the new list, and WindowServer ends itself when it gets no answer
     const nvc_listed *past(IODisplayModeID id) const { return s->cur == kBootMode || id == s->cur ? nullptr : modes_past(s->list, id); }
     bool toldMode(IODisplayModeID id) const { return validMode(id) || past(id); }
-    struct Shown { uint32_t w, h, mhz, monitor; bool on; };     // monitor: its EDID's sum
-    Shown shownNow() const { return { s->native.w, s->native.h, s->now.shown.mhz, crc32(0, s->edid, s->edidLen), s->cur != kBootMode }; }
+    struct Shown { uint32_t w, h, mhz, monitor; bool on, sharp; };     // monitor: its EDID's sum
+    Shown shownNow() const { return { s->native.w, s->native.h, s->now.shown.mhz, crc32(0, s->edid, s->edidLen), s->cur != kBootMode, sharp(s->cur) }; }
+    bool sharp(IODisplayModeID id) const { const nvc_listed *l = listed(id); return l && l->sharp; }
     void modeAgain(const Shown &was);
     // IOFramebuffer's connection-change handler, which it hands us through registerForInterruptType
     IOFBInterruptProc connectProc;
@@ -750,6 +751,8 @@ void NVCleanFB::modeAgain(const Shown &was)
     uint32_t w = was.w, h = was.h, mhz = was.mhz;
     if (was.monitor != shownNow().monitor && !nvc_head_chosen(s->n, &w, &h, &mhz)) return;
     const nvc_listed *l = modes_lit(s->list, w, h, mhz);
+    if (l && was.sharp && was.monitor == shownNow().monitor)        // drawn at twice the size, as before
+        for (uint32_t i = 0; i < s->list->n; i++) if (modes_pair(&s->list->m[i], l)) { l = &s->list->m[i]; break; }
     if (l && l->id != s->cur) setDisplayMode(l->id, 0);
 }
 
@@ -764,7 +767,7 @@ void NVCleanFB::displayUp(const nvc_display &d)
     mk_log("display: %d modes to choose from (%llu us)", count, (mk_now_ns() - t0) / 1000);
     for (uint32_t i = 0; i < s->list->n; i++) {
         const nvc_listed &l = s->list->m[i];
-        mk_log("display: mode %d: %ux%u, %u.%03u Hz%s%s", (int)l.id, l.w, l.h, l.t.mhz / 1000, l.t.mhz % 1000, l.preferred ? ", the monitor's own" : "", &l == lit ? ", lit" : "");
+        mk_log("display: mode %d: %ux%u, %u.%03u Hz%s%s", (int)l.id, l.w, l.h, l.t.mhz / 1000, l.t.mhz % 1000, l.preferred ? ", the monitor's own" : l.sharp ? ", at twice the size" : "", &l == lit ? ", lit" : "");
     }
 
     memcpy(s->edid, d.edid, d.edid_len);
@@ -1396,7 +1399,8 @@ IOReturn NVCleanFB::getInformationForDisplayMode(IODisplayModeID id, IODisplayMo
     info->refreshRate = (IOFixed1616)(((uint64_t)m.refreshMilliHz << 16) / 1000);
     info->maxDepthIndex = 0;
     const nvc_listed *l = listed(id);
-    info->flags = kDisplayModeValidFlag | kDisplayModeSafeFlag | ((!l && !past(id)) || (l && l->preferred) ? kDisplayModeDefaultFlag : 0);
+    const nvc_listed *was = l ? l : past(id);
+    info->flags = kDisplayModeValidFlag | kDisplayModeSafeFlag | (was && was->sharp ? kDisplayModeValidForHiResFlag : 0) | ((!l && !past(id)) || (l && l->preferred) ? kDisplayModeDefaultFlag : 0);
     return kIOReturnSuccess;
 }
 
@@ -1446,6 +1450,12 @@ IOReturn NVCleanFB::setDisplayMode(IODisplayModeID id, IOIndex depth)
     if (id == s->cur) return kIOReturnSuccess;
     const nvc_listed *l = listed(id);
     if (!l) return kIOReturnUnsupportedMode;
+    const nvc_listed *now = listed(s->cur);
+    if (now && modes_pair(now, l)) {        // the card shows this already, only macOS draws it differently
+        s->cur = id;
+        mk_log("display: mode %d: the picture stays, drawn at %s size", (int)id, l->sharp ? "twice the" : "its own");
+        return kIOReturnSuccess;
+    }
     if (!card->sleep.asks([] { return true; })) {      // it sleeps, or it is away: nothing is asked of it
         mk_log("display: mode %d not set: the card is not awake", (int)id);
         return kIOReturnNotReady;
