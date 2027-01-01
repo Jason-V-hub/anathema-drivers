@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "../xtx_vram.h"
+#include "../radeon_probe.h"
 
 #define TEST_KIB UINT64_C(1024)
 #define TEST_MIB (1024 * TEST_KIB)
@@ -71,7 +72,14 @@ int main(void)
 	const uint32_t above_low_kib = total_kib - 32u * 1024;
 	struct xtx_vbios_info v = valid_info();
 
-	// P2C lies inside discovery. Both addresses must be reported.
+	// Check the actual P0 read extent independently of the VRAM layout.
+	struct xtx_vram_map region;
+	CHECK(xtx_vram_layout(&v, TEST_SIZE, &region));
+	CHECK(region.discovery_start == TEST_SIZE - RP_DISCOVERY_TMR_OFFSET);
+	CHECK(region.discovery_start + RP_DISCOVERY_TMR_SIZE + 22 * TEST_KIB == region.p2c_start);
+	CHECK(region.p2c_start + region.training_bytes == TEST_SIZE - 28 * TEST_KIB);
+
+	// The reverse direction has its own page below the reservation.
 	CHECK(accepts(v, 16 * 1024, TEST_SIZE - 17 * TEST_MIB));
 	CHECK(accepts(v, 1024, TEST_SIZE - 2 * TEST_MIB));
 	CHECK(accepts(v, 1025, TEST_SIZE - 2 * TEST_MIB));
