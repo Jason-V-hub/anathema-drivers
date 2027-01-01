@@ -28,6 +28,7 @@
 // sleeps on a short deadline as well, so a lost interrupt costs time, never a hang. Flushes and 2D transfers are
 // queued without waiting; setup and mode changes wait for their own command. Nothing spins a vCPU on a refresh.
 #include "virtio_gpu.h"
+#include "virtio_wait.h"
 #include "probe_policy.h"
 #include "sharp.h"
 #include "virtio_park.h"
@@ -459,6 +460,7 @@ VReq *vgReqGet(VGPU *g)
 {
 	uint64_t end;
 	clock_interval_to_deadline(2000, kMillisecondScale, &end);
+	VgLate late;
 	for (;;) {
 		if (VReq *r = g->freeReqs) {
 			g->freeReqs = r->nextFree;
@@ -490,7 +492,7 @@ VReq *vgReqGet(VGPU *g)
 		}
 		vgReap(g);
 		if (g->freeReqs) continue;
-		if (g->silent || mach_absolute_time() >= end) {          // no memory, and nothing comes back
+		if (g->silent || late.over(end)) {          // no memory, and nothing comes back
 			g->silent = true;
 			return nullptr;
 		}
@@ -570,10 +572,11 @@ bool vgPost(VGPU *g, VReq *r)
 	// something again (stuck); a 3D submission, which is lost if it fails, gets a minute.
 	uint64_t end;
 	clock_interval_to_deadline(r->kind == K_FENCE ? 60000 : 2000, kMillisecondScale, &end);
+	VgLate late;
 	while (g->numFree < need) {
 		vgReap(g);
 		if (g->numFree >= need) break;
-		if ((g->stuck && r->kind != K_FENCE) || mach_absolute_time() >= end) {
+		if ((g->stuck && r->kind != K_FENCE) || late.over(end)) {
 			if (!g->stuck) FB_LOG("virtio: the queue is full and the host answers nothing");
 			g->stuck = true;
 			return false;
@@ -688,10 +691,11 @@ bool vgWait(VGPU *g, VReq *r, uint32_t ms)
 	uint64_t end, brief;
 	clock_interval_to_deadline(ms, kMillisecondScale, &end);
 	clock_interval_to_deadline(ms < 250 ? ms : 250, kMillisecondScale, &brief);
+	VgLate late;
 	while (!r->done) {
 		vgReap(g);
 		if (r->done) break;
-		if (mach_absolute_time() >= (g->silent ? brief : end)) {
+		if (late.over(g->silent ? brief : end)) {
 			r->kind = K_ASYNC;           // orphaned: reaped and freed whenever the device answers
 			g->silent = true;
 			return false;
@@ -1951,6 +1955,7 @@ static void park(VGPU *g)
 	IOLockLock(g->lock);
 	uint64_t end;
 	clock_interval_to_deadline(5000, kMillisecondScale, &end);
+	VgLate late;
 	g->parked = true;                                        // nothing new from here on
 	g->parking = false;
 	for (;;) {
@@ -1963,7 +1968,7 @@ static void park(VGPU *g)
 			IOSimpleLockUnlock(g->cursorLock);
 		}
 		if (g->numFree == g->qsize && !cq) break;
-		if (mach_absolute_time() >= end) {
+		if (late.over(end)) {
 			FB_LOG("virtio: sleep: %u descriptors still with the host after 5 s: its state will be lost", g->qsize - g->numFree);
 			g->parked = false;
 			break;

@@ -15,11 +15,12 @@ typedef int32_t SInt32; typedef int64_t SInt64; typedef uint32_t UInt32; typedef
 typedef uint64_t IOByteCount, IOPhysicalAddress; typedef size_t vm_size_t; typedef int IOReturn; typedef uint32_t IOOptionBits;
 typedef int task_t;
 enum { kIOReturnSuccess = 0, kIOReturnError = 0x2bc, kIOReturnUnsupported = 0x2c7, kIOReturnBadArgument = 0x2c2,
-       kIOReturnNotReady = 0x2d8, kIOReturnNotResponding = 0x2ed, kIOReturnBusy = 0x2d5, kIOReturnNoMemory = 0x2bd };
+       kIOReturnNotReady = 0x2d8, kIOReturnNotResponding = 0x2ed, kIOReturnBusy = 0x2d5, kIOReturnNoMemory = 0x2bd,
+       kIOReturnTimeout = 0x2d6, kIOReturnAborted = 0x2eb };
 enum { kernel_task = 0, kIODirectionInOut = 3, kIOMemoryPhysicallyContiguous = 16, kIOMemoryMapperNone = 1, kIOMapInhibitCache = 1 };
 enum { kIOPCIConfigVendorID = 0, kIOPCIConfigBaseAddress0 = 0x10, kIOPCIConfigSubSystemVendorID = 0x2c, kIOPCIMSICapability = 5, kIOPCIPCIExpressCapability = 0x10, kIOPCIMSIXCapability = 0x11,
        kIOPCIConfigCommand = 4, kIOPCICommandMemorySpace = 2, kIOPCIConfigClassCode = 9 };
-enum { THREAD_UNINT = 0, kMicrosecondScale = 1000, kMillisecondScale = 1000000 };
+enum { THREAD_UNINT = 0, THREAD_ABORTSAFE = 2, THREAD_INTERRUPTED = 2, kMicrosecondScale = 1000, kMillisecondScale = 1000000 };
 #define PAGE_SIZE 4096ul
 #define round_page(x) (((x) + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1))
 
@@ -34,7 +35,16 @@ extern void (*idle)();                  // the device's turn
 extern void (*freed)(void *mem, size_t len);
 void broke(const char *what);
 bool may(const char *what);             // an allocation: allowed here, and is there memory
-inline void pass(uint64_t ns) { if (spin) broke("slept with a spin lock held"); now += ns; if (idle) idle(); }
+// the time jumps by standNs, once: in the standAt-th sleep from now (the whole VM was paused, the device too: stood() is told), or at the
+// standAt-th look at the clock (standClock: only the thread got no processor, the device worked on)
+extern int standAt; extern uint64_t standNs; extern bool standClock; extern void (*stood)();
+inline void pass(uint64_t ns)
+{
+	if (spin) broke("slept with a spin lock held");
+	now += ns;
+	if (standAt && !standClock && !--standAt) { now += standNs; if (stood) stood(); }
+	if (idle) idle();
+}
 }
 static inline void IOLog(const char *f, ...)
 {
@@ -53,9 +63,14 @@ static inline void kitFree(void *p) { if (kit::spin) kit::broke("freed with a sp
 
 static inline void IODelay(unsigned us) { kit::now += us * 1000ull; }
 static inline void IOSleep(unsigned ms) { kit::pass(ms * 1000000ull); }
-static inline uint64_t mach_absolute_time() { return kit::now += 100; }
+static inline uint64_t mach_absolute_time()
+{
+	if (kit::standAt && kit::standClock && !--kit::standAt) { kit::now += kit::standNs; if (kit::idle) kit::idle(); }
+	return kit::now += 100;
+}
 static inline void clock_interval_to_deadline(uint32_t n, uint32_t scale, uint64_t *d) { *d = kit::now + (uint64_t)n * scale; }
 static inline void absolutetime_to_nanoseconds(uint64_t a, uint64_t *ns) { *ns = a; }
+static inline void nanoseconds_to_absolutetime(uint64_t ns, uint64_t *a) { *a = ns; }
 
 struct IOLock { bool held; };
 static inline IOLock *IOLockAlloc() { return IONew(IOLock, 1); }
