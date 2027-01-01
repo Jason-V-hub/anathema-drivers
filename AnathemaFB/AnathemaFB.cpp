@@ -1455,8 +1455,8 @@ void AnathemaFB::hardwareWake(bool lit)
 	if (lit && plugTimer) plugTimer->setTimeoutMS(2000);       // pulled during the sleep: no interrupt told
 	if (colours) colours->setAwake(true);
 	if (colours && !lit) colours->setLit(false);
-	FB_LOG("wake: output %u, %ux%u %s", hw.head, hw.modes[hw.curMode].srcW, hw.modes[hw.curMode].srcH,
-	       !ok ? "NOT restored" : lit || (!hw.intel && hw.kind != kFBAmd) ? "set again" : "ready, the display stays asleep");
+	FB_LOG("wake: output %u, %ux%u %s%s", hw.head, hw.modes[hw.curMode].srcW, hw.modes[hw.curMode].srcH,
+	       !ok ? "NOT restored" : lit || (!hw.intel && hw.kind != kFBAmd) ? "set again" : "ready, the display stays asleep", lit ? "" : ", a wake in the dark");
 	if (!lit && wakeLook) wakeLook->setTimeoutMS(1);
 	if (!lit && darkTimer) darkTimer->cancelTimeout();
 	if (lit && !ok && darkTimer && intelDark(&hw)) darkTimer->setTimeoutMS(2000);      // without a WindowServer nobody else asks for it again
