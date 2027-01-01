@@ -50,6 +50,12 @@ static bool seen(uint32_t c)          // the picture on the panel, by its rows a
 	}
 	return true;
 }
+static bool home()                       // software's screen is what the panel shows, or a copy of it while the chip takes no flips
+{
+	const struct cez_panel p = panel();
+	for (uint32_t y = 0; y < H; y++) if (memcmp(mem.data() + p.offset + (uint64_t)y * p.stride, mem.data() + HOME + (uint64_t)y * p.stride, W * 4)) return false;
+	return p.lit;
+}
 static bool black() { const struct cez_panel p = panel(); for (uint64_t i = 0; i < (uint64_t)H * p.stride; i += 4096 - 4) if (mem.data()[p.offset + i]) return false; return true; }
 static AnaScanoutFrame frame(uint32_t c)
 {
@@ -256,7 +262,8 @@ int main()
 	OK(A(&h)->p.stuck); OK(show(200)); live(300); OK(seen(200) && A(&h)->p.stuck);
 	live(61500); OK(show(201) && show(202)); OK(seen(202) && !A(&h)->p.stuck); down();
 
-	// display sleep: dark, no flips, and the newest picture when it comes back, whoever drew it
+	// display sleep: dark, no flips, and when it comes back the screen software draws on, not the picture flipped to before or meanwhile: that one may be
+	// a desktop that is locked by now. Painting software's screen black is AnathemaFB's (dropPicture; lock_amd_test.cpp has both together), so here it still shows
 	for (int k = 0; k < 6; k++) {
 		OK(up("screen off")); const uint32_t l0 = panel().lamp;
 		for (int i = 1; i < 4 + k; i++) OK(show(i));
@@ -269,14 +276,14 @@ int main()
 		if (k == 4) { amdFlipServer(&h, false); software(76); amdFlipServer(&h, true); live(600); OK(show(want = 78)); }
 		OK(black() && !panel().lamp);
 		if (k == 5) sw("noflip=-1");
-		OK(amdPower(&h, true)); OK(panel().lamp == l0); live(300); OK(seen(want));
+		OK(amdPower(&h, true)); OK(panel().lamp == l0); live(300); OK(home()); OK(seen(want) == (k == 3));       // 3: software drew it
 		if (k == 3) amdFlipServer(&h, true);
 		if (k == 5) { sw("noflip=0"); live(1500); }
 		for (int i = 90; i < 99; i++) { OK(show(i)); OK(seen(i)); }
 		if (k & 1) amdPower(&h, false);                                        // unloaded while it is off: the panel is left lit
 		amdStop(&h); OK(panel().lamp == l0); down();
 	}
-	// the PC's sleep with the chip's power on: dark all the time, not a register touched, then the same picture; or dark until the display is asked for
+	// the PC's sleep with the chip's power on: dark all the time, not a register touched, then software's screen, as above; or dark until the display is asked for
 	for (int k = 0; k < 8; k++) {
 		static char name[32]; snprintf(name, sizeof name, "power stays %d", k);
 		OK(up(name)); const uint32_t l0 = panel().lamp;
@@ -289,7 +296,7 @@ int main()
 			if (k >= 6) { sw("gone=1"); OK(!amdRise(&h, true)); live(2500); OK(writes == w); sw("gone=0"); live(2500); }   // the chip is late
 			else if (k >= 4) { OK(amdRise(&h, false)); live(1500); OK(black() && !panel().lamp); OK(amdPower(&h, true)); }
 			else OK(amdRise(&h, true));
-			OK(panel().lamp == l0 && panel().lit); live(300); OK(seen(k == 2 ? 40 : n ? 90 + n : 3));
+			OK(panel().lamp == l0 && panel().lit); live(300); OK(home() && !seen(k == 2 ? 40 : n ? 90 + n : 3));
 			OK(show(91 + n)); OK(seen(91 + n));
 		}
 		down();
@@ -313,7 +320,7 @@ int main()
 	}
 	// away while the screen is off, and while flips were given up
 	{ OK(up("away while the screen is off")); const uint32_t l0 = panel().lamp; OK(show(1)); OK(amdPower(&h, false)); sw("gone=1"); show(2); live(1500); OK(A(&h)->p.d.dead);
-	  sw("gone=0"); live(1500); OK(!A(&h)->p.d.dead && black() && !panel().lamp); show(3); OK(black()); OK(amdPower(&h, true)); live(300); OK(seen(3) && panel().lamp == l0); OK(show(4) && seen(4)); down(); }
+	  sw("gone=0"); live(1500); OK(!A(&h)->p.d.dead && black() && !panel().lamp); show(3); OK(black()); OK(amdPower(&h, true)); live(300); OK(home() && !seen(3) && panel().lamp == l0); OK(show(4) && seen(4)); down(); }
 	OK(up("away while stuck")); OK(show(1)); sw("noflip=-1"); show(2, false); live(300); OK(A(&h)->p.stuck); sw("gone=1"); show(3); live(1500); sw("noflip=0"); sw("gone=0"); live(300); live(1500);
 	OK(!A(&h)->p.d.dead); for (int i = 4; i < 9; i++) { OK(show(i)); OK(seen(i)); } OK(!A(&h)->p.stuck); down();      // frame 3 had no card to go to
 	// the pipe switched off under the desktop, and on again: no flip to it meanwhile (down() wants no complaint of the chip)

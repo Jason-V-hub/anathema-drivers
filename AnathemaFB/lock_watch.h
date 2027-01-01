@@ -144,6 +144,7 @@ static AnathemaFB fb;
 struct LockPath {
 	void (*draw)(uint32_t colour);             // software's own screen
 	bool (*flip)(uint32_t colour) = nullptr;   // false: not taken (while the screen is off)
+	bool onlyFlipped = false;                  // software's own screen has a run of its own
 	void (*home)() = nullptr;                  // the pipe is given back: software draws again
 	void (*frames)() = nullptr;                // a few refreshes go by
 	bool plain = false;                        // the output is never dark (a VM's window): a late frame is on show until "on" has painted
@@ -163,8 +164,9 @@ struct LockPath {
 	void (*wake)(bool lit) = [](bool lit) { fb.hardwareWake(lit); };
 #endif
 	// known gaps without a cure yet, where the old picture is seen: LOCK_LATE(sleep) for a late frame, LOCK_ANY(sleep) also without one, LOCK_SLOW(sleep)
-	// for a late frame with slow memory only. The default is AnathemaFB.cpp's, the same for every driver of it: oldPicture is only set by a display sleep
-	uint32_t gaps = 8;
+	// for a late frame with slow memory only; LOCK_TWICE: the new desktop is painted black when "on" comes once more. The default is AnathemaFB.cpp's, the
+	// same for every driver of it: a display sleep alone sets oldPicture, and a system wake that lights the screen leaves it set
+	uint32_t gaps = 8 | 1 << 12;
 };
 
 enum LockSleep { kLockDisplay, kLockSystem, kLockSystemDark, kLockStraightDark };      // straight: the PC sleeps without a display sleep before
@@ -175,6 +177,7 @@ static const uint64_t kLockSlow = 160000;                           // ns: a Rad
 #define LOCK_LATE(s) (1u << (s))
 #define LOCK_ANY(s) (1u << ((s) + 4) | LOCK_LATE(s))
 #define LOCK_SLOW(s) (1u << ((s) + 8))
+#define LOCK_TWICE (1u << 12)
 
 static void lockRound(const LockPath &p, LockSleep how, bool flipped, bool late, uint64_t *paint)
 {
@@ -235,6 +238,16 @@ static void lockRound(const LockPath &p, LockSleep how, bool flipped, bool late,
 	if (p.frames) p.frames();
 	if (!lock.lit()) LOCK_BAD("%s: the screen stays dark after the wake", what);
 	else if (lockRows(kNew) != lock.rows) LOCK_BAD("%s: %u of %u rows of the new picture are shown", what, lockRows(kNew), lock.rows);
+	// "on" may come twice (displaysleep.h); nothing is old then. Asked of software's screen: a pipe may have to send its frame again
+	if (flipped) return;
+	p.on();
+	if (p.frames) p.frames();
+	const uint32_t left = lockRows(kNew);
+	if (left == lock.rows && lock.lit()) return;
+	if (p.gaps & LOCK_TWICE) {
+		if (!(lock.gaps & LOCK_TWICE)) printf("%s: KNOWN GAP: %s: \"on\" once more leaves %u of %u rows of the new picture\n", lock.name, what, left, lock.rows);
+		lock.gaps |= LOCK_TWICE;
+	} else LOCK_BAD("%s: \"on\" once more leaves %u of %u rows of the new picture", what, left, lock.rows);
 }
 
 // What a driver is known not to keep (STATE, no cure yet). Said aloud each time, and a listed gap that is gone is an error too
@@ -246,7 +259,7 @@ static int lockRun(const LockPath &p, uint64_t measured, LockGap gap)
 	uint64_t worst[2] = {};
 	for (int i = 0; i < 2; i++) {
 		lock.nsPerKB = i ? kLockSlow : measured;
-		for (int f = 0; f <= (p.flip ? 1 : 0); f++) for (int late = 0; late < 2; late++) for (int s = 0; s <= (p.slept ? 3 : 0); s++) {
+		for (int f = p.onlyFlipped; f <= (p.flip ? 1 : 0); f++) for (int late = 0; late < 2; late++) for (int s = 0; s <= (p.slept ? 3 : 0); s++) {
 			if (s == kLockSystem && late) continue;          // nobody draws while the PC sleeps
 			uint64_t t = 0;
 			lockRound(p, (LockSleep)s, f, late, &t);
@@ -260,7 +273,7 @@ static int lockRun(const LockPath &p, uint64_t measured, LockGap gap)
 	if (is > gap) LOCK_BAD("\"on\" paints more than 100 ms%s", is == kLockGapSlow ? " when the memory is slow" : "");
 	else if (is < gap) LOCK_BAD("a known gap (time to paint) is closed: take it off the list");
 	else if (is) printf("%s: KNOWN GAP: \"on\" paints more than 100 ms%s\n", lock.name, is == kLockGapSlow ? " when the memory is slow" : "");
-	const uint32_t want = p.gaps & (p.slept ? 0xfff : 0x111);
+	const uint32_t want = p.gaps & (p.slept ? 0x1fff : 0x111);
 	if (lock.gaps != want) LOCK_BAD("a known gap (the old picture, %x) is closed: take it off the list", want & ~lock.gaps);
 	printf("%s: %s\n", lock.name, lockBad ? "FAILED" : "ok");
 	return lockBad != 0;
