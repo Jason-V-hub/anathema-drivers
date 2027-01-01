@@ -19,14 +19,36 @@ static unsigned queued, consumed, wraps, errors, first, acknowledgements;
 
 static int check_pair(unsigned mask);
 
+static int init_ring(unsigned i)
+{
+	struct amdgpu_ring *r = &card.sdma.instance[i].ring;
+	card.rings[i] = r;
+	r->adev = &card;
+	r->idx = i;
+	r->num_hw_submission = 2;
+	r->ring = packet[i];
+	r->buf_mask = r->ptr_mask = 7;
+	r->count_dw = 6;
+	r->fence_cpu_addr = &wb[i];
+	r->fence_gpu_addr = 0x123400000000ULL + 4*i; /* packet data only */
+	CHECK(!amdgpu_fence_driver_init_ring(r));
+	CHECK(!amdgpu_fence_driver_start_ring(r, &card.sdma.trap_irq, AMDGPU_SDMA_IRQ_INSTANCE0 + i));
+	return 0;
+}
+
+#include "xtx_irq_trial.h"
+
 u32 __wrap_amdgpu_device_rreg(struct amdgpu_device *d, u32 reg, u32 flags)
 {
+	u32 word;
+	if (trap_io(d, reg, flags, &word, false)) return word;
 	++errors;
 	return 0;
 }
 
 void __wrap_amdgpu_device_wreg(struct amdgpu_device *d, u32 reg, u32 value, u32 flags)
 {
+	if (trap_io(d, reg, flags, &value, true)) return;
 	++errors;
 }
 
@@ -83,17 +105,7 @@ static int prepare(unsigned i)
 	struct amdgpu_ring *r = &card.sdma.instance[i].ring;
 	struct amdgpu_fence_driver *d = &r->fence_drv;
 	u32 *words = packet[i];
-	card.rings[i] = r;
-	r->adev = &card;
-	r->idx = i;
-	r->num_hw_submission = 2;
-	r->ring = words;
-	r->buf_mask = r->ptr_mask = 7;
-	r->count_dw = 6;
-	r->fence_cpu_addr = &wb[i];
-	r->fence_gpu_addr = 0x123400000000ULL + 4*i; /* packet data only */
-	CHECK(!amdgpu_fence_driver_init_ring(r));
-	CHECK(!amdgpu_fence_driver_start_ring(r, &card.sdma.trap_irq, AMDGPU_SDMA_IRQ_INSTANCE0 + i));
+	CHECK(!init_ring(i));
 	CHECK(!amdgpu_fence_emit(r, &pending[i], NULL, 0));
 	CHECK(r->wptr == 6 && !r->count_dw && !words[6] && !words[7]);
 	CHECK(words[0] == 0x30005 && words[1] == 4*i && words[2] == 0x1234 &&
@@ -116,13 +128,15 @@ static int check_pair(unsigned mask)
 
 int main(int argc, char **argv)
 {
-	first = argc == 2;
+	bool traps = argc == 2 && !strcmp(argv[1], "traps");
+	first = argc == 2 && !traps;
 	if (argc > 2 || (first && strcmp(argv[1], "reverse"))) return 2;
 	CHECK(!xkpi_init(0) && !errors);
 	card.no_hw_access = true;
 	card.sdma.num_instances = 2;
 	sdma_v6_0_set_ring_funcs(&card);
 	sdma_v6_0_set_irq_funcs(&card);
+	if (traps) return test_traps();
 	CHECK(!amdgpu_irq_add_id(&card, CLIENT, TRAP_ID, &card.sdma.trap_irq));
 	CHECK(!prepare(0) && !prepare(1) && !check_pair(0));
 	CHECK(pending[0] != pending[1] && pending[0]->context != pending[1]->context);

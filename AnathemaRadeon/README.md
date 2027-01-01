@@ -275,6 +275,15 @@ In the continuous integration run, `CHIP_OUT/discovery sdma-order` uses
 synthetic registers to catch high-bit truncation, writes arriving after ring
 enable and a premature halt. This check requires no firmware.
 
+`CHIP_OUT/ih6 traps` exercises both SDMA interrupt sources without queuing a
+fence. It checks the reference counts, setter results and two simulated control
+words separately. At the pinned revision a failed enable can leave a reference
+behind, and a failed disable can leave a control bit set with no references.
+On each engine the test injects errors before and after a write, loses a
+write despite success, and holds one extra reference through shutdown. It
+checks both counts after each nested operation and repeats a normal run last.
+All observations are in RAM. No physical interrupt is enabled or disabled.
+
 The optional host fixture uses synthetic discovery records and the linked
 SDMA callbacks. Give it an absolute path to a local directory containing all
 eleven uncompressed files listed in [the C8 manifest](probe/xtx_c8_pins.h).

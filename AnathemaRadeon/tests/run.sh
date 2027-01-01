@@ -99,6 +99,8 @@ cez() {
   fi
 }
 ulimit -c 0
+echo "== SDMA trap controls through startup and shutdown in RAM"
+timeout -k 2s 30s "$out/chip/ih6" traps
 echo "== IH6 and two pending SDMA fences in RAM"
 "$out/chip/ih6"
 "$out/chip/ih6" reverse
