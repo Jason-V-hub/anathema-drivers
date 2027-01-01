@@ -26,7 +26,7 @@ static uint64_t took;
 static uint32_t before[0x8000];
 static ADEdidWhy go(const std::function<void()> &f = [] {})
 {
-	memset(mem, 0, sizeof mem); c.clear();
+	memset(mem, 0, sizeof mem); c.clear(); c.clock = &us;
 	d = {}; d.io = {nullptr, rd, wr, wait}; d.base = EdidChip::SEG; d.taken = true; d.pipe = 0; d.mode.hActive = 2560; d.mode.vActive = 1600;
 	c.light(0, 0, 0, 0); c.screen(0, 2560, 1600, 2);
 	f();
@@ -45,8 +45,9 @@ static ADEdidWhy go(const std::function<void()> &f = [] {})
 	return w;
 }
 static bool is(int l, uint32_t n) { return e.len == n && e.line == l && !memcmp(out, c.edid[l], n); }
-int main()
+int main(int argc, char **)
 {
+	const bool verbose = argc > 1;
 	c.regs = mem; c.size = 0x8000;
 	// laptop panels and DisplayPort
 	CHECK(go() == kADEdidOk && is(0, 256) && e.port == 0 && e.aux && took < 60000);
@@ -59,6 +60,56 @@ int main()
 	CHECK(!go([] { c.defers = 5; }) && is(0, 256));
 	CHECK(!go([] { c.R(0x1f50) = 0; }) && is(0, 256));                                     // the channel is off: on, and off again
 	CHECK(!go([] { c.deadClock = true; }) && is(0, 256));
+	// A screen's own ways, one at a time. Before 2027-01-01 the reader gave up on each of these whose line says "was: none"; a real laptop panel
+	// was one of them: the last answer on its channel was the reply code alone, without an error
+	struct Way { const char *name; std::function<void()> f; bool was; };
+	const Way ways[] = {
+		{"12 times later, by the channel", [] { c.onlyDefer = 0x20; c.defers = 12; }, true},
+		{"12 times later, by the screen's I2C", [] { c.onlyDefer = 0x80; c.defers = 12; }, true},
+		{"28 times later, both in turn", [] { c.defers = 28; }, false},
+		{"its I2C at 100 kHz", [] { c.i2cUs = 90; }, false},
+		{"its I2C at 10 kHz", [] { c.i2cUs = 900; }, false},
+		{"its I2C at 10 kHz, 7 bytes at most", [] { c.i2cUs = 900; c.atMost = 7; }, false},
+		{"3 empty answers before each read", [] { c.empties = 3; }, false},
+		{"8 empty answers before each read", [] { c.empties = 8; }, false},
+		{"a write with nothing through so far", [] { c.wroteSoFar = true; }, false},
+		{"the address alone first", [] { c.wantsStart = true; }, false},
+		{"the chip's too-short bit", [] { c.chipBits = true; }, false},
+		{"the index moves with every read", [] { c.moves = true; }, false},
+		{"no, then yes", [] { c.nacks = 1; }, true},
+		{"5 times no, then yes", [] { c.nacks = 5; }, false},
+		{"says no for 80 ms after power", [] { c.nackUntil = us + 80000; }, false},
+		{"silent for 120 ms after power", [] { c.deafUntil = us + 120000; }, false},
+		{"unplugged for 50 ms after power", [] { c.unpluggedUntil = us + 50000; }, false},
+		{"slow in everything", [] { c.i2cUs = 300; c.wantsStart = c.chipBits = c.wroteSoFar = c.moves = true; c.atMost = 15; c.empties = 2; c.deafUntil = us + 20000; }, false},
+	};
+	for (const Way &y : ways) for (uint32_t blocks = 1; blocks < 3; blocks++) {
+		const ADEdidWhy w = go([&] { c.screen(0, 2560, 1600, blocks); y.f(); });
+		const uint32_t want = 128 * blocks;
+		// at 10 kHz the second block may not get through in time; the first alone is good
+		const bool good = !w && (is(0, want) || (c.i2cUs > 100 && is(0, 128)));
+		CHECK(good);
+		if (blocks == 1 && (verbose || !good)) printf("%-40s %s  why %d, %3u ms, last status %08x%s\n", y.name, good ? "EDID" : "none", w, (uint32_t)(took / 1000), c.R(0x1f54), y.was ? "" : "  (was: none)");
+	}
+	for (uint32_t k = 1; k < 16; k++) CHECK(!go([&] { c.atMost = k; }) && is(0, 256));
+	// a screen that never says more than "yes": ended in time, and the log says where
+	CHECK(go([] { c.empties = 0xffffffff; c.emptyLeft = c.empties; }) != kADEdidOk && c.startsAt[0] > 20);
+#ifndef OLD_READER
+	CHECK(e.talk.step == kADStepRead && e.talk.reply == kADReplyAck && e.talk.at == 0 && e.talk.empty >= 32);
+	CHECK(go([] { c.nack = true; }) == kADEdidNoAnswer && e.talk.step == kADStepOffset && e.talk.reply == kADReplyI2cNack && e.talk.at == 0 && e.talk.nacks && took > 140000 && took < 200000);
+	CHECK(go([] { c.defer = true; c.onlyDefer = 0x20; }) != kADEdidOk && e.talk.reply == kADReplyDefer && e.talk.longest == 32 && !e.talk.i2cDefers && e.talk.tries == 32);
+	CHECK(go([] { c.defer = true; c.onlyDefer = 0x80; }) != kADEdidOk && e.talk.reply == kADReplyI2cDefer && !e.talk.defers);
+	CHECK(go([] { c.dumb = true; }) == kADEdidNoAnswer && e.talk.reply == kADReplyNone && e.talk.silent && took < 200000);
+	CHECK(go([] { c.garbled = true; }) == kADEdidNoAnswer && e.talk.reply == kADReplyGarbled && e.talk.bits == 0x4000);
+	CHECK(go([] { c.extra = 3; }) == kADEdidNoAnswer && e.talk.reply == kADReplyGarbled && !e.talk.bits && !e.talk.cut);
+	CHECK(go([] { c.stuck = true; }) != kADEdidOk && took < 200000);
+	// so slow that the time is over in the middle: the last request is still waited for
+	CHECK(go([] { c.takesUs = 300; c.i2cUs = 1500; c.atMost = 1; }) == kADEdidLate && took > 290000);
+	CHECK(!go([] { c.takesUs = 300; }) && is(0, 256) && took < 30000);
+	CHECK(go([] { c.unpluggedUntil = ~0ull; }) == kADEdidNoAnswer && e.talk.reply == kADReplyUnplugged);
+	CHECK(!go([] { c.atMost = 7; }) && e.talk.step == kADStepNone && e.talk.cut == 2 && e.us && e.us <= took);       // the next ones are asked for 7
+	CHECK(!go() && !e.talk.longest && !e.talk.bits && e.talk.asked == 4 + 8 + 4 + 8 - 0u - 2u);
+#endif
 	// another transmitter, another front end, another pipe; a second screen on the same laptop is not ours
 	CHECK(!go([] { memset(mem, 0, sizeof mem); d.pipe = 2; c.has[0] = 0; c.light(0, 1, 0, 0); c.light(3, 2, 2, 0); c.screen(3, 2560, 1600, 2); }) && is(3, 256) && e.port == 3);
 	CHECK(!go([] { c.pad(1); c.screen(1, 2560, 1600, 1); }) && is(0, 256));

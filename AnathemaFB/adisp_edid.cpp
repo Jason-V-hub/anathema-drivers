@@ -2,6 +2,8 @@
 // adisp_edid.cpp: see adisp_edid.h. The order of the writes is AMD's: dce_aux.c (acquire_engine, submit_channel_request, read_channel_reply,
 // release_engine) and dce_i2c_hw.c, hw_ddc.c for the data lines; register numbers and bits are dcn_2_1_0_offset.h's and dcn_2_1_0_sh_mask.h's.
 // Copyright 2012-15, 2018, 2019 Advanced Micro Devices, Inc. (MIT, each file's own header).
+// The order of the messages and when one is sent again is what amdgpu's own EDID takes: drm_dp_helper.c (drm_dp_i2c_xfer, drm_dp_i2c_drain_msg,
+// drm_dp_i2c_do_msg, drm_dp_i2c_retry_count), Copyright 2009 Keith Packard (permissive, its own header).
 #include "adisp_edid.h"
 
 // edid.cpp's; hw.h would bring all of IOKit along
@@ -12,9 +14,10 @@ enum : uint32_t {
 	// one AUX block for each channel, kAux apart
 	kAux = 0x1c, kControl = 0x1f50, kSwControl = 0x1f51, kArb = 0x1f52, kInt = 0x1f53, kStatus = 0x1f54, kData = 0x1f56,
 	kEn = 1, kReset = 0x10, kResetDone = 0x20, kGo = 1, kOwner = 0xc, kOwnerSw = 4, kOwnerFw = 8, kWant = 0x10000, kDone = 0x20000, kAck = 2,
-	kSwDone = 1, kTimeout = 0x80, kUnplugged = 0x200, kCount = 0x1f000000,
-	// everything that says the bytes are not what the screen sent: overflow, partial byte, not AUX, too short, bad stop, sync, start, receive
-	kGarbled = 0x100 | 0x400 | 0x800 | 0x1000 | 0x4000 | 0x20000 | 0x40000 | 0x80000 | 0x100000 | 0x400000 | 0x800000,
+	kSwDone = 1, kTimeout = 0xf0, kUnplugged = 0x200, kCount = 0x1f000000,
+	// the bits that spoil an answer, get_channel_status's: bad stop, nothing received, bad high, bad low. It calls "too short" (0x1000) the chip's
+	// own debugging and passes the others over; what they let through has the EDID's sum to pass
+	kGarbled = 0x4000 | 0x100000 | 0x400000 | 0x800000,
 	kRead = 1, kHold = 0x80000000u, kIndex = 0x1f0000,
 	// the transmitters
 	kDig = 0x100, kFe = 0x2068, kBe = 0x20af, kBeEn = 0x20b0,
@@ -25,8 +28,9 @@ enum : uint32_t {
 	kI2cGo = 1, kI2cSoftReset = 2, kI2cClear = 8, kI2cLine = 0x700, kI2cParts = 0x300000, kI2cWant = 0x100000, kI2cDone = 0x200000, kI2cQueued = 0x10,
 	kI2cBad = 0x10 | 0x20 | 0x40 | 0x80, kI2cNack = 0x100, kI2cEnable = 0x40,
 };
-enum { kLines = 5, kBudgetUs = 300000, kTries = 3 };
-enum : uint8_t { kSegment = 0x30, kEdidAt = 0x50, kI2cWrite = 0x00, kI2cRead = 0x10, kMore = 0x40 };
+// kLater: a screen's own I2C may run at 10 kHz, 16 bytes then take 16 ms: drm_dp_i2c_retry_count makes it 22 tries, and 7 more for I2C's "later"
+enum { kLines = 5, kBudgetUs = 300000, kTries = 3, kPatienceUs = 150000, kLater = 32, kLaterUs = 600, kGarbage = 7, kSilence = 3 };
+enum : uint8_t { kSegment = 0x30, kEdidAt = 0x50, kI2cWrite = 0x00, kI2cRead = 0x10, kI2cHowFar = 0x20, kMore = 0x40 };
 
 struct Talk {
 	ADisp *d;
@@ -34,6 +38,7 @@ struct Talk {
 	uint64_t start;
 	uint32_t spent;           // us waited: ends it where the clock stands still
 	bool gone;
+	ADEdidTalk *log;
 };
 static uint32_t get(Talk *t, uint32_t r)
 {
@@ -44,7 +49,8 @@ static uint32_t get(Talk *t, uint32_t r)
 // after the card is gone nothing is written any more: what comes back from it is no register's value
 static void put(Talk *t, uint32_t r, uint32_t v) { if (!t->gone) t->d->io.wr(t->d->io.ctx, t->d->base + r, v); }
 static void change(Talk *t, uint32_t r, uint32_t mask, uint32_t v) { const uint32_t was = get(t, r); put(t, r, (was & ~mask) | v); }
-static bool late(Talk *t) { return t->gone || t->spent >= kBudgetUs || t->nowUs(t->d->io.ctx) - t->start >= kBudgetUs; }
+static bool past(Talk *t, uint32_t us) { return t->gone || t->spent >= us || t->nowUs(t->d->io.ctx) - t->start >= us; }
+static bool late(Talk *t) { return past(t, kBudgetUs); }
 static void rest(Talk *t, uint32_t us) { t->d->io.delay(t->d->io.ctx, us); t->spent += us; }
 static ADEdidWhy ended(Talk *t) { return t->gone ? kADEdidGone : kADEdidLate; }
 
@@ -71,15 +77,16 @@ static ADEdidWhy take(Talk *t, uint32_t a)
 	return kADEdidBusy;
 }
 
-// one request. *got: bytes that came back; *again: it may be asked once more
-static ADEdidWhy ask(Talk *t, uint32_t a, uint8_t cmd, uint8_t addr, const uint8_t *say, uint8_t *in, uint32_t n, uint32_t *got, bool *again)
+// one request. *got: bytes that came back behind the reply code
+static ADEdidWhy ask(Talk *t, uint32_t a, uint8_t cmd, uint8_t addr, const uint8_t *say, uint8_t *in, uint32_t n, uint32_t *got, ADEdidReply *reply)
 {
-	*got = 0; *again = false;
+	*got = 0; *reply = kADReplyNone;
 	ADEdidWhy w = take(t, a);
 	if (w) return w;
 	change(t, kInt + a, kAck, kAck);
-	for (int i = 0; i < 100 && (get(t, kStatus + a) & kSwDone) && !late(t); i++) rest(t, 10);
+	for (int i = 0; i < 100 && (get(t, kStatus + a) & kSwDone); i++) rest(t, 10);
 	change(t, kSwControl + a, 0x1f00f0, (3 + !!n + (say ? n : 0)) << 16);
+	// Read once, then only written: reading this register may move its index on, and the moved one would be written back
 	uint32_t v = get(t, kData + a) & ~(kIndex | kRead | 0xff00);
 	put(t, kData + a, v |= kHold | (uint32_t)cmd << 8);
 	v &= ~(kHold | 0xff00);
@@ -89,58 +96,110 @@ static ADEdidWhy ask(Talk *t, uint32_t a, uint8_t cmd, uint8_t addr, const uint8
 	for (uint32_t i = 0; say && i < n; i++) put(t, kData + a, v | (uint32_t)say[i] << 8);
 	change(t, kSwControl + a, kGo, kGo);
 	uint32_t s = 0;
-	for (int i = 0; i < 500 && !((s = get(t, kStatus + a)) & kSwDone) && !late(t); i++) rest(t, 10);
+	// an answer is there after a millisecond at most; when the time is over that one is still waited for, so that nothing is left on its way
+	for (int i = 0; i < (late(t) ? 100 : 500) && !((s = get(t, kStatus + a)) & kSwDone) && !t->gone; i++) rest(t, 10);
 	const uint32_t count = (s & kCount) >> 24;
-	w = kADEdidNoAnswer;
 	if (t->gone) return kADEdidGone;
-	if (!(s & kSwDone) || (s & (kTimeout | kGarbled))) *again = true;
-	else if (s & kUnplugged || !count) *again = !(s & kUnplugged);
+	t->log->bits |= s & ~(kCount | kSwDone | 0xe0000000u);
+	if (!(s & kSwDone) || (s & kTimeout)) *reply = kADReplyNone;
+	else if (s & kUnplugged) *reply = kADReplyUnplugged;
+	else if ((s & kGarbled) || !count) *reply = kADReplyGarbled;
 	else {
-		change(t, kData + a, kIndex, 0);
-		change(t, kData + a, kHold, kHold);
-		change(t, kData + a, kRead, kRead);
-		const uint32_t reply = (get(t, kData + a) >> 12) & 0xf;
-		if (reply == 0 && count - 1 <= (say ? 0 : n)) {
-			for (uint32_t i = 0; i + 1 < count; i++) in[i] = (uint8_t)(get(t, kData + a) >> 8);
-			*got = count - 1;
-			w = t->gone ? kADEdidGone : kADEdidOk;
-		} else *again = (reply & 3) == 2 || (reply & 12) == 8 || reply == 0;       // "later", by the channel or by the screen's I2C; or more than asked for
+		v = get(t, kData + a) & ~kIndex;
+		put(t, kData + a, v);
+		put(t, kData + a, v |= kHold);
+		put(t, kData + a, v | kRead);
+		const uint32_t code = (get(t, kData + a) >> 12) & 0xf;
+		*reply = (ADEdidReply)code;
+		if (code == kADReplyAck) {
+			if (count - 1 > n) *reply = kADReplyGarbled;       // more than asked for
+			else {
+				for (uint32_t i = 0; i + 1 < count; i++) { const uint8_t b = (uint8_t)(get(t, kData + a) >> 8); if (in) in[i] = b; }
+				*got = count - 1;
+			}
+		}
 	}
 	change(t, kArb + a, kWant | kDone, kDone);
-	return w;
+	return t->gone ? kADEdidGone : kADEdidOk;
 }
 
-static ADEdidWhy insist(Talk *t, uint32_t a, uint8_t cmd, uint8_t addr, const uint8_t *say, uint8_t *in, uint32_t n, uint32_t *got)
+// by the channel, or by the screen's I2C
+static bool isLater(ADEdidReply r) { return r < kADReplyNone && ((r & 3) == kADReplyDefer || (r & 12) == kADReplyI2cDefer); }
+
+static void note(Talk *t, ADEdidStep step, uint32_t at, ADEdidReply r, uint32_t tries)
 {
-	ADEdidWhy w = kADEdidNoAnswer;
-	bool again = true;
-	for (int i = 0; i < 7 && again; i++) {
+	ADEdidTalk *l = t->log;
+	l->step = step; l->at = (uint16_t)at; l->reply = r; l->tries = (uint16_t)tries;
+}
+
+// one message, asked until the screen has said yes or no. A read may still have brought fewer bytes than asked for, or none
+static ADEdidWhy message(Talk *t, uint32_t a, ADEdidStep step, uint32_t at, uint8_t cmd, uint8_t addr, const uint8_t *say, uint8_t *in, uint32_t n, uint32_t *got)
+{
+	ADEdidTalk *l = t->log;
+	const bool write = !(cmd & kI2cRead);
+	uint32_t later = 0, garbage = 0, silence = 0;
+	for (uint32_t tries = 1;; tries++) {
+		ADEdidReply r;
 		if (late(t)) return ended(t);
-		if (i) rest(t, 1000);
-		w = ask(t, a, cmd, addr, say, in, n, got, &again);
+		const ADEdidWhy w = ask(t, a, cmd, addr, say, in, n, got, &r);
+		if (w) { note(t, step, at, r, tries); return w; }
+		l->asked++;
+		const bool part = r == kADReplyAck && write && *got;         // a write not done yet: how much of it is
+		if (r == kADReplyAck && !part) return kADEdidOk;
+		if (part || isLater(r)) {
+			if (r == kADReplyDefer) l->defers++; else l->i2cDefers++;
+			if (++later > l->longest) l->longest = (uint16_t)later;
+			// sent again it would be written twice
+			if (write && r != kADReplyDefer) { cmd = (cmd & kMore) | kI2cHowFar; say = nullptr; }
+			if (later < kLater) { rest(t, kLaterUs); continue; }
+		} else if (r == kADReplyGarbled) {
+			l->garbled++;
+			if (++garbage < kGarbage) { rest(t, 400); continue; }
+		} else if (r == kADReplyNone) {
+			l->silent++;
+			if (++silence < kSilence) continue;             // the channel has waited already
+		} else l->nacks++;
+		note(t, step, at, r, tries);
+		return kADEdidNoAnswer;
 	}
-	return w;
 }
 
 static ADEdidWhy auxBlock(Talk *t, uint32_t a, uint32_t n, uint8_t *out)
 {
-	const uint8_t segment = (uint8_t)(n / 2), at = (uint8_t)(n % 2 * 128);
-	uint32_t got, have = 0;
-	ADEdidWhy w = n > 1 ? insist(t, a, kI2cWrite | kMore, kSegment, &segment, nullptr, 1, &got) : kADEdidOk;
-	if (!w) w = insist(t, a, kI2cWrite | kMore, kEdidAt, &at, nullptr, 1, &got);
-	// a screen may send less than it was asked for, and goes on where it stopped
-	for (int i = 0, none = 0; !w && have < 128 && i < 140; i++) {
-		const uint32_t want = 128 - have < 16 ? 128 - have : 16;
-		w = insist(t, a, kI2cRead | (have + want < 128 ? kMore : 0), kEdidAt, nullptr, out + have, want, &got);
-		if (!w && !got && ++none > 3) w = kADEdidNoAnswer;
-		have += got;
+	const uint8_t segment = (uint8_t)(n / 2), from = (uint8_t)(n % 2 * 128);
+	uint32_t got, have = 0, most = 16;
+	ADEdidWhy w = kADEdidOk;
+	// each part starts with the address alone: some screens take the bytes only then
+	if (n > 1) {
+		w = message(t, a, kADStepSegment, 0, kI2cWrite | kMore, kSegment, nullptr, nullptr, 0, &got);
+		if (!w) w = message(t, a, kADStepSegment, 1, kI2cWrite | kMore, kSegment, &segment, nullptr, 1, &got);
 	}
-	if (!w && have < 128) w = kADEdidNoAnswer;
-	if (w && w != kADEdidGone) {            // let go of the screen's I2C: a request without bytes, and without "more"
-		bool again;
-		ask(t, a, kI2cRead, kEdidAt, nullptr, nullptr, 0, &got, &again);
+	if (!w) w = message(t, a, kADStepOffset, 0, kI2cWrite | kMore, kEdidAt, nullptr, nullptr, 0, &got);
+	if (!w) w = message(t, a, kADStepOffset, 1, kI2cWrite | kMore, kEdidAt, &from, nullptr, 1, &got);
+	if (!w) w = message(t, a, kADStepRead, 0, kI2cRead | kMore, kEdidAt, nullptr, nullptr, 0, &got);
+	// a screen may send less than it was asked for, and goes on where it stopped; from then on it is asked for that much
+	for (uint32_t none = 0; !w && have < 128;) {
+		const uint32_t want = 128 - have < most ? 128 - have : most;
+		w = message(t, a, kADStepRead, have, kI2cRead | kMore, kEdidAt, nullptr, out + have, want, &got);
+		if (w) break;
+		if (!got) {                     // "yes" and nothing with it: not there yet
+			t->log->empty++;
+			if (++none < kLater) { rest(t, kLaterUs); continue; }
+			note(t, kADStepRead, have, kADReplyAck, none);
+			w = kADEdidNoAnswer;
+		} else {
+			if (got < want) { t->log->cut++; most = got; }
+			none = 0;
+			have += got;
+		}
 	}
-	return w;
+	// let go of the screen's I2C, whatever came before: a request without bytes, and without "more"
+	ADEdidReply r = kADReplyDefer;
+	for (int i = 0; i < 7 && !t->gone && (isLater(r)); i++) {
+		if (i) rest(t, kLaterUs);
+		if (ask(t, a, kI2cRead, kEdidAt, nullptr, nullptr, 0, &got, &r)) break;
+	}
+	return t->gone ? kADEdidGone : w;
 }
 
 // ---- the data lines
@@ -202,16 +261,18 @@ static bool sound(const uint8_t *b, uint32_t n)
 	return !n ? edidValid(b) : !sum && any && !edidValid(b);
 }
 
-static ADEdidWhy whole(Talk *t, bool aux, uint32_t line, uint8_t *out, uint32_t *len)
+// `ours`: it has the picture, so it is there and may only need time
+static ADEdidWhy whole(Talk *t, bool aux, bool ours, uint32_t line, uint8_t *out, uint32_t *len)
 {
 	*len = 0;
 	for (uint32_t n = 0, blocks = 1; n < blocks; n++) {
 		ADEdidWhy w = kADEdidNoAnswer;
-		for (int i = 0; i < kTries; i++) {
+		for (int i = 0, broken = 0;; i++) {
 			w = aux ? auxBlock(t, kAux * line, n, out + 128 * n) : i2cBlock(t, line, n, out + 128 * n);
 			if (!w && !sound(out + 128 * n, n)) w = kADEdidBroken;
 			if (!w || late(t)) break;
-			if (w == kADEdidNoAnswer && !n && i) break;     // nobody there: don't spend the others' time
+			if (w == kADEdidBroken ? ++broken == kTries : n ? i + 1 >= kTries : aux && ours ? past(t, kPatienceUs) : i > 0) break;    // the others want their time too
+			for (int k = 0; aux && w != kADEdidBroken && k < 10 && !late(t); k++) rest(t, 1000);
 		}
 		if (t->gone) return kADEdidGone;
 		if (w) return n ? kADEdidOk : late(t) ? kADEdidLate : w;       // the first block alone has the size, the name and the panel's own mode
@@ -245,9 +306,9 @@ static int findPort(Talk *t, bool *dp)
 
 ADEdidWhy adEdid(ADisp *d, uint64_t (*nowUs)(void *), FBMode *room, uint8_t out[kADEdidMax], ADEdid *e)
 {
-	*e = {kADEdidNoAnswer, 0, -1, -1, true};
+	*e = {kADEdidNoAnswer, 0, -1, -1, true, 0, {}};
 	if (!d->taken || d->dead) return e->why = kADEdidGone;
-	Talk t = {d, nowUs, nowUs(d->io.ctx), 0, false};
+	Talk t = {d, nowUs, nowUs(d->io.ctx), 0, false, &e->talk};
 	bool dp = true;
 	e->port = findPort(&t, &dp);
 	if (t.gone) return e->why = kADEdidGone;
@@ -271,7 +332,8 @@ ADEdidWhy adEdid(ADisp *d, uint64_t (*nowUs)(void *), FBMode *room, uint8_t out[
 			put(&t, kPadI2c, i2c | 0x1000u << line);
 			put(&t, kPadRx, (rx & ~(0xc00u << 2 * line)) | 0x400u << 2 * line);
 		}
-		const ADEdidWhy w = whole(&t, dp, (uint32_t)line, to, &len);
+		const ADEdidWhy w = whole(&t, dp, !i, (uint32_t)line, to, &len);
+		e->us = (uint32_t)(nowUs(d->io.ctx) - t.start);
 		if (dp) { if (!(ctl & kEn)) put(&t, kControl + kAux * line, ctl); }
 		else { put(&t, kPadRx, rx); put(&t, kPadI2c, i2c); put(&t, kPad + 4 * line, pad); }
 		if (t.gone) return e->why = kADEdidGone;
