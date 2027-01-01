@@ -1279,6 +1279,11 @@ static void took(struct btv *v, const uint8_t *c, uint8_t mine)
 	}
 	else if (bit)
 		v->air = (uint8_t)((v->air & ~bit) | (op == 0x0401 || (bit < 4 && c[3]) ? bit : 0));
+	else if (mine == THEIRS && op == 0x0413) {
+		struct btv_conn *k = conn(v, le16(c + 3));
+		if (k && k->secret && c[5])
+			k->anew = 1;
+	}
 	else if (mine == THEIRS && question(op)) {
 		v->said[v->said_at].event = question(op);
 		memcpy(v->said[v->said_at].addr, c + 3, 6);
@@ -1664,6 +1669,10 @@ DEEP static bool sound_event(struct btv *v, uint8_t *e, uint32_t *len, bool *bro
 			no_conn(k);
 		}
 		return true;
+	case 0x0800: case 0x5900:
+		k->secret = p[0] ? 0 : p[3];
+		k->anew = 0;
+		return true;
 	case 0x0700:
 		*broken = false;
 		if (!(d = pend(v, 0x0419, p + 1)))
@@ -1740,6 +1749,20 @@ DEEP static bool sound_event(struct btv *v, uint8_t *e, uint32_t *len, bool *bro
 	return *broken = false;
 }
 
+/* Events and data come over two pipes, so a device's first request may be seen before the event that its link is encrypted. The service then asks for
+ * encryption itself and answers the request only after an event 08. But on a link that is encrypted already a chip may just renew the key and say so with
+ * event 30 (Intel's AX201 does, 01-01): the service waited for ever, and the keyboard that had called was connected and dead. So it gets the 08 as well,
+ * once, only if it asked and the chip has said before that this link is encrypted, and nothing has ended that since */
+static void still_secret(struct btv *v, const uint8_t *e)
+{
+	struct btv_conn *k = conn(v, le16(e + 3));
+	if (!k || !k->anew || e[2])
+		return;
+	k->anew = 0;
+	uint8_t on[6] = { 0x08, 4, 0, e[3], e[4], k->secret };
+	to_host(v, BTV_EVENT, on, sizeof on);
+}
+
 DEEP static void event(struct btv *v, uint8_t *e, uint32_t n)
 {
 	bool report = e[0] == 0x02 || e[0] == 0x22 || e[0] == 0x2f || (e[0] == 0x3e && n > 2 && (e[2] == 0x02 || e[2] == 0x0b || e[2] == 0x0d));
@@ -1783,6 +1806,8 @@ DEEP static void event(struct btv *v, uint8_t *e, uint32_t n)
 	if (sound_event(v, e, &n, &broken)) {
 		v->doubt = 0;
 		to_host(v, BTV_EVENT, e, n);
+		if (e[0] == 0x30)
+			still_secret(v, e);
 	} else if (broken)
 		bad(v, e[0]);
 }

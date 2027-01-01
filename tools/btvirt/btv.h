@@ -98,7 +98,7 @@ struct btv {
 	struct { uint8_t cmd[BTV_CMD]; uint16_t n; uint8_t mine, ended, again; uint64_t until; } fl;   /* sent, not answered */
 	struct { uint8_t cmd[BTV_CMD]; uint16_t n; uint64_t at; } q[BTV_QUEUE];
 	uint8_t qat, qn;
-	struct btv_conn { uint16_t handle; uint8_t type, addr[6]; uint16_t out; uint8_t wide; struct btv_voice voice; struct bac bac; } conn[BTV_CONNS];  /* wide: a call in 16 kHz: 1 coded here, 2 the coder is taken */
+	struct btv_conn { uint16_t handle; uint8_t type, addr[6]; uint16_t out; uint8_t wide, secret, anew; struct btv_voice voice; struct bac bac; } conn[BTV_CONNS];  /* wide: a call in 16 kHz: 1 coded here, 2 the coder is taken; secret: encrypted, as the chip said it (1, 2); anew: and the service asked for it again */
 	struct btv_pend { uint16_t op; uint8_t addr[6], type, real; uint64_t at, until; } pend[BTV_PENDS];
 	uint8_t le_create[BTV_CMD];     /* the LE connection asked for, to ask a chip that comes back again */
 	uint16_t le_create_n;

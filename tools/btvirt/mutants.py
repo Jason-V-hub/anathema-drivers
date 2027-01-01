@@ -5,6 +5,16 @@ import os, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 here = os.path.dirname(os.path.abspath(__file__)); src = open(here + "/btv.c").read()
 M = [
+	("a renewed key is not told as encryption", "		if (e[0] == 0x30)\n			still_secret(v, e);\n", ""),
+	("told although nobody asked", "!k->anew || e[2]", "!k->secret || e[2]"),
+	("told although it was not renewed", "!k->anew || e[2]", "!k->anew"),
+	("told more than once", "		return;\n	k->anew = 0;", "		return;"),
+	("told of a link that never was", "if (k && k->secret && c[5])", "if (k && c[5])"),
+	("asked to end it counts as asked", "if (k && k->secret && c[5])", "if (k && k->secret)"),
+	("the end of encryption is not seen", "k->secret = p[0] ? 0 : p[3];", "k->secret |= p[3];"),
+	("a failed encryption counts", "k->secret = p[0] ? 0 : p[3];", "k->secret = p[3];"),
+	("the chip's own event does not settle it", "p[3];\n		k->anew = 0;", "p[3];"),
+	("the event with the size is not seen", "case 0x0800: case 0x5900:", "case 0x0800:"),
 	("needed settings not announced", "if (need(v, needed[k]))\n", "if (0)\n"),
 	("a needed setting goes to a chip without it", " || stands_in(v, le16(c)))) {", ")) {"),
 	("refused for lack of it although ours", "!stands_in(v, op) && (was_refused", "(was_refused"),

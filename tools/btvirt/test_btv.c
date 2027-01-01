@@ -238,7 +238,7 @@ static void chip_cmd(struct chip *c, const uint8_t *b, uint32_t n)
 	case 0x0406: { int i = link_of(c, p); status(c, op, i < 0 ? 2 : 0);
 		if (i >= 0) { uint8_t e[6] = { 5, 4, 0, p[0], p[1], 0x16 }; c->link[i].on = false; chip_says(c, e, 6); }
 		return; }
-	case 0x0411: case 0x041b: case 0x041d: status(c, op, link_of(c, p) < 0 ? 2 : 0); return;
+	case 0x0411: case 0x0413: case 0x041b: case 0x041d: status(c, op, link_of(c, p) < 0 ? 2 : 0); return;
 	case 0x0809: r[0] = link_of(c, p) < 0 ? 2 : 0; memcpy(r + 1, p, 2); complete(c, op, r, 4); return;
 	case 0x080d: case 0x0c37: r[0] = link_of(c, p) < 0 ? 2 : 0; memcpy(r + 1, p, 2); complete(c, op, r, 3); return;
 	}
@@ -830,6 +830,36 @@ static void t_connections(void)
 	CHECK(cmd(0x0406, "420013") == 0); run(5); CHECK(!svc.link[0x42] && svc.count[5] == 4);
 }
 
+/* encryption asked for again on a link that has it, and the chip only renews the key: the service waits for event 08 and gets it, see still_secret() */
+static void t_secret(void)
+{
+	static const uint8_t keys[6] = { 1, 2, 3, 4, 5, 6 }, other[6] = { 9, 2, 3, 4, 5, 6 };
+	uint8_t on[6] = { 8, 4, 0, 0x40, 0, 2 }, off[6] = { 8, 4, 0, 0x40, 0, 0 }, bad[6] = { 8, 4, 5, 0x40, 0, 2 }, v2[7] = { 0x59, 5, 0, 0x40, 0, 1, 16 };
+	uint8_t key[5] = { 0x30, 3, 0, 0x40, 0 }, key_bad[5] = { 0x30, 3, 5, 0x40, 0 }, key2[5] = { 0x30, 3, 0, 0x41, 0 };
+#define TELL(e) (chip_says(&chip, e, sizeof e), run(5))
+#define LINKED(name) begin(name, true); open_up(); service_start(); CHECK(cmd(0x0405, "01020304050618cc0100000001") == 0); link_up(&chip, 0, false, keys); run(5); CHECK(svc.link[0x40])
+	LINKED("asked again, the key is renewed"); TELL(on); CHECK(svc.count[8] == 1); CHECK(!cmd(0x0413, "400001")); run(5);
+	TELL(key); CHECK(svc.count[0x30] == 1 && svc.count[8] == 2 && svc.last[0] == 8 && !memcmp(svc.last, on, 6));
+	TELL(key); CHECK(svc.count[0x30] == 2 && svc.count[8] == 2);    /* it says so twice: once is enough */
+	CHECK(!cmd(0x0413, "400001")); TELL(key); CHECK(svc.count[8] == 3);
+	LINKED("the event with the key's size counts too"); TELL(v2); CHECK(!cmd(0x0413, "400001")); TELL(key); CHECK(svc.count[8] == 1 && svc.last[5] == 1);
+	LINKED("nobody asked"); TELL(on); TELL(key); CHECK(svc.count[0x30] == 1 && svc.count[8] == 1);
+	LINKED("the chip says 08 itself"); TELL(on); CHECK(!cmd(0x0413, "400001")); TELL(on); TELL(key); CHECK(svc.count[8] == 2);
+	LINKED("never said to be encrypted"); CHECK(!cmd(0x0413, "400001")); TELL(key); CHECK(svc.count[0x30] == 1 && !svc.count[8]);
+	LINKED("no longer encrypted"); TELL(on); TELL(off); CHECK(!cmd(0x0413, "400001")); TELL(key); CHECK(svc.count[8] == 2);
+	LINKED("encryption failed"); TELL(on); TELL(bad); CHECK(!cmd(0x0413, "400001")); TELL(key); CHECK(svc.count[8] == 2);
+	LINKED("switched off in between"); TELL(on); CHECK(!cmd(0x0413, "400001")); TELL(off); TELL(key); CHECK(svc.count[8] == 2);
+	LINKED("asked to end it"); TELL(on); CHECK(!cmd(0x0413, "400000")); TELL(key); CHECK(svc.count[8] == 1);
+	LINKED("the key was not renewed"); TELL(on); CHECK(!cmd(0x0413, "400001")); TELL(key_bad); CHECK(svc.count[8] == 1); TELL(key); CHECK(svc.count[8] == 2);
+	LINKED("the chip refused to"); TELL(on); chip.sick_op = 0x0413; chip.sick = STATUS_REFUSES; CHECK(cmd(0x0413, "400001")); chip.sick_op = 0; TELL(key); CHECK(svc.count[8] == 1);
+	LINKED("another link's key"); chip.page_pending = 0; CHECK(cmd(0x0405, "09020304050618cc0100000001") == 0); link_up(&chip, 1, false, other); run(5); TELL(on);
+	CHECK(!cmd(0x0413, "400001")); TELL(key2); CHECK(svc.count[8] == 1); TELL(key); CHECK(svc.count[8] == 2 && svc.last[3] == 0x40);
+	LINKED("a new link with the same number"); TELL(on); CHECK(!cmd(0x0413, "400001")); ends(0x40); run(5); CHECK(!svc.link[0x40]); chip.page_pending = 0;
+	CHECK(cmd(0x0405, "01020304050618cc0100000001") == 0); link_up(&chip, 0, false, keys); run(5); TELL(key); CHECK(svc.count[0x30] == 1 && svc.count[8] == 1);
+#undef LINKED
+#undef TELL
+}
+
 /* the PC sleeps and the chip keeps its power: it comes back as it was left, searching, connected, with an answer under way. Nobody has
    reset it, so ours is the first, and the searches end before it; what it still says of its old life is no news to anybody */
 static void woke(void) { chip.there = true; BTV(btv_chip_ready(&v, vendor, 0x25, now)); }
@@ -974,7 +1004,7 @@ static void t_spared(void)
 		PAIRED("silent twice in a row"); chip.mute = true; CHECK(cmd(0x0413, "400001") == 0x0c); (void)cmd(0x0413, "400001"); run(20); CHECK(!svc.link[0x40] && svc.count[5] == 1);
 	}
 	PAIRED("a new connection may still come about, so the chip starts over"); chip.sick_op = 0x0405; chip.sick = SILENT;
-	(void)cmd(0x0405, "09080706050418cc0100000001"); run(100); CHECK(!svc.link[0x40]);
+	(void)cmd(0x0405, "09080706050418cc0100000001"); run(100); CHECK(!svc.link[0x40]); chip.page_pending = 0;
 	PAIRED("waiting behind it"); chip.sick_op = 0x0413; chip.sick = SILENT; had = svc.answers;
 	{ uint8_t c[] = { 0x13, 4, 3, 0x40, 0, 1 }, e[] = { 0x1a, 0x0c, 1, 3 }; say(c, 6); run(1); svc.then = 0x0c1a; BTV(btv_host(&v, BTV_COMMAND, e, 4, now)); }
 	run(4000); CHECK(svc.answers == had + 2 && svc.link[0x40] && !restarts);
@@ -1597,7 +1627,7 @@ int main(int argc, char **argv)
 	t_absent();
 	t_truth();
 	t_together();
-	t_connections();
+	t_connections(); t_secret();
 	t_ends(); t_sleeps(); t_spared(); t_rules();
 	t_mad();
 	t_reopen();
