@@ -182,4 +182,19 @@ xtx_blank_advance(struct xtx_blank_series *s, const struct xtx_blank_record *r,
 	s->memory = *m;
 	return 1;
 }
+
+/* A retained pair can still agree internally after both halves change.
+ * Check it again against the saved predecessor without taking a new step.
+ * A failed replay ends the current trace, even if its fields are restored. */
+static inline int
+xtx_blank_revalidate(struct xtx_blank_series *cursor, const struct xtx_blank_series *previous)
+{
+	if (!cursor) return 0;
+	if (previous && previous != cursor && cursor->tracking == 1) {
+		struct xtx_blank_series replay = *previous;
+		if (xtx_blank_advance(&replay, &cursor->last, &cursor->memory)) return 1;
+	}
+	cursor->tracking = -1;
+	return 0;
+}
 #endif
