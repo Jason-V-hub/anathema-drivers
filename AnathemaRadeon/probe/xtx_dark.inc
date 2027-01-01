@@ -100,7 +100,60 @@ const char *xtxBootOwner(uint64_t phys, uint64_t span, XtxDesktop &desktop, bool
 	return nullptr;
 }
 
-const char *xtxSample(Regs &regs, const xtx_guard_regs &io, uint32_t mb, xtx_offscreen_sample &s, XtxDesktop &desktop, bool vga)
+// Restrict dependent reads to the observed four-pipe DCN 3.2.0 profile.
+// A matching status word is a filter, not a guarantee against a later power
+// transition. In particular, don't assign a polarity to desired-state bit 28.
+bool xtxDcnProfile(const xtx_guard_regs &io)
+{
+	uint32_t v;
+	if (!io.read || io.dcn_base != xtxDcn ||
+	    !xtx_guard_read1(&io, xtxDcn, XTX_PIPE_DIS, &v) || (v & 0x100f) ||
+	    !xtx_guard_read1(&io, xtxDcn, XTX_IP_REQUEST, &v) || v != 1) return false;
+	for (unsigned n = 0; n < XTX_PIPES; ++n)
+		if (!xtx_guard_read1(&io, xtxDcn, XTX_DOMAIN_PG_CONFIG + n*XTX_DOMAIN_STRIDE, &v) || v)
+			return false;
+	xtx_power_sample power{};
+	if (!xtx_power_observe(&io, &power)) return false;
+	for (auto status : power.raw)
+		if (status != 0x10000000) return false;
+	return true;
+}
+
+struct XtxRequests {
+	xtx_clock_sample hubp;
+	unsigned dpp;
+};
+
+// Capture clock observations only to explain a blank-status-only refusal.
+// The DPP control bit is distinct from the DPPCLK divider enable. Neither
+// the requested clocks nor reported clock activity prove blanking.
+const char *xtxCheckedDisplay(const xtx_guard_regs &io, const xtx_guard_memory &mem,
+                             xtx_offscreen_sample &sample, XtxRequests &requests)
+{
+	sample.valid = 0;
+	requests = {};
+	if (!xtxDcnProfile(io)) return "dcn-power-unconfirmed";
+	const char *issue = xtx_offscreen_issue(&sample, &io, &mem);
+	if (!xtxDcnProfile(io)) {
+		sample.valid = 0;
+		return "dcn-power-changed";
+	}
+	if (!issue || strcmp(issue, "blank-status-only")) return issue;
+	XtxRequests r{};
+	if (!xtx_clock_observe(&io, &r.hubp)) return "clock-unreadable";
+	for (unsigned n = 0; n < XTX_PIPES; ++n) {
+		uint32_t v;
+		if (!xtx_guard_read1(&io, xtxDcn, XTX_DPP_CONTROL + n*XTX_DPP_STRIDE, &v) ||
+		    v == UINT32_MAX) return "clock-unreadable";
+		if (v & XTX_DPP_CLOCK_ENABLE) r.dpp |= 1u << n;
+	}
+	if (!xtxDcnProfile(io)) return "dcn-power-changed";
+	requests = r;
+	return issue;
+}
+
+const char *xtxSample(Regs &regs, const xtx_guard_regs &io, uint32_t mb, xtx_offscreen_sample &s,
+                      XtxDesktop &desktop, bool vga, XtxRequests &requests)
 {
 	PE_Video v{};
 	uint64_t picture, bytes;
@@ -122,12 +175,13 @@ const char *xtxSample(Regs &regs, const xtx_guard_regs &io, uint32_t mb, xtx_off
 	if (const char *issue = xtxBootOwner(phys, bytes, desktop, vga)) return issue;
 	if (xtx_guard_within(mem.bar0, mem.bar0_bytes, desktop.base, desktop.bytes, &end) != 0)
 		return "bars-overlap";
-	return xtx_offscreen_issue(&s, &io, &mem);
+	return xtxCheckedDisplay(io, mem, s, requests);
 }
 
 // Publish only a complete control set from the sample that refused blanking.
-// No additional register reads and no inference about clocks or reset epoch.
-const char *xtxReportGuard(IOService *service, const char *issue, const xtx_offscreen_sample &sample, unsigned pass)
+// No additional reads here. Clock masks describe observations, not permission.
+const char *xtxReportGuard(IOService *service, const char *issue, const xtx_offscreen_sample &sample,
+                           const XtxRequests &requests, unsigned pass)
 {
 	if (!strcmp(issue, "blank-status-only")) {
 		const auto &c = sample.controls;
@@ -136,6 +190,10 @@ const char *xtxReportGuard(IOService *service, const char *issue, const xtx_offs
 		         pass, c.hubp[0], c.hubp[1], c.hubp[2], c.hubp[3],
 		         c.otg[0], c.otg[1], c.otg[2], c.otg[3]);
 		service->setProperty("BlankingSnapshot", text);
+		const auto &h = requests.hubp;
+		snprintf(text, sizeof(text), "sample=%u hubp_en=%x dpp_en=%x disp_r=%x dpp_g=%x dcf_r=%x dcf_g=%x",
+		         pass, h.enabled, requests.dpp, h.disp_r, h.dpp_g, h.dcf_r, h.dcf_g);
+		service->setProperty("DisplayClocks", text);
 	}
 	return issue;
 }
@@ -155,15 +213,16 @@ const char *xtxDark(IOService *service, Regs &regs, const rp_result &res, uint32
 	xtx_guard_regs io{xtxRegister, &regs, uint64_t(regs.dwords)*4, xtxDcn, xtxHub};
 	xtx_offscreen_sample a{}, b{};
 	XtxDesktop first{}, last{};
+	XtxRequests requests{};
 	if (!ranges.current() || regs.bar0mem->getPhysicalAddress() != ranges.aperture) return "board-changed";
-	if (const char *issue = xtxSample(regs, io, mb, a, first, ranges.vga))
-		return xtxReportGuard(service, issue, a, 1);
+	if (const char *issue = xtxSample(regs, io, mb, a, first, ranges.vga, requests))
+		return xtxReportGuard(service, issue, a, requests, 1);
 	IOSleep(20);
 	if (!ranges.current() || regs.bar0mem->getPhysicalAddress() != ranges.aperture) return "board-changed";
 	if (rd(&regs, RP_mmRCC_CONFIG_MEMSIZE) != mb || rd(&regs, RP_mmMP0_SMN_C2PMSG_33) != msg)
 		return "status-changed";
-	if (const char *issue = xtxSample(regs, io, mb, b, last, ranges.vga))
-		return xtxReportGuard(service, issue, b, 2);
+	if (const char *issue = xtxSample(regs, io, mb, b, last, ranges.vga, requests))
+		return xtxReportGuard(service, issue, b, requests, 2);
 	if (rd(&regs, RP_mmRCC_CONFIG_MEMSIZE) != mb || rd(&regs, RP_mmMP0_SMN_C2PMSG_33) != msg ||
 	    first.base != last.base || first.bytes != last.bytes || first.row != last.row ||
 	    first.height != last.height || first.width != last.width || first.depth != last.depth ||

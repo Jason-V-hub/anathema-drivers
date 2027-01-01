@@ -14,7 +14,13 @@
 /* dword offsets: DCN's from discovery segment 2, MMHUB's from segment 0. Pipe n's are n strides on. */
 enum {
 	XTX_PIPES = 4,
+	XTX_DOMAIN_PG_CONFIG = 0x80,
 	XTX_DOMAIN_PG_STATUS = 0x81,
+	XTX_IP_REQUEST = 0x95,
+	XTX_PIPE_DIS = 0xca,
+	XTX_DPP_CONTROL = 0xcc5,
+	XTX_DPP_STRIDE = 0x16b,
+	XTX_DPP_CLOCK_ENABLE = 0x10,
 	XTX_DOMAIN_STRIDE = 2,
 	XTX_DOMAIN_DESIRED_SHIFT = 28,
 	XTX_DOMAIN_STATUS_SHIFT = 30,
@@ -183,7 +189,7 @@ xtx_guard_in_use(uint64_t requested, uint32_t lo, uint32_t hi)
 enum {
 	XTX_HUBP_NO_REQ = 0x2, XTX_HUBP_IN_BLANK = 0x8,
 	XTX_HUBP_XRQ_EMPTY = 0xf0000, XTX_OTG_CURRENT = 0x10000,
-	XTX_HUBP_RESET = 0x4, XTX_HUBP_SEG_ERR = 0x800,
+	XTX_HUBP_TTU_DISABLE = 0x1000, XTX_HUBP_RESET = 0x4, XTX_HUBP_SEG_ERR = 0x800,
 	XTX_HUBP_TIMEOUT = 0xf00000, XTX_HUBP_UNDERFLOW = 0x70000000
 };
 struct xtx_pipe_controls {

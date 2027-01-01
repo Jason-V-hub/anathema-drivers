@@ -84,3 +84,22 @@ establish ownership, stable display state or the final allocator result.
 Before using these results in a driver, recheck the display snapshot under
 a stable owner, reject unavailable reset or thermal protection, and validate
 DMA mappings independently. The tests perform no device access or submission.
+
+## Comparing display and memory records offline
+
+Use `xtx_blank_correlated` in [xtx_blank.h](../scanout/xtx_blank.h) with
+three consecutive display records. The first must show a missing blank
+request. Match the other two to independent offscreen samples taken at
+those same instants. Keep the register BAR length separate from the VRAM
+aperture length.
+
+The collector must tag each record at capture. Use a fresh session for each
+boot or break in observation, a distinct device identifier for each PCI
+function even on two identical boards, and increasing sequence numbers
+starting at one. Record ownership and reset history independently. A copied
+record with its original tags cannot fill a later slot. The checker cannot
+distinguish relabeled data or certify the origin or age of the records.
+
+The comparison checks the raw display controls, their decoded fields and
+both memory plans again. No register access or submission occurs. Even a
+match leaves power, clock delivery, reset and DMA eligibility unproven.

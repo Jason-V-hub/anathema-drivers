@@ -92,7 +92,7 @@ struct IOService {
     bool published=false;
     char versions[256]={}, source[16]={}, summary[256]={};
     unsigned enumerations=0, blocks=0, dies=0, version=0;
-    char guard[40]={}, snapshot[128]={};
+    char guard[40]={}, snapshot[128]={}, clocks[128]={};
     char issue[32]={}; unsigned failedId=0;
     char harvestTable[16]={};
     char primary[80]={}, secondary[80]={};
@@ -104,6 +104,7 @@ struct IOService {
         return nullptr;
     }
     void setProperty(const char *key,const char *value) {
+        if (!strcmp(key,"DisplayClocks")) snprintf(clocks,sizeof clocks,"%s",value);
         if (!strcmp(key,"BlankingSnapshot")) snprintf(snapshot,sizeof snapshot,"%s",value);
         if (!strcmp(key,"OffscreenGuard")) snprintf(guard,sizeof guard,"%s",value);
         if (!strcmp(key,"ProfileIssue")) snprintf(issue,sizeof issue,"%s",value);
@@ -184,6 +185,64 @@ static void exclusions(unsigned mask, unsigned instance) {
     put(table+28,n); put(table+30,sum(h,bytes)); put(table+32,bytes);
     put(table+10,n+bytes); put(table+8,sum(table+10,n+bytes-10));
 }
+// A rejection alone would miss a read of an unqualified pipe.
+struct PowerTrace {
+    unsigned seen, dependent, clocks, pass, failPass, failPipe, failClock;
+    bool failRead=false;
+    XtxRequests requests{{99,99,99,99,99},99};
+    void empty() const {
+        const auto &h=requests.hubp;
+        assert(!requests.dpp && !h.enabled && !h.disp_r && !h.dpp_g && !h.dcf_r && !h.dcf_g);
+    }
+    static int read(void *ctx,uint32_t word,uint32_t *value) {
+        auto &t=*static_cast<PowerTrace *>(ctx);
+        t.empty(); // No mask can be published before the final power check.
+        assert(word<xtxGuardWords);
+        *value=regs[word];
+        const unsigned off=word-xtxDcn;
+        if (off==XTX_PIPE_DIS) { ++t.pass; t.seen=0; return 1; }
+        if (off==XTX_IP_REQUEST) return 1;
+        for (unsigned n=0;n<XTX_PIPES;++n) {
+            if (off==XTX_DOMAIN_PG_CONFIG+n*XTX_DOMAIN_STRIDE) return 1;
+            if (off==XTX_DOMAIN_PG_STATUS+n*XTX_DOMAIN_STRIDE) {
+                if (t.pass==t.failPass && t.failPipe==n) *value=0x80000000;
+                else t.seen |= 1u<<n;
+                return 1;
+            }
+            if (off==XTX_DPP_CONTROL+n*XTX_DPP_STRIDE || off==XTX_HUBP_CLK_CNTL+n*XTX_HUBP_STRIDE)
+                if (++t.clocks==t.failClock) {
+                    if (t.failRead) return 0;
+                    *value=UINT32_MAX;
+                }
+        }
+        assert(t.seen==15);
+        ++t.dependent;
+        return 1;
+    }
+};
+static void checkPower() {
+    xtx_guard_memory m{24560ULL<<20,0xf000000000ULL,32ULL<<30,0x80000000,0x100000};
+    for (unsigned n=0;n<XTX_PIPES;++n) for (unsigned pass=1;pass<=3;++pass) {
+        PowerTrace t{0,0,0,0,pass,n,0};
+        xtx_guard_regs io{PowerTrace::read,&t,sizeof regs,xtxDcn,xtxHub};
+        xtx_offscreen_sample sample{};
+        sample.valid=1;
+        const char *issue=xtxCheckedDisplay(io,m,sample,t.requests);
+        assert(issue && !strcmp(issue,pass==1?"dcn-power-unconfirmed":"dcn-power-changed"));
+        assert(!sample.valid);
+        t.empty();
+        assert(t.pass==pass && (!!t.dependent)==(pass>1) && t.clocks==(pass==3?8u:0u));
+    }
+    for (unsigned stop=1;stop<=2*XTX_PIPES;++stop) for (unsigned fail=0;fail<=1;++fail) {
+        PowerTrace t{0,0,0,0,0,0,stop,!!fail};
+        xtx_guard_regs io{PowerTrace::read,&t,sizeof regs,xtxDcn,xtxHub};
+        xtx_offscreen_sample sample{};
+        const char *issue=xtxCheckedDisplay(io,m,sample,t.requests);
+        assert(issue && !strcmp(issue,"clock-unreadable"));
+        assert(t.clocks==stop && t.pass==2 && !sample.valid);
+        t.empty();
+    }
+}
 int main() {
     IODeviceMemory zero{0x10,256ULL<<20,{table,sizeof table}}, five{0x24,524288,{regs,4*(RP_mmMP0_SMN_C2PMSG_33+1)}};
     IOService pci;
@@ -196,6 +255,7 @@ int main() {
     IOService report;
     xtxCopyBlock(&report,duplicate,SDMA1_HWID,"SDMA1Discovery");
     assert(!strcmp(report.secondary,"ambiguous"));
+    unsigned hubpMask=0, dppMask=0;
     const char *guard="";
     auto check=[&](const char *want,const char *arg="xtx") {
         pci.enumerations=0; ++checks; boot=arg; allocs=frees=mapped=released=sleeps=zero.calls=five.calls=0;
@@ -209,7 +269,10 @@ int main() {
                 "sample=%u hubp=%08x,%08x,%08x,%08x otg=00000300,00000300,00000300,00000300",
                 flip ? 2u : 1u,h(0),h(1),h(2),h(3));
             assert(!strcmp(p.snapshot,expected));
-        } else assert(!p.snapshot[0]);
+            snprintf(expected,sizeof expected,"sample=%u hubp_en=%x dpp_en=%x disp_r=f dpp_g=0 dcf_r=f dcf_g=0",
+                     flip ? 2u : 1u,hubpMask,dppMask);
+            assert(!strcmp(p.clocks,expected));
+        } else assert(!p.snapshot[0] && !p.clocks[0]);
         assert(ok==!!want && ok==p.published);
         if (want) {
             assert(p.result[0] && !strcmp(want,p.result));
@@ -338,6 +401,13 @@ int main() {
     };
     dark("unexpected-dcn");
     boardFixture(0,true);
+    regs[xtxDcn+XTX_IP_REQUEST]=1;
+    regs[xtxDcn+XTX_PIPE_DIS]=0x10000;
+    for (unsigned n=0;n<XTX_PIPES;++n) {
+        regs[xtxDcn+XTX_DOMAIN_PG_STATUS+n*XTX_DOMAIN_STRIDE]=0x10000000;
+        regs[xtxDcn+XTX_HUBP_CLK_CNTL+n*XTX_HUBP_STRIDE]=0x500000;
+        regs[xtxDcn+XTX_DPP_CONTROL+n*XTX_DPP_STRIDE]=0x70000000;
+    }
     regs[xtxHub+XTX_FB_BASE]=0x8000;
     regs[xtxHub+XTX_FB_TOP]=0x85ff;
     for(unsigned n=0;n<4;++n) regs[xtxDcn+XTX_HUBP_CNTL+n*XTX_HUBP_STRIDE]=0xf000b;
@@ -399,6 +469,24 @@ int main() {
         regs[xtxDcn+XTX_OTG_CONTROL+n*XTX_OTG_STRIDE]=0x300;
     }
     vga("blank-status-only");
+    checkPower();
+    auto fault=[&](unsigned off,unsigned value,const char *issue) {
+        auto &v=regs[xtxDcn+off]; unsigned save=v;
+        v=value; vga(issue); v=save;
+    };
+    for (auto v:{0u,~0u}) fault(XTX_IP_REQUEST,v,"dcn-power-unconfirmed");
+    fault(XTX_PIPE_DIS,0x1000,"dcn-power-unconfirmed");
+    for (unsigned n=0;n<XTX_PIPES;++n) {
+        fault(XTX_PIPE_DIS,1u<<n,"dcn-power-unconfirmed");
+        for (auto v:{1u,0x100u,~0u})
+            fault(XTX_DOMAIN_PG_CONFIG+n*XTX_DOMAIN_STRIDE,v,"dcn-power-unconfirmed");
+        for (auto v:{0u,0x40000000u,0x80000000u,0xc0000000u,~0u})
+            fault(XTX_DOMAIN_PG_STATUS+n*XTX_DOMAIN_STRIDE,v,"dcn-power-unconfirmed");
+        const unsigned h=XTX_HUBP_CLK_CNTL+n*XTX_HUBP_STRIDE, d=XTX_DPP_CONTROL+n*XTX_DPP_STRIDE;
+        fault(h,~0u,"clock-unreadable"); fault(d,~0u,"clock-unreadable");
+        hubpMask=1u<<n; fault(h,0x500001,"blank-status-only"); hubpMask=0;
+        dppMask=1u<<n; fault(d,0x70000010,"blank-status-only"); dppMask=0;
+    }
     for (unsigned n=0;n<4;n++) {
         auto &h=regs[xtxDcn+XTX_HUBP_CNTL+n*XTX_HUBP_STRIDE];
         for (unsigned bit : {1u,3u,16u,17u,18u,19u}) {
