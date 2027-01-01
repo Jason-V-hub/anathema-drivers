@@ -180,13 +180,16 @@ AnathemaRadeon::serializeProperties(OSSerialize *s) const
 	snprintf(t, sizeof(t), "programs %llu, %llu KB; system %llu, %llu KB; closed with memory left %llu; jobs ended: left behind %llu, "
 	    "hung %llu; resets %llu", v[0], v[1] >> 10, v[2], v[3] >> 10, v[4], v[5], v[6], v[7]);
 	const_cast<AnathemaRadeon *>(this)->setProperty("AnathemaRadeonUse", t);
-	// what the chip has done, and for whom: the proof that a program draws on it. Apple's GPU drivers show the same of each program
+	// What the chip has done: the proof that something draws on it. For which program only when asked for (radeonprograms=1, for
+	// tests): every program may read the registry, and could watch there when another one draws and how much
 	enum { kPrograms = 64 };
-	xkpi_work *w = IONewZero(xkpi_work, kPrograms);
+	uint32_t list = 0;
+	PE_parse_boot_argn("radeonprograms", &list, sizeof(list));
+	xkpi_work *w = list != 0 ? IONewZero(xkpi_work, kPrograms) : NULL;
+	const int n = xkpi_apps_work(v, w, w != NULL ? kPrograms : 0);
+	snprintf(t, sizeof(t), "graphics %llu jobs, %llu us; compute %llu jobs, %llu us", v[0], v[1] / 1000, v[2], v[3] / 1000);
+	const_cast<AnathemaRadeon *>(this)->setProperty("AnathemaRadeonWork", t);
 	if (w != NULL) {
-		const int n = xkpi_apps_work(v, w, kPrograms);
-		snprintf(t, sizeof(t), "graphics %llu jobs, %llu us; compute %llu jobs, %llu us", v[0], v[1] / 1000, v[2], v[3] / 1000);
-		const_cast<AnathemaRadeon *>(this)->setProperty("AnathemaRadeonWork", t);
 		OSArray *a = OSArray::withCapacity(n + 1);
 		for (int i = 0; a != NULL && i < n; i++) {
 			snprintf(t, sizeof(t), "pid %d%s: %llu jobs, %llu us", w[i].pid, w[i].system ? " (system)" : "", w[i].jobs, w[i].ran / 1000);

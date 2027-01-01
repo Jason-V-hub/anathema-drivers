@@ -40,6 +40,9 @@ done
 sed -n '/^AnathemaRadeon::probe/,/^}/p' "$R/AnathemaRadeon.cpp" >"$out/probe.inc"
 $CXX -std=gnu++17 -Wall -Werror $SAN -I"$out" -o "$out/probe_test" probe_test.cpp
 "$out/probe_test"
+sed -n '/^AnathemaRadeon::serializeProperties/,/^}/p' "$R/AnathemaRadeon.cpp" >"$out/serialize.inc"
+$CXX -std=gnu++17 -Wall -Werror $SAN -I"$out" -o "$out/work_list_test" work_list_test.cpp
+"$out/work_list_test"
 $CC -Wall -Werror $SAN -I"$R/user" -pthread -o "$out/andrm_test" andrm_test.c "$R/user/andrm.c"
 "$out/andrm_test"
 
