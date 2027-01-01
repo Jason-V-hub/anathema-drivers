@@ -360,9 +360,14 @@ ownership or rule out a reset between samples.
 A blanking refusal can include a display snapshot and clock masks.
 Before publishing them, the probe compares the XTX ranges, console
 geometry, display provider registry ID, command and framebuffer BAR
-with their earlier observations. A console change reports
-`console-changed` without those details. The optional runtime directory
-checks the same display provider on both sides of each copy.
+with their earlier observations. An all-ones PCI command word is
+invalid even when the upper status half is readable. A console change
+reports `console-changed` without those details. The probe checks the
+firmware status and VRAM size before reading the display and again
+before accepting a sample or publishing a blanking refusal. A change
+reports `status-changed` and withholds both properties. The optional
+runtime directory checks the same display provider on both sides of
+each copy.
 
 In all three display modes the probe checks the four-pipe DCN configuration
 before and after the display reads. The observed profile has all four

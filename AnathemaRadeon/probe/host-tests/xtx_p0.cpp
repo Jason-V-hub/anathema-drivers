@@ -148,8 +148,14 @@ struct IOService {
         return nullptr;
     }
     void setProperty(const char *key,const char *value) {
-        if (!strcmp(key,"DisplayClocks")) snprintf(clocks,sizeof clocks,"%s",value);
-        if (!strcmp(key,"BlankingSnapshot")) snprintf(snapshot,sizeof snapshot,"%s",value);
+        if (!strcmp(key,"DisplayClocks")) {
+            assert(*value && !clocks[0]);
+            snprintf(clocks,sizeof clocks,"%s",value);
+        }
+        if (!strcmp(key,"BlankingSnapshot")) {
+            assert(*value && !snapshot[0]);
+            snprintf(snapshot,sizeof snapshot,"%s",value);
+        }
         if (!strcmp(key,"OffscreenGuard")) snprintf(guard,sizeof guard,"%s",value);
         if (!strcmp(key,"ProfileIssue")) snprintf(issue,sizeof issue,"%s",value);
         if (!strcmp(key,"HarvestTable")) snprintf(harvestTable,sizeof harvestTable,"%s",value);
@@ -600,6 +606,8 @@ int main() {
     validRegistry=false; dark("registry-changed"); validRegistry=true;
     igpu.size=7680*1080-1; dark("picture-outside-apu"); igpu.size=256ULL<<20;
     desktop.props[1].v=0x744c; dark("apu-absent"); desktop.props[1].v=0x13c0;
+    desktop.command=0xffff; dark("apu-bar-stale");
+    desktop.command=0xffff0002; dark("idle-samples-only"); desktop.command=2;
     flip=&regs[xtxDcn+XTX_OTG_CONTROL]; dark("display-active");
     *flip=~0u; flip=nullptr; dark("display-unreadable");
     regs[xtxDcn+XTX_OTG_CONTROL]=0;
@@ -613,6 +621,14 @@ int main() {
         guard=expected;
         check(!strcmp(expected,"idle-samples-only")?"offscreen-observed-only":"offscreen-refused","xtx-vga");
         guard="";
+    };
+    // To reach sample two, request blanking on every pipe and clear
+    // the first request during the simulated delay.
+    auto prepare=[&](unsigned pass) {
+        if (pass==2) {
+            for (unsigned i=0;i<4;++i) regs[xtxDcn+XTX_HUBP_CNTL+i*XTX_HUBP_STRIDE] |= 1;
+            flip=&regs[xtxDcn+XTX_HUBP_CNTL];
+        }
     };
     auto runtimeDBTests=[&]() {
         // Only the WideLab blank-status-only case gets this synthetic MP0 and DB.
@@ -655,7 +671,8 @@ int main() {
             start(p,result,"xtx-vga-db");
             guard="";
             assert(zero.dbCalls==attempts && p.sawScpm==success);
-            if (!strcmp(expected,"missing-harvest")) assert(!strcmp(p.runtimeDB,"guard-not-matched"));
+            if (!strcmp(expected,"missing-harvest") || !strcmp(expected,"status-changed"))
+                assert(!strcmp(p.runtimeDB,"guard-not-matched"));
             if (success) assert(!strcmp(p.runtimeDB,"scpm=40000000 boot=absent issue=unknown"));
             if (!strcmp(result,"profile-mismatch")) assert(p.failedId==255);
         };
@@ -667,6 +684,19 @@ int main() {
         // Even with the complete fixture, only the exact opt-in may map the DB.
         check(nullptr,"xtx-vga-db-x");
         check("profile-match-only"); dark("apu-absent"); vga("blank-status-only");
+        // The runtime owner capture adds one console read ahead of the samples.
+        for (unsigned pass:{1u,2u}) {
+            for (auto word:{&msg,&mb}) for (unsigned capture:{2u,3u}) {
+                auto saved=*word;
+                prepare(pass);
+                consoleAt=2*(pass-1)+capture;
+                afterConsole=[&] { *word ^= word==&msg ? 1u : 16u; };
+                db(0,false,"status-changed");
+                assert(!consoleAt && sleeps==20*(pass-1));
+                afterConsole={}; flip=nullptr; *word=saved;
+            }
+        }
+        for (unsigned i=0;i<4;++i) regs[xtxDcn+XTX_HUBP_CNTL+i*XTX_HUBP_STRIDE] &= ~1u;
         failCapture=true; db(0); assert(!failCapture);
         moveAfterCapture=true; db(0); assert(!moveAfterCapture); console.v_baseAddr-=4;
         db(2,true);
@@ -787,19 +817,25 @@ int main() {
     // sample, or the provider during the second, after the display reads.
     // The harness also checks that neither optional property appeared.
     for (unsigned pass=1;pass<=2;++pass) {
-        auto prepare=[&] {
-            if (pass==2) {
-                for (unsigned i=0;i<4;++i) regs[xtxDcn+XTX_HUBP_CNTL+i*XTX_HUBP_STRIDE] |= 1;
-                flip=&regs[xtxDcn+XTX_HUBP_CNTL];
-            }
-        };
         auto stale=[&](unsigned capture, const char *reason) {
-            prepare();
+            prepare(pass);
             consoleAt=2*(pass-1)+capture;
             vga(reason);
             assert(!consoleAt && !zero.dbCalls && sleeps==20*(pass-1));
             afterConsole={}; flip=nullptr;
         };
+        // A PCI match can survive a change in either discovery status
+        // word. Exercise both ends of the sample that refused blanking.
+        for (auto word:{&msg,&mb}) for (unsigned capture:{1u,2u}) {
+            auto saved=*word;
+            afterConsole=[&] { *word ^= word==&msg ? 1u : 16u; };
+            stale(capture,"status-changed"); *word=saved;
+        }
+        // Reject the stale status before consulting the display profile.
+        auto &request=regs[xtxDcn+XTX_IP_REQUEST];
+        auto saved=request;
+        afterConsole=[&] { msg ^= 1; request=0; };
+        stale(1,"status-changed"); msg ^= 1; request=saved;
         for (auto word:{&console.v_baseAddr,&console.v_rowBytes,&console.v_height,
                        &console.v_width,&console.v_length,&console.v_depth,&console.v_offset}) {
             auto saved=*word;
@@ -866,6 +902,8 @@ int main() {
         t=0;
     }
     vga("idle-samples-only");
+    desktop.command=0xffff; vga("vga-bar-stale");
+    desktop.command=0xffff0002; vga("idle-samples-only"); desktop.command=2;
     apus=2; vga("vga-ambiguous"); apus=1;
     desktop.registry=0; vga("vga-bar-stale"); desktop.registry=2;
     desktop.command=0; vga("vga-bar-stale"); desktop.command=2;
