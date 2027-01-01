@@ -30,6 +30,7 @@
 #include "amdgpu_vm.h"
 #include "soc15d.h"
 #include <drm/gpu_scheduler.h>
+#include <linux/dma-fence-array.h>
 #include "xb/xb.h"
 #include "xkpi_apps.h"
 #include "xkpi_chip.h"
@@ -371,12 +372,40 @@ int xkpi_wipe_third = 1;		/* the tests switch it off */
 int xkpi_wipe_holders = 1;		/* the tests switch it off */
 static struct dma_fence *holds[HOLDERS + 1];
 
+/* When both ordinary places are taken, either scheduled job can free
+ * one. The first can itself wait out several pauses while the second
+ * changes hands. Take the references under lock and build the wait after
+ * dropping it. On allocation failure keep the old one-place wait. */
+static struct dma_fence *
+either_holder(struct dma_fence *first, struct dma_fence *second)
+{
+	struct dma_fence_array *any;
+	struct dma_fence **pair;
+
+	/* The imported create helper uses M_WAITOK, which panics on
+	 * failure here. Use fallible storage for both two-element lists. */
+	pair = kmalloc(2 * sizeof(*pair), GFP_ATOMIC);
+	if (pair != NULL) {
+		pair[0] = first;
+		pair[1] = second;
+		any = kzalloc(sizeof(*any) + 2 * sizeof(any->callbacks[0]), GFP_ATOMIC);
+		if (any != NULL) {
+			dma_fence_array_init(any, 2, pair, dma_fence_context_alloc(1), 1, true);
+			return (&any->base);
+		}
+		kfree(pair);
+	}
+	dma_fence_put(second);
+	return (first);
+}
+
 static struct dma_fence *
 before_vmid(struct drm_sched_job *sj, struct amdgpu_ring *ring)
 {
 	struct amdgpu_job *job = to_amdgpu_job(sj);
 	struct dma_fence *mine = &sj->s_fence->scheduled, *dep = NULL;
 	const u32 pasid = job->vm->pasid;
+	struct dma_fence *other = NULL;
 	unsigned long f;
 	int back, starved, i, k = -1, places;
 
@@ -399,12 +428,19 @@ before_vmid(struct drm_sched_job *sj, struct amdgpu_ring *ring)
 				k = i;
 		if (k >= 0)
 			keep(&holds[k], mine);
-		else if (k == -1)
-			dep = dma_fence_get(holds[places == HOLDERS ? 0 : HOLDERS]);
+		else if (k == -1 && places == HOLDERS) {
+			dep = dma_fence_get(holds[0]);
+			other = dma_fence_get(holds[1]);
+		} else if (k == -1)
+			dep = dma_fence_get(holds[HOLDERS]);
 	}
 	spin_unlock_irqrestore(&lock, f);
-	return (dep);
+	return (other != NULL ? either_holder(dep, other) : dep);
 }
+
+#ifdef XKPI_WIPE_TRIAL
+#include "tests/cez/holder_trial.h"
+#endif
 
 /* A ring takes two jobs, and the scheduler looks at the next one when the first of them has ended. A job of the desktop that stands before a
  * full ring can't take the turn, so the program that has the units could go on filling its other queue all the while: the desktop then waited
