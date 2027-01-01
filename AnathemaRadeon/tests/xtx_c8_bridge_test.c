@@ -142,8 +142,36 @@ static void message(void *c, const char *a, const char *b) { (void)c; (void)a; (
 static const struct xtx_files_ops ops = {NULL, ready, now, sleep_mock, open_mock, stat_mock,
     read_mock, close_mock, allocate, discard, digest_double, message};
 
-struct cancel_test { int sleeps, after; };
-static int no_root(void *ctx) { (void)ctx; return 0; }
+struct cancel_test { int sleeps, after, rolling_back, discarded; };
+static int poll_root(void *ctx)
+{
+    int after = ((struct cancel_test *)ctx)->after;
+    assert(after != 0); /* Cancelled before the first poll. */
+    return after > 0;
+}
+static void *during_rollback(void *unused)
+{
+    (void)unused;
+    assert(!xtx_c8_bridge_count(&bridge));
+    assert(xtx_c8_bridge_unload(&bridge) == XTX_FILES_BUSY);
+    assert(xtx_c8_bridge_load(&bridge, &ops) == XTX_FILES_BUSY);
+    return NULL;
+}
+static void cancel_discard(void *ctx, void *p, size_t n)
+{
+    struct cancel_test *t = (struct cancel_test *)ctx;
+    if (t->rolling_back) {
+        /* This callback still owns a retained copy. No other loader may enter. */
+        assert(__atomic_load_n(&bridge.files.state, __ATOMIC_SEQ_CST) == XTX_FILES_CLOSED);
+        if (!t->discarded && t->after == (int)XTX_C8_COUNT) {
+            pthread_t other;
+            assert(!pthread_create(&other, NULL, during_rollback, NULL));
+            assert(!pthread_join(other, NULL));
+        }
+        ++t->discarded;
+    }
+    discard(ctx, p, n);
+}
 static void poll_sleep(void *ctx, uint64_t ns)
 {
     assert(ns == XTX_FILES_POLL_NS && xtx_c8_bridge_unload(&bridge) == XTX_FILES_BUSY);
@@ -151,22 +179,25 @@ static void poll_sleep(void *ctx, uint64_t ns)
 }
 static int cancelled(void *ctx)
 {
-    const struct cancel_test *t = (const struct cancel_test *)ctx;
-    return t->sleeps || allocations == t->after;
+    struct cancel_test *t = (struct cancel_test *)ctx;
+    t->rolling_back = t->sleeps || allocations == t->after;
+    return t->rolling_back;
 }
 static void cancel_cases(void)
 {
     struct xtx_files_ops trial = ops;
-    struct cancel_test t = {0, -1};
+    struct cancel_test t = {0, -1, 0, 0};
     trial.context = &t;
-    trial.root_ready = no_root;
+    trial.root_ready = poll_root;
+    trial.discard = cancel_discard;
     trial.sleep_ns = poll_sleep;
     assert(xtx_c8_bridge_load_until(&bridge, &trial, cancelled) == XTX_FILES_CANCELLED);
     assert(t.sleeps == 1 && !allocations && bridge.files.state == XTX_FILES_IDLE);
-    trial.root_ready = ready;
     t.sleeps = 0;
     for (t.after = 0; t.after <= (int)XTX_C8_COUNT; ++t.after) {
+        t.rolling_back = t.discarded = 0;
         assert(xtx_c8_bridge_load_until(&bridge, &trial, cancelled) == XTX_FILES_CANCELLED);
+        assert(t.discarded == t.after);
         assert(!allocations && !t.sleeps && bridge.files.state == XTX_FILES_IDLE);
         assert(!xtx_c8_bridge_count(&bridge));
     }
