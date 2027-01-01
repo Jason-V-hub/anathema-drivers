@@ -15,7 +15,8 @@ static int bad;
 #define CHECK(x) do { if (!(x)) { bad++; printf("line %d: %s\n", __LINE__, #x); } } while (0)
 static uint32_t rd(void *, uint32_t r) { us++; return c.read(r); }
 static void wr(void *, uint32_t r, uint32_t v) { us++; c.write(r, v); }
-static void wait(void *, uint32_t n) { us += n; }
+static uint32_t slowly = 1;                // a sleep takes so many times what was asked for
+static void wait(void *, uint32_t n) { us += n * slowly; }
 static uint64_t now(void *) { return c.deadClock ? 5 : us; }
 static ADisp d;
 static uint8_t out[512];
@@ -52,6 +53,7 @@ int main()
 	CHECK(!go([] { c.screen(0, 2560, 1600, 1); }) && is(0, 128));
 	CHECK(!go([] { c.screen(0, 2560, 1600, 4); }) && is(0, 512));
 	CHECK(!go([] { c.screen(0, 2560, 1600, 4); c.edid[0][126] = 9; c.fix(c.edid[0]); }) && is(0, 512));       // more blocks than there is room for
+	CHECK(!go([] { c.screen(0, 2560, 1600, 4); c.edid[0][126] = 9; c.fix(c.edid[0]); c.endless = true; }) && is(0, 512));
 	CHECK(!go([] { c.atMost = 7; }) && is(0, 256));
 	CHECK(!go([] { c.atMost = 1; c.screen(0, 2560, 1600, 1); }) && is(0, 128));
 	CHECK(!go([] { c.defers = 5; }) && is(0, 256));
@@ -84,6 +86,10 @@ int main()
 		CHECK(go([&] { c.stuck = true; c.deadClock = k; }) != kADEdidOk);
 		CHECK(go([&] { c.fwOwns = true; c.deadClock = k; for (int l = 0; l < 5; l++) { c.pad(l); c.R(0x1f52 + 0x1c * l) = 8; } }) != kADEdidOk && !c.starts);
 	}
+	auto allHang = [] { c.stuck = true; for (int l = 0; l < 5; l++) { c.pad(l); c.screen(l, 2560, 1600, 1); } };
+	CHECK(go([&] { allHang(); c.deadClock = true; }) == kADEdidLate);                      // the waits alone end it
+	slowly = 4; CHECK(go(allHang) == kADEdidLate); slowly = 1;                             // and the clock alone
+	CHECK(go([] { c.has[0] = 0; c.pad(2); c.R(0x28d8) = 0x1010; c.screen(2, 2560, 1600, 1); }) == kADEdidNoAnswer && !c.startsAt[2]);      // an HDMI socket's line isn't asked this way
 	CHECK(go([] { d.dead = true; }) == kADEdidGone && !c.asked);
 	CHECK(go([] { d.taken = false; }) == kADEdidGone && !c.asked);
 	// HDMI and DVI

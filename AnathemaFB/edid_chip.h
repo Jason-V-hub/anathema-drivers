@@ -9,9 +9,9 @@ struct EdidChip {
 	static const uint32_t SEG = 0x34c0;
 	uint32_t *regs, size;                       // dwords
 	uint8_t edid[5][512]; uint32_t has[5];      // bytes; 0: nobody there
-	bool told, stuck, fwOwns, nack, defer, dumb, garbled, deadClock;
+	bool told, endless, stuck, fwOwns, nack, defer, dumb, garbled, deadClock;
 	uint32_t defers, atMost, dieAt;             // so many "later" first; most bytes in one answer (0: 16); every register all ones from this access on
-	uint32_t asked, starts, writes, badWrites;
+	uint32_t asked, starts, startsAt[5], writes, badWrites;
 	uint8_t fifo[32], back[32]; uint32_t at, n;    // what is sent and what came back stand apart: AMD's order writes the index before the read bit
 	 uint8_t ptr[5], seg[5]; bool open[5];
 	uint8_t q[160]; uint32_t qn, qr;
@@ -58,7 +58,7 @@ struct EdidChip {
 	void answer(uint32_t l, uint8_t code, const uint8_t *d, uint32_t k) { back[0] = code; if (k) memcpy(back + 1, d, k); n = 1 + k; R(0x1f54 + 0x1c * l) = 1 | n << 24 | (garbled ? 0x400 : 0); }
 	void go(uint32_t l, uint32_t bytes)
 	{
-		starts++;
+		starts++; startsAt[l]++;
 		if (stuck) return;
 		const uint32_t cmd = fifo[0] & 0xf0, addr = fifo[2], want = bytes > 3 ? fifo[3] + 1 : 0;
 		if (!has[l] || dumb || !(R(0x1f50 + 0x1c * l) & 1) || !(R(0x28d0 + 4 * l) & 0x10000) || (R(0x1f52 + 0x1c * l) & 0xc) != 4) { R(0x1f54 + 0x1c * l) = 0x81; return; }
@@ -67,7 +67,7 @@ struct EdidChip {
 		open[l] = cmd & 0x40;
 		if (!(cmd & 0x10)) { if (bytes != 4 + want) { answer(l, 0x40, 0, 0); return; } if (addr == 0x30) seg[l] = fifo[4]; else if (want) ptr[l] = fifo[4]; answer(l, 0, 0, 0); return; }
 		uint8_t d[16]; uint32_t k = atMost && atMost < want ? atMost : want;
-		for (uint32_t i = 0; i < k; i++) { const uint32_t a = seg[l] * 256u + ptr[l]++; d[i] = a < has[l] ? edid[l][a] : 0xff; }
+		for (uint32_t i = 0; i < k; i++) { const uint32_t a = seg[l] * 256u + ptr[l]++; d[i] = a < has[l] ? edid[l][a] : endless ? edid[l][128 + a % 128] : 0xff; }
 		if (!(cmd & 0x40)) seg[l] = 0;
 		answer(l, 0, d, k);
 	}
