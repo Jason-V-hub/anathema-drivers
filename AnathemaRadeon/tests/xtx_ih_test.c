@@ -14,6 +14,7 @@ static struct amdgpu_device card;
 static struct amdgpu_ih_funcs ops;
 static struct dma_fence *pending[2];
 static u32 packet[2][8], wb[2], slots[32], head, tail;
+static bool expect_empty;
 static unsigned queued, consumed, wraps, errors, first, acknowledgements;
 
 static int check_pair(unsigned mask);
@@ -46,6 +47,13 @@ static void enqueue(unsigned client, unsigned source, unsigned ring_id)
 static void ack(struct amdgpu_device *d, struct amdgpu_ih_ring *ih)
 {
 	unsigned bytes = (queued - consumed) * 32;
+	if (expect_empty) {
+		if (d != &card || ih != &d->irq.ih || !ih->enabled || bytes ||
+		    ih->rptr != tail || tail != head || ih->processed_timestamp != queued)
+			++errors;
+		expect_empty = false;
+		return;
+	}
 	if (d != &card || ih != &d->irq.ih || !ih->enabled || ih->rptr != tail ||
 	    !bytes || bytes >= sizeof slots || tail != ((head + bytes) & (sizeof slots - 1)) ||
 	    ih->processed_timestamp != queued) {
@@ -141,6 +149,11 @@ int main(int argc, char **argv)
 	/* Both writebacks are ready. A decoder that selects the wrong instance
 	 * or processes every fence would retire the peer too early. */
 	wb[0] = wb[1] = cpu_to_le32(1);
+	/* With no new vector, an enabled IH still returns IRQ_HANDLED and
+	 * publishes the unchanged pointer. Neither fence may signal. */
+	expect_empty = true;
+	CHECK(!drain() && !expect_empty && !check_pair(0));
+	CHECK(queued == 2 && consumed == 2 && head == 64 && acknowledgements == 1);
 	enqueue(CLIENT, TRAP_ID-1, 0);
 	CHECK(!drain() && !check_pair(0));
 	enqueue(CLIENT, TRAP_ID, 0x11);
