@@ -59,7 +59,16 @@ static struct proc *mkproc(const char *name, int uid) {
     strncpy(p->name, name, 32);
     return p;
 }
-struct proc *proc_find(int pid) { for (int i = 0; i < nproc_; i++) if (P[i].pid == pid) return P[i].refs++, &P[i]; return 0; }
+static struct proc *execs_; /* it execs just before somebody looks it up for the second time */
+static int finds_;
+struct proc *proc_find(int pid) {
+    for (int i = 0; i < nproc_; i++)
+        if (P[i].pid == pid) {
+            if (&P[i] == execs_ && ++finds_ == 2) P[i].ver++;
+            return P[i].refs++, &P[i];
+        }
+    return 0;
+}
 int proc_rele(struct proc *p) { assert(p->refs > 0); return p->refs--, 0; }
 int proc_pid(struct proc *p) { return p->pid; }
 int proc_selfpid(void) { return cur->pid; }
@@ -185,7 +194,9 @@ int utf8_normalizeOptCaseFoldToUTF8ForPath(const char *s, size_t n, bool cs, cha
 /* ---- the rest ---- */
 static void (*in_copyin)(void); /* runs in the middle of the copyin of in_copyin_at */
 static const void *in_copyin_at;
+static size_t readable_; /* not 0: a read of more bytes than this fails */
 int copyin(const user_addr_t u, void *k, size_t n) {
+    if (readable_ && n > readable_) return EFAULT;
     if (in_copyin && (const void *)u == in_copyin_at) { void (*f)(void) = in_copyin; in_copyin = 0; assert(!locked); f(); }
     return u ? memcpy(k, (void *)u, n), 0 : EFAULT;
 }
@@ -1299,6 +1310,58 @@ static void test_signal_target_review(void) {
     assert(may(u, d, 15));
 }
 
+/* a process may stop its own job, also one of Apple's: both tokens name the same pid and the same pid version */
+static void test_signal_self(void) {
+    struct vnode *disp = mkfile("/System/Library/CoreServices/Folder Actions Dispatcher.app/Contents/MacOS/Folder Actions Dispatcher", VREG), *sh = mkfile("/bin/sh", VREG);
+    struct proc *me = mkproc("FolderActionsDi", 501), *kid = mkproc("helper", 501), *job = mkproc("submitted", 501), *kidsh = mkproc("sh", 501), *root = mkproc("sysd", 0), *u = mkproc("launchctl", 501), *su = mkproc("launchctl", 0);
+    me->exe = kid->exe = job->exe = root->exe = disp, kidsh->exe = u->exe = su->exe = sh;
+    const int was = anx_enforce, ev = anx_eval_on;
+    /* a child, a job it submitted and another job of its user, all with Apple's program. Their pid versions are made the same as
+     * its own: the pid alone has to tell them apart */
+    kid->ppid = me->pid, kid->pgrp = me->pid, kid->ver = job->ver = root->ver = me->ver;
+    for (anx_enforce = 0; anx_enforce < 2; anx_enforce++)
+        for (int s = 1; s < 32; s++) {
+            assert(may(me, me, s) && may(root, root, s));
+            assert(!may(me, kid, s) && !may(kid, me, s) && !may(me, job, s) && !may(job, me, s) && !may(me, root, s) && !may(root, me, s));
+            assert(!may(u, me, s) && !may(su, me, s) && !may(su, root, s));
+        }
+    anx_enforce = 0;
+    assert(may(me, kidsh, 15)); /* the user's own job: rule as before */
+    assert(!may(me, me, 0) && !may(me, me, 32));
+    /* the pid is somebody else's now: one token old, the other old, both old and equal */
+    sigreq(me, me, 15), sq[6]++; assert(!sq_ask());
+    sigreq(me, me, 15), sq[15]++; assert(!sq_ask());
+    sigreq(me, me, 15), sq[6]++, sq[15]++; assert(!sq_ask());
+    sigreq(me, me, 15), sq[6] = sq[15] = me->uniq; assert(!sq_ask());
+    /* it execs between the two lookups: each token was right when it was looked at, but they name two programs */
+    sigreq(me, me, 15), sq[15]++, execs_ = me, finds_ = 0; assert(!sq_ask()); assert(finds_ == 2 && sq[15] == (uint64_t)me->ver); execs_ = 0;
+    assert(may(me, me, 15));
+    /* leaving, or its program is not known */
+    exits_ = me; assert(!may(me, me, 15)); exits_ = 0;
+    me->exe = 0; assert(!may(me, me, 15)); me->exe = disp;
+    disp->nameless = 1; assert(!may(me, me, 15)); disp->nameless = 0;
+    /* tokens or request that can't be read: an error, and no yes */
+    sigreq(me, me, 15), sq[0] = 0; assert(call(sq_launchd, 2, sq) == 0); /* a yes writes nothing */
+    sigreq(me, me, 9), sq[6]++, sq[0] = 0; assert(call(sq_launchd, 2, sq) == EFAULT);
+    assert(call(sq_launchd, 2, 0) == EFAULT);
+    sigreq(me, me, 9), readable_ = 0x38; assert(call(sq_launchd, 2, sq) == EFAULT); /* the target's token lies behind what can be read */
+    sigreq(me, me, 9), readable_ = 8; assert(call(sq_launchd, 2, sq) == EFAULT); readable_ = 0;
+    /* its own profile still wins, in report mode too: every signal, this one, to itself, only to others */
+    struct proc *d = mkproc("FolderActionsDi", 501); d->exe = disp;
+    sigprof(0x34, 99, 5, 5); assert(may(d, d, 15) && !apply(d, 0)); for (int s = 1; s < 32; s++) assert(!may(d, d, s)); exits(d);
+    d = mkproc("FolderActionsDi", 501), d->exe = disp, sigprof(0x34, 9, 0, 5); assert(!apply(d, 0) && may(d, d, 15) && !may(d, d, 9)); exits(d);
+    d = mkproc("FolderActionsDi", 501), d->exe = disp, sigprof(ANX_F_TARGET, 1, 0, 5); assert(!apply(d, 0) && !may(d, d, 9)); exits(d);
+    d = mkproc("FolderActionsDi", 501), d->exe = disp, sigprof(ANX_F_TARGET, 1, 5, 0); assert(!apply(d, 0) && !may(d, d, 9)); exits(d); /* what (deny signal) is compiled to */
+    d = mkproc("FolderActionsDi", 501), d->exe = disp, sigprof(0x34, 99, 0, 5); assert(!apply(d, 0) && may(d, d, 9)); exits(d); /* one that allows signals */
+    /* rules not held here, an app that didn't enter its App Sandbox, evaluator off */
+    uint64_t r1[4] = { (uintptr_t)"pure-computation", 0, 0, 0 };
+    d = mkproc("FolderActionsDi", 501), d->exe = disp; assert(!call(d, 1, r1) && !may(d, d, 9));
+    sigprof(0x34, 99, 0, 0); assert(!apply(d, 0) && !may(d, d, 9)); exits(d); /* nor with a second profile on top that allows all */
+    d = mkproc("FolderActionsDi", 501), d->exe = disp, d->ents[0] = "com.apple.security.app-sandbox"; assert(!may(d, d, 9));
+    anx_eval_on = 0; assert(!may(me, me, 15)); anx_eval_on = ev;
+    anx_enforce = was;
+}
+
 int main(void) {
     const int own_default = anx_enforce_own;
     cur = mkproc("kernel_task", 0);
@@ -1353,6 +1416,7 @@ int main(void) {
     test_long_name();
     test_signal_target();
     test_signal_target_review();
+    test_signal_self();
     test_budget();
     test_bulk();
     test_own();

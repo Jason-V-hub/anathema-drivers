@@ -2022,7 +2022,10 @@ static int anx_register_app_container(struct proc *p, user_addr_t arg) {
  * is a no. A yes needs all of these:
  *  - both processes are found, are the ones the tokens name (pid version), and the signal is a real one;
  *  - the target is not launchd, nor one of Apple's own programs, for root neither (genuine 27.3 refuses `kill` on Finder
- *    and cfprefsd for their user; shells and tools in /bin and /usr/bin are what people's own jobs run, and are not meant);
+ *    and cfprefsd for their user; shells and tools in /bin and /usr/bin are what people's own jobs run, and are not meant).
+ *    One exception: a process may stop its own job whatever its program is, because it could as well exit. Folder Actions'
+ *    helper ends so, and the app waited for ever for a helper that was refused. "Its own" means that both tokens name this
+ *    very process, same pid and same pid version: not a child, not a job it submitted, not another job of its user;
  *  - xnu's own rule for kill(2) (bsd/kern/kern_sig.c, cansignal): root, or the requester's real or effective user is the
  *    target's real or saved user. Its extra right to SIGCONT within a session is left out: a job is in none of ours;
  *  - the requester's profile allows it. A sandboxed requester whose rules this kext does not hold gets a no.
@@ -2038,7 +2041,7 @@ static int anx_apple_program(const char *p) {
     }
     return 0;
 }
-static const char *anx_signal_refused(struct proc *r, struct proc *t, int sig) {
+static const char *anx_signal_refused(struct proc *r, struct proc *t, int sig, int self) {
     if (sig < 1 || sig >= 32 /* xnu's NSIG */) return "not a signal";
     if (proc_pid(t) <= 1 || proc_isinitproc(t)) return "launchd";
     if (proc_exiting(r) || proc_exiting(t)) return "exiting";
@@ -2053,7 +2056,8 @@ static const char *anx_signal_refused(struct proc *r, struct proc *t, int sig) {
     struct vnode *vp = proc_getexecutablevnode(t);
     int len = ANX_PATH_MAX, e = vp ? vn_getpath(vp, path, &len) : ENOENT;
     if (vp) vnode_put(vp);
-    const char *no = e || path[0] != '/' ? "program not known" : anx_apple_program(path) ? "Apple's program" : 0;
+    int apple = !e && path[0] == '/' && anx_apple_program(path);
+    const char *no = e || path[0] != '/' ? "program not known" : !self && apple ? "Apple's program" : 0;
     IOFreeData(path, ANX_PATH_MAX);
     if (no) return no;
 
@@ -2066,12 +2070,14 @@ static const char *anx_signal_refused(struct proc *r, struct proc *t, int sig) {
     char who[ANX_WHO];
     anx_strlcpy(who, proc_best_name(r), sizeof who);
     int rel = r == t ? 1 << 1 | 1 << 2 | 1 << 5 : 1 << 3 | (proc_pgrpid(r) == proc_pgrpid(t) ? 1 << 2 : 0);
-    /* child and same sandbox are not worked out here: the answer has to be yes whichever way they are */
-    for (int v = 0; v < (r == t ? 1 : 4) && !no; v++) {
+    /* child and same sandbox are not worked out here: the answer has to be yes whichever way they are.
+     * One of Apple's programs asking about itself needs a profile that allows the signal to others too: libsandbox compiles a
+     * plain (deny signal) into one that still allows the process itself, and a profile that denies signals is a no here */
+    for (int v = 0; v < (r != t ? 4 : apple ? 2 : 1) && !no; v++) {
         struct anx_sbq q = { 0 };
         q.op = anx_op_number("signal");
         q.num_id = ANX_F_SIGNAL_NUMBER, q.num = (uint64_t)sig;
-        q.target_rel = (uint8_t)(rel | (v & 1 ? 1 << 4 : 0) | (v & 2 ? 1 << 5 : 0));
+        q.target_rel = (uint8_t)(r != t ? rel | (v & 1 ? 1 << 4 : 0) | (v & 2 ? 1 << 5 : 0) : v ? 1 << 3 : rel);
         if (q.op < 0 || anx_decide_as(1, r, who, f, c, &q, "signal", "launchd", 0, 0, 0)) no = "requester's rules";
         else if (q.unsure) no = "requester's rules not understood";
     }
@@ -2092,14 +2098,17 @@ static int anx_signal_target(user_addr_t arg) {
     int e = copyin(arg, w, sizeof w);
     if (e) return e; /* an error is a no to libsandbox */
     const char *no = "request not understood";
+    int self = 0;
     if (!anx_sigreq_read(w, &s)) {
         struct proc *r = anx_find_ver(s.from, s.from_ver), *t = anx_find_ver(s.to, s.to_ver);
-        no = r && t ? anx_signal_refused(r, t, s.sig) : "no such process";
+        /* the versions too: an exec between the two lookups makes them two programs in one process */
+        self = r == t && s.from_ver == s.to_ver;
+        no = r && t ? anx_signal_refused(r, t, s.sig, self) : "no such process";
         if (t) proc_rele(t);
         if (r) proc_rele(r);
     }
     if (no) e = copyout(&one, w[0], 8);
-    anx_sys_note(2, anx_log_key("signal", 0, 0, 0x5160 + (no ? 1 : 0)), "signal_target", no ? no : "allowed", e, no ? "denied" : "0 allow");
+    anx_sys_note(2, anx_log_key("signal", 0, 0, 0x5160 + (no ? 1 : self ? 2 : 0)), "signal_target", no ? no : self ? "allowed, its own job" : "allowed", e, no ? "denied" : "0 allow");
     return e;
 }
 
