@@ -24,15 +24,19 @@ static unsigned int ready, size_reads, copies, unexpected, fb_reads;
 enum { VRAM_MB = 512 };
 #include "xtx_sdma_model.h"
 
+#define CHECK(c) do { if (!(c)) { printf("discovery comparison failed at %d: %s\n", __LINE__, #c); return 1; } } while (0)
+#include "xtx_idle_trial.h"
+
 void __wrap_amdgpu_device_wreg(struct amdgpu_device *adev, uint32_t reg, uint32_t value, uint32_t flags)
 {
 	if (sim.active) model_io(adev, reg, flags, true, value);
 	else unexpected++;
 }
 
-/* Discovery and the framebuffer callbacks read only these synthetic words. */
+/* Discovery, idle and framebuffer callbacks read only synthetic words. */
 uint32_t __wrap_amdgpu_device_rreg(struct amdgpu_device *adev, uint32_t reg, uint32_t flags)
 {
+	if (idle_sample.test) return sample_status(adev, reg, flags);
 	if (sim.active) return model_io(adev, reg, flags, false, 0);
 	if (adev == &gpu && !flags) {
 		if (reg == 0x16061) { ready++; return 0x80000000; } /* MP0_SMN_C2PMSG_33 */
@@ -61,8 +65,6 @@ static unsigned int triple(unsigned int v)
 {
 	return (IP_VERSION_MAJ(v) << 16) | (IP_VERSION_MIN(v) << 8) | IP_VERSION_REV(v);
 }
-
-#define CHECK(c) do { if (!(c)) { printf("discovery comparison failed at %d: %s\n", __LINE__, #c); return 1; } } while (0)
 
 /* GMC early_init selects the hub callbacks. No sw_init or hw_init. The
  * address words come from independent test data, never a BAR. */

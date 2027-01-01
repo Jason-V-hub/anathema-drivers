@@ -11,6 +11,7 @@
 #include "probe/host-tests/discovery_fixture.h"
 
 int discovery_model_order(void);
+int discovery_sdma_idle(void);
 int xkpi_init(int);
 int discovery_tt_trial(void);
 int amd_discovery_test(const uint8_t *, size_t, unsigned gc, unsigned sdma, int apu, unsigned slot);
@@ -98,6 +99,8 @@ int main(int argc, char **argv)
 	}
 	char error[128], prefix[32];
 	setvbuf(stdout, NULL, _IOLBF, 0);
+	if (argc == 2 && !strcmp(argv[1], "sdma-idle"))
+		return xkpi_init(0) || discovery_sdma_idle();
 	if (argc == 2 && !strcmp(argv[1], "sdma-order")) {
 		if (discovery_model_order()) return 1;
 		puts("CPU model rejected high-bit truncation, late programming and an early halt");

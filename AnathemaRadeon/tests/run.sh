@@ -79,6 +79,7 @@ for profile in apu dgpu; do
 done
 "$out/chip/discovery" dgpu mes
 "$out/chip/discovery" sdma-order
+"$out/chip/discovery" sdma-idle
 if [[ -n ${XTX_C8_DIR:-} ]]; then
   echo "== linked SDMA 6 startup and copies (CPU model only)"
   bash "$T/run_xtx_sdma_model.sh" "$out/chip/discovery" "$XTX_C8_DIR"
