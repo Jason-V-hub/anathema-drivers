@@ -547,7 +547,9 @@ int nvc_gpu_start(const nvc_gpu_desc *desc, nvc_progress_fn *cb, void *ctx)
     /* How deep RM's start goes: without kernel_stack_pages=8 (16 KiB stacks) a card start was lost here, with no panic */
     const uint32_t left = mk_stack_left();
     mk_stack_mark();
+    nvc_times_begin();
     const int adapter_ok = timed("GPU init with GSP (rm_init_adapter)", rm_init_adapter, nv);
+    nvc_times_end();
     const uint32_t never = mk_stack_low();
     mk_trace_pin("rm_init_adapter: %u bytes of stack left at the call, %u of them used by it (at least %u never)", left,
                  never ? left - never : 0, never);

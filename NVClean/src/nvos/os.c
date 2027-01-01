@@ -192,11 +192,13 @@ NvU64 NV_API_CALL os_get_monotonic_time_ns_hr(void) { return mk_now_ns(); }
 NvU64 NV_API_CALL os_get_monotonic_tick_resolution_ns(void) { return 1; }
 NvU64 NV_API_CALL os_get_cpu_frequency(void) { return 0; }  /* RM measures it itself when 0 is not usable */
 
-NV_STATUS NV_API_CALL os_delay_us(NvU32 us) { mk_trace("os_delay_us %u", us); mk_delay_us(us); return NV_OK; }
+NV_STATUS NV_API_CALL os_delay_us(NvU32 us) { const NvU64 t = mk_now_ns(); mk_trace("os_delay_us %u", us); mk_delay_us(us); nvc_times_wait(t, (NvU64)us * 1000); return NV_OK; }
 NV_STATUS NV_API_CALL os_delay(NvU32 ms)
 {
+    const NvU64 t = mk_now_ns();
     mk_trace("os_delay %u ms", ms);
     if (mk_can_block()) mk_sleep_ms(ms); else mk_delay_us((NvU64)ms * 1000);
+    nvc_times_wait(t, (NvU64)ms * 1000000);
     return NV_OK;
 }
 NV_STATUS NV_API_CALL os_schedule(void) { mk_yield(); return NV_OK; }
@@ -420,7 +422,7 @@ void *NV_API_CALL os_pci_init_handle(NvU32 domain, NvU8 bus, NvU8 slot, NvU8 fn,
 }
 NV_STATUS NV_API_CALL os_pci_read_byte(void *h, NvU32 off, NvU8 *v) { if (!h || off >= 4096) return NV_ERR_NOT_SUPPORTED; *v = (NvU8)mk_pci_read(h, off, 1); return NV_OK; }
 NV_STATUS NV_API_CALL os_pci_read_word(void *h, NvU32 off, NvU16 *v) { if (!h || off >= 4096) return NV_ERR_NOT_SUPPORTED; *v = (NvU16)mk_pci_read(h, off, 2); return NV_OK; }
-NV_STATUS NV_API_CALL os_pci_read_dword(void *h, NvU32 off, NvU32 *v) { if (!h || off >= 4096) return NV_ERR_NOT_SUPPORTED; *v = mk_pci_read(h, off, 4); return NV_OK; }
+NV_STATUS NV_API_CALL os_pci_read_dword(void *h, NvU32 off, NvU32 *v) { if (!h || off >= 4096) return NV_ERR_NOT_SUPPORTED; nvc_times_config(off); *v = mk_pci_read(h, off, 4); return NV_OK; }
 NV_STATUS NV_API_CALL os_pci_write_byte(void *h, NvU32 off, NvU8 v) { if (!h || off >= 4096) return NV_ERR_NOT_SUPPORTED; mk_pci_write(h, off, v, 1); return NV_OK; }
 NV_STATUS NV_API_CALL os_pci_write_word(void *h, NvU32 off, NvU16 v) { if (!h || off >= 4096) return NV_ERR_NOT_SUPPORTED; mk_pci_write(h, off, v, 2); return NV_OK; }
 NV_STATUS NV_API_CALL os_pci_write_dword(void *h, NvU32 off, NvU32 v) { if (!h || off >= 4096) return NV_ERR_NOT_SUPPORTED; mk_pci_write(h, off, v, 4); return NV_OK; }

@@ -6,6 +6,8 @@
  */
 #include "../src/nvos/nv.c"
 int printf(const char *, ...);
+int vsnprintf(char *, unsigned long, const char *, __builtin_va_list);
+char *strstr(const char *, const char *);
 void *calloc(unsigned long, unsigned long);
 void free(void *);
 
@@ -18,10 +20,12 @@ struct mk_dma { NvU64 pages; int contig; NvU64 first; NvU8 *va; };
 static NvU64 taken, next_page = 0x100000;       /* pages */
 static NvU64 room = ~0ull;                      /* pages free for single ones */
 static int fragmented, empty, searches, aliases, dmas, refused;
+static NvU64 clock;                             /* ns */
+enum { SEARCH_MS = 300 };                       /* what a search in vain costs */
 static mk_dma *dma(NvU64 size, int contig, NvU64 align)
 {
     mk_dma *d;
-    if (contig && size > 4096) { searches++; if (fragmented) return NULL; }
+    if (contig && size > 4096) { searches++; if (fragmented) { clock += SEARCH_MS * 1000000ull; return NULL; } }
     if (empty || size / 4096 > room) { refused++; return NULL; }
     d = calloc(1, sizeof(*d));
     d->pages = size / 4096; d->contig = contig; d->va = calloc(1, size);
@@ -45,7 +49,13 @@ static int locked;
 mk_mutex *mk_mutex_alloc(void) { return (mk_mutex *)&locked; }
 void mk_mutex_lock(mk_mutex *m) { CHECK(!locked); locked = 1; }
 void mk_mutex_unlock(mk_mutex *m) { CHECK(locked); locked = 0; }
-void mk_log(const char *f, ...) {}
+static char said[4096];  /* since the test emptied it */
+void mk_log(const char *f, ...)
+{
+    const unsigned long n = __builtin_strlen(said);
+    __builtin_va_list a; __builtin_va_start(a, f); vsnprintf(said + n, sizeof(said) - n, f, a); __builtin_va_end(a);
+}
+uint64_t mk_now_ns(void) { return clock; }
 void mk_trace(const char *f, ...) {}
 void mk_trace_error(const char *f, ...) {}
 nvc_dev *nvc_the_dev;
@@ -133,8 +143,10 @@ int main(void)
     for (i = 0; i < 5; i++) {
         nvc_pages_keep(1); stop(); CHECK(taken <= full && taken + 1 >= full);
         fragmented = 1; searches = 0; __builtin_memset(fell, 0, sizeof(fell));
-        CHECK(start() && fell_back(1) && searches == 2 && !aliases);    /* on a 2 MB boundary and on any: for the largest one alone */
-        nvc_pages_keep(0); CHECK(taken == full);
+        said[0] = 0;
+        CHECK(start() && fell_back(1) && !searches && !aliases);        /* the largest one in single pages at once */
+        CHECK(strstr(said, "13733 pages: at a wake without a search, RM asks for single pages"));
+        said[0] = 0; nvc_pages_keep(0); CHECK(taken == full && strstr(said, "given back: 13733 pages that only this start needed, 0 pages kept"));
     }
     fresh();
 
@@ -173,8 +185,34 @@ int main(void)
     }
     fresh();
 
+    now = "the first start searches, and so does one after the card was lit again";
+    fragmented = 1; __builtin_memset(fell, 0, sizeof(fell)); CHECK(get(&has[1], &wanted[1]) && searches == 2 && fell[1] == 1); fresh();
+    CHECK(get(&has[1], &wanted[1]) && searches == 1 && !fell[1] && has[1].page_size == HUGE); fresh();
+    CHECK(start()); nvc_pages_keep(1); stop(); CHECK(start()); nvc_pages_keep(0); stop(); searches = 0; CHECK(get(&has[1], &wanted[1]) && searches == 1); fresh();
+    now = "a wake with memory in one piece";        /* single pages all the same: nothing is tried first */
+    CHECK(start()); nvc_pages_keep(1); stop(); searches = 0; CHECK(start() && !searches && fell_back(1)); nvc_pages_keep(0); CHECK(taken == full);
+    fresh();
+
+    now = "where the time goes";
+    fragmented = 1; said[0] = 0; nvc_times_begin();
+    nvc_times_wait(clock, 5000);                                    /* before the large buffers: not the firmware's */
+    clock += 200 * 1000000ull; CHECK(get(&has[1], &wanted[1]));
+    clock += 90 * 1000000ull;
+    for (i = 0; i < 80; i++) { const NvU64 t = clock; clock += 1000000; nvc_times_wait(t, 5000); if (i < 79) clock += 9000000; }
+    for (i = 0; i < 3; i++) { nvc_times_config(0x9c); clock += 1000000; }
+    clock += 50 * 1000000ull;
+    for (i = 0; i < 1300; i++) { const NvU64 t = clock; nvc_times_config(0xb8); clock += i == 7 ? 21000000 : 1000000; nvc_times_wait(t, 1000000); }
+    { const NvU64 t = clock; nvc_times_wait(t, 5000); }             /* after the first long wait: not the firmware's either */
+    nvc_times_config(0xc4); nvc_times_end();
+    CHECK(strstr(said, "start times: 3054 ms: 200 before the large buffers, 600 for their memory (2 requests), 791 until the firmware runs (80 waits, 80 ms inside them), "
+                       "1319 reading config 0xb8 (1300 times), 144 other"));
+    CHECK(strstr(said, "waits of 1300 ms took 1320 ms, one of them 20 ms too long"));
+    said[0] = 0; nvc_times_wait(clock, 1000000); nvc_times_config(0xb8); nvc_times_end(); CHECK(!said[0]);      /* between two starts nothing is counted */
+    nvc_times_begin(); clock += 7000000; nvc_times_end(); CHECK(strstr(said, "start times: 7 ms: 0 before the large buffers, 0 for their memory (0 requests), 0 until") && strstr(said, "7 other"));
+    fresh();
+
     now = "not asked for again";
-    CHECK(start()); nvc_pages_keep(1); stop(); CHECK(taken); nvc_pages_keep(0); CHECK(!taken);
+    CHECK(start()); nvc_pages_keep(1); stop(); CHECK(taken); said[0] = 0; nvc_pages_keep(0); CHECK(!taken && strstr(said, "given back: 0 pages that only this start needed, ") && !strstr(said, " 0 pages kept"));
     CHECK(start()); nvc_pages_keep(1); stop(); nvc_pages_keep(1); CHECK(start()); nvc_pages_keep(0); CHECK(taken == full); stop(); CHECK(!taken);
     now = "never the wrong one";
     { buf a, b; fresh(); CHECK(get(&a, &wanted[4])); nvc_pages_keep(1); give_back(&a); CHECK(get(&b, &(buf){ 64, NV_MEMORY_CACHED, 4096, 1, 1 }));

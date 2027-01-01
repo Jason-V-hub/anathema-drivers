@@ -9,6 +9,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "nvos.h"
+#include "starttimes.h"
 
 /* ---- system memory ----------------------------------------------------------------------------------------- */
 typedef struct nvc_alloc {
@@ -22,6 +23,7 @@ typedef struct nvc_alloc {
     mk_dma **chunks;
     NvU64 page_size;            /* as RM asked for it */
     struct nvc_alloc *next;     /* in kept */
+    unsigned wake;              /* the wake RM last asked for it in, 0: before the first sleep */
 } nvc_alloc;
 
 static int mk_cache_of(NvU32 t) { return t == NV_MEMORY_CACHED ? MK_CACHE_DEFAULT : t == NV_MEMORY_WRITECOMBINED ? MK_CACHE_WC : MK_CACHE_UNCACHED; }
@@ -61,6 +63,7 @@ static void alloc_free(nvc_alloc *a)
 static mk_mutex *kept_lock;
 static nvc_alloc *kept;
 static int keeping;
+static unsigned wakes;          /* raised when the card is about to be stopped */
 
 static int keep(nvc_alloc *a)
 {
@@ -88,10 +91,20 @@ static nvc_alloc *kept_find(NvU64 pages, NvU64 page_size, int contig, NvU32 cach
     return a;
 }
 
+/* From the sleep until the card is lit again: a start now is one at a wake */
+static int waking(void)
+{
+    int yes;
+    mk_mutex *l = __atomic_load_n(&kept_lock, __ATOMIC_ACQUIRE);
+    if (!l) return 0;
+    mk_mutex_lock(l); yes = keeping; mk_mutex_unlock(l);
+    return yes;
+}
+
 void nvc_pages_keep(int on)
 {
     nvc_alloc *a;
-    NvU64 pages = 0;
+    NvU64 used = 0, unused = 0;
     if (!kept_lock) {
         mk_mutex *m = on ? mk_mutex_alloc() : NULL;
         if (!m) return;
@@ -99,21 +112,23 @@ void nvc_pages_keep(int on)
     }
     mk_mutex_lock(kept_lock);
     keeping = on;
+    if (on) wakes++;
     a = on ? NULL : kept;
     if (!on) kept = NULL;
     mk_mutex_unlock(kept_lock);
     while (a) {
         nvc_alloc *n = a->next;
-        pages += a->num_pages;
+        *(a->wake == wakes ? &used : &unused) += a->num_pages;
         alloc_free(a);
         a = n;
     }
-    if (pages) mk_log("system memory: %llu pages kept over the sleep were not asked for again: given back", (unsigned long long)pages);
+    /* RM itself gives the larger firmware buffer back as soon as the card has started: that one is no leftover of the sleep */
+    if (used || unused) mk_log("system memory: given back: %llu pages that only this start needed, %llu pages kept over the sleep that it did not ask for",
+                               (unsigned long long)used, (unsigned long long)unused);
 }
 
-NV_STATUS NV_API_CALL nv_alloc_pages(nv_state_t *nv, NvU32 page_count, NvU64 page_size, NvBool contiguous,
-                                     NvU32 cache_type, NvBool zeroed, NvBool unencrypted, NvS32 node_id,
-                                     NvU64 *pte_array, void **priv_data)
+static NV_STATUS alloc_pages(nv_state_t *nv, NvU32 page_count, NvU64 page_size, NvBool contiguous,
+                             NvU32 cache_type, NvU64 *pte_array, void **priv_data)
 {
     nvc_alloc *a;
     mk_dma *whole = NULL;
@@ -145,9 +160,12 @@ NV_STATUS NV_API_CALL nv_alloc_pages(nv_state_t *nv, NvU32 page_count, NvU64 pag
      * No such buffer: RM hears it, and not that it has one in pieces, which it can't map. It then asks for 4 KiB pages by itself
      * (kgspCreateRadix3, GspMsgQueuesInit, sysmemConstruct), and those are one buffer with one mapping wherever its pages lie. */
     if (!contiguous && page_size > 4096 && page_count > MAP_AGAIN_MAX) {
-        /* the start before this one ended with single pages: no second search, which takes a second */
-        const int single = kept_find(page_count, 4096, 0, cache_type, 0) != NULL;
-        if (!single) whole = mk_dma_alloc_aligned((NvU64)page_count * 4096, page_size, mk_cache_of(cache_type), bits);
+        /* At a wake no search: it took 0.36 to 0.97 s in 9 wakes of an rtx 3070 and found nothing in any of them (2027-01-01), with the
+         * screen dark meanwhile. Who asks for more than MAP_AGAIN_MAX pages takes 4 KiB pages as well (above), and the card gets each
+         * page's address. The firmware's other large buffer was kept over the sleep, in one piece, and does not come here. */
+        const int single = waking();
+        if (single) mk_log("system memory: %u pages: at a wake without a search, RM asks for single pages", page_count);
+        else whole = mk_dma_alloc_aligned((NvU64)page_count * 4096, page_size, mk_cache_of(cache_type), bits);
         if (!single && !whole) {
             whole = mk_dma_alloc_aligned((NvU64)page_count * 4096, 4096, mk_cache_of(cache_type), bits);
             mk_log("system memory: %u pages: %s", page_count, whole ? "contiguous, not aligned" : "no contiguous buffer, RM asks for single pages");
@@ -175,8 +193,19 @@ NV_STATUS NV_API_CALL nv_alloc_pages(nv_state_t *nv, NvU32 page_count, NvU64 pag
 have:
     for (i = 0; i < (contiguous ? 1 : page_count); i++) pte_array[i] = a->phys[i];
     a->refs = 1;
+    a->wake = wakes;
     *priv_data = a;
     return NV_OK;
+}
+
+NV_STATUS NV_API_CALL nv_alloc_pages(nv_state_t *nv, NvU32 page_count, NvU64 page_size, NvBool contiguous,
+                                     NvU32 cache_type, NvBool zeroed, NvBool unencrypted, NvS32 node_id,
+                                     NvU64 *pte_array, void **priv_data)
+{
+    const NvU64 from = page_count > MAP_AGAIN_MAX ? mk_now_ns() : 0;
+    const NV_STATUS st = alloc_pages(nv, page_count, page_size, contiguous, cache_type, pte_array, priv_data);
+    if (page_count > MAP_AGAIN_MAX) times_large(from);
+    return st;
 }
 
 NV_STATUS NV_API_CALL nv_free_pages(nv_state_t *nv, NvU32 page_count, NvBool contiguous, NvU32 cache_type, void *priv)
