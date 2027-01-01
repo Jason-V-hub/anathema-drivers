@@ -59,7 +59,7 @@ struct IOService : OSObject { virtual IOReturn requestProbe(IOOptionBits) { retu
 typedef void (*IOFBInterruptProc)(OSObject *, void *);
 struct IOInterruptEventSource {};
 struct IOFilterInterruptEventSource : IOInterruptEventSource {};
-struct IOTimerEventSource { uint32_t ms = 0; void setTimeoutMS(uint32_t v) { ms = v; } };
+struct IOTimerEventSource { uint32_t ms = 0; void setTimeoutMS(uint32_t v) { ms = v; } void cancelTimeout() { ms = 0; } };
 struct IOWorkLoop {
 	template <typename F> IOReturn runAction(F f, OSObject *o, void *a = nullptr, void *b = nullptr) { return f(o, a, b, nullptr, nullptr); }
 };
@@ -77,6 +77,8 @@ struct FBHW {
 	uint32_t flags, modeCount, edidLen;
 	bool hwCursor, powerStays, powerGoes;
 	uint8_t edid[256];
+	struct { uint32_t srcW, srcH; } modes[1];
+	uint32_t curMode;
 };
 static bool radeonMay, radeonOff;
 static int stops, replugs, replugSays = 3, shown;
@@ -113,6 +115,25 @@ static bool empty;
 static bool intelNoMonitor(FBHW *) { return empty; }
 static bool virtioNoMonitor(FBHW *) { return empty; }
 static bool setsModes = true;
+static bool chipUp, chipIrq, chipDark = true;
+static bool intelPower(FBHW *, bool on) { return !(chipDark = !(on && chipUp)); }
+static bool intelDark(FBHW *) { return chipDark; }
+static bool intelShows(FBHW *) { return !chipDark; }
+static bool switches;
+static bool intelSwitches(FBHW *) { return switches; }
+static bool wakeLights;            // the driver before the dark wake was known
+static bool intelWake(FBHW *, bool lit) { return !(chipDark = !(chipUp && (lit || wakeLights))); }
+static bool intelFenceBack(FBHW *) { return true; }
+static int panelLit;
+static void panelLightAgain(AnathemaPanelPWM *) { panelLit++; }
+static void virtioSleep(FBHW *) {} static bool virtioWake(FBHW *) { return true; }
+static void svgaSleep(FBHW *) {} static bool svgaWake(FBHW *) { return true; }
+static void bochsSleep(FBHW *) {} static bool bochsWake(FBHW *) { return true; }
+static int amdLitAt = -1;
+static bool amdRest(FBHW *) { amdLitAt = 0; return true; } static bool amdRise(FBHW *, bool lit) { amdLitAt = lit; return true; }
+static bool amdSleep(FBHW *, bool) { return true; } static bool amdWake(FBHW *) { return true; }
+static bool amdPower(FBHW *, bool on) { amdLitAt = on; return true; }
+static void intelIrqEnable(FBHW *, bool on) { chipIrq = on; }
 static bool intelSetsModes(FBHW *) { return setsModes; }
 static bool panelOurs;
 static bool intelPanel(FBHW *h) { return h->bdw && panelOurs; }
@@ -153,7 +174,8 @@ struct IOFramebuffer : IOService {
 static const char *const kIOFBGammaWidthKey = "IOFBGammaWidth", *const kIOFBGammaCountKey = "IOFBGammaCount";
 struct AnaRamp; static int intelColour(FBHW *, const AnaRamp *, bool) { return 2; }
 struct AnathemaFBColourScreen { static inline bool chip; static AnathemaFBColourScreen *make(void *, const char *, bool c) { static AnathemaFBColourScreen one; chip = c; return noMemory ? nullptr : &one; }
-	void hardware(int (*)(void *, const AnaRamp *, bool), void *) {} void again() {} };
+	void hardware(int (*)(void *, const AnaRamp *, bool), void *) {} void again() {}
+	int lit = -1; bool awake = true; void setLit(bool v) { lit = v; } void setAwake(bool v) { awake = v; if (v) lit = 1; } };
 struct AnathemaFB : IOFramebuffer {
 	FBHW hw = {};
 	uint32_t *cursorTmp = nullptr, *cursorPlane = nullptr;
@@ -167,7 +189,17 @@ struct AnathemaFB : IOFramebuffer {
 	uint32_t headCount = 0;
 	uint32_t outputs() { return hw.kind == kFBVirtio ? scanouts : hw.intel ? outputsN : 1; }
 	void blanked() { vblanks++; vblankAt = 1; irqClient[0].call(); }
-	IOTimerEventSource *plugTimer = nullptr;
+	IOTimerEventSource *plugTimer = nullptr, *darkTimer = nullptr;
+	static void stillDark(OSObject *owner, IOTimerEventSource *t);
+	IOTimerEventSource *wakeLook = nullptr;
+	bool darkWake = false, displayOn = false;
+	uint64_t darkWakeAt = 0, saidLooks = ~0ull, saidLit = ~0ull;
+	uint32_t darkLooks = 0, darkLit = 0;
+	void hardwareSleep();
+	void hardwareWake(bool lit = true);
+	void displayPower(bool on);
+	void darkWakeOver(const char *how);
+	static void darkWakeLook(OSObject *owner, IOTimerEventSource *t);
 	uint32_t gtStormsSaid = 0, irqBack = 0, drySeen = 0, drySaid = 0;
 	MirrorEnd mirrorEnd = {};
 	MirrorEnd &mirror() { return first ? first->mirrorEnd : mirrorEnd; }
@@ -205,6 +237,8 @@ struct AnathemaFB : IOFramebuffer {
 	void gen12Shadow() { shadows++; }
 	void setProperty(const char *key, unsigned long long v, int = 0)
 	{
+		if (!strcmp(key, "AnathemaFBDarkWakeLooks")) saidLooks = v;
+		if (!strcmp(key, "AnathemaFBDarkWakeLit")) saidLit = v;
 		if (!strcmp(key, "IOAccelIndex")) accelIndex = (int)v;
 		if (key == kIOFBGammaWidthKey) gammaWidth = (unsigned)v;
 		if (key == kIOFBGammaCountKey) gammaCount = (unsigned)v;
@@ -765,8 +799,67 @@ static void testSleep()
 	CHECK(changed == 128 && same == sizeof cards / sizeof cards[0] * 512 - 128);
 }
 
+// a dark wake (macOS looks for mail at night): everything is ready and nothing is lit, until the display is asked for
+static void testDarkWake()
+{
+		for (int round = 0; round < 10; round++) {
+			AnathemaFB fb;
+			IOTimerEventSource look, plug, dark;
+			AnathemaFBColourScreen colours;
+			int chip = 0;
+			fb.hw.kind = kFBIntelHSW;
+			fb.hw.intel = &chip;
+			fb.wakeLook = &look; fb.plugTimer = &plug; fb.darkTimer = &dark; fb.colours = &colours;
+			setsModes = true; switches = false;
+			chipUp = true; chipDark = false; panelLit = 0;
+			fb.displayPower(false);
+			CHECK(!fb.darkWake && chipDark == fb.displayOn);          // never asked on yet: left alone, as before
+			fb.displayPower(true);
+			CHECK(!chipDark && colours.lit == 1);
+			panelLit = 0;
+			fb.displayPower(false);
+			fb.hardwareSleep();
+			CHECK(chipDark && fb.poweredOff && !chipIrq);
+			fb.hardwareWake(false);
+			CHECK(!fb.poweredOff && chipDark && !panelLit && colours.lit == 0 && colours.awake && !plug.ms && !dark.ms && look.ms);
+			CHECK(chipIrq);
+			AnathemaFB::stillDark(&fb, &dark);
+			CHECK(chipDark);
+			for (int i = 0; i < 20; i++) { look.ms = 0; AnathemaFB::darkWakeLook(&fb, &look); CHECK(look.ms == 250); fb.ms += 250; }
+			if (round % 3 == 1) {                                      // and asleep again
+				fb.hardwareSleep();
+				CHECK(!fb.darkWake && fb.saidLooks == 20 && fb.saidLit == 0 && !look.ms && fb.poweredOff);
+				fb.hardwareWake();
+			} else {
+				fb.displayPower(true);                                 // a key
+				CHECK(fb.saidLooks == 20 && fb.saidLit == 0 && !look.ms && !fb.darkAt);
+			}
+			CHECK(!fb.darkWake && !chipDark && chipIrq && panelLit && plug.ms == 2000 && colours.lit == 1);
+			AnathemaFB::darkWakeLook(&fb, &look);
+			CHECK(!look.ms);
+			// a driver that lights it all the same is told on
+			fb.hardwareSleep();
+			wakeLights = true;
+			chipDark = false;
+			fb.hardwareWake(false);
+			AnathemaFB::darkWakeLook(&fb, &look);
+			wakeLights = false;
+			fb.hardwareSleep();
+			CHECK(fb.saidLooks == 1 && fb.saidLit == 1);
+			fb.hardwareWake();
+		}
+	setsModes = true; switches = false; chipUp = false; chipDark = true;
+	AnathemaFB amd;
+	amd.hw.kind = kFBAmd; amd.hw.powerStays = true;
+	amd.hardwareSleep(); amd.hardwareWake(false);
+	CHECK(amdLitAt == 0 && amd.darkWake);
+	amd.displayPower(true);
+	CHECK(amdLitAt == 1 && !amd.darkWake);
+}
+
 int main()
 {
+	testDarkWake();
 	testSleep();
 	testShown();
 	testTurn();
