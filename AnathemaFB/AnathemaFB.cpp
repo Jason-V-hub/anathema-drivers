@@ -1453,6 +1453,7 @@ void AnathemaFB::hardwareSleep()
 	if (hw.kind == kFBSvga) svgaSleep(&hw);
 	if (hw.kind == kFBBochs) bochsSleep(&hw);
 	bool dark = true;
+	hw.textOnly = !managed;
 	if (hw.powerStays) dark = amdRest(&hw);
 	else if (hw.kind == kFBAmd) dark = amdSleep(&hw, hw.powerGoes) || !hw.powerGoes;
 	if (hw.intel) intelIrqEnable(&hw, false);

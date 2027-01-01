@@ -14,6 +14,8 @@
 enum : uint32_t { kDcnSeg2 = 0x34c0, kVramBase = 0x34c0 + 0x493, kVramTop = 0x34c0 + 0x494 };       // DCN_VM_FB_LOCATION_BASE, _TOP: 16 MB units
 static const uint32_t kLine = 8192 * 4;
 
+static const uint32_t kSpots = 128;
+
 struct Amd {
 	APanel p;
 	IOLock *lock;
@@ -32,8 +34,12 @@ struct Amd {
 	struct { uint64_t frames, engine, waitNS, copyNS, worstNS, saidNS, said; } n;   // kFlipsKey
 	bool dark, due;                                 // the screen is to be off; due: the chip gave no sense when it was to go off or on, amdLook does the rest
 	uint64_t dueNS;
+	// The processor may need a second for a whole screen. So that is done in steps while nobody waits, and what is black is remembered
+	uint64_t homeDone;                              // so much of the firmware's screen is black, from its start
 };
 static const uint64_t kDueNS = 500000000;        // the lamp is tried again this much later
+static const uint64_t kSleepPaintNS = 200000000;   // the PC's sleep waits no longer than this for a black screen
+static const uint64_t kStepNS = 1000000;         // painting in steps: so long with the lock held, every 10 ms
 static Amd *A(FBHW *h) { return (Amd *)h->amd; }
 
 #ifndef AMD_REG                                         // the test on the pretend chip has registers that are no memory
@@ -216,6 +222,62 @@ static bool waitForSpare(FBHW *h, uint32_t *to)
 	}
 }
 
+static uint32_t spot(FBHW *h, const uint8_t *screen, uint32_t i)
+{
+	const uint32_t y = (2 * i + 1) * h->native.srcH / (2 * kSpots), x = i * 997 % h->native.srcW;
+	return *(const volatile uint32_t *)(screen + (uint64_t)y * h->stride + x * 4);
+}
+static bool spotsBlack(FBHW *h, const uint8_t *screen, uint64_t bytes)       // the first so many
+{
+	for (uint32_t i = 0; i < kSpots && ((2 * i + 1) * h->native.srcH / (2 * kSpots) + 1) * (uint64_t)h->stride <= bytes; i++) if (spot(h, screen, i) & 0xffffff) return false;
+	return true;
+}
+
+static bool homeThere(FBHW *h)   // lock held
+{
+	Amd *a = A(h);
+	if (!a->homeMap) a->homeMap = window(h, h->surfOffset, h->surfMax);
+	return a->homeMap;
+}
+
+// Lock held. On with a screen's black, at least a little and for about `limit`
+static void paintOn(FBHW *h, uint32_t screen, uint64_t *done, uint64_t limit)
+{
+	const uint64_t t0 = nowNS();
+	while (*done < h->surfMax) {
+		const uint64_t n = h->surfMax - *done < 4096 ? h->surfMax - *done : 4096;
+		memset(at(h, screen) + *done, 0, (size_t)n);
+		__asm__ volatile("sfence" ::: "memory");        // or the time is that of the write buffers
+		*done += n;
+		if (nowNS() - t0 >= limit) break;
+	}
+}
+
+// Lock held. Is the firmware's screen black? It may have been drawn in since
+static bool homeBlack(FBHW *h)
+{
+	Amd *a = A(h);
+	if (!homeThere(h)) return false;
+	if (a->homeDone && !spotsBlack(h, at(h, a->p.home), a->homeDone)) a->homeDone = 0;
+	return a->homeDone >= h->surfMax;
+}
+
+// Lock held, the lamp off. The chip's firmware lights its own screen on waking, before any of macOS runs: what it shows then is what is left there now
+static void blackHome(FBHW *h)
+{
+	Amd *a = A(h);
+	if (homeBlack(h) || !homeThere(h)) return;
+	const uint64_t t0 = nowNS(), was = a->homeDone;
+	paintOn(h, a->p.home, &a->homeDone, kSleepPaintNS);
+	FB_LOG("radeon: %llu of %llu KB of the firmware's screen black, %llu before, in %llu us", a->homeDone >> 10, h->surfMax >> 10, was >> 10, (nowNS() - t0) / 1000);
+}
+
+// Lock held: this screen is going to be drawn in
+static void notBlack(Amd *a, uint32_t screen)
+{
+	if (a->p.home == screen) a->homeDone = 0;
+}
+
 // lock held, screens there. A frame on its way to the panel; false: no free target or the surface can't be read
 static bool put(FBHW *h, const FlipSource *from, uint32_t stride, uint32_t w, uint32_t rows, int format, uint64_t *seq,
                 const AnaScanoutFrame *f = nullptr)
@@ -241,6 +303,7 @@ static bool put(FBHW *h, const FlipSource *from, uint32_t stride, uint32_t w, ui
 			if (f || !waitForSpare(h, &to)) return a->p.d.dead;
 		}
 		bool busy;
+		notBlack(a, to);
 		const IOReturn r = f && format == 1 && !a->p.d.dead ? engineCopy(h, f, to) : kIOReturnNotReady;
 		engine = r == kIOReturnSuccess;
 		// AnathemaRadeon reports a timed-out fence as a general error.
@@ -313,10 +376,9 @@ bool amdFlipDone(FBHW *h, uint64_t seq)
 	return !wait;
 }
 
-void amdFlipHome(FBHW *h)
+static void goHome(FBHW *h)
 {
 	Amd *a = A(h);
-	if (!a || !a->lock) return;
 	IOLockLock(a->lock);
 	if (!a->stopped) apHome(&a->p, nowNS());
 	// asked for once the frame under way is there (or given up): after a stop nobody else would do it
@@ -326,6 +388,16 @@ void amdFlipHome(FBHW *h)
 		IOLockLock(a->lock);
 	}
 	IOLockUnlock(a->lock);
+}
+
+void amdFlipHome(FBHW *h)        // for software, which draws there from now on
+{
+	Amd *a = A(h);
+	if (!a || !a->lock) return;
+	IOLockLock(a->lock);
+	a->homeDone = 0;
+	IOLockUnlock(a->lock);
+	goHome(h);
 }
 
 // WindowServer says who draws from now on
@@ -350,6 +422,17 @@ static bool goDark(FBHW *h)      // lock held; then wait for the black picture
 	if (apBlack(&a->p, to)) memset(at(h, to), 0, h->surfMax);
 	__asm__ volatile("sfence" ::: "memory");
 	return apOff(&a->p, to, nowNS());
+}
+
+// Lock held, every 10 ms while it says so: the firmware's screen has to be black at the next sleep. As soon as the pipe shows another one, while nobody waits
+static bool blackSteps(FBHW *h)
+{
+	Amd *a = A(h);
+	const APanel &p = a->p;
+	if (!p.n || p.d.dead || p.going || p.stuck || p.homeNext || a->due || p.off || p.front < 0 || p.newest == p.home || a->softNS || !homeThere(h) || a->homeDone >= h->surfMax) return false;
+	paintOn(h, p.home, &a->homeDone, kStepNS);
+	if (a->homeDone >= h->surfMax) FB_LOG("radeon: the firmware's screen is black");
+	return true;
 }
 
 // Every so many ms (the answer): did the last flip come through, and if none does any more, the newest picture into the screen that is shown.
@@ -384,6 +467,7 @@ uint32_t amdLook(FBHW *h)
 		if (a->p.going) ms = 10;
 		if (a->homeMap && a->scrMap && apBehind(&a->p, &from, &to)) {
 			ms = 10;
+			notBlack(a, to);
 			if (from != a->from || to != a->to) { a->from = from; a->to = to; a->row = 0; }
 			const uint32_t bytes = h->native.srcW * 4, rows = h->native.srcH;
 			for (const uint64_t t0 = nowNS(); a->row < rows && nowNS() - t0 < kLookNS;)
@@ -394,6 +478,7 @@ uint32_t amdLook(FBHW *h)
 			__asm__ volatile("sfence" ::: "memory");
 			if (a->row >= rows) { a->row = 0; apCopied(&a->p, to); }
 		} else a->row = 0;
+		if (blackSteps(h)) ms = 10;
 	}
 	char text[160] = "";
 	if (a->n.frames != a->n.said && nowNS() - a->n.saidNS >= kBackNS) {
@@ -441,6 +526,7 @@ bool amdPower(FBHW *h, bool on)
 		// back from display sleep with the first screen, black by now (dropPicture): a frame from before would be seen until the next one
 		a->p.newest = a->p.home;
 		apOn(&a->p, nowNS());
+		if (a->p.newest == a->p.home) a->homeDone = 0;       // software may draw there from now on
 		settle(a);                              // the lamp once the newest picture is there
 		a->due = !adLamp(&a->p.d, true);
 	} else if (ok) {
@@ -453,15 +539,23 @@ bool amdPower(FBHW *h, bool on)
 	return ok;
 }
 
+static void leaveBlack(FBHW *h)  // lock held, the lamp off, before the PC's sleep
+{
+	Amd *a = A(h);
+	if (a->stopped || a->p.d.dead) return;
+	if (!h->textOnly) blackHome(h);
+}
+
 bool amdSleep(FBHW *h, bool dark)
 {
 	Amd *a = A(h);
 	if (dark) {                                     // first, or the firmware's picture is seen on the way
 		IOLockLock(a->lock);
 		if (!a->stopped) adLamp(&a->p.d, false);
+		leaveBlack(h);
 		IOLockUnlock(a->lock);
 	}
-	amdFlipHome(h);
+	goHome(h);
 	if (!dark) amdPower(h, true);                   // the lamp as the firmware had it
 	IOLockLock(a->lock);
 	if (dark) {
@@ -469,6 +563,7 @@ bool amdSleep(FBHW *h, bool dark)
 		if (!a->stopped && a->p.off) {
 			settle(a);
 			apOn(&a->p, nowNS());
+			if (a->p.newest == a->p.home) a->homeDone = 0;       // software may draw there from now on
 			settle(a);
 		}
 		dark = !a->stopped && adLamp(&a->p.d, false);
@@ -529,6 +624,7 @@ bool amdRest(FBHW *h)
 	amdPower(h, false);
 	IOLockLock(a->lock);
 	const bool dark = a->p.off && !a->p.d.dead && !a->due;
+	leaveBlack(h);
 	a->stopped = true;
 	IOLockUnlock(a->lock);
 	return dark;

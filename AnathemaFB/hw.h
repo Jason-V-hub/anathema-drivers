@@ -80,6 +80,7 @@ struct FBHW {
 
 	uint32_t flags;                // anfb boot-arg bits
 	bool powerStays;               // Radeon: the chip keeps its power, mode and memory while macOS sleeps (shared/radeon_sleep.h)
+	bool textOnly;                 // Radeon: nobody has opened the screen, it holds the kernel's text: that stays through a sleep
 	bool powerGoes;                // Radeon: it is off meanwhile (radeonsleep=3). The panel comes back only if the firmware lights it (amdWake)
 	void *intel;                   // Intel: the display unit's state (hw_intel.cpp)
 	void *virt;                    // virtio: device state, shared by every output (hw_virtio.cpp)

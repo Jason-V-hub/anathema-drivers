@@ -85,7 +85,7 @@ struct FBHW {
 	uint32_t head;
 	void *intel;
 	uint32_t flags, modeCount, edidLen;
-	bool hwCursor, powerStays, powerGoes;
+	bool hwCursor, powerStays, powerGoes, textOnly = false;
 	uint8_t edid[256];
 	struct { uint32_t srcW, srcH; } modes[1];
 	uint32_t curMode, stride;
@@ -231,7 +231,8 @@ struct AnathemaFB : IOFramebuffer {
 	uint32_t headCount = 0;
 	uint32_t outputs() { return hw.kind == kFBVirtio ? scanouts : hw.intel ? outputsN : 1; }
 	void blanked() { vblanks++; vblankAt = 1; irqClient[0].call(); }
-	IOTimerEventSource *plugTimer = nullptr, *darkTimer = nullptr;
+	IOTimerEventSource *plugTimer = nullptr, *darkTimer = nullptr, *refreshTimer = nullptr;
+	bool managed = false;
 	static void stillDark(OSObject *owner, IOTimerEventSource *t);
 	IOTimerEventSource *wakeLook = nullptr;
 	bool darkWake = false, displayOn = false;
@@ -930,11 +931,15 @@ static void testDarkWake()
 		}
 	setsModes = true; switches = false; chipUp = false; chipDark = true;
 	AnathemaFB amd;
+	IOTimerEventSource refresh;                                // looks for the first new picture, which lights the display
+	amd.refreshTimer = &refresh;
 	amd.hw.kind = kFBAmd; amd.hw.powerStays = true;
 	amd.hardwareSleep(); amd.hardwareWake(false);
 	CHECK(amdLitAt == 0 && amd.darkWake);
+	CHECK(amd.hw.textOnly);                                    // nobody has opened the screen: the kernel's text stays
 	amd.displayPower(true);
 	CHECK(amdLitAt == 1 && !amd.darkWake);
+	amd.managed = true;
 	amd.hw.powerStays = false; amd.hw.powerGoes = true;        // the chip's power goes: the firmware lights the panel, and amdWake has to know
 	IOTimerEventSource look;
 	amd.wakeLook = &look;
@@ -946,8 +951,9 @@ static void testDarkWake()
 		amd.displayPower(true);
 		CHECK(amdLitAt == 1 && !amd.darkWake && amd.saidLooks == 1 && amd.saidLit == 0 && !look.ms);
 	}
+	refresh.ms = 0;
 	amd.hardwareSleep(); amd.hardwareWake();
-	CHECK(amdLitAt == 1 && !amd.darkWake);
+	CHECK(amdLitAt == 1 && !amd.darkWake && !amd.hw.textOnly);
 }
 
 // the memory the screen shows is empty before the output goes off and before it is lit again, and only then
