@@ -39,10 +39,11 @@ $(OUT)/accelcheck: $(HERE)/../tools/accelcheck.c $(HERE)/../tools/rmmodel.h $(HE
 	@$(CLANG) $(HOSTFLAGS) $< -o $@
 
 # the system memory of nv.c after a sleep, with no two free pages side by side. Only that part is linked, the rest of nv.c has no callers here
+# The part in C++ is no .o: build.sh links every .o of this directory into the kext
 $(OUT)/pagescheck: $(HERE)/../tools/pagescheck.c $(HERE)/../tools/pageswake.cpp $(SRC)/../kext/cardsleep.h $(SRC)/nv.c $(SRC)/starttimes.h $(SRC)/nvos.h $(SRC)/../mk.h
 	@mkdir -p $(OUT)
-	@$(CLANG) -std=gnu++17 -O1 -Wall -Wextra -fno-exceptions -fno-rtti -c $(HERE)/../tools/pageswake.cpp -o $@.wake.o
-	@$(CLANG) $(HOSTFLAGS) -g -ffunction-sections -fdata-sections -Wl,--gc-sections $< $@.wake.o -o $@
+	@$(CLANG) -std=gnu++17 -O1 -Wall -Wextra -fno-exceptions -fno-rtti -c $(HERE)/../tools/pageswake.cpp -o $@-wake.host
+	@$(CLANG) $(HOSTFLAGS) -g -ffunction-sections -fdata-sections -Wl,--gc-sections $< $@-wake.host -o $@
 
 # kms.c with monitors that come and go at bad moments
 $(OUT)/plugsim: $(HERE)/../tools/plugsim.c $(HERE)/../tools/plugsim-mk.h $(SRC)/kms.c $(SRC)/plug.h $(SRC)/olut.h $(SRC)/mocklut.h $(SRC)/nvos.h $(SRC)/../mk.h $(SRC)/../modes.h
@@ -80,6 +81,7 @@ OBJS := $(patsubst %,$(OUT)/%.o,$(OURS)) $(patsubst %,$(OUT)/xz_%.o,$(XZ))
 all: $(OBJS)
 .DEFAULT_GOAL := all
 $(OUT)/card.o: $(SRC)/doubt.h
+$(OUT)/nv.o: $(SRC)/starttimes.h
 $(OUT)/pm.o: $(SRC)/pmseq.h $(SRC)/tmpfile.h
 $(OUT)/kms.o $(OUT)/plugsim $(OUT)/swapsim $(OUT)/headsim: $(SRC)/kmsq.h $(SRC)/restkms.h $(SRC)/tmpfile.h
 $(OBJS): $(SRC)/cardgate.h
