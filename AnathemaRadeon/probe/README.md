@@ -335,7 +335,23 @@ build declines all dedicated arguments. Never load both probes together.
 Inspect Result and OffscreenGuard on AnathemaRadeonP0. Only
 offscreen-observed-only with idle-samples-only means both samples passed.
 
-In both display modes the probe checks the four-pipe DCN configuration
+During discovery the three display options check the PCI location,
+command word and both BAR descriptors again while mapping. A different
+descriptor at the same address is a change. They recheck on firmware
+status polls, before taking the discovery data and after releasing its
+window. A failed check ends the attempt with `board-changed`. These
+checks add PCI configuration and registry reads only in the opt-in
+display paths. Matching observations cannot establish continuous
+ownership or rule out a reset between samples.
+
+A blanking refusal can include a display snapshot and clock masks.
+Before publishing them, the probe compares the XTX ranges, console
+geometry, display provider registry ID, command and framebuffer BAR
+with their earlier observations. A console change reports
+`console-changed` without those details. The optional runtime directory
+checks the same display provider on both sides of each copy.
+
+In all three display modes the probe checks the four-pipe DCN configuration
 before and after the display reads. The observed profile has all four
 pipes available, DC_IP_REQUEST_CNTL equal to 1, PG_CONFIG equal to zero
 and PG_STATUS equal to 0x10000000 in each HUBP domain. Missing or
