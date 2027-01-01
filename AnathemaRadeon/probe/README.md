@@ -339,9 +339,16 @@ During discovery the three display options check the PCI location,
 command word and both BAR descriptors again while mapping. A different
 descriptor at the same address is a change. They recheck on firmware
 status polls, before taking the discovery data and after releasing its
-window. A failed check ends the attempt with `board-changed`. These
-checks add PCI configuration and registry reads only in the opt-in
-display paths. Matching observations cannot establish continuous
+window. A failed PCI check ends the attempt with `board-changed`.
+After mapping BAR0 they also compare the firmware ready word and the
+size used to locate the table. A mismatch gives `unstable-status`
+before reading any discovery bytes, even if the original values return
+when the window is released. A second comparison after the copy but
+before release can also invalidate the data. On a completed copy, the
+probe withholds the source and size until it rechecks status after
+release. If the table is outside the admitted range, the raw size is
+still reported. These checks apply only in the opt-in display paths.
+Matching observations cannot establish continuous
 ownership or rule out a reset between samples.
 
 A blanking refusal can include a display snapshot and clock masks.

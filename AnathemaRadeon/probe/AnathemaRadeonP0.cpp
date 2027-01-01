@@ -53,8 +53,10 @@ struct Regs {
 	IODeviceMemory *bar0mem;  // not mapped as a whole; aper() maps the one window it needs
 #ifdef RADEON_P0_XTX_ONLY
 	const XtxRanges *ranges = nullptr;
-	bool changed = false;
+	bool changed = false, unstable = false;
+	UInt32 ready = ~0u;
 	bool current();
+	bool discoveryCurrent(uint64_t pos);
 #endif
 };
 
@@ -93,7 +95,7 @@ int aper(void *c, uint64_t pos, uint8_t *buf, size_t len)
 	IOMemoryMap *m = r->bar0mem->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapInhibitCache | kIOMapReadOnly, pos, len);
 	if (!m) return -1;
 #ifdef RADEON_P0_XTX_ONLY
-	if (!r->current()) { m->release(); return -1; }
+	if (!r->discoveryCurrent(pos)) { m->release(); return -1; }
 #endif
 	volatile UInt32 *p = (volatile UInt32 *)m->getVirtualAddress();
 	if (!p || m->getLength() < len) { m->release(); return -1; }
@@ -101,6 +103,9 @@ int aper(void *c, uint64_t pos, uint8_t *buf, size_t len)
 		UInt32 v = p[i];
 		memcpy(buf + 4 * i, &v, 4);
 	}
+#ifdef RADEON_P0_XTX_ONLY
+	if (!r->discoveryCurrent(pos)) { m->release(); return -1; }
+#endif
 	m->release();
 	return 0;
 }

@@ -105,7 +105,24 @@ bool Regs::current()
 
 uint32_t xtxStatus(void *ctx, uint32_t word)
 {
-	return static_cast<Regs *>(ctx)->current() ? rd(ctx, word) : ~0u;
+	auto r = static_cast<Regs *>(ctx);
+	if (!r->current()) return ~0u;
+	UInt32 value = rd(ctx, word);
+	if (word == RP_mmMP0_SMN_C2PMSG_33) r->ready = value;
+	return value;
+}
+
+// The discovery offset came from the initial size. The PCI mapping
+// can remain stable while either status word changes during map creation.
+// Check on both sides of the copy. Remember a change that is visible
+// at either endpoint, even if it disappears on release.
+bool Regs::discoveryCurrent(uint64_t pos)
+{
+	if (!ranges) return true;
+	const UInt32 expected = ready;
+	if (xtxStatus(this, RP_mmMP0_SMN_C2PMSG_33) != expected ||
+	    xtxOffset(xtxStatus(this, RP_mmRCC_CONFIG_MEMSIZE)) != pos) unstable = true;
+	return !unstable && current();
 }
 
 const char *xtxRead(IOService *service, Regs &regs, uint8_t *bytes, rp_result &res, const XtxRanges *guardProvider, bool runtime)
@@ -116,13 +133,23 @@ const char *xtxRead(IOService *service, Regs &regs, uint8_t *bytes, rp_result &r
 	// Recheck after the discovery window has been released, before
 	// rereading either status word or publishing the source.
 	if (!regs.current()) return "board-changed";
-	service->setProperty("DiscoverySource", src == RP_SRC_APERTURE ? "BAR0" : "none");
+	if (regs.unstable) return "unstable-status";
+	const char *source = src == RP_SRC_APERTURE ? "BAR0" : "none";
+	// Keep raw diagnostic fields for an unavailable window. After a
+	// display-mode copy, publish them only after status is stable.
+	const bool defer = guardProvider && src == RP_SRC_APERTURE;
+	if (!defer) service->setProperty("DiscoverySource", source);
 	if (mb == ~0u || msg == ~0u) return "status-unreadable";
 	if (!(msg & 0x80000000u)) return "firmware-timeout";
-	service->setProperty("VRAMMiB", mb, 32);
+	if (!defer) service->setProperty("VRAMMiB", mb, 32);
 	if (!mb || !xtxPosition(xtxOffset(mb))) return "unexpected-vram";
 	if (xtxStatus(&regs, RP_mmMP0_SMN_C2PMSG_33) != msg || xtxStatus(&regs, RP_mmRCC_CONFIG_MEMSIZE) != mb)
 		return regs.changed ? "board-changed" : "unstable-status";
+	if (defer) {
+		if (!regs.current()) return "board-changed";
+		service->setProperty("DiscoverySource", source);
+		service->setProperty("VRAMMiB", mb, 32);
+	}
 	if (regs.bar0mem->getLength() < xtxOffset(mb) + RP_DISCOVERY_TMR_SIZE) return "outside-bar0";
 	if (src != RP_SRC_APERTURE) return "aperture-failed";
 	if (rp_parse_discovery(bytes, RP_DISCOVERY_TMR_SIZE, &res, nullptr, 0)) return "invalid-table";
