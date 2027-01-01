@@ -188,8 +188,15 @@ static void exclusions(unsigned mask, unsigned instance) {
 // A rejection alone would miss a read of an unqualified pipe.
 struct PowerTrace {
     unsigned seen, dependent, clocks, pass, failPass, failPipe, failClock;
+    bool failRead=false;
+    XtxRequests requests{{99,99,99,99,99},99};
+    void empty() const {
+        const auto &h=requests.hubp;
+        assert(!requests.dpp && !h.enabled && !h.disp_r && !h.dpp_g && !h.dcf_r && !h.dcf_g);
+    }
     static int read(void *ctx,uint32_t word,uint32_t *value) {
         auto &t=*static_cast<PowerTrace *>(ctx);
+        t.empty(); // No mask can be published before the final power check.
         assert(word<xtxGuardWords);
         *value=regs[word];
         const unsigned off=word-xtxDcn;
@@ -203,7 +210,10 @@ struct PowerTrace {
                 return 1;
             }
             if (off==XTX_DPP_CONTROL+n*XTX_DPP_STRIDE || off==XTX_HUBP_CLK_CNTL+n*XTX_HUBP_STRIDE)
-                if (++t.clocks==t.failClock) *value=UINT32_MAX;
+                if (++t.clocks==t.failClock) {
+                    if (t.failRead) return 0;
+                    *value=UINT32_MAX;
+                }
         }
         assert(t.seen==15);
         ++t.dependent;
@@ -216,22 +226,21 @@ static void checkPower() {
         PowerTrace t{0,0,0,0,pass,n,0};
         xtx_guard_regs io{PowerTrace::read,&t,sizeof regs,xtxDcn,xtxHub};
         xtx_offscreen_sample sample{};
-        XtxRequests requests{};
-        sample.valid=1; requests.dpp=15;
-        const char *issue=xtxCheckedDisplay(io,m,sample,requests);
+        sample.valid=1;
+        const char *issue=xtxCheckedDisplay(io,m,sample,t.requests);
         assert(issue && !strcmp(issue,pass==1?"dcn-power-unconfirmed":"dcn-power-changed"));
-        assert(!sample.valid && !requests.dpp && !requests.hubp.disp_r);
+        assert(!sample.valid);
+        t.empty();
         assert(t.pass==pass && (!!t.dependent)==(pass>1) && t.clocks==(pass==3?8u:0u));
     }
-    for (unsigned stop=1;stop<=2*XTX_PIPES;++stop) {
-        PowerTrace t{0,0,0,0,0,0,stop};
+    for (unsigned stop=1;stop<=2*XTX_PIPES;++stop) for (unsigned fail=0;fail<=1;++fail) {
+        PowerTrace t{0,0,0,0,0,0,stop,!!fail};
         xtx_guard_regs io{PowerTrace::read,&t,sizeof regs,xtxDcn,xtxHub};
         xtx_offscreen_sample sample{};
-        XtxRequests requests{};
-        const char *issue=xtxCheckedDisplay(io,m,sample,requests);
+        const char *issue=xtxCheckedDisplay(io,m,sample,t.requests);
         assert(issue && !strcmp(issue,"clock-unreadable"));
         assert(t.clocks==stop && t.pass==2 && !sample.valid);
-        assert(!requests.dpp && !requests.hubp.disp_r);
+        t.empty();
     }
 }
 int main() {

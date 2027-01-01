@@ -326,15 +326,18 @@ Bit 28 was set. Its polarity is unconfirmed. No power or clock requests
 were issued. The host replay tests these fields separately and keeps
 codes 1 and 3 unknown. These observations do not establish DPP power,
 blanking, reset history or permission to submit work. The guest probe
-does not read these additional registers.
+checks the same four status words around each sample. Its status check
+cannot establish the meaning of bit 28.
 
 The host-only `scanout/xtx_blank.h` comparison checks three distinct
 snapshots of a proposed transition. It expects independent owner and reset
 evidence, one clock request on every pipe, unchanged routing and stopped
 timing. Only the blank-request bits can change in the middle sample.
 The last sample must confirm the same state. The comparison refuses
-the measured WideLab values with clock requests clear. It has no register
-writer and cannot authorize a display change or transfer.
+the measured WideLab values with clock requests clear. It also refuses
+a change in the observed clock activity bits, even if all enable bits
+are set. It has no register writer and cannot authorize a display
+change or transfer.
 
 A `display-fault` refusal means a HUBP reports soft reset, segment allocation
 error, timeout or underflow. The observation never clears these bits.
