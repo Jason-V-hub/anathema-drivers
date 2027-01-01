@@ -993,6 +993,13 @@ bool idResume(IDisp *d)
 		if (!d->on) d->dead = false;
 		bdwSockets(d);
 	}
+	// Haswell: the firmware may have lit a monitor again by itself, on any pipe and port. A wake in the dark is to be dark, and no mode is set over one that runs
+	if (d->gen == kIDHaswell && !idChip(d)->bdw && idCanSetModes(d) && !d->on && !othersOn(d)) {
+		const uint32_t w = rd(d, WELL_DRIVER);
+		bool runs = false;
+		for (uint32_t t = 0; w != ~0u && w >> 30 & 1 && t < 3; t++) { const uint32_t v = rd(d, CONF + t * 0x1000); runs |= v != ~0u && v & ON; }
+		if (runs) { LOG(d, "the firmware has lit a monitor in the sleep: all off"); idAllOff(d); }
+	}
 	if (d->gen != kIDGen9 || !d->cold || d->on) { d->asleep = false; return true; }
 	const bool dead = d->dead;
 	d->dead = false;
@@ -1348,9 +1355,14 @@ bool idRunning(IDisp *d, uint32_t *milliHz)
 	return false;
 }
 
+// The firmware may have lit the output again by itself, and macOS draws in a wake in the dark: nothing here knows of that picture
 bool idRest(IDisp *d)
 {
-	return idSetPower(d, false);
+	if (d->on || !d->g9.armed || idCanSetModes(d) || !idClockOn(d) || !idShows(d)) return idSetPower(d, false);
+	d->dead = false;
+	const bool dark = isPanel(d) ? panelRest(d) : gen9Rest(d);
+	LOG(d, "the firmware has lit the output in the sleep: %s", dark ? "off again" : "it stays on");
+	return dark;
 }
 
 bool idShows(IDisp *d)

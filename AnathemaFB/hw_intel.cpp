@@ -1289,7 +1289,7 @@ bool intelWake(FBHW *h, bool lit)
 	if (in) othersMemory(h);
 	if (lit || !in) return intelPower(h, true);
 	// macOS and the programs run on in a dark wake and draw: the memory has to be there. The output is for the display's own wake
-	if (!in->setsModes) return h->staysLit || idRest(&in->d);
+	if (!in->setsModes) return h->staysLit || idRest(&in->d) || idShows(&in->d);     // one that doesn't go off has its power: its interrupts are wanted
 	memoryBack(h);
 	return intelPower(h, false);
 }

@@ -8,8 +8,12 @@ bash ./glue_parts.sh "$T"
 for f in IOKit/IOLib.h IOKit/IOMemoryDescriptor.h IOKit/IOBufferMemoryDescriptor.h IOKit/pci/IOPCIDevice.h IOKit/IOReturn.h IOKit/IOLocks.h IOKit/IOPlatformExpert.h libkern/OSAtomic.h IOKit/IOMessage.h IOKit/IOWorkLoop.h; do
 	mkdir -p "$T/kit/${f%/*}"; : > "$T/kit/$f"
 done
+for f in IOService IOTimerEventSource IODeviceMemory graphics/IOFramebuffer; do mkdir -p "$T/kit/IOKit/graphics"; : > "$T/kit/IOKit/$f.h"; done
+mkdir -p "$T/kit/pexpert" "$T/lock"; : > "$T/kit/pexpert/pexpert.h"
+bash ./lock_watch.sh "$T"
+locks() { local p; for p; do wait "${p% *}" || { cat "$T/${p#* }.out"; exit 1; }; tail -n 1 "$T/${p#* }.out"; done; }
 for o in -O0 -O2 -O3 "-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all"; do
-	for t in "test.cpp" "gen12_test.cpp -I$T/kit" "xe_twin_test.cpp -I$T/kit -I$T" "svga_test.cpp" "vmrpc_test.cpp" "busymarks_test.cpp" "flip_test.cpp" "panel_pwm_test.cpp" "cached_map_test.cpp" "park_test.cpp" "awake_test.cpp" "sleep_order_test.cpp" "colour_test.cpp" "../shared/tests/colour_table_test.cpp" "intel_colour_test.cpp" "card_read_test.cpp" "glue_test.cpp -pthread -I$T" "hw_test.cpp -I$T/kit" "guest_account_test.cpp" "user_copy_test.cpp" "v3d_checks_test.cpp" "idisp_test.cpp idisp.cpp idisp_edid.cpp idisp_gen9.cpp idisp_panel.cpp" "idisp_gen9_test.cpp idisp.cpp idisp_edid.cpp idisp_gen9.cpp idisp_panel.cpp" "idisp_two_test.cpp idisp.cpp idisp_edid.cpp idisp_gen9.cpp idisp_panel.cpp" "idisp_hsw_two_test.cpp idisp.cpp idisp_edid.cpp idisp_gen9.cpp idisp_panel.cpp" "idisp_three_test.cpp idisp.cpp idisp_edid.cpp idisp_gen9.cpp idisp_panel.cpp" "idisp_modes_test.cpp idisp.cpp idisp_edid.cpp idisp_gen9.cpp idisp_panel.cpp" "adisp_test.cpp adisp.cpp" "adisp_edid_test.cpp adisp_edid.cpp -I$T/kit" "amd_test.cpp adisp.cpp adisp_edid.cpp -I$T/kit" "idisp_bdw_test.cpp idisp.cpp idisp_edid.cpp idisp_gen9.cpp idisp_panel.cpp" "idisp_bdw_two_test.cpp idisp.cpp idisp_edid.cpp idisp_gen9.cpp idisp_panel.cpp"; do
+	for t in "test.cpp" "gen12_test.cpp -I$T/kit" "xe_twin_test.cpp -I$T/kit -I$T" "svga_test.cpp" "vmrpc_test.cpp" "busymarks_test.cpp" "flip_test.cpp" "panel_pwm_test.cpp" "cached_map_test.cpp" "park_test.cpp" "awake_test.cpp" "sleep_order_test.cpp" "colour_test.cpp" "../shared/tests/colour_table_test.cpp" "intel_colour_test.cpp" "card_read_test.cpp" "paint_asleep_test.cpp" "glue_test.cpp -pthread -I$T" "hw_test.cpp -I$T/kit" "guest_account_test.cpp" "user_copy_test.cpp" "v3d_checks_test.cpp" "idisp_test.cpp idisp.cpp idisp_edid.cpp idisp_gen9.cpp idisp_panel.cpp" "idisp_gen9_test.cpp idisp.cpp idisp_edid.cpp idisp_gen9.cpp idisp_panel.cpp" "idisp_two_test.cpp idisp.cpp idisp_edid.cpp idisp_gen9.cpp idisp_panel.cpp" "idisp_hsw_two_test.cpp idisp.cpp idisp_edid.cpp idisp_gen9.cpp idisp_panel.cpp" "idisp_three_test.cpp idisp.cpp idisp_edid.cpp idisp_gen9.cpp idisp_panel.cpp" "idisp_modes_test.cpp idisp.cpp idisp_edid.cpp idisp_gen9.cpp idisp_panel.cpp" "adisp_test.cpp adisp.cpp" "adisp_edid_test.cpp adisp_edid.cpp -I$T/kit" "amd_test.cpp adisp.cpp adisp_edid.cpp -I$T/kit" "idisp_bdw_test.cpp idisp.cpp idisp_edid.cpp idisp_gen9.cpp idisp_panel.cpp" "idisp_bdw_two_test.cpp idisp.cpp idisp_edid.cpp idisp_gen9.cpp idisp_panel.cpp"; do
 		echo "== ${CXX:-c++} $o ${t%% *}"
 		# shellcheck disable=SC2086
 		${CXX:-c++} -std=gnu++17 -Wall -Wextra -Werror -Wno-multichar -mno-red-zone $o $t -o "$T/t"
@@ -37,7 +41,19 @@ for o in -O0 -O2 -O3 "-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=
 	# shellcheck disable=SC2086
 	${CXX:-c++} -std=gnu++17 -Wall -Werror -Wno-multichar -Wno-address-of-packed-member -Wno-mismatched-tags -Ihosttest $o virtio_fault_test.cpp edid.cpp -o "$T/t"
 	"$T/t"
+	# what is on the screen around a sleep, for each display driver (lock_watch.h says what is wanted; side by side, they share nothing)
+	I="idisp.cpp idisp_edid.cpp idisp_gen9.cpp idisp_panel.cpp"; P=()
+	for t in "lock_hsw_test.cpp $I" "lock_bdw_test.cpp $I" "lock_gen9_test.cpp $I" "lock_amd_test.cpp adisp.cpp adisp_edid.cpp" "-Ihosttest lock_virtio_test.cpp edid.cpp" "lock_nv_test.cpp" "lock_firmware_test.cpp" "lock_gen12_test.cpp"; do
+		n=lock_${t#*lock_}; n=${n%%.*}
+		# shellcheck disable=SC2086
+		{ ${CXX:-c++} -std=gnu++17 -Wall -Werror -Wno-multichar -Wno-address-of-packed-member -Wno-mismatched-tags $o $t -I"$T" -I"$T/kit" -o "$T/$n" && "$T/$n"; } > "$T/$n.out" 2>&1 & P+=("$! $n")
+		if [ ${#P[@]} = 4 ]; then locks "${P[@]}"; P=(); fi
+	done
+	echo "== ${CXX:-c++} $o lock_*_test.cpp"
+	locks "${P[@]}"
 done
+# and they must notice a picture that is not painted, painted in half or too late, and a flipped screen that stays
+JOBS=${JOBS:-4} python3 lock_mutants.py "$T/lock"
 # that test must notice when the console is not sent aside before an exchange, or nobody waits for the character it paints
 mkdir "$T/m"; cp colour_threads_test.cpp colour_screen.h "$T/m/"
 for cut in '/^\t\taper->consoleAside();$/s/.*/\t\tbreak;/' 's/if (now >= aper->clearAt) break;/break;/'; do

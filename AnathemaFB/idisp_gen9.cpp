@@ -739,6 +739,17 @@ bool idi::gen9Back(IDisp *d)
 	return !d->dead;
 }
 
+bool idi::gen9Rest(IDisp *d)
+{
+	const IDGen9Out was = d->g9;                                  // what macOS believes is on the output, for the way back
+	d->on = true;
+	const bool dark = off(d);
+	const uint32_t fails = d->g9.offFails;
+	d->g9 = was;
+	d->g9.offFails = fails;
+	return dark;
+}
+
 bool idi::gen9Power(IDisp *d, bool want)
 {
 	if (want == d->on) return !want || idClockOn(d);

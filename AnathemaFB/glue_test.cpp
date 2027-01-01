@@ -103,6 +103,7 @@ static void virtioCursorHide(FBHW *) {}
 static bool flipped;                   // a flipped buffer is on the screen
 static void virtioPipeRelease(FBHW *) { flipped = false; }
 static void intelFlipHome(FBHW *, bool program) { if (program) flipped = false; }
+static void gen12FlipRestore(FBHW *) { flipped = false; }
 static const uint8_t *virtioEdidBlock(FBHW *, uint32_t) { return nullptr; }
 // a laptop panel's light (panel_light.h): let go of before the chip is
 struct PanelIO {};
@@ -952,8 +953,9 @@ static void testDarkWake()
 // the memory the screen shows is empty before the output goes off and before it is lit again, and only then
 static void testPicture()
 {
-	static const int kinds[] = { kFBBochs, kFBVirtio, kFBSvga, kFBIntelHSW };
+	static const int kinds[] = { kFBBochs, kFBVirtio, kFBSvga, kFBIntelHSW, kFBIntelGen12 };
 	for (int kind : kinds) {
+		const bool flips = kind == kFBVirtio || kind == kFBIntelHSW || kind == kFBIntelGen12;
 		AnathemaFB fb;
 		int chip = 0;
 		fb.hw = FBHW{};
@@ -967,10 +969,10 @@ static void testPicture()
 		CHECK(oldRows() == sizeof shownRows);
 		for (int i = 0; i < 3; i++) {
 			memset(shownRows, 7, sizeof shownRows);
-			flipped = kind == kFBVirtio || kind == kFBIntelHSW;
+			flipped = flips;
 			fb.displayPower(false);
 			CHECK(!flipped);
-			flipped = kind == kFBVirtio || kind == kFBIntelHSW;
+			flipped = flips;
 			CHECK(oldRows() == 256 && (!fb.hw.intel || litOld == 256));
 			memset(shownRows, 9, 512);           // one more frame on the way
 			fb.displayPower(true);
