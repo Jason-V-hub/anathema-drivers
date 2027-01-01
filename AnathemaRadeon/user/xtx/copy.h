@@ -56,6 +56,14 @@ static int allocate(struct transport *t,struct object *objects,unsigned i) {
     o->cpu=t->map(t->fd,m.out.addr_ptr);
     return o->cpu ? 0 : -1;
 }
+// The GPU sees a full 64 KiB command object even though the request
+// names only one packet. Keep its unused bytes zero and observe them too.
+static int command_ok(const volatile uint8_t *view,const void *packet,size_t bytes) {
+    const uint8_t *p=packet;
+    for (size_t j=0;j<XTX_SIZE;j++)
+        if (view[j]!=(j<bytes ? p[j] : 0)) return 0;
+    return 1;
+}
 static int ctx_ok(struct transport *t,uint32_t ctx) {
     union drm_amdgpu_ctx q={0};
     q.in.op=AMDGPU_CTX_OP_QUERY_STATE2; q.in.ctx_id=ctx;
@@ -114,12 +122,11 @@ static const char *run_copy_with_report(struct transport *t,int submit,uint32_t 
     error="packet rejected";
     if (xtx_packet(cmd,o[SOURCE].va,o[DEST].va)) goto done;
     xtx_seed(o[SOURCE].cpu,o[DEST].cpu,seed);
+    memset(o[IB].cpu+sizeof cmd,0,XTX_SIZE-sizeof cmd);
     memcpy(o[IB].cpu,cmd,sizeof cmd);
     atomic_thread_fence(memory_order_seq_cst);
     error="pre-submit content mismatch";
     if (xtx_check(o[SOURCE].cpu,o[DEST].cpu,seed,0)) goto done;
-    for (unsigned j=0;j<sizeof cmd;j++)
-        if (((volatile uint8_t *)o[IB].cpu)[j]!=((uint8_t *)cmd)[j]) goto done;
     struct drm_amdgpu_cs_chunk_ib ib={0};
     ib.va_start=o[IB].va; ib.ib_bytes=sizeof cmd; ib.ip_type=AMDGPU_HW_IP_DMA;
     struct drm_amdgpu_cs_chunk chunk={AMDGPU_CHUNK_ID_IB,sizeof ib/4,(uintptr_t)&ib};
@@ -131,6 +138,8 @@ static const char *run_copy_with_report(struct transport *t,int submit,uint32_t 
     // This observation cannot replace kernel-side reset synchronization.
     error="context check failed before submission";
     if (!ctx_ok(t,ctx)) goto done;
+    error="pre-submit content mismatch";
+    if (!command_ok(o[IB].cpu,cmd,sizeof cmd)) goto done;
     error="submission failed or missing fence";
     if (REQUEST(CS,cs) || !cs.out.handle || cs.out.handle==UINT64_MAX) goto done;
     union drm_amdgpu_wait_cs w={0};
@@ -144,7 +153,7 @@ static const char *run_copy_with_report(struct transport *t,int submit,uint32_t 
     if (!ctx_ok(t,ctx)) goto done;
     atomic_thread_fence(memory_order_seq_cst);
     error="readback, source, guard or packet mismatch";
-    if (memcmp(o[IB].cpu,cmd,sizeof cmd) ||
+    if (!command_ok(o[IB].cpu,cmd,sizeof cmd) ||
         xtx_verify(o[SOURCE].cpu,o[DEST].cpu,seed)) goto done;
     error=NULL;
 done:

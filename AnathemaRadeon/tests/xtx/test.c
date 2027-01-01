@@ -16,6 +16,7 @@ static struct drm_amdgpu_gem_va views[NOBJ];
 static unsigned fail_object;
 static int list_ready;
 static unsigned command_byte=19;
+static int damage_before;
 static unsigned alias_at=DEST, alias_of=SOURCE;
 static unsigned long fail_ioctl;
 // Per-object tokens deliberately unrelated to allocation order and GPU VA.
@@ -31,6 +32,7 @@ static void *map_mock(int fd,uint64_t off) {
     unsigned i=mapped++;
     if (test==CPU_ALIAS && i==DEST) return data[SOURCE];
     if (test==MAP_NULL && i==IB) return NULL;
+    if (i==IB) memset(data[IB],0xa5,XTX_SIZE);
     return data[i];
 }
 static int drop(void *p) {
@@ -81,6 +83,7 @@ static int call(int fd,unsigned long cmd,void *arg) {
             assert(q->in.op==AMDGPU_CTX_OP_QUERY_STATE2 && q->in.ctx_id==17);
             memset(q,0,sizeof *q);
             if (list_ready && !submitted) {
+                if (damage_before) data[IB][command_byte]^=1;
                 if (test==QUERY_ERROR_AFTER_LIST) return -1; // zeroed output is invalid
                 if (test==RESET_AFTER_LIST) q->out.state.flags=AMDGPU_CTX_QUERY2_FLAGS_RESET;
                 if (test==HANG_AFTER_LIST) q->out.state.hangs=1;
@@ -133,6 +136,7 @@ static int call(int fd,unsigned long cmd,void *arg) {
         struct drm_amdgpu_cs_chunk_ib *ib=(void*)(uintptr_t)chunk->chunk_data;
         assert(ib->ip_type==AMDGPU_HW_IP_DMA && !ib->ring && !ib->ip_instance);
         assert(!ib->flags && ib->va_start==views[IB].va_address && ib->ib_bytes==32);
+        for (unsigned j=32;j<XTX_SIZE;++j) assert(!data[IB][j]);
         cs->out.handle=test==NO_FENCE ? 0 : (test==MAX_FENCE ? UINT64_MAX : 42);
     } else if (cmd==DRM_IOCTL_AMDGPU_WAIT_CS) {
         union drm_amdgpu_wait_cs *w=arg;
@@ -195,14 +199,23 @@ int main(void) {
         assert(submitted==(test==OK||test>=NO_FENCE));
         assert(waited==(test==OK||test>=TIMEOUT));
     }
-    // Corruption after the mock wait must be detected for every IB byte,
-    // including the four bytes of NOP padding.
+    // Each packet byte, the first unused byte, and both ends of every
+    // page. Damage at the last context check must prevent submission.
     test=COMMAND_HIT;
-    for (command_byte=0;command_byte<32;command_byte++) {
-        created=mapped=released=submitted=waited=0;
-        const char *e=run_copy(&t,1,0x12597631u);
-        assert(e && !strcmp(e,"readback, source, guard or packet mismatch"));
-        assert(submitted==1 && waited==1 && released==NOBJ);
+    for (unsigned phase=0;phase<2;++phase) {
+        damage_before=phase==0;
+        unsigned tried=0;
+        for (command_byte=0;command_byte<XTX_SIZE;++command_byte) {
+            unsigned off=command_byte%4096;
+            if (command_byte>32 && off!=0 && off!=4095) continue;
+            created=mapped=released=submitted=waited=0;
+            const char *e=run_copy(&t,1,0x12597631u);
+            assert(e && !strcmp(e,damage_before ? "pre-submit content mismatch" :
+                                                "readback, source, guard or packet mismatch"));
+            assert(submitted==phase && waited==phase && released==NOBJ);
+            ++tried;
+        }
+        assert(tried==64);
     }
     // The third handle must be distinct from both preceding handles.
     test=ALIAS;

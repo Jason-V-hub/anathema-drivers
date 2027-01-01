@@ -92,7 +92,11 @@ three private 64 KiB GTT objects and submits one COPY_LINEAR packet with
 a trailing NOP. The CPU maps each whole object. The GPU virtual address
 space gets just the middle 56 KiB of the source and destination, leaving
 both 4 KiB guards on each object outside the requested mappings. The
-command buffer stays mapped from byte zero for all 64 KiB.
+command buffer stays mapped from byte zero for all 64 KiB. Only the
+first 32 bytes are submitted. The client clears the remaining 65,504
+bytes and checks the full command object immediately before submission
+and after a successful wait and context check. A write that leaves the
+same bytes cannot be detected by comparing their values.
 
 The client sets a two-second fence deadline. Driver calls can
 still stall beyond that deadline. Success requires a healthy context,
