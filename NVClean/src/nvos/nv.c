@@ -20,6 +20,8 @@ typedef struct nvc_alloc {
     NvU64 chunk_pages;          /* pages per mk_dma chunk */
     NvU64 nchunks;
     mk_dma **chunks;
+    NvU64 page_size;            /* as RM asked for it */
+    struct nvc_alloc *next;     /* in kept */
 } nvc_alloc;
 
 static int mk_cache_of(NvU32 t) { return t == NV_MEMORY_CACHED ? MK_CACHE_DEFAULT : t == NV_MEMORY_WRITECOMBINED ? MK_CACHE_WC : MK_CACHE_UNCACHED; }
@@ -51,6 +53,64 @@ static void alloc_free(nvc_alloc *a)
     mk_free(a, sizeof(*a));
 }
 
+/* ---- kept over a sleep that stops the card (nvc_sleep=1) ----
+ * The wake starts the card as at boot, and RM asks for the same buffers again, two of them large (17 and 54 MB for the GSP). Minutes
+ * after the start no contiguous memory of that size was free any more, and the card did not come back (rtx 3070, 2027-01-01). So what
+ * RM gives back while the card is stopped stays ours until the card is lit again, and the start gets it back. It costs nothing that
+ * was not taken before the sleep. */
+static mk_mutex *kept_lock;
+static nvc_alloc *kept;
+static int keeping;
+
+static int keep(nvc_alloc *a)
+{
+    int yes;
+    mk_mutex *l = __atomic_load_n(&kept_lock, __ATOMIC_ACQUIRE);
+    if (!l || !a->chunks || a->num_pages < 2) return 0;      /* a single page is always found */
+    mk_mutex_lock(l);
+    yes = keeping;
+    if (yes) { a->next = kept; kept = a; }
+    mk_mutex_unlock(l);
+    return yes;
+}
+
+/* take 0: only whether there is one */
+static nvc_alloc *kept_find(NvU64 pages, NvU64 page_size, int contig, NvU32 cache, int take)
+{
+    nvc_alloc **p, *a;
+    mk_mutex *l = __atomic_load_n(&kept_lock, __ATOMIC_ACQUIRE);
+    if (!l) return NULL;
+    mk_mutex_lock(l);
+    for (p = &kept; (a = *p); p = &a->next)
+        if (a->num_pages == pages && a->page_size == page_size && !a->contig == !contig && a->cache == cache) break;
+    if (a && take) { *p = a->next; a->next = NULL; }
+    mk_mutex_unlock(l);
+    return a;
+}
+
+void nvc_pages_keep(int on)
+{
+    nvc_alloc *a;
+    NvU64 pages = 0;
+    if (!kept_lock) {
+        mk_mutex *m = on ? mk_mutex_alloc() : NULL;
+        if (!m) return;
+        __atomic_store_n(&kept_lock, m, __ATOMIC_RELEASE);
+    }
+    mk_mutex_lock(kept_lock);
+    keeping = on;
+    a = on ? NULL : kept;
+    if (!on) kept = NULL;
+    mk_mutex_unlock(kept_lock);
+    while (a) {
+        nvc_alloc *n = a->next;
+        pages += a->num_pages;
+        alloc_free(a);
+        a = n;
+    }
+    if (pages) mk_log("system memory: %llu pages kept over the sleep were not asked for again: given back", (unsigned long long)pages);
+}
+
 NV_STATUS NV_API_CALL nv_alloc_pages(nv_state_t *nv, NvU32 page_count, NvU64 page_size, NvBool contiguous,
                                      NvU32 cache_type, NvBool zeroed, NvBool unencrypted, NvS32 node_id,
                                      NvU64 *pte_array, void **priv_data)
@@ -63,9 +123,16 @@ NV_STATUS NV_API_CALL nv_alloc_pages(nv_state_t *nv, NvU32 page_count, NvU64 pag
     if (!page_count) return NV_ERR_INVALID_ARGUMENT;
     mk_trace("nv_alloc_pages %u x %llu %s cache %u", page_count, (unsigned long long)page_size,
              contiguous ? "contig" : "scattered", cache_type);
+    a = kept_find(page_count, page_size, contiguous, cache_type, 1);
+    if (a) {
+        for (i = 0; i < a->nchunks; i++)
+            mk_memset(mk_dma_va(a->chunks[i]), 0, (i == a->nchunks - 1 ? page_count - i * a->chunk_pages : a->chunk_pages) * 4096);
+        goto have;
+    }
     a = alloc_new(page_count);
     if (!a) return NV_ERR_NO_MEMORY;
     a->cache = cache_type;
+    a->page_size = page_size;
     a->contig = contiguous;
     /* Contiguous: one chunk. Otherwise chunks of page_size (RM's big pages must be physically contiguous inside),
      * or for 4 KiB pages one buffer of scattered pages with one kernel mapping. */
@@ -74,14 +141,19 @@ NV_STATUS NV_API_CALL nv_alloc_pages(nv_state_t *nv, NvU32 page_count, NvU64 pag
     else chunk_pages = page_count;
     /* RM maps its large buffers as a whole (the GSP firmware: 13,733 pages and 4,458 more). Across chunks that is a second
      * mapping of every page, see MAP_AGAIN_MAX. One contiguous buffer has its own mapping of everything. On RM's page
-     * boundary if there is one; if not, any: the chunks are not on such a boundary either. */
+     * boundary if there is one; if not, any: the chunks are not on such a boundary either.
+     * No such buffer: RM hears it, and not that it has one in pieces, which it can't map. It then asks for 4 KiB pages by itself
+     * (kgspCreateRadix3, GspMsgQueuesInit, sysmemConstruct), and those are one buffer with one mapping wherever its pages lie. */
     if (!contiguous && page_size > 4096 && page_count > MAP_AGAIN_MAX) {
-        whole = mk_dma_alloc_aligned((NvU64)page_count * 4096, page_size, mk_cache_of(cache_type), bits);
-        if (!whole) {
+        /* the start before this one ended with single pages: no second search, which takes a second */
+        const int single = kept_find(page_count, 4096, 0, cache_type, 0) != NULL;
+        if (!single) whole = mk_dma_alloc_aligned((NvU64)page_count * 4096, page_size, mk_cache_of(cache_type), bits);
+        if (!single && !whole) {
             whole = mk_dma_alloc_aligned((NvU64)page_count * 4096, 4096, mk_cache_of(cache_type), bits);
-            mk_log("system memory: %u pages: %s", page_count, whole ? "contiguous, not aligned" : "no contiguous buffer, in pieces");
+            mk_log("system memory: %u pages: %s", page_count, whole ? "contiguous, not aligned" : "no contiguous buffer, RM asks for single pages");
         }
-        if (whole) chunk_pages = page_count;
+        if (!whole) { alloc_free(a); return NV_ERR_NO_MEMORY; }
+        chunk_pages = page_count;
     }
     a->chunk_pages = chunk_pages;
     a->nchunks = (page_count + chunk_pages - 1) / chunk_pages;
@@ -100,6 +172,7 @@ NV_STATUS NV_API_CALL nv_alloc_pages(nv_state_t *nv, NvU32 page_count, NvU64 pag
         }
         for (j = 0; j < n; j++) a->phys[i * chunk_pages + j] = mk_dma_page(a->chunks[i], j);
     }
+have:
     for (i = 0; i < (contiguous ? 1 : page_count); i++) pte_array[i] = a->phys[i];
     a->refs = 1;
     *priv_data = a;
@@ -110,7 +183,7 @@ NV_STATUS NV_API_CALL nv_free_pages(nv_state_t *nv, NvU32 page_count, NvBool con
 {
     nvc_alloc *a = priv;
     if (!a) return NV_OK;
-    if (__atomic_sub_fetch(&a->refs, 1, __ATOMIC_ACQ_REL) == 0) alloc_free(a);
+    if (__atomic_sub_fetch(&a->refs, 1, __ATOMIC_ACQ_REL) == 0 && !keep(a)) alloc_free(a);
     return NV_OK;
 }
 
