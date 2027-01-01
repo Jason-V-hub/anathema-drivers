@@ -10,8 +10,9 @@
 // report when it has none does not move the pointer with it (input_watch.h, for both). One that does not answer is
 // tried again after pauses that grow (pause_read in i2chid.h), its interrupt switched off meanwhile.
 //   AnathemaTrackpad   beside a precision touchpad, what Apple's multitouch drivers take for a trackpad (apple_trackpad.h).
+// Only with boot-arg anpadgesture=1: no real laptop has had its gestures yet, without it the pad is the mouse it was before.
 // The pad starts as a mouse. When Apple's driver switches multitouch on it is asked for fingers, and they go there; without
-// that driver in the kext collection (M27_TRACKPAD), or with boot-arg anpadgesture=0, it stays a mouse. A controller without
+// that driver in the kext collection it stays a mouse. A controller without
 // a PNP0C50 device below it in ACPI is left alone: desktops have
 // these controllers too. "AnathemaI2CHID state" in the registry, on the controller's nub, says how far it came.
 #include <IOKit/IOService.h>
@@ -215,7 +216,7 @@ public:
     }
     /* beside the pad's own device, a trackpad for Apple's drivers, if it is a precision touchpad */
     void addTrackpad() {
-        uint32_t want = 1;
+        uint32_t want = 0;
         PE_parse_boot_argn("anpadgesture", &want, sizeof(want));
         const size_t n = hid.report_desc_length;
         uint8_t *d = want ? (uint8_t *)IOMallocData(n) : nullptr;
