@@ -4,6 +4,8 @@
 #include "../desk_watch.h"
 static const uint64_t S = 1000000000ull;
 static const bool g8 = HGT_GEN == 8;             // the two rules only Broadwell has (desk_watch.h); run.sh builds this test for both
+// Haswell tries again after a failure that macOS outlived (ACCEL_RETRY in its build.sh), so it counts those apart; what it then does: record_test.cpp
+static uint32_t fails(const AccelRecord &r) { return r.bad + accelFailures(r); }
 struct Start {
 	AccelRecord &r; HswDesk d = {}; uint64_t t = 20 * S; IntelDesk now = {}; uint64_t handed = 0; bool use, off = false; AccelJobs jobs = accelJobsUnpack(accelJobsPack(false, 0, g8, g8));
 	Start(AccelRecord &rec) : r(rec) { use = accelAtStart(r, true, false); }
@@ -14,7 +16,7 @@ struct Start {
 		if (s == kDeskGone || s == kDeskPlain) accelServerThere(r, false, false);
 		if (s == kDeskGoneAfterSome) accelServerThere(r, false, true);
 		if (s == kDeskGood) accelGood(r);
-		if (s == kDeskStuck || s == kDeskLoops || s == kDeskNotShown) { accelFailed(r); off = true; }
+		if (s == kDeskStuck || s == kDeskLoops || s == kDeskNotShown) { accelFailed(r, !g8); off = true; }
 		if (s == kDeskTooSlow) { accelSlow(r); off = true; }
 		return s;
 	}
@@ -44,7 +46,7 @@ static void loops()
 		AccelRecord r; Start s(r);
 		assert(s.other(1) == kDeskThere); s.run(5, false); s.close(); s.run(2, false);
 		assert(s.other(2) == kDeskThere); s.run(5, false); s.close(); s.run(2, false);
-		assert(s.other(3) == kDeskLoops && s.off && r.state == kAccelFailed && r.bad == 1);
+		assert(s.other(3) == kDeskLoops && s.off && r.state == kAccelFailed && fails(r) == 1);
 	}
 	{	// the same with pictures, and with the next one there before anybody has seen the last one go
 		AccelRecord r; Start s(r);
@@ -77,14 +79,14 @@ static void black()
 	{ AccelRecord r; Start s(r); s.open(true); s.run(25, false); jobs(s, false, 0, 14, 14); s.run(1, true); s.run(60, true); assert(!s.off); }        // an empty cache
 	{ AccelRecord r; Start s(r); s.open(true); s.run(150, false); jobs(s, false, 0, 14, 14); s.run(10, false); assert(!s.off); s.run(60, true); assert(!s.off); }        // six times slower
 	{ AccelRecord r; Start s(r); s.open(true); s.run(4, false); jobs(s, false, 0, 9, 9); s.run(26, false); assert(!s.off);                              // 12-31: 9 small jobs, then the compiler
-	  jobs(s, false, 0, 14, 14); s.handed = 1; s.run(60, true); assert(!s.off && r.bad == 0); }
-	{ AccelRecord r; Start s(r); s.open(true); s.run(4, false); jobs(s, false, 0, 9, 9); const uint64_t n = until(s, 300); assert(s.off && n >= 170 && !r.bad); }   // and never more: slow, nothing against the chip
-	{ AccelRecord r; Start s(r); s.open(true); s.run(4, false); jobs(s, true, 11 * S, 9, 8); s.look(); assert(s.off && r.bad == 1); }                     // one of them stands still
+	  jobs(s, false, 0, 14, 14); s.handed = 1; s.run(60, true); assert(!s.off && fails(r) == 0); }
+	{ AccelRecord r; Start s(r); s.open(true); s.run(4, false); jobs(s, false, 0, 9, 9); const uint64_t n = until(s, 300); assert(s.off && n >= 170 && !fails(r)); }   // and never more: slow, nothing against the chip
+	{ AccelRecord r; Start s(r); s.open(true); s.run(4, false); jobs(s, true, 11 * S, 9, 8); s.look(); assert(s.off && fails(r) == 1); }                     // one of them stands still
 	{ AccelRecord r; Start s(r); s.handed = 7; s.open(true); s.run(2, false); jobs(s, false, 0, 22, 22); s.handed = 8;                               // a picture is given and not shown
-	  const uint64_t n = until(s, 100); assert(s.off && n >= 11 && n <= 13 && r.state == kAccelFailed && r.bad == 1); }
+	  const uint64_t n = until(s, 100); assert(s.off && n >= 11 && n <= 13 && r.state == kAccelFailed && fails(r) == 1); }
 	{ AccelRecord r; Start s(r); s.open(true); s.run(2, false);                                                                                      // the same with a program that goes on giving
 	  uint32_t k = 3; uint64_t a = s.t; while (!s.off && s.t - a < 100 * S) { jobs(s, false, 0, k, k), k++, s.handed++; s.run(1, false); } assert(s.off && s.t - a <= 13 * S); }
-	{ AccelRecord r; Start s(r); jobs(s, false, 0, 0, 0); s.open(true); const uint64_t n = until(s, 100); assert(s.off && n <= 31 && !r.bad); }          // the chip is asked for nothing
+	{ AccelRecord r; Start s(r); jobs(s, false, 0, 0, 0); s.open(true); const uint64_t n = until(s, 100); assert(s.off && n <= 31 && !fails(r)); }          // the chip is asked for nothing
 	{ AccelRecord r; Start s(r); s.t = 140 * S; jobs(s, false, 0, 9, 9); s.open(true); jobs(s, false, 0, 18, 18); s.handed = 1; s.run(33, false); assert(!s.off); s.run(5, false); assert(s.off); }   // a slow PC
 	{ AccelRecord r; Start s(r); s.open(true); s.handed = 25; s.run(5, true); jobs(s, false, 0, 500, 500); s.close(); s.t += S; s.open(true); s.run(100, false); assert(!s.off);  // the count of before is not this one's
 	  jobs(s, false, 0, 1, 1); s.run(60, false); assert(!s.off); }
@@ -100,7 +102,7 @@ static void screens()
 	}
 	for (uint32_t lit = 0; lit < 3; lit++) {                                                                        // one monitor, on any socket: the dark screens neither excuse nor accuse
 		r = {}; Start s(r); Screens m(s, 3); for (uint32_t i = 0; i < 3; i++) m.open(i, true, i != lit);
-		m.run(170, 0); assert(!s.off && r.state == kAccelTrying); m.run(15, 0); assert(s.off && !r.bad);
+		m.run(170, 0); assert(!s.off && r.state == kAccelTrying); m.run(15, 0); assert(s.off && !fails(r));
 		r = {}; Start g(r); Screens k(g, 3); for (uint32_t i = 0; i < 3; i++) k.open(i, true, i != lit);
 		k.run(1810, 1u << lit); assert(!g.off && r.state == kAccelGood);
 	}
@@ -111,7 +113,7 @@ static void screens()
 		r = {}; Start s(r); Screens m(s, 2); m.open(0, p == 0); m.open(1, p == 1); m.run(170, 0); assert(!s.off && r.state == kAccelTrying); m.run(15, 0); assert(s.off);
 	}
 	{ r = {}; Start s(r); Screens m(s, 3); for (uint32_t i = 0; i < 3; i++) m.open(i, true, true); m.run(900, 0); assert(!s.off && r.state == kAccelEnded); // no monitor at all
-	  m.one[2].dark = 0; m.run(170, 0); assert(!s.off && r.state == kAccelTrying); m.run(15, 0); assert(s.off && !r.bad); }                           // the wait counts from the monitor
+	  m.one[2].dark = 0; m.run(170, 0); assert(!s.off && r.state == kAccelTrying); m.run(15, 0); assert(s.off && !fails(r)); }                           // the wait counts from the monitor
 	{ r = {}; Start s(r); Screens m(s, 2); m.open(0, true); m.open(1, true); m.run(200, 3); const uint64_t first = s.d.first; assert(first);
 	  m.close(0); m.run(1, 0); assert(s.d.here && s.d.first == first); m.close(1); m.look(); assert(r.state == kAccelGood); }
 	{ r = {}; Start s(r); Screens m(s, 2); m.open(0, true); m.open(1, true); m.run(60, 3); const uint64_t seen = s.d.seen;                        // another WindowServer is one
@@ -140,8 +142,8 @@ int main()
 	{ Start s(r); assert(s.use); s.open(true); s.run(60, true); }                                                   // power cut a minute after the first picture
 	{ Start s(r); assert(!s.use && r.state == kAccelRest); }                                                        // plain
 	{ Start s(r); assert(s.use); s.open(true); s.run(60, true); s.close(); assert(r.state == kAccelEnded); }        // shut down at the login: no verdict
-	{ Start s(r); assert(s.use && r.bad == 1); s.open(true); s.run(200, true); s.close(); assert(r.state == kAccelGood); }
-	{ Start s(r); assert(s.use && !r.bad); }                                                                        // forgotten; and a hang before WindowServer
+	{ Start s(r); assert(s.use && fails(r) == 1); s.open(true); s.run(200, true); s.close(); assert(r.state == kAccelGood); }
+	{ Start s(r); assert(s.use && !fails(r)); }                                                                        // forgotten; and a hang before WindowServer
 	{ Start s(r); assert(!s.use); }
 	{ Start s(r); assert(s.use); s.open(true); s.run(5, true); }                                                    // the second in a row
 	for (int i = 0; i < 3; i++) { Start s(r); assert(!s.use && r.state == kAccelOff); }
@@ -149,27 +151,27 @@ int main()
 	for (int i = 0; i < 2; i++) {                                                                                   // a job of WindowServer's stands still: counted, off at the second
 		Start s(r); assert(s.use); s.jobs = accelJobsUnpack(accelJobsPack(true, 11 * S, 9, 8));
 		s.open(true); if (!g8) { s.run(170, false); assert(!s.off); s.run(15, false); } else s.run(1, false);
-		assert(s.off && r.bad == (uint32_t)i + 1 && r.state == (i ? kAccelOff : kAccelFailed));
+		assert(s.off && fails(r) == (uint32_t)i + 1 && r.state == (i ? kAccelOff : kAccelFailed));
 	}
 	r = {};
 	for (int i = 0; i < 5; i++) {                                                                                   // no picture in time without one, or before the poller looked: never counted
 		Start s(r); assert(s.use); s.jobs = i & 1 ? accelJobsUnpack(0) : accelJobsUnpack(accelJobsPack(false, 0, g8, g8));
-		s.open(true); s.run(170, false); assert(!s.off); s.run(15, false); assert(s.off && !r.bad && r.state == kAccelEnded);
+		s.open(true); s.run(170, false); assert(!s.off); s.run(15, false); assert(s.off && !fails(r) && r.state == kAccelEnded);
 	}
-	{ Start s(r); s.t = 140 * S; s.open(true); s.run(270, false); assert(!s.off); s.run(20, false); assert(s.off && !r.bad); }          // a slow PC: twice the time to the first open
+	{ Start s(r); s.t = 140 * S; s.open(true); s.run(270, false); assert(!s.off); s.run(20, false); assert(s.off && !fails(r)); }          // a slow PC: twice the time to the first open
 	{ Start s(r); s.jobs = accelJobsUnpack(accelJobsPack(true, 9 * S, g8 ? 2 : 9, g8 ? 1 : 8)); s.open(true); s.run(179, false); assert(!s.off); s.run(5, true); assert(!s.off); }        // a long job that may take so long
 	r = {};
 	r = {};
 	{ Start s(r); s.open(true); s.run(100, false); s.run(1810, true); assert(!s.off && r.state == kAccelGood); s.close(); s.t += S; s.open(true); s.run(300, false); assert(!s.off && r.state == kAccelGood); }
 	r = {};
 	{ Start s(r); s.open(false); s.run(59, false); assert(r.state == kAccelTrying); s.run(300, false); assert(!s.off && r.state == kAccelEnded); }     // draws in software
-	{ Start s(r); assert(s.use && !r.bad); s.open(true); s.run(1, true); s.close(); s.t += S; s.open(true); s.run(1, true); assert(r.state == kAccelTrying); }  // a new WindowServer is a try again
+	{ Start s(r); assert(s.use && !fails(r)); s.open(true); s.run(1, true); s.close(); s.t += S; s.open(true); s.run(1, true); assert(r.state == kAccelTrying); }  // a new WindowServer is a try again
 	r = {};
 	for (int i = 0; i < 4; i++) {                                                                                   // the monitor is off, and the PC is switched off at its button: no verdict
-		Start s(r); assert(s.use && !r.bad); s.now.dark = 1; s.open(true); s.run(i * 200 + 1, false); assert(!s.off && r.state == kAccelEnded);
+		Start s(r); assert(s.use && !fails(r)); s.now.dark = 1; s.open(true); s.run(i * 200 + 1, false); assert(!s.off && r.state == kAccelEnded);
 	}
 	{ Start s(r); s.now.dark = 1; s.open(true); s.run(900, false); s.now.dark = 0; s.run(170, false); assert(!s.off && r.state == kAccelTrying);      // on after 15 minutes: the time counts from there
-	  s.run(15, false); assert(s.off && !r.bad); }
+	  s.run(15, false); assert(s.off && !fails(r)); }
 	{ Start s(r); s.now.dark = 1; s.open(true); s.run(900, false); s.now.dark = 0; s.run(100, false); s.run(200, true); s.close(); assert(r.state == kAccelGood); }
 	r = {};
 	{ Start s(r); s.open(true); s.run(10, false); s.now.dark = 1; s.run(400, false); assert(!s.off && r.state == kAccelEnded); }      // pulled before the first picture
