@@ -379,6 +379,27 @@ int main()
 		}
 		amdStop(&h); OK(panel().lamp == l0); down();
 	}
+	// the same, but macOS wakes in the background: dark and no flash of the lamp by us, however often, then lit as ever. k & 1: the display slept before; k & 2: the
+	// sleep was called off; k & 4: the firmware lit nothing this driver knows
+	for (int k = 0; k < 8; k++) {
+		static char name[40]; snprintf(name, sizeof name, "power goes, background %d", k);
+		OK(up(name)); const int l0 = panel().lamp;
+		for (int n = 0; n < 4; n++) {
+			if (k & 1 && n != 2) { OK(amdPower(&h, false)); live(300); }
+			OK(amdSleep(&h, true)); OK(!amdShows(&h));
+			if (!(k & 2)) { pass(100000); cez_reset(chip, 1); }
+			if (k & 4) sw("dark=1");
+			const bool ok = amdWake(&h, false);
+			OK(ok == !(k & 4));
+			if (k & 4) { OK(!amdShows(&h)); sw("dark=0"); break; }
+			live(300); OK(!panel().lamp); OK(!amdShows(&h));
+			if (!(k & 1)) { amdFlipServer(&h, true); show(60 + n); live(1500); OK(!panel().lamp); OK(!amdShows(&h)); }
+			if (n & 1) continue;                            // asleep again without having been lit
+			OK(amdPower(&h, true)); live(300); OK(panel().lamp == l0); OK(amdShows(&h));
+			amdFlipServer(&h, true); OK(show(70 + n)); live(700); OK(seen(70 + n));
+		}
+		amdStop(&h); down();
+	}
 	{ OK(up("power goes, a silent chip")); OK(show(1)); sw("gone=1"); OK(!amdSleep(&h, true)); OK(!amdWake(&h)); sw("gone=0"); down(); }
 
 	// WindowServer went over to software while the panel slept, and the way home comes late: the picture in between must not come back over software's
