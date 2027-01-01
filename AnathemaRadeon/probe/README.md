@@ -275,6 +275,24 @@ the PSP handles that step. A missing external ID therefore does not
 prevent planning the code load. It does not justify substituting a
 different table or claiming a successful PMFW transaction.
 
+Two reads of the cached ROM for the C8 board above agreed on ATOM
+master data 2.1. Entry 2 (SMC DPM 5.0) declared 460 bytes including
+its four-byte header. Entry 8 (SMU Info 4.0) declared 288 bytes.
+Entry 15 (PowerPlay Info) was absent. These facts describe that ROM
+only. They cannot identify an active PMFW table or the SCPM mode.
+
+The pinned SMU 13.0.0 BoardTable_t is 488 bytes. Its final 32 bytes
+start at offset 456 in MmHubPadding. The ROM payload has exactly
+456 bytes. This arithmetic cannot establish field compatibility or
+tell a consumer how to supply the remaining bytes.
+
+In the CPU test, the mock ATOM provider refuses that record and nine
+other sizes or revisions. The linked setup propagates each error.
+The mock returns a board pointer only for a separate synthetic
+492-byte control. The simulated SCPM path skips the lookup entirely.
+This fixture tests the response to a provider refusal. It cannot
+establish how a physical driver validates a ROM or fills the padding.
+
 Behavior references in the MIT-licensed AMD files at drm-kmod a6dd136b:
 [PSP preparation](https://github.com/freebsd/drm-kmod/blob/a6dd136bda189c218af82fb446a7f3f7b1ae32ab/drivers/gpu/drm/amd/pm/swsmu/smu13/smu_v13_0.c#L186-L215),
 [13.0.0 table setup](https://github.com/freebsd/drm-kmod/blob/a6dd136bda189c218af82fb446a7f3f7b1ae32ab/drivers/gpu/drm/amd/pm/swsmu/smu13/smu_v13_0_0_ppt.c#L410-L506)
