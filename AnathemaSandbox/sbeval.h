@@ -50,6 +50,7 @@ enum {
     ANX_F_PROFILE_FLAG = 0x5d,
     ANX_F_STATE_FLAG = 0x55,
 };
+#define ANX_F_SIGNAL_NUMBER 0x34 /* as in calls.h: two different values do not compile */
 
 /* action flags (§2.3) */
 #define ANX_A_DENY 0x1u
@@ -879,7 +880,10 @@ static inline int anx_sb_filter(const struct anx_sbp *p, const struct anx_sbq *q
         if (f < 0) r->unsure |= ANX_UNSURE_WORK;
         return f;
     }
-    if (id == ANX_F_STATE_FLAG) return 0; /* bits are set only by call 65 or an enable-state-flag modifier: neither here */
+    if (id == ANX_F_STATE_FLAG) { /* bits are set only by call 65 or an enable-state-flag modifier: neither here */
+        if (q->num_id == ANX_F_SIGNAL_NUMBER) r->unsure |= ANX_UNSURE_FILTER; /* who may stop a job: on a Mac it could be set */
+        return 0;
+    }
 ask:
     if (!anx_sb_spend(q->work, ANX_SB_ASK_COST)) {
         r->unsure |= ANX_UNSURE_WORK;

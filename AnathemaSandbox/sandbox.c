@@ -126,6 +126,7 @@ struct fileglob;
 extern struct vnode *fg_get_vnode(struct fileglob *fg); /* NULL: not a file (a socket, shared memory) */
 extern struct cs_blob *csvnode_get_blob(struct vnode *vp, off_t offset);
 extern int csblob_get_entitlements(struct cs_blob *csblob, void **out_start, size_t *out_length);
+extern int csblob_get_der_entitlements(struct cs_blob *csblob, const void **out_start, size_t *out_length);
 extern unsigned int csblob_get_size(struct cs_blob *csblob);
 extern off_t proc_getexecutableoffset(struct proc *p);
 extern char *proc_best_name(struct proc *p);
@@ -934,11 +935,36 @@ out:
     if (path) IOFreeData(path, ANX_PATH_MAX);
 }
 
+/* Does the signature of the program in vp name a sandbox profile (com.apple.private.sandbox.profile, :macos, :embedded)? The
+ * key's text anywhere in the entitlements counts, in the XML and in the DER copy, whatever its value, and so do
+ * entitlements that can't be read. */
+static int anx_names_profile(struct vnode *vp, off_t off) {
+    struct cs_blob *csb = vp ? csvnode_get_blob(vp, off) : 0;
+    void *xml = 0;
+    const void *der = 0;
+    size_t lx = 0, ld = 0;
+    const size_t k = sizeof anx_ent_prof - 1;
+    if (!csb) return 0; /* not signed: no entitlements */
+    if (csblob_get_entitlements(csb, &xml, &lx) || csblob_get_der_entitlements(csb, &der, &ld)) return 1;
+    for (int n = 0; n < 2; n++) {
+        const char *b = n ? (const char *)der : (const char *)xml;
+        size_t l = n ? ld : lx;
+        for (size_t i = 0; b && i + k <= l; i++)
+            if (b[i] == 'c' && !memcmp(b + i, anx_ent_prof, k)) return 1;
+    }
+    return 0;
+}
+/* set when a program that should have been marked below could not be: then nobody without a held profile is trusted */
+static int anx_blind_lost;
+
 /* mpo_cred_check_label_update_execve: an exec with our attribute changes the label (the kernel then calls the hook
  * below); every other exec does not, as before */
 static int anx_c_check_execve(kauth_cred_t old, struct vnode *vp, off_t off, struct vnode *svp, void *vl, void *sl, void *el,
                               struct proc *p, void *attr, size_t attrlen) {
     if (attr && attrlen && anx_eval_on) return 1;
+    /* Started without the attribute, a program whose signature names a profile gets none from us. Whether a Mac would apply
+     * it is not known here, so its rules count as not known, for it and its children. Only the signal question looks at that. */
+    if (anx_eval_on && p && anx_names_profile(vp, off) && anx_sbx_blind(p)) anx_blind_lost = 1;
     return anx_h_cred_check_label_update_execve((uint64_t)old, (uint64_t)vp, (uint64_t)off, (uint64_t)svp, (uint64_t)vl, (uint64_t)sl);
 }
 
@@ -2028,7 +2054,8 @@ static int anx_register_app_container(struct proc *p, user_addr_t arg) {
  *    very process, same pid and same pid version: not a child, not a job it submitted, not another job of its user;
  *  - xnu's own rule for kill(2) (bsd/kern/kern_sig.c, cansignal): root, or the requester's real or effective user is the
  *    target's real or saved user. Its extra right to SIGCONT within a session is left out: a job is in none of ours;
- *  - the requester's profile allows it. A sandboxed requester whose rules this kext does not hold gets a no.
+ *  - the requester's profile allows it. A sandboxed requester whose rules this kext does not hold gets a no, and so does one
+ *    whose signature names a profile, or that was started by such a program.
  * Returns why not, or NULL for yes. */
 /* the volume does not tell case apart, and a path can come back the way somebody spelled it */
 static char anx_lower(char c) { return c >= 'A' && c <= 'Z' ? (char)(c + 32) : c; }
@@ -2040,6 +2067,12 @@ static int anx_apple_program(const char *p) {
         if (!dirs[i][n]) return 1;
     }
     return 0;
+}
+static int anx_proc_names_profile(struct proc *p) {
+    struct vnode *vp = proc_getexecutablevnode(p);
+    int y = !vp || anx_names_profile(vp, proc_getexecutableoffset(p));
+    if (vp) vnode_put(vp);
+    return y;
 }
 static const char *anx_signal_refused(struct proc *r, struct proc *t, int sig, int self) {
     if (sig < 1 || sig >= 32 /* xnu's NSIG */) return "not a signal";
@@ -2065,15 +2098,16 @@ static const char *anx_signal_refused(struct proc *r, struct proc *t, int sig, i
     if (anx_sbx_is_blind(r)) return "requester's rules not known";
     struct anx_ctr *c;
     struct anx_prof *f = anx_prof_get(r, &c);
-    if (!f) /* also an app that has not entered its App Sandbox (yet) */
-        return anx_sbx_is_sandboxed(r) || IOTaskHasEntitlement(proc_task(r), "com.apple.security.app-sandbox") ? "requester's rules not known" : 0;
+    if (!f) /* also an app that has not entered its App Sandbox (yet), and a program that names a profile and was started before us */
+        return anx_blind_lost || anx_sbx_is_sandboxed(r) || anx_proc_names_profile(r) || IOTaskHasEntitlement(proc_task(r), "com.apple.security.app-sandbox") ? "requester's rules not known" : 0;
     char who[ANX_WHO];
     anx_strlcpy(who, proc_best_name(r), sizeof who);
     int rel = r == t ? 1 << 1 | 1 << 2 | 1 << 5 : 1 << 3 | (proc_pgrpid(r) == proc_pgrpid(t) ? 1 << 2 : 0);
     /* child and same sandbox are not worked out here: the answer has to be yes whichever way they are.
-     * One of Apple's programs asking about itself needs a profile that allows the signal to others too: libsandbox compiles a
-     * plain (deny signal) into one that still allows the process itself, and a profile that denies signals is a no here */
-    for (int v = 0; v < (r != t ? 4 : apple ? 2 : 1) && !no; v++) {
+     * A program asking about itself, Apple's or not, needs a profile that allows the signal to others too: libsandbox compiles
+     * a plain (deny signal) into one that still allows the process itself, and a profile that denies signals is a no here. So is
+     * one that allows only (signal (target self)): the two can't be told apart by the compiled form */
+    for (int v = 0; v < (r != t ? 4 : 2) && !no; v++) {
         struct anx_sbq q = { 0 };
         q.op = anx_op_number("signal");
         q.num_id = ANX_F_SIGNAL_NUMBER, q.num = (uint64_t)sig;
@@ -2104,6 +2138,13 @@ static int anx_signal_target(user_addr_t arg) {
         /* the versions too: an exec between the two lookups makes them two programs in one process */
         self = r == t && s.from_ver == s.to_ver;
         no = r && t ? anx_signal_refused(r, t, s.sig, self) : "no such process";
+        /* Credentials, program and profile were read after the versions. An exec changes the user first and the pid version
+         * after it (exec_handle_sugid in xnu-12377.121.6, the newest published one), but not in the process held here: execve builds a new proc and puts it in the old
+         * one's place only when nobody else holds a reference to the old one (kern_exec.c proc_exec_switch_task, kern_proc.c
+         * proc_refdrain_will_exec). So what was read belongs to the version that was looked up. The one change in place is the
+         * first image of a posix_spawn, which has not run yet and can't ask. Looked at once more all the same, after the last
+         * read: a yes needs the same two programs at the end as at the start. */
+        if (!no && ((uint32_t)proc_pidversion(r) != s.from_ver || (uint32_t)proc_pidversion(t) != s.to_ver)) no = "another program by now";
         if (t) proc_rele(t);
         if (r) proc_rele(r);
     }
