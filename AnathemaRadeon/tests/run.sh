@@ -103,6 +103,8 @@ cez() {
   fi
 }
 ulimit -c 0
+echo "== SDMA trap controls through startup and shutdown in RAM"
+timeout -k 2s 30s "$out/chip/ih6" traps
 echo "== IH6 and two pending SDMA fences in RAM"
 # A broken deferred IB reclaim can wait for a fence that this test itself must signal.
 timeout -k 2s 30s "$out/chip/ih6"
