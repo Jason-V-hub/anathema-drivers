@@ -93,7 +93,7 @@ static int intelRuns(const char *name, bool (*lit)(), LockPath p, uint64_t measu
 	p.draw = [](uint32_t c) { lockFill(fb.fFrameBuffer, c); };
 	if (p.flip) p.home = [] { intelFlipHome(&fb.hw, true); };
 	p.frames = [] { chipWait(50000); if (intelSetsModes(&fb.hw)) intelFlipCheck(&fb.hw); };
-	const int r = lockRun(p, measured, gap, p.slept != nullptr);
+	const int r = lockRun(p, measured, gap);
 	intelStop(&fb.hw); intelFree(&fb.hw);
 	return r;
 }

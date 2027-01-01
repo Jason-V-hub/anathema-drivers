@@ -4,13 +4,14 @@
 //
 // Before this file: hw.h and the driver under test (LOCK_INTEL, LOCK_AMD, LOCK_VIRTIO, LOCK_BOCHS, LOCK_GEN12), and a clock:
 //   static uint64_t lockNow();  static void lockPass(uint64_t ns);
+// LOCK_OWN: a driver that isn't under AnathemaFB.cpp. It says itself what off, on, sleep and wake are (LockPath).
 // The time is the pretend clock's; only memory on the card costs any (lock.nsPerKB), by the byte.
 #pragma once
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
-static uint64_t lockNow();
+[[maybe_unused]] static uint64_t lockNow();
 static void lockPass(uint64_t ns);
 
 static const uint32_t kOld = 0x00c0ffee, kNew = 0x00123456;       // no driver writes these by itself
@@ -27,7 +28,7 @@ struct LockScreen {
 	bool watch = false;
 	const char *during = "";
 	uint64_t looks = 0, litLooks = 0, seenOld = 0, paintNS = 0;
-	int straight = 0;
+	uint32_t gaps = 0;                         // LockPath::gaps that were met
 	char first[260] = "";
 };
 static LockScreen lock;
@@ -75,8 +76,10 @@ static void *lockSet(void *p, int v, size_t n)
 }
 #define memset lockSet
 #include "paint_limit.h"
+#include "paint_asleep.h"
 #undef memset
 
+#ifndef LOCK_OWN
 // ---- as much of AnathemaFB as the four functions touch, and the drivers that aren't under test
 #ifndef FB_LOG
 #define FB_LOG(...) do { char lb[300]; snprintf(lb, sizeof lb, __VA_ARGS__); } while (0)
@@ -135,6 +138,7 @@ struct AnathemaFB {
 };
 #include "lock_parts.inc"
 static AnathemaFB fb;
+#endif
 
 // ---- the story: a desktop is up, the screen goes off, the key is pressed. `flip` (may be null) brings a picture through the display pipe
 struct LockPath {
@@ -144,10 +148,33 @@ struct LockPath {
 	void (*frames)() = nullptr;                // a few refreshes go by
 	bool plain = false;                        // the output is never dark (a VM's window): a late frame is on show until "on" has painted
 	void (*slept)() = nullptr;                 // what a system sleep does to the chip; null: no system sleep on this path
+#ifdef LOCK_OWN
+	const volatile void *(*soft)();            // software's screen
+	void (*off)();
+	void (*on)();
+	void (*sleep)();
+	void (*wake)(bool lit);
+#else
+	// as AnathemaFB::setAttribute calls them
+	const volatile void *(*soft)() = [] { return (const volatile void *)fb.fFrameBuffer; };
+	void (*off)() = [] { fb.displayPower(false); };
+	void (*on)() = [] { fb.displayPower(true); };
+	void (*sleep)() = [] { fb.hardwareSleep(); };
+	void (*wake)(bool lit) = [](bool lit) { fb.hardwareWake(lit); };
+#endif
+	// known gaps without a cure yet, where the old picture is seen: LOCK_LATE(sleep) for a late frame, LOCK_ANY(sleep) also without one, LOCK_SLOW(sleep)
+	// for a late frame with slow memory only. The default is AnathemaFB.cpp's, the same for every driver of it: oldPicture is only set by a display sleep
+	uint32_t gaps = 8;
 };
 
 enum LockSleep { kLockDisplay, kLockSystem, kLockSystemDark, kLockStraightDark };      // straight: the PC sleeps without a display sleep before
 static const char *const kLockSleeps[] = {"display sleep", "system sleep", "system sleep and a wake in the dark", "straight to system sleep and a wake in the dark"};
+
+// the slowest card memory seen, for 1 KB
+static const uint64_t kLockSlow = 160000;                           // ns: a Radeon laptop, 8100 KB in 1.3 s
+#define LOCK_LATE(s) (1u << (s))
+#define LOCK_ANY(s) (1u << ((s) + 4) | LOCK_LATE(s))
+#define LOCK_SLOW(s) (1u << ((s) + 8))
 
 static void lockRound(const LockPath &p, LockSleep how, bool flipped, bool late, uint64_t *paint)
 {
@@ -161,19 +188,21 @@ static void lockRound(const LockPath &p, LockSleep how, bool flipped, bool late,
 	if (flipped && !p.flip(kOld)) { LOCK_BAD("%s: the picture of before isn't taken", what); return; }
 	if (p.frames) p.frames();
 	if (!lock.lit() || lockRows(kOld) != lock.rows) { LOCK_BAD("%s: the desktop isn't shown before the sleep (%slit, %u of %u rows), nothing is tested", what, lock.lit() ? "" : "not ", lockRows(kOld), lock.rows); return; }
-	// as AnathemaFB::setAttribute calls them
-	if (how != kLockStraightDark) fb.displayPower(false);
+	if (how != kLockStraightDark) p.off();
 	if (p.frames) p.frames();
-	if (how != kLockDisplay) { fb.hardwareSleep(); p.slept(); }
+	if (how != kLockDisplay) { p.sleep(); p.slept(); }
 	// gone when the screen goes off already, in software's screen and in what the chip has: whatever lights it behind our back doesn't show it
-	if (const uint32_t n = lockRowsAt((const uint32_t *)fb.fFrameBuffer, kOld)) LOCK_BAD("%s: %u of %u old rows are in the memory after \"off\"", what, n, lock.rows);
-	if (const uint32_t n = lockRows(kOld)) LOCK_BAD("%s: the chip has %u of %u old rows after \"off\"", what, n, lock.rows);
-	if (lock.lit() && lockRows(0) != lock.rows) LOCK_BAD("%s: lit and not black after \"off\"", what);
+	const uint32_t lateBit = LOCK_LATE(how), anyBit = 1u << (how + 4), slowBit = LOCK_SLOW(how);
+	if (!(p.gaps & anyBit)) {
+		if (const uint32_t n = lockRowsAt((const uint32_t *)p.soft(), kOld)) LOCK_BAD("%s: %u of %u old rows are in the memory after \"off\"", what, n, lock.rows);
+		if (const uint32_t n = lockRows(kOld)) LOCK_BAD("%s: the chip has %u of %u old rows after \"off\"", what, n, lock.rows);
+		if (lock.lit() && lockRows(0) != lock.rows) LOCK_BAD("%s: lit and not black after \"off\"", what);
+	}
 	lock.watch = true;
 	lockLook("off");
 	if (how != kLockDisplay) {
 		const uint64_t t0 = lock.paintNS;
-		fb.hardwareWake(how == kLockSystem);
+		p.wake(how == kLockSystem);
 		*paint = lock.paintNS - t0;
 		lockLook("the system is awake");
 	}
@@ -187,7 +216,7 @@ static void lockRound(const LockPath &p, LockSleep how, bool flipped, bool late,
 	}
 	if (how != kLockSystem) {
 		const uint64_t t0 = lock.paintNS;
-		fb.displayPower(true);
+		p.on();
 		*paint = lock.paintNS - t0;
 	}
 	if (p.plain && late && p.frames) p.frames();
@@ -196,8 +225,10 @@ static void lockRound(const LockPath &p, LockSleep how, bool flipped, bool late,
 	if (p.frames) p.frames();
 	lockLook("on, nothing new drawn yet");
 	lock.watch = false;
-	if (lock.seenOld && how == kLockStraightDark && late) {        // AnathemaFB.cpp's, the same for every driver: oldPicture is only set by a display sleep
-		if (!lock.straight++) printf("%s: KNOWN GAP: %s\n", lock.name, lock.first);
+	const uint32_t is = !late ? anyBit : p.gaps & lateBit || lock.nsPerKB != kLockSlow ? lateBit : slowBit;
+	if (lock.seenOld && p.gaps & is) {
+		if (!(lock.gaps & is)) printf("%s: KNOWN GAP: %s\n", lock.name, lock.first);
+		lock.gaps |= is;
 	} else if (lock.seenOld) LOCK_BAD("%s", lock.first);
 	p.draw(kNew);
 	if (flipped && !p.flip(kNew)) LOCK_BAD("%s: no new frame is taken after the wake", what);
@@ -209,9 +240,8 @@ static void lockRound(const LockPath &p, LockSleep how, bool flipped, bool late,
 // What a driver is known not to keep (STATE, no cure yet). Said aloud each time, and a listed gap that is gone is an error too
 enum LockGap { kLockNoGap, kLockGapSlow, kLockGapAlways };          // "on" paints more than 100 ms: never; with slow memory; at the speed measured on the chip already
 
-// measured: how long the card's memory takes for 1 KB on the real chip; slow: on the slowest one seen
-static const uint64_t kLockSlow = 160000;                           // ns: a Radeon laptop, 8100 KB in 1.3 s
-static int lockRun(const LockPath &p, uint64_t measured, LockGap gap, bool straightGap = true)
+// measured: how long the card's memory takes for 1 KB on the real chip
+static int lockRun(const LockPath &p, uint64_t measured, LockGap gap)
 {
 	uint64_t worst[2] = {};
 	for (int i = 0; i < 2; i++) {
@@ -230,7 +260,8 @@ static int lockRun(const LockPath &p, uint64_t measured, LockGap gap, bool strai
 	if (is > gap) LOCK_BAD("\"on\" paints more than 100 ms%s", is == kLockGapSlow ? " when the memory is slow" : "");
 	else if (is < gap) LOCK_BAD("a known gap (time to paint) is closed: take it off the list");
 	else if (is) printf("%s: KNOWN GAP: \"on\" paints more than 100 ms%s\n", lock.name, is == kLockGapSlow ? " when the memory is slow" : "");
-	if (p.slept && straightGap != (lock.straight != 0)) LOCK_BAD("a known gap (straight to sleep) is %s", lock.straight ? "open where it wasn't" : "closed: take it off the list");
+	const uint32_t want = p.gaps & (p.slept ? 0xfff : 0x111);
+	if (lock.gaps != want) LOCK_BAD("a known gap (the old picture, %x) is closed: take it off the list", want & ~lock.gaps);
 	printf("%s: %s\n", lock.name, lockBad ? "FAILED" : "ok");
 	return lockBad != 0;
 }

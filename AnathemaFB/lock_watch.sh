@@ -11,3 +11,7 @@ done
 # as much of IOKit as hw_intel.cpp touches: hw_test.cpp's
 sed -n '/^#define CHECK/,/^#include "..\/shared\/pci_back.h"/p' hw_test.cpp | sed '$d' > "$1/hw_kit.inc"
 grep -q 'struct IOSimpleLock' "$1/hw_kit.inc" || { echo "lock_watch: no IOKit in hw_test.cpp"; exit 1; }
+# the NVIDIA driver's own way through a sleep
+nv=${3:-../NVClean/src/kext/fb.cpp}
+{ sed -n '/^struct DisplayIo {/,/^};/p' "$nv"; sed -n '/^IOReturn NVCleanFB::setAttribute(/,/^}/p' "$nv"; } > "$1/lock_nv.inc"
+grep -q 'bool dark(bool d)' "$1/lock_nv.inc" && grep -q powerWord "$1/lock_nv.inc" || { echo "lock_watch: no DisplayIo or setAttribute in $nv"; exit 1; }
