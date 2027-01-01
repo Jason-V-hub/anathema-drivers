@@ -15,11 +15,12 @@ static struct { uint8_t *p; uint8_t *data() { return p; } } mem;
 static uint64_t ns = 1000000000;
 static uint32_t tick = 1, writes, lampWrites, stallAt, stallMS;        // the stallAt. register write from now takes stallMS: a virtual machine's host is busy
 static struct cez *chip;
-static void pass(uint64_t us) { ns += us * 1000; }
+static void (*onStep)();                                  // after every step of the clock and every register write (cez_lamp_test.cpp)
+static void pass(uint64_t us) { ns += us * 1000; if (onStep) onStep(); }
 struct Reg {
 	uint32_t o;
 	operator uint32_t() const { return cez_mmio_read(chip, o * 4); }
-	void operator=(uint32_t v) const { writes++; lampWrites += o == 0x2883 + 0x34c0; if (stallAt && !--stallAt) pass(stallMS * 1000); cez_mmio_write(chip, o * 4, v); }
+	void operator=(uint32_t v) const { writes++; lampWrites += o == 0x2883 + 0x34c0; if (stallAt && !--stallAt) pass(stallMS * 1000); cez_mmio_write(chip, o * 4, v); if (onStep) onStep(); }
 };
 #define AMD_REG(h, r) (Reg{r})
 #include "amd_kit.h"
