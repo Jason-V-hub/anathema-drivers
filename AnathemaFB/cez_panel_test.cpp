@@ -289,7 +289,7 @@ int main()
 		if (k == 4) { amdFlipServer(&h, false); software(76); amdFlipServer(&h, true); live(600); OK(show(want = 78)); }
 		OK(black() && !panel().lamp);
 		if (k == 5) sw("noflip=-1");
-		OK(amdPower(&h, true)); OK(!panel().lamp); live(LIT); OK(panel().lamp == l0); OK(home()); OK(seen(want) == (k == 3));       // 3: software drew it
+		OK(amdPower(&h, true)); OK(!panel().lamp); live(LIT); OK(panel().lamp == l0); OK(home()); OK(!seen(want));       // 3: software drew it while it was off: that may be the old picture, late
 		if (k == 3) amdFlipServer(&h, true);
 		if (k == 5) { sw("noflip=0"); live(1500); }
 		for (int i = 90; i < 99; i++) { OK(show(i)); OK(seen(i)); }

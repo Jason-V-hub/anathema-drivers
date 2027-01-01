@@ -113,7 +113,7 @@ static int run(const Case &k, int *blacks)
 	if (k.frame >= 0 && late - (int)((drawnAt - on) / 1000000) > slowest) slowest = late - (int)((drawnAt - on) / 1000000);
 	const bool end = k.frame < 0 || (seen(9) && (external || panel().lamp));
 	// without a new picture the display's sleep alone leaves what software drew, and that is lit after the 2 s
-	const bool old = span[0][kOld] || span[1][kOld] || (span[2][kOld] && !(k.displayOnly && k.software && k.frame < 0 && late >= 2000));
+	const bool old = span[0][kOld] || span[1][kOld] || span[2][kOld];
 	const bool early = k.frame < 0 ? late < 2000 && !external : late >= 0 && late < k.frame, darkWake = span[1][kBlack] + span[1][kNew] > kFirstWrite;
 	const bool black2 = span[2][kBlack] > kFirstWrite && !external && k.frame >= 0;
 	// slow memory, and software draws where the firmware looks (or the pipe began only just now): painted before the sleep, 2 s at most: where that is not enough, what the firmware
