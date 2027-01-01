@@ -431,8 +431,10 @@ ships here. This read-only build needs memory decoding already enabled.
   status registers and both pairs of controls, with OTG0 control reading
   0x300. These samples share the same device and BAR mapping. They cannot
   establish a cause or prove the engines are idle. The host classifier
-  reports a zero pair as unknown for that engine, even if the other engine
-  returns a nonzero pair.
+  needs two nonzero, readable controls to report both enable bits clear.
+  A set enable bit with a zero peer still counts as set. An all-ones word
+  makes the observation unknown. Queue, status and F32 sampling all require
+  a parsed harvest table before the first callback.
   The callback helper in xtx_sdma_status.h is exercised only in host tests
   in this tree. No new queue reads run in the public probe.
 
