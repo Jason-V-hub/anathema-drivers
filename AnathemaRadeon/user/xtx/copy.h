@@ -41,7 +41,11 @@ static int allocate(struct transport *t,struct object *objects,unsigned i) {
     o->va=START_VA+(uint64_t)i*XTX_SIZE;
     struct drm_amdgpu_gem_va v={0};
     v.handle=o->handle; v.operation=AMDGPU_VA_OP_MAP;
-    v.va_address=o->va; v.map_size=XTX_SIZE;
+    // Map only the data payload. The packet builder adds the same guard to
+    // the original VA base. The CPU still sees both guards through GEM_MMAP.
+    v.offset_in_bo=i==IB ? 0 : XTX_GUARD;
+    v.va_address=o->va+v.offset_in_bo;
+    v.map_size=i==IB ? XTX_SIZE : XTX_BYTES;
     v.flags=AMDGPU_VM_PAGE_READABLE;
     if (i==DEST) v.flags|=AMDGPU_VM_PAGE_WRITEABLE;
     if (i==IB) v.flags|=AMDGPU_VM_PAGE_EXECUTABLE;
@@ -51,6 +55,14 @@ static int allocate(struct transport *t,struct object *objects,unsigned i) {
     if (REQUEST(GEM_MMAP,m) || m.out.addr_ptr>INT64_MAX || m.out.addr_ptr%4096) return -1;
     o->cpu=t->map(t->fd,m.out.addr_ptr);
     return o->cpu ? 0 : -1;
+}
+// The GPU sees a full 64 KiB command object even though the request
+// names only one packet. Keep its unused bytes zero and observe them too.
+static int command_ok(const volatile uint8_t *view,const void *packet,size_t bytes) {
+    const uint8_t *p=packet;
+    for (size_t j=0;j<XTX_SIZE;j++)
+        if (view[j]!=(j<bytes ? p[j] : 0)) return 0;
+    return 1;
 }
 static int ctx_ok(struct transport *t,uint32_t ctx) {
     union drm_amdgpu_ctx q={0};
@@ -80,7 +92,7 @@ static const char *run_copy_with_report(struct transport *t,int submit,uint32_t 
     // The IP implementation version and hardware discovery are distinct.
     if ((gfx.ip_discovery_version >> 8)!=0x0b00 || (dma.ip_discovery_version >> 8)!=0x0600)
         return "missing or conflicting hardware IP discovery versions";
-    if (!dev.virtual_address_alignment || XTX_SIZE%dev.virtual_address_alignment ||
+    if (!dev.virtual_address_alignment || XTX_GUARD%dev.virtual_address_alignment ||
         dev.virtual_address_offset>START_VA || dev.virtual_address_max<START_VA+NOBJ*XTX_SIZE ||
         !dma.ib_start_alignment || XTX_SIZE%dma.ib_start_alignment ||
         !dma.ib_size_alignment || 32%dma.ib_size_alignment) return "incompatible VM or IB alignment";
@@ -110,12 +122,11 @@ static const char *run_copy_with_report(struct transport *t,int submit,uint32_t 
     error="packet rejected";
     if (xtx_packet(cmd,o[SOURCE].va,o[DEST].va)) goto done;
     xtx_seed(o[SOURCE].cpu,o[DEST].cpu,seed);
+    memset(o[IB].cpu+sizeof cmd,0,XTX_SIZE-sizeof cmd);
     memcpy(o[IB].cpu,cmd,sizeof cmd);
     atomic_thread_fence(memory_order_seq_cst);
     error="pre-submit content mismatch";
     if (xtx_check(o[SOURCE].cpu,o[DEST].cpu,seed,0)) goto done;
-    for (unsigned j=0;j<sizeof cmd;j++)
-        if (((volatile uint8_t *)o[IB].cpu)[j]!=((uint8_t *)cmd)[j]) goto done;
     struct drm_amdgpu_cs_chunk_ib ib={0};
     ib.va_start=o[IB].va; ib.ib_bytes=sizeof cmd; ib.ip_type=AMDGPU_HW_IP_DMA;
     struct drm_amdgpu_cs_chunk chunk={AMDGPU_CHUNK_ID_IB,sizeof ib/4,(uintptr_t)&ib};
@@ -127,6 +138,8 @@ static const char *run_copy_with_report(struct transport *t,int submit,uint32_t 
     // This observation cannot replace kernel-side reset synchronization.
     error="context check failed before submission";
     if (!ctx_ok(t,ctx)) goto done;
+    error="pre-submit content mismatch";
+    if (!command_ok(o[IB].cpu,cmd,sizeof cmd)) goto done;
     error="submission failed or missing fence";
     if (REQUEST(CS,cs) || !cs.out.handle || cs.out.handle==UINT64_MAX) goto done;
     union drm_amdgpu_wait_cs w={0};
@@ -140,7 +153,7 @@ static const char *run_copy_with_report(struct transport *t,int submit,uint32_t 
     if (!ctx_ok(t,ctx)) goto done;
     atomic_thread_fence(memory_order_seq_cst);
     error="readback, source, guard or packet mismatch";
-    if (memcmp(o[IB].cpu,cmd,sizeof cmd) ||
+    if (!command_ok(o[IB].cpu,cmd,sizeof cmd) ||
         xtx_verify(o[SOURCE].cpu,o[DEST].cpu,seed)) goto done;
     error=NULL;
 done:

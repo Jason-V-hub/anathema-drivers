@@ -102,7 +102,7 @@ static int close_port(uint32_t port)
 /* Advance past the client deadline after the first simulated timeout. */
 int64_t andrm_be_user_now(void)
 {
-    return (int64_t)ticks() + (test == TIMEOUT && waited ? 3000000000LL : 0);
+    return (int64_t)ticks() + (busy_fence() && waited ? 3000000000LL : 0);
 }
 int64_t andrm_be_kernel_now(void) { return (int64_t)ticks(); }
 
@@ -174,8 +174,10 @@ static int mock_method(uint32_t port, uint32_t sel, const uint64_t *in, uint32_t
             assert(submitted == 1 && queries == 2 && !released && waits <= 2);
             assert(w->in.ctx_id == 17 && w->in.handle == 42);
             assert(w->in.ip_type == AMDGPU_HW_IP_DMA && !w->in.ip_instance && !w->in.ring);
-            if (test == TIMEOUT && waited) {
+            if (busy_fence() && waited) {
                 assert(++retries == 1 && !w->in.timeout);
+                if (test == TIMEOUT_COPIED)
+                    assert(!xtx_verify(data[SOURCE], data[DEST], 0x12597631u + test));
                 if (wait_case == FINAL_COPY || wait_case == FINAL_SHORT) {
                     /* Only the last poll makes these bytes visible. */
                     memcpy(data[DEST] + XTX_GUARD, data[SOURCE] + XTX_GUARD,
@@ -268,13 +270,14 @@ static const char *expected(enum scenario which)
     case FAIL_GFX: case FAIL_DMA: return "IP query failed";
     case NO_BLOCKS: case NO_RING: case WRONG_ENGINE: return "GC 11.0 and SDMA 6.0 ring 0 required";
     case MISSING_IP: case MIXED_IP: return "missing or conflicting hardware IP discovery versions";
-    case SHORT_VM: case BAD_ALIGN: return "incompatible VM or IB alignment";
+    case SHORT_VM: case BAD_ALIGN: case ZERO_VM_ALIGN: case LARGE_VM_ALIGN: case ODD_VM_ALIGN:
+        return "incompatible VM or IB alignment";
     case ALIAS: case CPU_ALIAS: case MAP_NULL: return "private buffer allocation, mapping or identity failed";
     case RESET_AFTER_LIST: case QUERY_ERROR_AFTER_LIST: case HANG_AFTER_LIST:
         return "context check failed before submission";
     case NO_LIST: return "residency list failed";
     case NO_FENCE: case MAX_FENCE: return "submission failed or missing fence";
-    case TIMEOUT: return "fence wait failed or timed out";
+    case TIMEOUT: case TIMEOUT_COPIED: return "fence wait failed or timed out";
     case RESET: return "reset or fault reported";
     case NO_OP: case SHORT_COPY: case SOURCE_HIT: case GUARD_HIT: case COMMAND_HIT:
         return "readback, source, guard or packet mismatch";
@@ -337,12 +340,20 @@ int main(void)
             assert(requests == 1 && !created);
         else if (test == FAIL_GFX)
             assert(requests == 2 && !created);
-        else if (test == PROBE || test == FAIL_DMA || test == NO_BLOCKS || test == NO_RING)
+        else if (test == PROBE || test == FAIL_DMA || test == NO_BLOCKS || test == NO_RING ||
+                 test == SHORT_VM || test == BAD_ALIGN || test == ZERO_VM_ALIGN ||
+                 test == LARGE_VM_ALIGN || test == ODD_VM_ALIGN)
             assert(requests == 3 && !created);
         assert(submitted == (test == OK || test >= NO_FENCE));
         assert(waited == (test == OK || test >= TIMEOUT));
-        assert(retries == (test == TIMEOUT));
-        assert(!andrm_close(fd) && opened == closed);
+        assert(retries == busy_fence());
+        if (busy_fence()) {
+            assert(queries == 2 && lists == 1 && waits == 2 && released == NOBJ);
+            assert(!xtx_check(data[SOURCE], data[DEST], 0x12597631u + test, test == TIMEOUT_COPIED));
+        }
+        int close_error = andrm_close(fd);
+        assert(!close_error && opened == closed);
+        if (busy_fence()) assert(xtx_result(err, close_error) == 3);
     }
     printf("Host only: 11 open refusals and %u XTX-04 scenarios passed via andrm and gate checks\n", (unsigned)replayed);
     check_waits();
