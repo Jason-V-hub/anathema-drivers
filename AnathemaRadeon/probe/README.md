@@ -328,6 +328,14 @@ codes 1 and 3 unknown. These observations do not establish DPP power,
 blanking, reset history or permission to submit work. The guest probe
 does not read these additional registers.
 
+The host-only `scanout/xtx_blank.h` comparison checks three distinct
+snapshots of a proposed transition. It expects independent owner and reset
+evidence, one clock request on every pipe, unchanged routing and stopped
+timing. Only the blank-request bits can change in the middle sample.
+The last sample must confirm the same state. The comparison refuses
+the measured WideLab values with clock requests clear. It has no register
+writer and cannot authorize a display change or transfer.
+
 A `display-fault` refusal means a HUBP reports soft reset, segment allocation
 error, timeout or underflow. The observation never clears these bits.
 A `blank-not-drained` refusal means all four blank requests are set, but at

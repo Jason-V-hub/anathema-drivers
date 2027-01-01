@@ -3,6 +3,7 @@
 #include "../scanout/xtx_guard.h"
 #include "../scanout/xtx_console.h"
 #include "../scanout/xtx_offscreen.h"
+#include "../scanout/xtx_blank.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -218,6 +219,47 @@ point(uint32_t n, uint32_t mode, uint32_t pitch, uint32_t width, uint32_t height
 	*hubp(n, XTX_CURSOR_SIZE) = width << 16 | height;
 	*hubp(n, XTX_CURSOR_ADDR) = (uint32_t)address;
 	*hubp(n, XTX_CURSOR_ADDR_HIGH) = (uint32_t)(address >> 32);
+}
+
+static void
+dark_only(void)
+{
+	struct xtx_offscreen_sample a, b;
+	card(HIGH_BAR);
+	memory.bar0_bytes = 32768 * MIB;
+	memory.boot_fb = LOW_BAR;
+	assert(!xtx_offscreen_capture(&a, &io, &memory)); /* lit */
+	*hubp(0, XTX_HUBP_CNTL) = 1;
+	assert(!xtx_offscreen_capture(&a, &io, &memory)); /* timing still on */
+	*otg(0) = 0;
+	assert(!xtx_offscreen_capture(&a, &io, &memory)); /* request alone */
+	for (unsigned n = 0; n < XTX_PIPES; ++n)
+		*hubp(n, XTX_HUBP_CNTL) = 0xf000b | (n << 4);
+	assert(xtx_offscreen_capture(&a, &io, &memory));
+	assert(xtx_offscreen_capture(&b, &io, &memory));
+	assert(xtx_offscreen_stable(&a, &b) && !xtx_offscreen_stable(&a, &a));
+	/* A failed second read must invalidate the earlier good sample. */
+	fail_at = reads + 1;
+	assert(!xtx_offscreen_capture(&b, &io, &memory) && !xtx_offscreen_stable(&a, &b));
+	*otg(2) = UINT32_MAX;
+	assert(!xtx_offscreen_capture(&b, &io, &memory));
+	*otg(2) = 0;
+	*hubp(1, XTX_HUBP_CNTL) = 0;
+	assert(!xtx_offscreen_capture(&b, &io, &memory));
+	*hubp(1, XTX_HUBP_CNTL) = 0xf001b;
+	bar[HUB + XTX_FB_OFFSET]++;
+	assert(xtx_offscreen_capture(&b, &io, &memory) && !xtx_offscreen_stable(&a, &b));
+	bar[HUB + XTX_FB_OFFSET]--;
+	memory.bar0 += memory.bar0_bytes;
+	assert(xtx_offscreen_capture(&b, &io, &memory) && !xtx_offscreen_stable(&a, &b));
+	memory.bar0 = HIGH_BAR;
+	memory.bar0_bytes = 256 * MIB;
+	assert(!xtx_offscreen_capture(&b, &io, &memory));
+	memory.bar0_bytes = 32768 * MIB;
+	memory.boot_fb = HIGH_BAR;
+	assert(!xtx_offscreen_capture(&b, &io, &memory));
+	memory.boot_fb = memory.boot_fb_bytes = 0;
+	assert(!xtx_offscreen_capture(&b, &io, &memory));
 }
 
 /* Start with the boot console on another adapter and all Navi pipes idle.
@@ -900,11 +942,124 @@ clock_readback(void)
 	assert(!xtx_clock_observe(&io, &s));
 }
 
+static void
+blank_recheck_changes(struct xtx_blank_snapshot b)
+{
+	struct xtx_blank_snapshot a = b, c = b;
+
+	a.controls.hubp[0] &= ~1u;
+	assert(xtx_blank_recheck(&a, &b, &c));
+	assert(!xtx_blank_recheck(NULL, &b, &c));
+	assert(!xtx_blank_recheck(&a, NULL, &c));
+	assert(!xtx_blank_recheck(&a, &b, NULL));
+	assert(!xtx_blank_recheck(&a, &a, &c));
+	assert(!xtx_blank_recheck(&a, &b, &a));
+	assert(!xtx_blank_recheck(&a, &b, &b));
+
+#define STALE(field, value) do { c = b; c.field = (value); assert(!xtx_blank_recheck(&a, &b, &c)); } while (0)
+	STALE(owner, 0);
+	STALE(desktop_owner, 0);
+	STALE(epoch, 0);
+	STALE(owner, b.owner + 1);
+	STALE(desktop_owner, b.desktop_owner + 1);
+	STALE(epoch, b.epoch + 1);
+	STALE(bar_bytes, b.bar_bytes - 4);
+	STALE(dcn, b.dcn + 1);
+	for (unsigned n = 0; n < XTX_PIPES; ++n) {
+		STALE(clocks[n], b.clocks[n] ^ 1u);
+		STALE(clocks[n], b.clocks[n] ^ (1u << 20));
+		STALE(controls.hubp[n], b.controls.hubp[n] & ~1u);
+		STALE(controls.hubp[n], b.controls.hubp[n] ^ (1u << 4));
+		STALE(controls.hubp[n], b.controls.hubp[n] ^ XTX_HUBP_IN_BLANK);
+		STALE(controls.otg[n], b.controls.otg[n] ^ 1u);
+	}
+#undef STALE
+
+	/* Stable post samples cannot repair a stale or unknown initial proof. */
+	c = b;
+	a.epoch++;
+	assert(!xtx_blank_recheck(&a, &b, &c));
+	a.epoch = b.epoch = c.epoch = 0;
+	assert(!xtx_blank_recheck(&a, &b, &c));
+}
+
+static void
+blank_contract(void)
+{
+	struct xtx_blank_snapshot a, b, c;
+	memset(&a, 0, sizeof a);
+	a.owner = 1; a.epoch = 2; a.desktop_owner = 3;
+	a.bar_bytes = sizeof bar; a.dcn = DCN;
+	for (unsigned n = 0; n < XTX_PIPES; ++n) {
+		a.controls.hubp[n] = 0xf000au | (n << 4);
+		a.controls.otg[n] = 0x300;
+		a.clocks[n] = 0x500000;
+	}
+	b = a;
+	assert(xtx_blank_compare(&a, &b, 0) == XTX_BLANK_CLOCK_UNREQUESTED);
+	assert(xtx_blank_compare(&a, &a, 0) == XTX_BLANK_UNKNOWN);
+	for (unsigned n = 0; n < XTX_PIPES; ++n) a.clocks[n] |= 1;
+	for (unsigned mask = 0; mask < 16; ++mask) {
+		for (unsigned n = 0; n < XTX_PIPES; ++n)
+			a.controls.hubp[n] = 0xf000au | (n << 4) | ((mask >> n) & 1);
+		b = a;
+		assert(xtx_blank_compare(&a, &b, 0) ==
+		    (mask == 15 ? XTX_BLANK_OBSERVED : XTX_BLANK_NO_REQUEST));
+		for (unsigned n = 0; n < XTX_PIPES; ++n) b.controls.hubp[n] |= 1;
+		assert(xtx_blank_compare(&a, &b, 1) ==
+		    (mask == 15 ? XTX_BLANK_ALREADY : XTX_BLANK_OBSERVED));
+		c = b;
+		assert(xtx_blank_recheck(&a, &b, &c) == (mask != 15));
+		for (unsigned clock_mask = 0; clock_mask < 15; ++clock_mask) {
+			struct xtx_blank_snapshot x = a, y = b, z;
+			for (unsigned n = 0; n < XTX_PIPES; ++n)
+				x.clocks[n] = y.clocks[n] = 0x500000u | ((clock_mask >> n) & 1);
+			z = y;
+			assert(xtx_blank_compare(&x, &y, 1) == XTX_BLANK_CLOCK_UNREQUESTED);
+			assert(xtx_blank_compare(&y, &z, 0) == XTX_BLANK_CLOCK_UNREQUESTED);
+			assert(!xtx_blank_recheck(&x, &y, &z));
+		}
+		for (unsigned n = 0; n < XTX_PIPES; ++n) {
+			b.controls.hubp[n] ^= 1;
+			assert(xtx_blank_compare(&a, &b, 1) == XTX_BLANK_CHANGED);
+			b.controls.hubp[n] ^= 1;
+			b.controls.otg[n] ^= 1;
+			assert(xtx_blank_compare(&a, &b, 1) == XTX_BLANK_CHANGED);
+			b.controls.otg[n] ^= 1;
+			b.clocks[n] ^= 1;
+			assert(xtx_blank_compare(&a, &b, 1) == XTX_BLANK_CHANGED);
+			b.clocks[n] ^= 1;
+		}
+	}
+	blank_recheck_changes(b);
+	for (unsigned bit = 1; bit < 32; ++bit) {
+		a.clocks[0] ^= 1u << bit;
+		b = a;
+		assert(xtx_blank_compare(&a, &b, 1) == XTX_BLANK_UNSAFE);
+		a.clocks[0] ^= 1u << bit;
+		a.controls.hubp[0] ^= 1u << bit;
+		b = a;
+		assert(xtx_blank_compare(&a, &b, 1) ==
+		    (bit == 12 ? XTX_BLANK_TTU_DISABLED : XTX_BLANK_UNSAFE));
+		a.controls.hubp[0] ^= 1u << bit;
+	}
+	b = a;
+	b.epoch++;
+	assert(xtx_blank_compare(&a, &b, 1) == XTX_BLANK_CHANGED);
+	b = a; b.desktop_owner++;
+	assert(xtx_blank_compare(&a, &b, 1) == XTX_BLANK_CHANGED);
+	b = a; b.owner++;
+	assert(xtx_blank_compare(&a, &b, 1) == XTX_BLANK_CHANGED);
+	a.bar_bytes = (DCN + XTX_OTG_CONTROL + 3 * XTX_OTG_STRIDE) * 4 + 3;
+	assert(xtx_blank_compare(&a, &b, 1) == XTX_BLANK_UNKNOWN);
+}
+
 int
 main(void)
 {
 	boot_fb(LOW_BAR);
 	boot_fb(HIGH_BAR);
+	dark_only();
 	offscreen();
 	console_picture();
 	surfaces();
@@ -917,6 +1072,7 @@ main(void)
 	wide_window();
 	power_readback();
 	clock_readback();
+	blank_contract();
 	comparison();
 	efi();
 	puts("Standalone Navi 31 display guard passed");
