@@ -103,3 +103,12 @@ distinguish relabeled data or certify the origin or age of the records.
 The comparison checks the raw display controls, their decoded fields and
 both memory plans again. No register access or submission occurs. Even a
 match leaves power, clock delivery, reset and DMA eligibility unproven.
+
+For a longer offline trace, zero one `xtx_blank_series` and pass the
+initial records to `xtx_blank_begin`. For each later checkpoint, call
+`xtx_blank_advance` with the very next display record and its independent
+memory sample. The cursor keeps a copy of the previous pair. Each step
+checks that pair again, compares the new pair and checks continuity
+between the two. A gap, duplicate, rollover, changed identity or failed
+comparison ends the trace. A new observation interval needs new records
+and a new zeroed cursor.
