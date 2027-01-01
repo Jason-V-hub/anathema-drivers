@@ -39,8 +39,8 @@ static inline int xtx_vram_layout(const struct xtx_vbios_info *v, uint64_t size,
 	m.discovery_start = size - 65536;
 	m.runtime_start = size - mib;
 	if (capable) {
-		// The P2C page falls within the 64 KiB discovery read window.
-		// That window does not identify the length of the actual payload.
+		// The 10 KiB discovery read starts 64 KiB below the end.
+		// Its exclusive end precedes this candidate page by 22 KiB.
 		m.p2c_start = size - 32768;
 		m.training_bytes = 4096;
 		// Round up (reserved_start - 1 MiB) without adding to a
