@@ -68,6 +68,9 @@ for profile in apu dgpu; do
 done
 "$out/chip/discovery" dgpu mes
 
+echo "== SOC21 doorbell indices and NBIO 4.3 routing in RAM"
+"$out/chip/nbio"
+
 # one run of the program: log name, then settings and arguments
 cez() {
   local n=$1

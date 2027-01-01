@@ -434,6 +434,8 @@ def host_test(out, chip=False):
         hobjs.append(r)
     stub_o, stubs = make_stubs(hobjs, False, hdir, [x for x in hbase if x != '-w'] + ['-c'])
     hobjs.insert(-1, stub_o)  # before lset_end
+    if chip is True:
+        link_nbio(out, hdir, hbase, cjobs, ren, hobjs)
     if chip == 'present':
         return link_present(out, hdir, hbase, cjobs, ren, hobjs)
     if chip:
@@ -480,6 +482,21 @@ def link_chip(out, hdir, drm, hobjs, nstubs):
     if rc:
         sys.exit(txt)
     print(f'chip test: {exe}, {len(hobjs)} objects, {nstubs} panic stubs')
+
+
+def link_nbio(out, hdir, hbase, cjobs, ren, hobjs):
+    """Check SOC21 slots and NBIO 4.3 routing in RAM in a separate host process."""
+    (src, old, extra), = (job for job in cjobs if os.path.basename(job[0]) == 'soc21.c')
+    obj = os.path.join(hdir, 'xtx_nbio_test.o')
+    subprocess.run(hbase + extra + ['-I' + os.path.dirname(src), os.path.join(HERE, 'tests', 'xtx_nbio_test.c'),
+                                    '-o', obj], check=True)
+    check_licences([old, obj])
+    subprocess.run(['llvm-objcopy', '--redefine-syms=' + ren, obj], check=True)
+    linked = list(hobjs)
+    linked[linked.index(old[:-2] + '.r.o')] = obj
+    subprocess.run(['clang', '-O1', '-g', '-fno-pic', '-no-pie', '-o', os.path.join(out, 'nbio'),
+                    os.path.join(HERE, 'xb', 'xb_host.c')] + linked +
+                   ['-lpthread', '-Wl,--wrap=amdgpu_device_rreg,--wrap=amdgpu_device_wreg'], check=True)
 
 
 def link_present(out, hdir, hbase, cjobs, ren, hobjs):
