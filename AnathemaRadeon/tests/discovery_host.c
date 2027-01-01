@@ -88,8 +88,6 @@ int __wrap_xb_firmware(const char *name, const void **data, size_t *size)
 
 int main(int argc, char **argv)
 {
-	if (argc == 2 && !strcmp(argv[1], "training-layout"))
-		return xkpi_init(0) || training_comparison();
 	if (argc == 2 && !strcmp(argv[1], "tt-pairs"))
 		return xkpi_init(0) || discovery_pairs_trial();
 	if (argc == 2 && !strcmp(argv[1], "tt-rollback")) {
@@ -97,6 +95,8 @@ int main(int argc, char **argv)
 		puts("CPU TT rollback passed at every page, including clean retries");
 		return 0;
 	}
+	if (argc == 2 && !strcmp(argv[1], "training-layout"))
+		return xkpi_init(0) || training_comparison();
 	struct rp_result result;
 	if (argc == 2 && !strcmp(argv[1], "coherent-pages")) {
 		if (xkpi_init(0) || discovery_coherent_trial()) return 1;
