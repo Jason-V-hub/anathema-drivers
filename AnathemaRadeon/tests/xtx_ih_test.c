@@ -3,6 +3,7 @@
  * file-local operations. No firmware, PCI device, MMIO or job submission. */
 #include "sdma_v6_0.c"
 #include "ih_v6_0.h"
+#include "nbio_v4_3.h"
 
 int xkpi_init(int);
 #define CHECK(c) do { if (!(c)) { printf("IH6 test failed at %d: %s\n", __LINE__, #c); return 1; } } while (0)
@@ -138,11 +139,57 @@ static int check_pair(unsigned mask)
 	return 0;
 }
 
+/* Use a separate RAM ring to check the six-word HDP poll, including
+ * every wrap position. No commit, doorbell, fence or actual cache poll. */
+static int check_hdp(void)
+{
+	static struct amdgpu_device d;
+	/* C8 NBIF 4.3.0 segment bases in dwords, as in xtx_nbio_test.c. */
+	static u32 bases[] = {0, 0x14, 0xd20, 0x10400, 0x241b000, 0x4040000};
+	d.no_hw_access = true;
+	d.reg_offset[NBIO_HWIP][0] = bases;
+	d.nbio.funcs = &nbio_v4_3_funcs;
+	d.nbio.hdp_flush_reg = &nbio_v4_3_hdp_flush_reg;
+	d.sdma.num_instances = 2;
+	sdma_v6_0_set_ring_funcs(&d);
+
+	for (unsigned i = 0; i < 2; ++i) {
+		struct amdgpu_ring *r = &d.sdma.instance[i].ring;
+		/* POLL_REGMEM, DONE and REQ byte offsets, reference, mask,
+		 * retry count and interval. Only the SDMA bit changes. */
+		const u32 mask = i ? 0x800 : 0x400;
+		const u32 poll[] = {0x34000008, 0x389c, 0x3898, mask, mask, 0x0fff000a};
+		u32 actual[10], expected[10];
+
+		CHECK(r->me == i && r->funcs && r->funcs->emit_hdp_flush);
+		r->adev = &d;
+		r->ring = actual + 1;
+		r->buf_mask = 7;
+		r->ptr_mask = ~0ULL;
+		for (unsigned start = 0; start < 8; ++start) {
+			memset(actual, 0xa5, sizeof(actual));
+			memset(expected, 0xa5, sizeof(expected));
+			for (unsigned j = 0; j < 6; ++j)
+				expected[1 + (start + j) % 8] = poll[j];
+			r->count_dw = 6;
+			r->wptr = start;
+			amdgpu_device_flush_hdp(&d, r);
+			CHECK(!errors && !r->count_dw && r->wptr == start + 6);
+			CHECK(!memcmp(actual, expected, sizeof(actual)));
+		}
+		r->ring = NULL;
+	}
+	CHECK(!d.rmmio && !d.pdev && !errors);
+	printf("SDMA 6 HDP: both NBIF 4.3 polls at all eight RAM offsets\n");
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
 	first = argc == 2;
 	if (argc > 2 || (first && strcmp(argv[1], "reverse"))) return 2;
 	CHECK(!xkpi_init(0) && !errors);
+	CHECK(!check_hdp());
 	card.no_hw_access = true;
 	card.sdma.num_instances = 2;
 	sdma_v6_0_set_ring_funcs(&card);
