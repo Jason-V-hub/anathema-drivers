@@ -143,6 +143,7 @@ for t in prog spaces twinbuf twincopy twinlate compute register stray again regg
 done
 # the PC's sleep: the chip keeps its power, or loses it (off)
 for t in sleep sleepbusy sleepdesk sleephung sleepwait sleepdoor sleeplost sleepgone sleepdeaf sleepnoirq offsleep offbusy offdesk offhung offwait offkept offgone offdeaf offnoirq offsmu offpsp offstuck offnopost; do start $t "$P" sdma $t; done
+for t in sleeptwin offtwin; do for k in 0 1; do start $t$k CEZ_TWINS=$k "$P" sdma $t; done; done	# the same sleeps without and with pictures in the chip's memory
 for t in sleeptwo offtwo; do for k in 0 1 2 3 4; do start $t$k CEZ_K=$k "$P" sdma $t; done; done
 start killfine CEZ_FINE=1 "$P" sdma killnext
 for k in 0 1 2 3 4 5; do start nonsense$k CEZ_K=$k "$P" sdma nonsense; done

@@ -2223,6 +2223,64 @@ t_twinlate(void)
 static void *close_thread(void *p) { xkpi_gate_close(((struct prog *)p)->cl); return (NULL); }
 static void *open_thread(void *p) { return ((void *)(uintptr_t)prog_open(p)); }
 
+/* Twins over the PC's sleep: five times the same two buffers (the chip's memory and the PC's), a picture shown before it and two after it, and a
+ * buffer whose program dies in between. CEZ_TWINS=0: the same sleeps with the desktop's own pages only, as with the switch off */
+static void
+t_sleeptwin(void)
+{
+	static struct frame f;
+	const int on = getenv("CEZ_TWINS") == NULL || atoi(getenv("CEZ_TWINS")) != 0;
+	struct prog a, b;
+	struct buf d[2], e;
+	void *twin[2], *dead;
+	int i, k, n, theirs;
+
+	frame_make(&f);
+	tw_open(&a, 700, 1);
+	for (i = 0; i < 2 && on; i++) {
+		CHECK(buf_all(&a, &d[i], TW_ROOM, i ? GTT : VRAM, VA(2 + 2 * i)) == 0);
+		if (bad)
+			return;
+		CHECK(TWIN(&a, VA(2 + 2 * i) + TW_AT, twin[i]) == 0);
+	}
+	for (k = 0; k < 5 && !bad; k++) {
+		frame_show(&f, 50 + k, 2);
+		dead = NULL;
+		if (on) {
+			tw_open(&b, 701, 1);
+			CHECK(buf_all(&b, &e, TW_ROOM, k & 1 ? GTT : VRAM, VA(2)) == 0 && TWIN(&b, VA(2) + TW_AT, dead) == 0);
+			if (bad)
+				return;
+			tw_paint(&e, 90 + k);
+			for (i = 0; i < 2; i++) {
+				tw_paint(&d[i], 10 * k + i);
+				CHECK(xkpi_twin_copy(twin[i], FR_W * 4, FR_W, FR_H, tw_screen(i)) == 0 && tw_wrong(i, 10 * k + i, &theirs) == 0);
+			}
+			xkpi_gate_close(b.cl);
+		}
+		CHECK(pc_sleep(s3 ? SL_LOST : SL_KEPT, 50) == 0);
+		if (on) {
+			CHECK(xkpi_twin_copy(dead, FR_W * 4, FR_W, FR_H, tw_screen(2)) == 0 && tw_wrong(2, 90 + k, &theirs) == 0);
+			UNTWIN(dead);
+		}
+		for (i = 0; i < 2 && on && !bad; i++) {		/* what was drawn before the sleep, then a new picture, each on the other screen */
+			n = xkpi_twin_copy(twin[i], FR_W * 4, FR_W, FR_H, tw_screen(1 - i));
+			CHECK(n == 0 && (n = tw_wrong(1 - i, 10 * k + i, &theirs)) == 0);
+			printf("sleeptwin %d, %s: %d\n", k, i ? "the PC's memory" : "the chip's memory", n);
+			tw_paint(&d[i], 10 * k + i + 5);
+			CHECK(xkpi_twin_copy(twin[i], FR_W * 4, FR_W, FR_H, tw_screen(i)) == 0 && tw_wrong(i, 10 * k + i + 5, &theirs) == 0);
+		}
+		frame_show(&f, 60 + k, 2);
+	}
+	for (i = 0; i < 2 && on; i++)
+		UNTWIN(twin[i]);
+	xkpi_gate_close(a.cl);
+	xkpi_present_unbind(f.bound);
+	xb_pages_free(f.mem);
+	CHECK(!xkpi_gpu_is_lost());
+}
+static void t_offtwin(void) { s3 = 1; t_sleeptwin(); }
+
 /* programs that begin and end while the PC sleeps wait until it wakes */
 static void
 t_sleepdoor(void)
@@ -4168,6 +4226,8 @@ static const struct { const char *name; void (*fn)(void); } tests[] = {
 	{ "sleepbusy", t_sleepbusy },
 	{ "sleepdesk", t_sleepdesk },
 	{ "offdesk", t_offdesk },
+	{ "sleeptwin", t_sleeptwin },
+	{ "offtwin", t_offtwin },
 	{ "offsleep", t_offsleep },
 	{ "offbusy", t_offbusy },
 	{ "offhung", t_offhung },

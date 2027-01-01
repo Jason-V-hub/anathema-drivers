@@ -36,6 +36,7 @@ invalidation, a ring entry read before it was written, a write pointer inside a 
 | `twinbuf` | whose buffer a twin may be: the same system program's, whole, mapped there now |
 | `twincopy` | the program gives the buffer back, or dies, while the copy engine reads it, and others fill all the memory they get; then another buffer at the same address (`CEZ_K` 0 to 3: start there) |
 | `twinlate` | the same for a copy that takes longer than anybody waits |
+| `sleeptwin`, `offtwin` | twins over the PC's sleep, five times: the chip keeps its power, or loses it (`CEZ_TWINS=0`: the same without twins) |
 | `leftover`, `wiped` | what a program finds of the one before it: in the shader units (the model plays the two shaders for this, only a real chip runs them), in memory |
 | `apart` | the same while the other program's job is still at work, and that the units change hands only wiped. With `CEZ_NOWIPE=1` the driver leaves the wipe out: `leftover` and `apart` must fail |
 | `seen` | whether a waiting job sees what the CPU writes: it must in uncached memory; in cached memory it is only said (the model: never) |
