@@ -5,10 +5,18 @@
 #include "../AnathemaBTFirmware/btid.h"
 #define super IOService
 OSDefineMetaClassAndStructors(AnathemaBTVReal, IOService)
-enum { kCmdRoom = 8 << 10, kAclRoom = 128 << 10, kRead = 4608, kScoRoom = 4 << 10,
+enum { kCmdRoom = 8 << 10, kAclRoom = 128 << 10, kRead = 4096, kScoRoom = 4 << 10,
 	kIntel = 0x8087, kRealtek = 0x0bda, kMediaTek = 0x0e8d, kLeaveMs = 3000,
 	kLists = 4, kFrames = 8 };              /* sound under way, each direction: 4 lists of 8 ms */
 
+/* what the adapter sends goes into memory that is one piece for the controller, so a read is one entry in its list. A read of two
+ * entries that ends in the first is never reported by QEMU's controller, and macOS waits for it for ever: no data from the adapter,
+ * connections without encryption. A page is enough: macOS allows the adapter 1027 bytes a packet (0c33) */
+static_assert(kRead <= PAGE_SIZE, "a read must stay within one page");
+static IOBufferMemoryDescriptor *onePiece(uint32_t size)
+{
+	return IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, kIODirectionIn, size, PAGE_SIZE);
+}
 static bool bluetoothFirst(IOUSBHostDevice *d)          /* the first interface is a Bluetooth controller's */
 {
 	auto *c = (const uint8_t *)d->getConfigurationDescriptor(0);
@@ -325,7 +333,7 @@ void AnathemaBTVReal::bad(const char *what, IOReturn r)
 }
 void AnathemaBTVReal::reader(IOUSBHostPipe *p, int kind, uint32_t size)
 {
-	IOBufferMemoryDescriptor *b = dev->createIOBuffer(kIODirectionIn, size);
+	IOBufferMemoryDescriptor *b = onePiece(size);
 	unsigned wrong = 0;
 	while (b && !gone && wrong < 20) {
 		uint32_t n = 0;
@@ -473,7 +481,7 @@ void AnathemaBTVReal::soundRun(IOUSBHostPipe *i, IOUSBHostPipe *o, uint8_t alt)
 	for (int k = 0; ok && k < 2 * kLists; k++) {
 		l[k].lock = lock;
 		l[k].wake = &scos;
-		ok = (l[k].b = dev->createIOBuffer(k < kLists ? kIODirectionIn : kIODirectionOut, size * kFrames));
+		ok = (l[k].b = k < kLists ? onePiece(size * kFrames) : dev->createIOBuffer(kIODirectionOut, size * kFrames));
 	}
 	IOLockLock(lock);
 	while (ok && !gone && want == alt && wrong < 50) {
