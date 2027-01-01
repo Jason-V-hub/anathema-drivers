@@ -420,6 +420,8 @@ bool amdPower(FBHW *h, bool on)
 	if (!a->stopped && a->p.off == on) settle(a);
 	bool ok = !a->stopped && a->p.off == on;
 	if (ok && on) {
+		// back from display sleep with the first screen, black by now (dropPicture): a frame from before would be seen until the next one
+		a->p.newest = a->p.home;
 		apOn(&a->p, nowNS());
 		settle(a);                              // the lamp once the newest picture is there
 		a->due = !adLamp(&a->p.d, true);
