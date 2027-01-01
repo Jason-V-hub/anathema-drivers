@@ -188,6 +188,24 @@ not_fresh(struct amdgpu_device *adev)
 	return (NULL);
 }
 
+/* The chip knows no page table of any program any more. Who asks for a VMID from now on has it written (gmc_v9_0_resume), but a job that got its
+ * own before the sleep and still waits in the queue (xkpi_wipe.c) was told that it needn't. amdgpu_vm_flush writes it for each VMID from before
+ * a reset, so all are made to look like that. Not by gpu_reset_counter: that one tells every program that its work is lost */
+static void
+vmids_are_old(struct amdgpu_device *adev)
+{
+	unsigned int i, j;
+
+	for (i = 0; i < AMDGPU_MAX_VMHUBS; i++) {
+		struct amdgpu_vmid_mgr *m = &adev->vm_manager.id_mgr[i];
+
+		mutex_lock(&m->lock);
+		for (j = 1; j < m->num_ids; j++)
+			m->ids[j].current_gpu_reset_count = atomic_read(&adev->gpu_reset_counter) - 1;
+		mutex_unlock(&m->lock);
+	}
+}
+
 static const char *
 start_again(struct amdgpu_device *adev)
 {
@@ -197,8 +215,10 @@ start_again(struct amdgpu_device *adev)
 	if (why != NULL)
 		return (why);
 	r = amdgpu_device_resume(adev_to_drm(adev), false);
-	if (r == 0)
+	if (r == 0) {
+		vmids_are_old(adev);
 		return (NULL);
+	}
 	printf("AnathemaRadeon: sleep: amdgpu_device_resume: %d\n", r);
 	return ("the Radeon did not start again after the PC's sleep");
 }

@@ -1550,6 +1550,50 @@ sleep_two(const char *name, unsigned int first, unsigned int second)
 	xkpi_gate_close(c.cl);
 }
 
+/* A program's job has its VMID and waits for another program's work (xkpi_wipe.c) when the PC goes to sleep. It runs after waking, and finds its
+ * memory although the chip has lost the page tables' places. Nobody is told that the GPU was reset: a program would throw its work away */
+static void
+t_sleepwait(void)
+{
+	const struct cez_stats *st = cez_stats(cez_host_chip());
+	union drm_amdgpu_ctx q = { .in.op = AMDGPU_CTX_OP_QUERY_STATE2 };
+	static struct late l;
+	struct prog a, b;
+	struct buf ia, da, ib, db;
+	const struct buf *ua[1] = { &da }, *ub[1] = { &db };
+	uint32_t w[] = { 0xc0053c00, 0x13, (uint32_t)VA(2), (uint32_t)(VA(2) >> 32), 1, ~0u, 4 }, faults = st->vm_faults;
+	uint64_t sa, sb;
+	pthread_t th;
+	int r;
+
+	CHECK(prog_open(&a) == 0 && buf_all(&a, &ia, 4096, GTT, VA(1)) == 0 && buf_seen(&a, &da, 4096, VA(2)) == 0);
+	CHECK(prog_open(&b) == 0 && buf_all(&b, &ib, 4096, GTT, VA(1)) == 0 && buf_seen(&b, &db, 4096, VA(2)) == 0);
+	if (bad)
+		return;
+	CHECK(job(&a, &ia, &da, GFX, 0, 1, 0x71) == 0 && da.p[1] == 0x71);	/* its VMID's table is written */
+	memcpy(ib.p, w, sizeof(w));
+	CHECK(submit(&b, &ib, 7, COMP, 0, ub, 1, &sb) == 0);
+	usleep(20000);
+	CHECK(submit(&a, &ia, put(ia.p, 0, VA(2) + 8, 0x72), GFX, 0, ua, 1, &sa) == 0);
+	l = (struct late){ .at = { db.p, db.p }, .ms = { 200, ~0u } };
+	CHECK(pthread_create(&th, NULL, late_run, &l) == 0);
+	usleep(20000);
+	CHECK(da.p[2] == 0);			/* it waits */
+	r = pc_sleep(s3 ? SL_LOST : SL_KEPT, 50);
+	pthread_join(th, NULL);
+	CHECK(r == 0 && !xkpi_gpu_is_lost());
+	r = wait_for(&a, GFX, 0, sa, 8000);
+	printf("sleepwait: the job that waited: %d, %#x, %u page faults\n", r, da.p[2], st->vm_faults - faults);
+	CHECK(r == 0 && da.p[2] == 0x72 && st->vm_faults == faults);
+	CHECK(wait_for(&b, COMP, 0, sb, 3000) == 0);
+	q.in.ctx_id = a.ctx;
+	CHECK(CALL(&a, 0x42, q) == 0 && q.out.state.flags == 0);
+	xkpi_gate_close(a.cl);
+	xkpi_gate_close(b.cl);
+}
+
+static void t_offwait(void) { s3 = 1; t_sleepwait(); }
+
 /* more programs than a ring has room for, all with a job that hangs. Each reset starts the scheduler for a moment, and the next one may get on the
  * ring then: the PC must not wait for all of them, one after the other */
 static void
@@ -3653,6 +3697,8 @@ static const struct { const char *name; void (*fn)(void); } tests[] = {
 	{ "offbusy", t_offbusy },
 	{ "offhung", t_offhung },
 	{ "offtwo", t_offtwo },
+	{ "offwait", t_offwait },
+	{ "sleepwait", t_sleepwait },
 	{ "offkept", t_offkept },
 	{ "offgone", t_offgone },
 	{ "offdeaf", t_offdeaf },
