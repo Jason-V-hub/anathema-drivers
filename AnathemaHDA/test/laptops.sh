@@ -1,5 +1,5 @@
 #!/bin/bash
-# the driver on the codecs of real laptops (laptops.txt), without a machine: laptops.sh [SUBSYSTEM|screens|faults|lineout|late|dirty|pch] shows one of them talking
+# the driver on the codecs of real laptops (laptops.txt), without a machine: laptops.sh [SUBSYSTEM|screens|faults|lineout|late|dirty|micjack|pch] shows one of them talking
 set -euo pipefail
 H=$(cd "$(dirname "$0")" && pwd); T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/sys" "$T/IOKit/audio" "$T/IOKit/pci" "$T/kern" "$T/pexpert"

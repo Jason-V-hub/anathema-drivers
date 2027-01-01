@@ -37,6 +37,7 @@ typedef uint32_t IOPMDriverAssertionLevel;
 #include "colour_screen.h"
 #include "vmrpc_core.h"
 #include "probe_policy.h"
+#include "sharp.h"
 #include "../AnathemaPlatform/laptop_glue.h"      // edid_external
 #include "irq_client.h"
 #include "panel_light.h"
@@ -602,6 +603,9 @@ bool AnathemaFB::start(IOService *provider)
 		else
 			FB_LOG("no refresh timer: updates are not sent to a host, a stuck screen is not seen");
 	}
+	// virtio and an Intel output that sets modes make their lists anew for every monitor, and have it from there
+	if (hw.kind != kFBVirtio && !(hw.intel && intelSetsModes(&hw)))
+		hw.modeCount = sharpTwin(hw.modes, hw.modeCount, FB_MAX_MODES, hw.edid, hw.edidLen);
 	setProperty("AnathemaFBModes", hw.modeCount, 32);
 	if (hw.kind == kFBVirtio && hw.head == 0) startHeads(provider);
 	if (hw.intel && intelInterrupts(&hw)) startInterrupts();                     // before the other output's framebuffer: it lives on the same interrupt
@@ -1308,6 +1312,13 @@ IOReturn AnathemaFB::setDisplayMode(IODisplayModeID id, IOIndex depth)
 	if (!validMode(id) || depth != 0) return kIOReturnUnsupportedMode;
 	uint32_t idx = (uint32_t)id - 1;
 	if (idx == hw.curMode) return kIOReturnSuccess;
+	// the same picture at the other density: nothing to set, and a screen that keeps the firmware's mode has no other way there
+	if (!(hw.intel && intelSetsModes(&hw)) && hw.curMode < hw.modeCount && sharpPair(hw.modes[idx], hw.modes[hw.curMode])) {
+		hw.curMode = idx;
+		FB_LOG("output %u: mode %u (%ux%u) is the one on the screen", hw.head, (unsigned)id, hw.modes[idx].srcW, hw.modes[idx].srcH);
+		publishModeSize();
+		return kIOReturnSuccess;
+	}
 	bool ok = hw.kind == kFBBochs ? bochsSetMode(&hw, idx) : hw.kind == kFBVirtio ? virtioSetMode(&hw, idx) : hw.kind == kFBSvga ? svgaSetMode(&hw, idx)
 	                                                      : hw.kind == kFBAmd ? false : hw.kind == kFBIntelGen12 ? gen12SetMode(&hw, idx) : intelSetMode(&hw, idx);
 	FB_LOG("output %u: mode %u (%ux%u) %s", hw.head, (unsigned)id, hw.modes[idx].srcW, hw.modes[idx].srcH, ok ? "set" : "failed");

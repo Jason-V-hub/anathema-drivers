@@ -29,6 +29,7 @@
 // queued without waiting; setup and mode changes wait for their own command. Nothing spins a vCPU on a refresh.
 #include "virtio_gpu.h"
 #include "probe_policy.h"
+#include "sharp.h"
 #include "virtio_park.h"
 #include "../shared/pci_back.h"
 #include "../shared/edid_modes.h"
@@ -1048,6 +1049,7 @@ static bool makeModes(FBHW *h, uint64_t room)
 		for (int i = 0; i < n; i++)
 			if (e[i].t.h <= w && e[i].t.v <= hh && !(unsaid && !i)) add(e[i].t.h, e[i].t.v, anMilliHz(&e[i].t));
 		addStdModes(h, h->native, false, w, hh, room ? room : (uint64_t)virtioStride(w) * hh);
+		h->modeCount = sharpTwin(h->modes, h->modeCount, FB_MAX_MODES, h->edid, h->edidLen);
 	}
 	IODelete(e, AnMode, N);
 	return ok;

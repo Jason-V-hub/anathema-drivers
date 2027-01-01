@@ -62,6 +62,7 @@ struct anx_proc {
     struct anx_ctr *ctr; /* NULL: no container */
     struct anx_prof *prof; /* the profile it runs (call 0), NULL: none evaluated */
     uint8_t sbx;           /* it has a sandbox: call 0 or 1, or a sandboxed parent */
+    uint8_t blind;         /* it was put in a sandbox whose rules are not held here (a built-in, unreadable bytes): stays, also when prof is set later */
     uint8_t own;           /* its profile is one a program that is not the system's put on itself (or a parent did): enforced (sandbox.c, anx_own_rule).
                             * ANX_OWN_GIVEN: sandbox-exec put it on for its caller */
     uint64_t inst;         /* which sandbox: the unique id of the process it was put on, the same in all its children */
@@ -162,7 +163,7 @@ static struct anx_proc *anx_proc_add(struct anx_procs *t, uint64_t uid, int pid)
 }
 
 /* does a fork child of e inherit anything? An entry that only holds extensions or a stash: no, the child starts clean */
-static inline int anx_proc_inherits(const struct anx_proc *e) { return e && (e->sbx || e->ctr || e->prof); }
+static inline int anx_proc_inherits(const struct anx_proc *e) { return e && (e->sbx || e->ctr || e->prof || e->blind); }
 
 /* Before process uid forks: an entry is put by for the child, because the hook that gives the child its sandbox cannot
  * refuse the fork any more. 0, or ENOMEM (12): then the fork has to be refused. */
@@ -286,8 +287,8 @@ static int anx_proc_fork(struct anx_procs *t, uint64_t parent, uint64_t child, i
         c->own = p->own, c->inst = p->inst;
         if (c->own == ANX_OWN_GIVEN) __atomic_fetch_add(&t->given, 1, __ATOMIC_RELAXED);
     }
-    c->sbx |= p->sbx;
-    if (!c->ext.s) anx_ext_share(&c->ext, &p->ext), c->ext.uid = p->ext.uid;
+    c->sbx |= p->sbx, c->blind |= p->blind;
+    if (!c->ext.s && (p->sbx || p->ctr || p->prof)) anx_ext_share(&c->ext, &p->ext), c->ext.uid = p->ext.uid;
     return 0;
 }
 
@@ -310,6 +311,7 @@ static inline int anx_proc_apply(struct anx_procs *t, uint64_t uid, int pid, str
     *what = e->sbx ? ANX_APPLY_REINIT : ANX_APPLY_NEW;
     if (e->sbx && (enforce || e->own)) return 1;
     e->sbx = 1;
+    if (!prof) e->blind = 1;
     if (prof && !e->prof) {
         e->own = *what == ANX_APPLY_NEW ? (uint8_t)own : 0;
         e->inst = uid;

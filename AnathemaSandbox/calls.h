@@ -82,6 +82,28 @@ static inline int anx_call2_approval_unrestricted(const uint64_t *req,
     return e ? e : out(&zero, req[ANX_CALL2_LEN_PTR_WORD], 8);
 }
 
+/* Call 2's signal question, sandbox_check_process_signal_target(requester's audit token, signal, target's audit token,
+ * 0). Seen from outside on 26C62 (a test program called it with made-up tokens and looked at its own stack): +0x08 pid and
+ * +0x30 pid version of the REQUESTER, +0x10 "signal", +0x18 filter 0x34 with the signal number at +0x20, +0x28 flags
+ * 0x41000000 (a second process; pid versions), +0x70 pid and +0x78 pid version of the TARGET. A last argument of 1 makes the
+ * filter 0x45; what that asks is not known. */
+#define ANX_F_SIGNAL_NUMBER 0x34
+#define ANX_CALL2_SECOND 0x01000000u
+#define ANX_CALL2_SIGNAL_FLAGS 0x41000000u
+struct anx_sigreq { int from, to, sig; uint64_t from_ver, to_ver; };
+static inline int anx_call2_is_signal(const uint64_t *req, const char *op) {
+    static const char w[] = "signal";
+    for (int i = 0; i < 7; i++) if (op[i] != w[i]) return 0;
+    return (req[ANX_CALL2_FLAGS_WORD] & ANX_CALL2_SECOND) != 0;
+}
+/* 0, or -1 for any form but the one above */
+static inline int anx_sigreq_read(const uint64_t *w, struct anx_sigreq *s) {
+    if (w[3] != ANX_F_SIGNAL_NUMBER || w[5] != ANX_CALL2_SIGNAL_FLAGS) return -1;
+    if (!w[1] || w[1] > 0x7fffffff || !w[14] || w[14] > 0x7fffffff || w[4] > 0x7fffffff || w[6] >> 32 || w[15] >> 32) return -1;
+    s->from = (int)w[1], s->to = (int)w[14], s->sig = (int)w[4], s->from_ver = w[6], s->to_ver = w[15];
+    return 0;
+}
+
 /* ---- built-in profiles by name (spec/14 §4) ----
  * Call 22 asks whether a built-in exists: 0 or ENOENT. Call 1 applies one by name; a name that is not a built-in is
  * EINVAL. Both pass a pointer to a request whose first word is the name (seen on 26C62: call 22 {name, name, ptr,
