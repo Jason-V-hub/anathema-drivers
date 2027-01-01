@@ -15,14 +15,17 @@ extern __typeof__(lkpi_dma_map_phys) __real_lkpi_dma_map_phys, __wrap_lkpi_dma_m
 extern __typeof__(lkpi_dma_unmap) __real_lkpi_dma_unmap, __wrap_lkpi_dma_unmap;
 extern __typeof__(xkpi_buffer_free) __real_xkpi_buffer_free, __wrap_xkpi_buffer_free;
 
-enum { XTT_PAGES = 5 };
+enum { XTT_PAGES = 5, XTT_LIMIT = 16 };
 static struct device xtt_dev;
+/* Only this fixture uses xtt_dev. Count actual successful maps and all
+ * unmaps, including any that occur outside the expected owner trace. */
+static int xtt_live, xtt_stray;
 static struct xtt_trace {
 	struct ttm_tt *tt;
 	u_long baseline;
 	struct vm_page *first;
-	dma_addr_t mapped[XTT_PAGES];
-	int fail_at, maps, unmaps, releases, bad;
+	dma_addr_t mapped[XTT_LIMIT];
+	int slots, fail_at, maps, unmaps, releases, bad;
 } xtt;
 
 #define XTT_CHECK(i, expr) do { \
@@ -39,20 +42,22 @@ __wrap_lkpi_dma_map_phys(struct device *dev, vm_paddr_t phys, size_t len,
 	dma_addr_t addr;
 	int i;
 
+	if (dev == &xtt_dev && !xtt.tt) ++xtt_stray;
 	if (dev != &xtt_dev || !xtt.tt)
 		return (__real_lkpi_dma_map_phys(dev, phys, len, dir, attrs));
 	i = xtt.maps++;
 	if (i == 0) {
 		xtt.first = xtt.tt->pages[0];
-		XTT_CHECK(i, xkpi_pages_live() == xtt.baseline + XTT_PAGES);
+		XTT_CHECK(i, xkpi_pages_live() == xtt.baseline + xtt.slots);
 	}
-	XTT_CHECK(i, i < XTT_PAGES && xtt.tt->pages[i] && xtt.tt->pages[i]->phys_addr == phys);
+	XTT_CHECK(i, i < xtt.slots && xtt.tt->pages[i] && xtt.tt->pages[i]->phys_addr == phys);
 	XTT_CHECK(i, len == PAGE_SIZE && dir == DMA_BIDIRECTIONAL && !attrs);
-	if (i == xtt.fail_at && i < XTT_PAGES)
+	if (i == xtt.fail_at && i < xtt.slots)
 		return (DMA_MAPPING_ERROR);
 	addr = __real_lkpi_dma_map_phys(dev, phys, len, dir, attrs);
 	XTT_CHECK(i, addr == phys && addr && addr != DMA_MAPPING_ERROR);
-	if (i < XTT_PAGES)
+	if (addr != DMA_MAPPING_ERROR) ++xtt_live;
+	if (i < xtt.slots)
 		xtt.mapped[i] = addr;
 	return (addr);
 }
@@ -61,10 +66,14 @@ void
 __wrap_lkpi_dma_unmap(struct device *dev, dma_addr_t addr, size_t len,
     enum dma_data_direction dir, unsigned long attrs)
 {
+	if (dev == &xtt_dev) {
+		if (!xtt.tt || xtt_live <= 0) ++xtt_stray;
+		--xtt_live;
+	}
 	if (dev == &xtt_dev && xtt.tt) {
 		int i = xtt.unmaps++;
 
-		if (xtt.fail_at < XTT_PAGES) {
+		if (xtt.fail_at < xtt.slots) {
 			i = xtt.fail_at - 1 - i;
 			XTT_CHECK(i, xtt.maps == xtt.fail_at + 1);
 		}
@@ -87,8 +96,8 @@ __wrap_xkpi_buffer_free(struct vm_page *first)
 	}
 	XTT_CHECK(0, xtt.unmaps == xtt.fail_at);
 	/* Check the slots while the allocation is still alive. */
-	if (xtt.fail_at < XTT_PAGES)
-		for (int i = 0; i < XTT_PAGES; i++) {
+	if (xtt.fail_at < xtt.slots)
+		for (int i = 0; i < xtt.slots; i++) {
 			XTT_CHECK(i, xtt.tt->pages[i] == NULL);
 			XTT_CHECK(i, xtt.tt->dma_address[i] == 0);
 		}
@@ -104,7 +113,7 @@ xtt_attempt(struct ttm_pool *pool, struct ttm_tt *tt, int fail_at, u_long baseli
 {
 	int i, ret;
 
-	xtt = (struct xtt_trace){ .tt = tt, .fail_at = fail_at, .baseline = baseline };
+	xtt = (struct xtt_trace){ .tt = tt, .slots = XTT_PAGES, .fail_at = fail_at, .baseline = baseline };
 	ret = xkpi_tt_alloc(pool, tt, NULL);
 	if (fail_at < XTT_PAGES) {
 		XTT_CHECK(fail_at, ret == -EFAULT && xtt.maps == fail_at + 1);
@@ -116,7 +125,7 @@ xtt_attempt(struct ttm_pool *pool, struct ttm_tt *tt, int fail_at, u_long baseli
 	}
 	if (!ret && !xtt.releases && tt->pages[0])
 		xkpi_tt_free(pool, tt);
-	XTT_CHECK(0, xtt.unmaps == fail_at && xtt.releases == 1);
+	XTT_CHECK(0, xtt.unmaps == fail_at && xtt.releases == 1 && !xtt_live && !xtt_stray);
 	XTT_CHECK(0, xkpi_pages_live() == baseline);
 	xtt.tt = NULL;
 	return (xtt.bad);

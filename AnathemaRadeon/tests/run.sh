@@ -68,6 +68,7 @@ bash "$T/cez/run_nochip.sh" "$DRMKMOD" "$out/nochip"
 
 echo "== rollback after DMA mapping failure"
 "$out/chip/discovery" tt-rollback
+"$out/chip/discovery" tt-pairs
 
 echo "== P0 and amdgpu on the same discovery records"
 "$out/chip/discovery" coherent-pages
