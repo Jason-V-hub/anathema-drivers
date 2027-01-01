@@ -53,6 +53,15 @@ struct Start {
 };
 static uint64_t hangs(Pc &m, uint32_t uid, uint8_t code) { Start a(m, uid, code); uint64_t stood; CHECK(!a.runs(ENDLESS, true, &stood)); return stood; }
 
+// One program that hangs the chip, is started again and hangs it again, ten times: the desktop stands so long
+static void ten()
+{
+	Pc m; uint64_t first = 0, sum = 0, last = 0;
+	printf("  the desktop stood, in ms:");
+	for (int i = 0; i < 10; i++) { last = hangs(m, 501, 1); sum += last; if (!i) first = last; printf(" %llu", (ull)(last / MS)); }
+	printf(", in all %llu\n", (ull)(sum / MS));
+	CHECK(first <= 2500 * MS); CHECK(sum <= 8500 * MS);
+}
 // The user's other programs, and other users', are not to pay for it: a new one whose first job takes 600 ms, and one of 1.5 s
 static void innocent()
 {
@@ -76,7 +85,7 @@ static void forgiven()
 }
 int main(int argc, char **argv)
 {
-	const struct { const char *name; void (*f)(); } all[] = {{"innocent", innocent}, {"forgiven", forgiven}};
+	const struct { const char *name; void (*f)(); } all[] = {{"ten", ten}, {"innocent", innocent}, {"forgiven", forgiven}};
 	for (auto &c : all) if (argc < 2 || !strcmp(argv[1], c.name)) { const int was = fails; printf("== %s\n", c.name); c.f(); printf("%s %s\n", fails == was ? "ok  " : "FAIL", c.name); }
 	return fails != 0;
 }

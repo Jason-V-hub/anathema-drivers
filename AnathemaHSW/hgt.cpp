@@ -1579,7 +1579,7 @@ static void retire(Hgt *h)
 		const bool gone = h->cur && h->cur->leaving;
 		auto waited = [&](uint64_t from) { return h->waitNs ? t - (from > h->waitNs ? from : h->waitNs) : 0; };
 		if (waited(h->startNs) > limit(h, t)) { const bool sooner = limit(h, t) < h->jobMs * 1000000ull; h->st.reined += sooner && !gone; hang(h, gone ? "its program is gone" : "it ran too long", sooner); }
-		else if (waited(h->issueNs) > h->jobMs * 1000000ull) hang(h, "what it had on the ring took too long");       // however many jobs that is: nobody waits for one after the other
+		else if (waited(h->issueNs) > HGT_RING_MS * 1000000ull) hang(h, "what it had on the ring took too long");       // however many jobs that is: nobody waits for one after the other
 		else if (t - h->startNs > h->jobAloneMs * 1000000ull || (gone && t - (h->startNs > h->cur->leftNs ? h->startNs : h->cur->leftNs) > h->leaveMs * 1000000ull)) hang(h, gone ? "its program is gone" : "it ran too long");
 	} else h->waitNs = 0;
 }
