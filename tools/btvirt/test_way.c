@@ -14,6 +14,8 @@ struct pc {
 	uint64_t t;
 	bool intel, runs, shown;        // on the bus, its chip runs, macOS sees our device
 	enum btway_see plain;
+	bool stuck;                     // the service looked when a plain one was there, and ours was there already: it learns nothing until ours goes
+	unsigned since;                 // ms macOS sees ours
 	uint32_t both, none, shows, hides, maxBoth, maxNone;    // ms with two to choose from, with none although one works
 };
 static void step(struct pc *p)          // one second, as Middle::arm() and show()
@@ -21,10 +23,12 @@ static void step(struct pc *p)          // one second, as Middle::arm() and show
 	p->t += 1000;
 	if (p->shown && !btgone_left(&p->gone, p->t))
 		p->shown = false;
+	p->since = p->shown ? p->since + 1000 : 0;
 	if (p->intel) {
-		enum btway_next n = btway_next(&p->w, p->t, p->runs, p->shown, p->plain);
+		bool taken = p->shown && !p->stuck && p->since > 12000; // launchd lets an ended service wait 10 s
+		enum btway_next n = btway_next(&p->w, p->t, p->runs, p->shown, taken, p->plain);
 		if (n == BTWAY_SHOW) { p->shown = true; p->shows++; }
-		if (n == BTWAY_HIDE) { p->shown = false; p->hides++; }
+		if (n == BTWAY_HIDE) { p->shown = p->stuck = false; p->hides++; }
 	}
 	if (p->w.asleep)
 		return;
@@ -223,9 +227,59 @@ static int sleeps(void)
 	OK(p.shown);
 	return 0;
 }
+/* a service that looked too early has ours never: ours leaves once and comes again. Nobody else pays for that */
+static int late(void)
+{
+	struct pc p = start(true, BTWAY_NONE);          // the built-in one alone, and a service that never comes: no business of ours
+	p.stuck = true; go(&p, 600);
+	OK(p.shown && p.shows == 1 && !p.hides);
+
+	p = start(true, BTWAY_READY);                   // the stick of b3: dies, ours comes, it is back for a moment and the service takes that one
+	go(&p, 30); p.plain = BTWAY_DEAD; go(&p, BTWAY_START_MS / 1000 + 1);
+	OK(p.shown && p.shows == 1);
+	p.plain = BTWAY_COMING; p.stuck = true; go(&p, 12);
+	p.plain = BTWAY_DEAD; go(&p, BTWAY_LATE_MS / 1000 - 2);
+	OK(p.shown && !p.hides);                        // not before launchd had its time
+	go(&p, 3);
+	OK(!p.shown && p.hides == 1);
+	go(&p, BTWAY_START_MS / 1000 + 1);
+	OK(p.shown && p.shows == 2);
+	go(&p, 600);
+	OK(p.hides == 1);
+	p.stuck = true; go(&p, 600);                    // once is enough, whatever the service does
+	OK(p.hides == 1);
+
+	p = start(true, BTWAY_READY);                   // pulled, and the service has ours after its 12 s: left alone
+	go(&p, 30); p.plain = BTWAY_NONE; go(&p, 600);
+	OK(p.shown && p.shows == 1 && !p.hides);
+	p.plain = BTWAY_COMING; go(&p, 20); p.plain = BTWAY_DEAD; go(&p, 600);  // a dead one beside ours in use, too
+	OK(p.shown && p.shows == 1 && !p.hides);
+
+	p.stuck = true; go(&p, 600);                    // it had ours, and lets it go later: that's its own business
+	OK(p.shown && !p.hides);
+
+	p = start(true, BTWAY_NONE);                    // ours from the start; a stick that never works comes in the moment the service starts again
+	go(&p, 60); p.plain = BTWAY_COMING; p.stuck = true; go(&p, 8); p.plain = BTWAY_DEAD; go(&p, 600);
+	OK(p.shown && p.shows == 2 && p.hides == 1);
+
+	p = start(true, BTWAY_READY);                   // pulled, and nothing ended the service (a launcher of before)
+	go(&p, 30); p.plain = BTWAY_NONE; p.stuck = true; go(&p, 600);
+	OK(p.shown && p.shows == 2 && p.hides == 1);
+
+	p = start(true, BTWAY_READY);                   // asleep meanwhile: the time counts from waking
+	go(&p, 30); p.plain = BTWAY_NONE; go(&p, 12); p.stuck = true;
+	OK(p.shown);
+	nap(&p, true); go(&p, 1000); nap(&p, false); go(&p, BTWAY_LATE_MS / 1000 - 2);
+	OK(p.shown && !p.hides);
+
+	p = start(true, BTWAY_NONE);                    // comes for good while the service is stuck: makes room once, not twice
+	go(&p, 20); p.plain = BTWAY_COMING; p.stuck = true; go(&p, 3); p.plain = BTWAY_READY; go(&p, 600);
+	OK(!p.shown && p.hides == 1 && p.shows == 1);
+	return 0;
+}
 int main(void)
 {
-	if (choice() || before() || judge() || pairs() || sleeps())
+	if (choice() || before() || judge() || pairs() || sleeps() || late())
 		return 1;
 	printf("way: %u checks\n", checks);
 	return 0;

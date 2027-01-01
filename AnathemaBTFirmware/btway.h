@@ -44,9 +44,10 @@ enum {
 	BTWAY_GONE_MS = 10000,          /* as BTGONE_MS: a reset after the firmware, a quick replug, the bus after a sleep */
 	BTWAY_COMING_MS = 30000,        /* firmware takes 1 to 6 s; longer is a chip without a file, or one that doesn't take it */
 	BTWAY_START_MS = 5000,          /* at a start of macOS the built-in one may be found first: so long a stick has to appear. Our chip's firmware takes most of it anyway */
+	BTWAY_LATE_MS = 20000,          /* launchd starts an ended service 10 s after its last start, and it opens what it finds within about 2 */
 	BTWAY_LOOKS = 5,                /* about a second apart: a new device that no driver has looked at yet */
 };
-struct btway { uint64_t seen, from; bool asked, had, asleep; };
+struct btway { uint64_t seen, from; bool asked, had, asleep, late; };   /* late: the service may have looked when a plain one was there */
 
 /* did its chip answer, all in all? `told`: it said what it is; `silent`: and then nothing to a reset, for seconds. The service may still
  * have that one, where it's the only one. Next to ours it doesn't count: ours made room for it, and there was no Bluetooth (2027-01-01) */
@@ -63,14 +64,28 @@ static inline void btway_ask(struct btway *w, uint64_t now) { w->seen = w->from 
 /* no USB while asleep, and after waking a plain one is given to macOS anew: both times count from there */
 static inline void btway_sleep(struct btway *w, bool down, uint64_t now) { w->asleep = down; w->seen = w->from = now; }
 
-/* asked about once a second while the real adapter of ours is there. `able`: its chip runs; `shown`: macOS sees ours */
-static inline enum btway_next btway_next(struct btway *w, uint64_t now, bool able, bool shown, enum btway_see see)
+/* asked about once a second while the real adapter of ours is there. `able`: its chip runs; `shown`: macOS sees ours; `taken`: and the
+ * service has it open. The service takes an adapter only while it starts. One that started just when a dying stick was back for a moment
+ * has that one, and nothing tells it about ours: Bluetooth stayed off until the stick was pulled (2027-01-01). So ours leaves once and
+ * comes again, which ends such a service. Once for each plain one that came or went, never with the built-in one alone */
+static inline enum btway_next btway_next(struct btway *w, uint64_t now, bool able, bool shown, bool taken, enum btway_see see)
 {
 	if (w->asleep)
 		return BTWAY_STAY;
 	if (shown) {
-		if (see != BTWAY_READY)
-			return BTWAY_STAY;
+		if (see == BTWAY_COMING) {
+			w->seen = now;
+			w->late = true;
+		}
+		if (see != BTWAY_READY) {
+			if (!w->late || now - w->seen < BTWAY_LATE_MS)
+				return BTWAY_STAY;
+			w->late = false;
+			if (taken)
+				return BTWAY_STAY;
+			btway_ask(w, now);
+			return BTWAY_HIDE;
+		}
 		btway_ask(w, now);
 		w->had = true;
 		return BTWAY_HIDE;
@@ -85,7 +100,10 @@ static inline enum btway_next btway_next(struct btway *w, uint64_t now, bool abl
 		w->from = now;
 	bool go = see == BTWAY_NONE ? now - w->seen >= (w->had ? BTWAY_GONE_MS : BTWAY_START_MS) : see == BTWAY_DEAD ? now - w->from >= BTWAY_START_MS :
 	    see == BTWAY_COMING && now - w->from >= BTWAY_COMING_MS;
-	if (go && able)
+	if (go && able) {
 		w->asked = false;
+		w->late = w->had;
+		w->seen = now;
+	}
 	return go && able ? BTWAY_SHOW : BTWAY_STAY;
 }

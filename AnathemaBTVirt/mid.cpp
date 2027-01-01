@@ -236,6 +236,7 @@ void Middle::open()
 	IOLockLock(lock);
 	if (!openedAt)
 		openedAt = virtMs();
+	held = true;
 	if (on) { btv_host_open(v, virtMs()); arm(); }
 	IOLockUnlock(lock);
 }
@@ -243,6 +244,7 @@ void Middle::close()
 {
 	LOG("the service let the adapter go");
 	IOLockLock(lock);
+	held = false;
 	if (on) { btv_host_close(v, virtMs()); arm(); }
 	IOLockUnlock(lock);
 }
@@ -403,6 +405,7 @@ bool Middle::hide(bool room)
 	IOLockLock(lock);
 	bool over = on && !btgone_left(&gone, virtMs()), next = over && waits;
 	AnathemaBTVDevice *d = over || (on && room) ? dev : nullptr;
+	bool early = !ways.had;                 /* btway_next(): not for a plain one */
 	if (next)
 		waits = false;
 	if (d) {
@@ -410,6 +413,7 @@ bool Middle::hide(bool room)
 		d->back = &gNobody;             /* its last close may come when there is a new one */
 		named = false;
 		openedAt = 0;
+		held = false;
 		setting = 0;
 		btv_host_close(v, virtMs());
 	}
@@ -422,7 +426,7 @@ bool Middle::hide(bool room)
 	if (over)
 		LOG("no adapter for %u s: ours goes too", BTGONE_MS / 1000);
 	else
-		LOG("an adapter that works without us is ready: ours makes room");
+		LOG("%s", early ? "the service never took ours, it looked too early: ours comes anew" : "an adapter that works without us is ready: ours makes room");
 	d->unplug();
 	d->terminate(kIOServiceRequired);
 	boardStays(false);
@@ -440,7 +444,7 @@ enum btway_next Middle::way()
 	enum btway_see see = plain(&aside);
 	IOLockLock(lock);
 	waits = waits || aside;
-	enum btway_next n = on && real ? btway_next(&ways, virtMs(), there && btv_known(v), dev != nullptr, see) : BTWAY_STAY;
+	enum btway_next n = on && real ? btway_next(&ways, virtMs(), there && btv_known(v), dev != nullptr, held, see) : BTWAY_STAY;
 	IOLockUnlock(lock);
 	if (n == BTWAY_SHOW)
 		LOG("ours is shown: %s", see == BTWAY_COMING ? "the other adapter doesn't get ready" : "no other adapter that works without us");

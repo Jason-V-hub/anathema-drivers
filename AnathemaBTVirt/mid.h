@@ -43,6 +43,7 @@ struct Middle : VirtBack {
 	AnathemaBTVReal *real;
 	uint8_t look;                           /* of our device, as virtMaker() */
 	bool on, there, named;                  /* named: our device carries another name for now */
+	bool held;                              /* by the service, now */
 	uint64_t openedAt;                      /* by the service, the first time */
 	struct btgone gone;
 	struct btway ways;                      /* `automatic`: ours or a plain one */
