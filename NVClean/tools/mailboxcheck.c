@@ -197,6 +197,8 @@ int main(void)
     }
     CHECK(asserted); asserted = 0;      /* RM's own word that the mutex it took is not its any more; in no other row */
     row = "a list without an end"; d = attach(c = card(NO_UUID, 1)); c->cfg[0x79] = 0x60; start(d); CHECK(last.ok && last.same && !c->commands);
+    /* the card answers, but its list reads all ones: RM goes round in the last four bytes, which point to themselves */
+    row = "a list of all ones"; d = attach(c = card(NO_UUID, 1)); for (i = 0x34; i < 256; i++) c->cfg[i] = 0xff; start(d); CHECK(last.ok && last.same && !c->commands);
     row = "still in its reset"; d = attach(c = card(NO_UUID, 1)); put(c->cfg, 0, 0xffff0001); start(d); CHECK(!last.before && !c->commands && !d->keep.kept && says("not asked"));
     put(c->cfg, 0, 0x248410de); start(d); CHECK(c->commands == 1 && d->keep.kept);
     row = "somebody holds the mutex"; d = attach(c = card(NO_UUID, 1)); put(c->cfg, 0xc4, 7);
