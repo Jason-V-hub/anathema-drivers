@@ -90,8 +90,9 @@ void xtxCopyBlock(IOService *service, const rp_result &res, unsigned id, const c
 }
 
 #include "xtx_dark.inc"
+#include "xtx_runtime.inc"
 
-const char *xtxRead(IOService *service, Regs &regs, uint8_t *bytes, rp_result &res, const XtxRanges *guardProvider)
+const char *xtxRead(IOService *service, Regs &regs, uint8_t *bytes, rp_result &res, const XtxRanges *guardProvider, bool runtime)
 {
 	rp_mmio ops = {&regs, rd, nullptr, xtxAper, sleepms, 0};
 	uint32_t mb = 0, msg = 0;
@@ -124,14 +125,23 @@ const char *xtxRead(IOService *service, Regs &regs, uint8_t *bytes, rp_result &r
 		return "profile-mismatch";
 	}
 	if (guardProvider) {
+		XtxDbOwner owner{};
+		bool captured = runtime && !PE_current_console(&owner.initial);
 		const char *guard = xtxDark(service, regs, res, mb, msg, *guardProvider);
 		service->setProperty("OffscreenGuard", guard);
+		if (runtime) {
+			char text[96]{};
+			const char *observation = !captured ? "console-unknown" :
+			    !strcmp(guard, "blank-status-only") ?
+			    xtxRuntime(regs, res, *guardProvider, mb, msg, owner, text) : "guard-not-matched";
+			service->setProperty("RuntimeDB", observation);
+		}
 		return !strcmp(guard, "idle-samples-only") ? "offscreen-observed-only" : "offscreen-refused";
 	}
 	return "profile-match-only";
 }
 
-const char *xtxInspect(IOService *service, IOService *pci, bool dark, bool vga)
+const char *xtxInspect(IOService *service, IOService *pci, bool dark, bool vga, bool runtime)
 {
 	// Never wait for mapper attachment. This property cannot establish DMA safety.
 	service->setProperty("IOMMUParentProperty", pci->getProperty("iommu-parent") ? "present" : "absent");
@@ -158,7 +168,7 @@ const char *xtxInspect(IOService *service, IOService *pci, bool dark, bool vga)
 	if (regs.base && map->getLength() >= needed * 4) {
 		auto bytes = (uint8_t *)IOMalloc(RP_DISCOVERY_TMR_SIZE);
 		auto res = (rp_result *)IOMalloc(sizeof(rp_result));
-		status = bytes && res ? xtxRead(service, regs, bytes, *res, dark ? &ranges : nullptr) : "no-memory";
+		status = bytes && res ? xtxRead(service, regs, bytes, *res, dark ? &ranges : nullptr, runtime) : "no-memory";
 		if (res) IOFree(res, sizeof(rp_result));
 		if (bytes) IOFree(bytes, RP_DISCOVERY_TMR_SIZE);
 	}

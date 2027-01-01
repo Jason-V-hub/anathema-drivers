@@ -18,7 +18,13 @@ static void PE_parse_boot_argn(const char *, char *out, size_t n) { snprintf(out
 static unsigned sleeps, allocs, frees, fail, mapped, released;
 struct PE_Video { uint64_t v_baseAddr, v_rowBytes, v_height, v_length, v_offset, v_width, v_depth; };
 static PE_Video console{0x90000001,7680,1080,0,0,1920,32};
-static int PE_current_console(PE_Video *v) { *v=console; return 0; }
+static bool moveAfterCapture, failCapture;
+static int PE_current_console(PE_Video *v) {
+    if (failCapture) { failCapture=false; return 1; }
+    *v=console;
+    if (moveAfterCapture) { moveAfterCapture=false; console.v_baseAddr+=4; }
+    return 0;
+}
 static uint32_t *flip;
 static bool changeRow;
 static void IOSleep(unsigned n) {
@@ -35,28 +41,48 @@ struct OSData {
     void *getBytesNoCopy() { return &v; }
 };
 static uint64_t expectedOffset=0x5ffff0000ULL;
-static uint32_t *changeOnRelease;
+static constexpr size_t dbBytes=524;
 struct IOMemoryMap {
     void *p; size_t n;
+    uint32_t *changeOnRelease=nullptr;
+    bool held=false;
+    uint64_t *changeConsole=nullptr;
+    uint32_t *changeOnMap=nullptr;
     uintptr_t getVirtualAddress() { return (uintptr_t)p; }
     size_t getLength() { return n; }
-    void release() { ++released; if (changeOnRelease) { *changeOnRelease ^= 1; changeOnRelease=nullptr; } }
+    void release() {
+        assert(held); held=false; ++released;
+        if (changeConsole) { *changeConsole ^= 4; changeConsole=nullptr; }
+        if (changeOnRelease) { *changeOnRelease ^= 1; changeOnRelease=nullptr; }
+    }
 };
 struct IODeviceMemory {
     UInt32 tag; uint64_t size; IOMemoryMap map;
     unsigned calls=0; bool reject=false;
     uint64_t address=0xf000000000ULL;
+    IOMemoryMap *dbMaps[2]={};
+    unsigned dbCalls=0;
     uint64_t getPhysicalAddress() { return address; }
     UInt32 getTag() { return tag; }
     uint64_t getLength() { return size; }
     IOMemoryMap *createMappingInTask(int,int,int flags,uint64_t pos,size_t n) {
         ++calls;
         assert(flags==7 && pos<=size && n<=size-pos);
-        if (tag==0x10) assert(pos==expectedOffset && n==RP_DISCOVERY_TMR_SIZE);
-        else assert(tag==0x24 && !pos && n==4*((!strcmp(boot,"xtx-dark") || !strcmp(boot,"xtx-vga"))?0x1a8ee:RP_mmMP0_SMN_C2PMSG_33+1));
-        if (reject) return nullptr;
+        const bool db=!strcmp(boot,"xtx-vga-db");
+        auto m=&map;
+        if (tag==0x10 && pos==(24560ULL<<20)-0x100000) {
+            assert(db && n==dbBytes && dbCalls<2);
+            m=dbMaps[dbCalls++];
+        } else if (tag==0x10) assert(pos==expectedOffset && n==RP_DISCOVERY_TMR_SIZE);
+        else {
+            const bool guarded=db || !strcmp(boot,"xtx-dark") || !strcmp(boot,"xtx-vga");
+            assert(tag==0x24 && !pos && n==4*(guarded?0x1a8ee:RP_mmMP0_SMN_C2PMSG_33+1));
+        }
+        if (reject || !m) return nullptr;
+        if (m->changeOnMap) { *m->changeOnMap ^= 1; m->changeOnMap=nullptr; }
+        assert(!m->held); m->held=true;
         ++mapped;
-        return &map;
+        return m;
     }
 };
 struct IOService;
@@ -96,6 +122,8 @@ struct IOService {
     char issue[32]={}; unsigned failedId=0;
     char harvestTable[16]={};
     char primary[80]={}, secondary[80]={};
+    char runtimeDB[96]={};
+    bool sawScpm=false;
     virtual bool start(IOService *) { return true; }
     OSData *getProperty(const char *s) {
         const char *keys[]={"vendor-id","device-id","revision-id","subsystem-vendor-id",
@@ -116,6 +144,8 @@ struct IOService {
         if (!strcmp(key,"IPSummary")) snprintf(summary,sizeof summary,"%s",value);
         if (!strcmp(key,"Result")) snprintf(result,sizeof result,"%s",value);
         if (!strcmp(key,"IOMMUParentProperty")) snprintf(parent,sizeof parent,"%s",value);
+        if (!strcmp(key,"RuntimeDB")) snprintf(runtimeDB,sizeof runtimeDB,"%s",value);
+        if (!strncmp(value,"scpm=",5)) sawScpm=true; // A later write must not hide a faulty publication.
     }
     void setProperty(const char *key,uint64_t value,unsigned bits) {
         if (!strcmp(key,"ProfileHWID")) { assert(bits==32); failedId=value; }
@@ -150,11 +180,11 @@ static void fixture(unsigned hubMinor=0) {
 }
 // Model the seven revisions and base counts reported by the Fedora XTX.
 // The table layout and base values are invented. No register contents are used.
-static void boardFixture(unsigned dmaRevision, bool segments=false) {
+static void boardFixture(unsigned dmaRevision, bool segments=false, unsigned mpBases=5) {
     memset(table,0,sizeof(table));
     auto b=table, ip=b+96, die=ip+80, e=die+4;
     const struct { unsigned id, major, minor, bases; } blocks[]={
-        {11,11,0,4},{42,6,0,4},{43,6,0,4},{255,13,0,5},
+        {11,11,0,4},{42,6,0,4},{43,6,0,4},{255,13,0,mpBases},
         {1,13,0,5},{271,3,2,5},{34,3,0,2}
     };
     put(b,0x1407); put(b+2,0x2821); put(b+4,1); put(b+12,96);
@@ -257,14 +287,15 @@ int main() {
     assert(!strcmp(report.secondary,"ambiguous"));
     unsigned hubpMask=0, dppMask=0;
     const char *guard="";
-    auto check=[&](const char *want,const char *arg="xtx") {
-        pci.enumerations=0; ++checks; boot=arg; allocs=frees=mapped=released=sleeps=zero.calls=five.calls=0;
-        AnathemaRadeonP0 p;
+    auto start=[&](AnathemaRadeonP0 &p,const char *want,const char *arg) {
+        pci.enumerations=0; ++checks; boot=arg;
+        allocs=frees=mapped=released=sleeps=zero.calls=five.calls=zero.dbCalls=0;
         bool ok=p.start(&pci);
+        assert(mapped==released && frees+(fail && fail<=allocs)==allocs);
         assert(!strcmp(guard,p.guard));
         if (!strcmp(guard,"blank-status-only")) {
             char expected[128];
-            auto h=[&](unsigned n){ return regs[xtxDcn+XTX_HUBP_CNTL+n*XTX_HUBP_STRIDE]; };
+            auto h=[&](unsigned n){ return zero.dbCalls ? 0xf000au+(n<<4) : regs[xtxDcn+XTX_HUBP_CNTL+n*XTX_HUBP_STRIDE]; };
             snprintf(expected,sizeof expected,
                 "sample=%u hubp=%08x,%08x,%08x,%08x otg=00000300,00000300,00000300,00000300",
                 flip ? 2u : 1u,h(0),h(1),h(2),h(3));
@@ -274,8 +305,14 @@ int main() {
             assert(!strcmp(p.clocks,expected));
         } else assert(!p.snapshot[0] && !p.clocks[0]);
         assert(ok==!!want && ok==p.published);
+        if (want) assert(p.result[0] && !strcmp(want,p.result));
+        else assert(!pci.enumerations && !five.calls && !zero.calls);
+    };
+    auto check=[&](const char *want,const char *arg="xtx") {
+        AnathemaRadeonP0 p;
+        start(p,want,arg);
+        assert(!p.sawScpm);
         if (want) {
-            assert(p.result[0] && !strcmp(want,p.result));
             if (!strcmp(want,"profile-mismatch")) {
                 assert(p.failedId==(p.blocks==6?34:42));
                 assert(!strcmp(p.issue,withTable?"harvested":"version"));
@@ -302,8 +339,7 @@ int main() {
                 assert(strstr(p.versions,"MMHUB 3.0.0") && p.summary[0]);
             }
             if (!strcmp(want,"outside-bar0")) assert(!strcmp(p.source,"none") && !p.versions[0]);
-        } else assert(!pci.enumerations && !five.calls && !zero.calls);
-        assert(mapped==released && frees+(fail && fail<=allocs)==allocs);
+        }
     };
     const char *args[]={"","off","mp0","bar2","mmindex","xtx-extra"};
     for(auto a:args) check(nullptr,a);
@@ -335,8 +371,8 @@ int main() {
     msg=0x80000000; mb=256; check("unexpected-vram"); assert(!zero.calls);
     mb=24576; zero.reject=true; check("aperture-failed"); zero.reject=false;
     zero.map.n--; check("aperture-failed"); zero.map.n++;
-    fixture(); changeOnRelease=&msg; check("unstable-status"); msg=0x80000000;
-    changeOnRelease=&mb; check("unstable-status"); mb=24576;
+    fixture(); zero.map.changeOnRelease=&msg; check("unstable-status"); msg=0x80000000;
+    zero.map.changeOnRelease=&mb; check("unstable-status"); mb=24576;
     fixture();
     rp_result parsed{};
     assert(!rp_parse_discovery(table,sizeof table,&parsed,nullptr,0));
@@ -437,6 +473,116 @@ int main() {
         check(!strcmp(expected,"idle-samples-only")?"offscreen-observed-only":"offscreen-refused","xtx-vga");
         guard="";
     };
+    auto runtimeDBTests=[&]() {
+        // Only the WideLab blank-status-only case gets this synthetic MP0 and DB.
+        boardFixture(0,true);
+        auto mp=table+180+3*24; // Three four-base entries precede MP0.
+        assert(mp[0]==255 && !mp[1] && mp[3]==5);
+        auto put32=[](uint8_t *p,uint32_t x) { put(p,x); put(p+2,x>>16); };
+        auto checksum=[] {
+            put(table+14,sum(table+96,table[16]+256*table[17]));
+            put(table+8,sum(table+10,table[10]+256*table[11]-10));
+        };
+        put32(mp+8,0x16000); checksum();
+        auto &loader=regs[0x16063], &counter=regs[0x16091];
+        const auto oldLoader=loader, oldCounter=counter;
+        assert(msg==0x80000000 && mb==24560 && zero.size==(32ULL<<30) && pci.command==2);
+        loader=0x80000000; counter=0;
+        auto domain=[](unsigned n) -> uint32_t & {
+            return regs[xtxDcn+XTX_DOMAIN_PG_STATUS+n*XTX_DOMAIN_STRIDE];
+        };
+        auto &pipe=regs[xtxDcn+dbPipeDisable], &request=regs[xtxDcn+dbIpRequest];
+        auto oldPipe=pipe, oldRequest=request;
+        pipe=0x10000; request=1;
+        uint32_t oldDomains[XTX_PIPES];
+        for (unsigned n=0;n<XTX_PIPES;n++) {
+            oldDomains[n]=domain(n); domain(n)=0x10000000;
+        }
+
+        alignas(4) uint8_t data[2][dbBytes]={};
+        for (auto &d:data) {
+            put32(d,0x01000ed5); put(d+4,1);
+            put32(d+8,6); put(d+12,520); put(d+14,4);
+            put32(d+520,0x40000000);
+        }
+        IOMemoryMap copies[2]={{data[0],dbBytes},{data[1],dbBytes}};
+        for (unsigned i=0;i<2;i++) zero.dbMaps[i]=&copies[i];
+        auto db=[&](unsigned attempts,bool success=false,const char *expected="blank-status-only",
+                    const char *result="offscreen-refused") {
+            AnathemaRadeonP0 p;
+            guard=expected;
+            start(p,result,"xtx-vga-db");
+            guard="";
+            assert(zero.dbCalls==attempts && p.sawScpm==success);
+            if (success) assert(!strcmp(p.runtimeDB,"scpm=40000000 boot=absent issue=unknown"));
+            if (!strcmp(result,"profile-mismatch")) assert(p.failedId==255);
+        };
+        // Even with the complete fixture, only the exact opt-in may map the DB.
+        check(nullptr,"xtx-vga-db-x");
+        check("profile-match-only"); dark("apu-absent"); vga("blank-status-only");
+        failCapture=true; db(0); assert(!failCapture);
+        moveAfterCapture=true; db(0); assert(!moveAfterCapture); console.v_baseAddr-=4;
+        db(2,true);
+        for (unsigned i=0;i<2;i++) {
+            zero.dbMaps[i]=nullptr; db(i+1); zero.dbMaps[i]=&copies[i];
+            copies[i].p=nullptr; db(i+1); copies[i].p=data[i];
+            --copies[i].n; db(i+1); ++copies[i].n;
+            copies[i].p=data[i]+1; db(i+1); copies[i].p=data[i];
+            for (auto field:{&console.v_baseAddr,&console.v_rowBytes,&console.v_height,
+                             &console.v_width,&console.v_length,&console.v_depth,&console.v_offset}) {
+                auto old=*field;
+                copies[i].changeConsole=field; db(i+1);
+                assert(*field==(old^4)); *field=old;
+            }
+            // Change live state on release of either copy, including the last.
+            for (auto word:{&pci.props[1].v,&pci.hi,&pci.bar5,&pci.command,&mb,&msg,&loader,&counter,
+                            &desktop.lo,&desktop.props[0].v,&domain(0),&domain(3),&pipe,&request,
+                            &regs[xtxDcn+dbDomainConfig],&regs[xtxDcn+dbDomainConfig+3*XTX_DOMAIN_STRIDE],
+                            &regs[xtxDcn+XTX_HUBP_CNTL],&regs[xtxDcn+XTX_OTG_CONTROL+3*XTX_OTG_STRIDE]}) {
+                auto old=*word;
+                copies[i].changeOnMap=word; db(i+1);
+                assert(*word==(old^1)); *word=old;
+                copies[i].changeOnRelease=word; db(i+1);
+                assert(*word==(old^1)); *word=old;
+            }
+        }
+        data[1][520]^=1; db(2); data[1][520]^=1;
+        for (auto &d:data) put32(d+520,~0u);
+        db(1);
+        for (auto &d:data) put32(d+520,0x40000000);
+        // Identical but malformed header, count, type, offset or size.
+        for (unsigned at:{0u,4u,8u,12u,14u}) {
+            for (auto &d:data) d[at]^=1;
+            db(1);
+            for (auto &d:data) d[at]^=1;
+        }
+
+        apus=0; db(0,false,"vga-absent"); apus=1;
+        ++pci.hi; db(0,false,"","xtx-bar-stale"); --pci.hi;
+        pci.command=6; db(0); pci.command=2;
+        --zero.size; db(0); ++zero.size;
+        const auto oldOffset=expectedOffset;
+        mb=24576; expectedOffset=(24576ULL<<20)-65536; db(0);
+        mb=24560; expectedOffset=oldOffset;
+        for (auto word:{&msg,&loader,&counter}) { *word^=1; db(0); *word^=1; }
+        mp[8]^=1; checksum(); db(0); mp[8]^=1;
+        for (unsigned at:{0u,2u,4u,5u,6u}) { // ID, instance and version
+            mp[at]^=1; checksum(); db(0,false,"","profile-mismatch"); mp[at]^=1;
+        }
+        exclusions(0,0);
+        auto harvest=table+table[28]+256*table[29];
+        put(harvest+8,255); put(table+30,sum(harvest,8+32*4)); checksum();
+        db(0,false,"","profile-mismatch");
+        for (unsigned bases:{4u,6u}) {
+            boardFixture(0,true,bases); put32(mp+8,0x16000); checksum(); db(0);
+        }
+
+        zero.dbMaps[0]=zero.dbMaps[1]=nullptr;
+        for (unsigned n=0;n<XTX_PIPES;n++) domain(n)=oldDomains[n];
+        pipe=oldPipe; request=oldRequest;
+        loader=oldLoader; counter=oldCounter;
+        boardFixture(0,true);
+    };
     vga("vga-absent");
     desktop.props[0].v=0x1234; desktop.props[1].v=0x1111;
     desktop.lo=0x80000008; igpu.address=0x80000000; igpu.size=16ULL<<20;
@@ -468,6 +614,7 @@ int main() {
         regs[xtxDcn+XTX_HUBP_CNTL+n*XTX_HUBP_STRIDE]=0xf000a+(n<<4);
         regs[xtxDcn+XTX_OTG_CONTROL+n*XTX_OTG_STRIDE]=0x300;
     }
+    runtimeDBTests();
     vga("blank-status-only");
     checkPower();
     auto fault=[&](unsigned off,unsigned value,const char *issue) {

@@ -15,6 +15,11 @@ if "${CXX:-c++}" -std=gnu++17 -DRADEON_P0_XTX_ONLY=1 -I. -I"$tmp" -fsyntax-only 
 fi
 grep -q 'XTX P0 requires the aperture-only build' "$tmp/err"
 
+"${CC:-cc}" -std=c11 "${flags[@]}" host-tests/xtx_runtime_db.c -o "$tmp/runtime-c"
+"$tmp/runtime-c"
+"${CXX:-c++}" -x c++ -std=c++17 "${flags[@]}" host-tests/xtx_runtime_db.c -o "$tmp/runtime-cpp"
+"$tmp/runtime-cpp"
+
 extra=()
 if [[ -n ${ASIC_REG:-} ]]; then extra=(-DCHECK_GC -I"$ASIC_REG"); fi
 "${CXX:-c++}" -std=gnu++17 "${flags[@]}" "${extra[@]}" host-tests/xtx_sdma_status.cpp "$tmp/probe.o" -o "$tmp/status"
