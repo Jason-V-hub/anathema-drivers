@@ -72,6 +72,7 @@ jobs:
           bash tests/run_xtx_guard.sh
           bash tests/run_xtx_fw_files.sh
           SANITIZE=1 bash tests/run_xtx_c8_bridge.sh
+          SANITIZE=1 bash tests/run_xtx_vnode.sh
           bash tests/run_scanout.sh
           SANITIZE=1 bash tests/run_xtx_sdma.sh
           sh user/vktest/test_xtx.sh
