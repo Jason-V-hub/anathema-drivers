@@ -28,7 +28,7 @@ class AnathemaFirmwareDark : public IOService
 	IOFramebuffer *fb;              // the firmware has one picture, so there is one
 	IOMemoryMap *map;
 	AsleepPaint paint;
-	static const uint32_t kTurnMS = 20, kPauseMS = 2;
+	static const uint32_t kTurnMS = 20;
 	static const uint64_t kWakeNS = 500000000ull, kFullNS = 50000000ull;
 
 	volatile uint8_t *mem() { return (volatile uint8_t *)map->getVirtualAddress(); }
@@ -127,11 +127,10 @@ void AnathemaFirmwareDark::tick(OSObject *me, IOTimerEventSource *t)
 	AnathemaFirmwareDark *d = (AnathemaFirmwareDark *)me;
 	if (!d->map || !d->paint.more()) return;
 	const bool first = !d->paint.all();
-	const uint64_t t0 = darkNS();
-	while (d->paint.step(d->mem(), darkNS) && darkNS() - t0 < kTurnMS * 1000000ull) { }
+	const uint32_t ms = d->paint.turn(d->mem(), darkNS, kTurnMS * 1000000ull);
 	if (first && d->paint.all()) IOLog("AnathemaFirmwareDark: black, %llu us by the quickest step\n", d->paint.pictureNS() / 1000);
-	// the second pass later: what WindowServer had begun is drawn by then
-	if (d->paint.more()) t->setTimeoutMS(first && d->paint.all() ? 1000 : kPauseMS);
+	// the next pass later: what WindowServer had begun is drawn by then
+	if (ms) t->setTimeoutMS(ms);
 }
 
 IOReturn AnathemaFirmwareDark::state(OSObject *me, void *to, void *, void *, void *)
@@ -143,7 +142,7 @@ IOReturn AnathemaFirmwareDark::state(OSObject *me, void *to, void *, void *, voi
 		if (d->paint.active()) return kIOReturnSuccess;
 		uint32_t row = 0;
 		const uint64_t bytes = d->picture(&row);
-		d->paint.begin(bytes, row, 2);
+		d->paint.begin(bytes, row, 4);
 		if (d->paint.active()) d->timer->setTimeoutMS(1);
 		return kIOReturnSuccess;
 	}

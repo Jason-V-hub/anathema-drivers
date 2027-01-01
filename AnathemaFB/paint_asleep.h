@@ -35,13 +35,22 @@ public:
 	bool more() const { return pass < passes; }
 	bool all() const { return pass != 0; }         // everything was painted once
 	uint64_t pictureNS() const { return quick == ~0ull ? 0 : quick * ((bytes + kPaintStep - 1) / kPaintStep); }     // by the quickest step
-	// One step. A second pass is for a frame that was still on its way during the first
+	// One step, true: this pass goes on. A second pass is for a frame that was still on its way during the first: later, not at once
 	template <class Now> bool step(volatile uint8_t *p, Now now)
 	{
 		if (!more()) return false;
 		paint(p, at, now);
 		if ((at += size(at)) >= bytes) { at = 0; pass++; }
-		return more();
+		return at != 0;
+	}
+	// As much as fits into turnNS. Returns after how many milliseconds to go on, 0: done
+	template <class Now> uint32_t turn(volatile uint8_t *p, Now now, uint64_t turnNS)
+	{
+		static const uint32_t gap[] = { 60, 250, 1000 };      // between the passes
+		const uint64_t t0 = now();
+		const uint32_t was = pass;
+		while (step(p, now) && now() - t0 < turnNS) { }
+		return !more() ? 0 : pass == was ? 2 : gap[pass - 1 < 2 ? pass - 1 : 2];
 	}
 	// The display is about to be lit. First what was never painted, then everything if that takes at most fullNS (0: never), else what
 	// does not look black. At most limitNS (and one step). Returns how many bytes may still hold the old picture

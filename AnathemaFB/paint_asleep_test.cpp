@@ -12,12 +12,25 @@ static uint64_t lit() { uint64_t n = 0; for (uint64_t i = 0; i < kB; i++) n += m
 static uint64_t sleepFor(AsleepPaint &a, uint64_t ns)          // as the drivers do it
 {
 	const uint64_t t0 = clk; a.begin(kB, 5120, 2);
-	while (a.more() && clk - t0 < ns) { a.step(m, tick); clk += 2000000; }
+	while (a.more() && clk - t0 < ns) clk += a.turn(m, tick, 20000000) * 1000000ull;
 	return clk - t0;
+}
+// one frame more, drawn a while after the picture was made black: it doesn't stay until the wake
+static void lateFrame()
+{
+	AsleepPaint a; perStep = 10000;
+	memset(m, 7, kB); a.begin(kB, 5120, 4);
+	uint32_t wait = a.turn(m, tick, 20000000);
+	CHECK(!lit() && wait >= 50);
+	for (uint32_t t = 0; wait && t < 300; t += wait) { clk += wait * 1000000ull; wait = a.turn(m, tick, 20000000); }
+	memset(m, 7, kB);
+	while (wait) { clk += wait * 1000000ull; wait = a.turn(m, tick, 20000000); }
+	CHECK(!lit() && !a.more());
 }
 int main()
 {
 	m = (uint8_t *)malloc(kB + 64); memset(m + kB, 5, 64);
+	lateFrame();
 	for (uint64_t ms : { 0, 20, 200 }) {
 		perStep = ms * 1000000; AsleepPaint a;
 		memset(m, 7, kB); sleepFor(a, 60000000000ull);
@@ -25,7 +38,7 @@ int main()
 		const uint64_t t0 = clk; CHECK(!a.wake(m, [] { return clk; }, kClearNS, 0) && clk == t0 && !lit());     // nothing left to do
 		// a frame drawn late: all of it, and one window of 24 x 24 pixels anywhere
 		for (int k = 0; k < 200; k++) {
-			a.begin(kB, 5120, 1); while (a.step(m, [] { return clk; })) { }
+			a.begin(kB, 5120, 1); while (a.more()) a.step(m, [] { return clk; });
 			const int x = (k * 631) % 1256, y = (k * 97) % 776;
 			for (int r = 0; r < 24; r++) memset(m + (y + r) * 5120 + x * 4, 9, 96);
 			CHECK(!a.wake(m, [] { return clk; }, kClearNS, 0)); CHECK(lit() < 24 * 96);
