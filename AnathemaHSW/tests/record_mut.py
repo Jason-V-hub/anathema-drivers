@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Take the rules for trying the chip again out of the record one by one: record_test must fail each time. usage: record_mut.py"""
+"""Take the rules for trying the chip again out of the record one by one: record_test must fail each time. usage: record_mut.py [NUMBER...]"""
 import os, shutil, subprocess, sys, tempfile
 from pathlib import Path
 K = Path(__file__).resolve().parent.parent.parent
@@ -34,6 +34,7 @@ M = [
     (W, "t - *from >= kAccelSomeNs", "true"),
 ]
 missed = 0
+if len(sys.argv) > 1: M = [m for i, m in enumerate(M, 1) if str(i) in sys.argv[1:]]
 for f, old, new in M:
     with tempfile.TemporaryDirectory(dir=os.getenv("TMPDIR")) as t:
         t = Path(t)

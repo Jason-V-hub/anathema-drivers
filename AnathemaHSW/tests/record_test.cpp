@@ -95,10 +95,10 @@ int main()
 	fresh(); CHECK(start(Good) == kAccelUse); fresh(); drive->there = true; CHECK(start(Good) == kAccelUse); fresh(); start(Fault); start(Fault); memset(drive, 0, sizeof *drive); CHECK(start(Good) == kAccelUse);
 	fresh(); drive->fails = EROFS; CHECK(start(Good) == kAccelNoRecord);
 	// numbers nobody wrote
-	struct { const char *a, *b; int most; } odd[] = {{"again 4", "again 9999999999999999999", 24}, {"again 4", "again -1", -1}, {"again 4", "again", -1}, {"again 4", "again x", -1}, {"step 3", "step 4294967299", 3}, {"step 3", "step 99", 3}, {"bad 0", "bad 7", -1}, {"state off", "state of", 0}};
+	struct { const char *a, *b; int most; } odd[] = {{"again 4", "again 9999999999999999999", 24}, {"again 4", "again -1", -1}, {"again 4", "again", -1}, {"again 4", "again x", -1}, {"again 4", "again 3x", -1}, {"step 3", "step 4294967299", 3}, {"step 3", "step 99", 3}, {"bad 0", "bad 7", -1}, {"state off", "state of", 0}};
 	for (auto &o : odd) {
 		fresh(); start(Fault); start(Fault); char *at = strstr(drive->file, o.a), rest[512]; CHECK(at); strcpy(rest, at + strlen(o.a)); strcpy(at, o.b); strcat(at, rest);
-		CHECK(until(Good) == o.most);
+		CHECK(until(Good) == o.most && sh->failures <= 5 && (o.most >= 0 || sh->use == kAccelStaysOff));
 	}
 	fresh(); start(Fault); start(Dies); { char *at = strstr(drive->file, "again 0"); CHECK(at && has("state trying\n")); at[6] = '5'; CHECK(until(Good) == -1); }          // a start that died, and a rest with it
 	// rubbish, a byte of it or a whole sector, in any state: every start ends, and there are never more than two dead ones
@@ -126,6 +126,7 @@ int main()
 			else accelServerThere(r, false, false);
 		}
 	}
+	{ AccelRecord r; r.state = kAccelOff; r.step = 3; r.again = 1; CHECK(!accelRested(r) && r.again == 1); r.again = 0; CHECK(!accelRested(r) && !r.again); }         // counted once too often: still tried at the next start
 	{	// what a good start in software is: one WindowServer for three minutes
 		uint64_t seen = 0, from = 0; IntelDesk n = {}; const uint64_t s = 1000000000ull;
 		for (uint64_t t = 1; t < 900; t++) CHECK(!hswDeskRested(&seen, &from, n, t * s));
