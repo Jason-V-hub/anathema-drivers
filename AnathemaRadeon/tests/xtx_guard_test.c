@@ -1025,6 +1025,84 @@ blank_recheck_changes(struct xtx_blank_snapshot b)
 	assert(!xtx_blank_recheck(&a, &b, &c));
 }
 
+/* Check continuity after the first paired observation. Even individually
+ * valid later records can belong to a different card or reset epoch. */
+static void
+series_test(struct xtx_blank_record a, struct xtx_blank_record b, struct xtx_blank_record c,
+    struct xtx_memory_record second, struct xtx_memory_record third)
+{
+	struct xtx_blank_series fresh, seed, s;
+	struct xtx_blank_record r = c;
+	struct xtx_memory_record m = third;
+	++r.sequence;
+	++m.sequence;
+	memset(&fresh, 0, sizeof fresh);
+	seed = fresh;
+	assert(xtx_blank_begin(&seed, &a, &b, &c, &second, &third));
+	assert(!xtx_blank_begin(NULL, &a, &b, &c, &second, &third));
+	assert(!xtx_blank_advance(NULL, &r, &m));
+	s = fresh;
+	assert(!xtx_blank_advance(&s, &r, &m));
+	assert(!xtx_blank_begin(&s, &a, &b, &c, &second, &third));
+	s = fresh;
+	assert(!xtx_blank_begin(&s, &a, &b, &c, &third, &second));
+	assert(!xtx_blank_advance(&s, &r, &m));
+	s = seed;
+	assert(!xtx_blank_begin(&s, &a, &b, &c, &second, &third));
+	assert(!xtx_blank_advance(&s, &r, &m));
+	s = seed;
+	assert(!xtx_blank_advance(&s, NULL, &m));
+	s = seed;
+	assert(!xtx_blank_advance(&s, &r, NULL));
+
+	/* The cursor owns a copy. Reusing input storage must not change
+	 * the previous sample that a later one is checked against. */
+	s = seed;
+	struct xtx_blank_record next = r;
+	struct xtx_memory_record mem = m;
+	for (unsigned i = 0; i < 8; ++i) {
+		assert(xtx_blank_advance(&s, &next, &mem));
+		++next.sequence;
+		++mem.sequence;
+	}
+	assert(!xtx_blank_advance(&s, &r, &m));
+	assert(!xtx_blank_advance(&s, &next, &mem));
+
+#define BREAK_SERIES(change) do { \
+	s = seed; next = r; mem = m; \
+	change; \
+	assert(!xtx_blank_advance(&s, &next, &mem)); \
+	assert(!xtx_blank_advance(&s, &r, &m)); \
+	assert(!xtx_blank_begin(&s, &a, &b, &c, &second, &third)); \
+} while (0)
+	BREAK_SERIES(++next.session; ++mem.session);
+	BREAK_SERIES(++next.device; ++mem.device);
+	BREAK_SERIES(++next.sequence; ++mem.sequence);
+	BREAK_SERIES(--next.sequence; --mem.sequence);
+	BREAK_SERIES(++next.display.owner; ++mem.owner);
+	BREAK_SERIES(++next.display.epoch; ++mem.epoch);
+	BREAK_SERIES(++next.display.desktop_owner; ++mem.desktop_owner);
+	BREAK_SERIES(mem.sample.memory.boot_fb += MIB; assert(xtx_blank_matches(&next, &mem)));
+	BREAK_SERIES(mem.sample.memory.bar0 += 32768 * MIB; assert(xtx_blank_matches(&next, &mem)));
+	BREAK_SERIES(--mem.sequence);
+	BREAK_SERIES(--next.sequence);
+	BREAK_SERIES(mem.sample.valid = 0);
+	BREAK_SERIES(s.memory.sample.valid = 0);
+	BREAK_SERIES(++s.memory.epoch);
+	BREAK_SERIES(++s.memory.sequence);
+	BREAK_SERIES(s.last.sequence = s.memory.sequence = 2; next.sequence = mem.sequence = 3);
+	BREAK_SERIES(s.last.session = s.memory.session = next.session = mem.session = 0);
+	BREAK_SERIES(s.last.device = s.memory.device = next.device = mem.device = 0);
+	BREAK_SERIES(s.last.sequence = s.memory.sequence = UINT64_MAX; next.sequence = mem.sequence = 0);
+	for (unsigned n = 0; n < XTX_PIPES; ++n) {
+		BREAK_SERIES(next.display.clocks[n] &= ~1u);
+		BREAK_SERIES(next.display.dpp[n] &= ~(uint32_t)XTX_DPP_CLOCK_ENABLE);
+		BREAK_SERIES(next.display.controls.hubp[n] &= ~1u; mem.sample.controls.hubp[n] &= ~1u);
+		BREAK_SERIES(next.display.controls.otg[n] |= 1u; mem.sample.controls.otg[n] |= 1u);
+	}
+#undef BREAK_SERIES
+}
+
 /* Two independent successful offscreen captures must match the two
  * post-transition display records. Never infer a match from validity. */
 static void
@@ -1075,6 +1153,7 @@ paired_records(struct xtx_blank_snapshot after)
 		}
 	}
 	assert(xtx_blank_correlated(&a, &b, &c, &second, &third));
+	series_test(a, b, c, second, third);
 	assert(!xtx_blank_correlated(&a, &b, &c, &third, &second));
 	assert(!xtx_blank_correlated(&a, &b, &c, &second, &second));
 	x = second;

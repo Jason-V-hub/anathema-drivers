@@ -137,4 +137,49 @@ xtx_blank_correlated(const struct xtx_blank_record *a, const struct xtx_blank_re
 	    xtx_blank_matches(b, second) && xtx_blank_matches(c, third) &&
 	    xtx_offscreen_stable(&second->sample, &third->sample);
 }
+
+/* Keep a caller-owned cursor over an offline trace. A new trace starts
+ * with a zeroed cursor. A duplicate, gap or mismatch ends this one.
+ * The cursor never establishes the provenance of the input records. */
+struct xtx_blank_series {
+	struct xtx_blank_record last;
+	struct xtx_memory_record memory;
+	int tracking;
+};
+
+static inline int
+xtx_blank_begin(struct xtx_blank_series *s, const struct xtx_blank_record *a,
+    const struct xtx_blank_record *b, const struct xtx_blank_record *c,
+    const struct xtx_memory_record *second, const struct xtx_memory_record *third)
+{
+	if (!s) return 0;
+	if (s->tracking || !xtx_blank_correlated(a, b, c, second, third)) {
+		s->tracking = -1;
+		return 0;
+	}
+	s->last = *c;
+	s->memory = *third;
+	s->tracking = 1;
+	return 1;
+}
+
+static inline int
+xtx_blank_advance(struct xtx_blank_series *s, const struct xtx_blank_record *r,
+    const struct xtx_memory_record *m)
+{
+	if (!s) return 0;
+	const struct xtx_blank_record *p = &s->last;
+	if (s->tracking != 1 || !r || !m || !p->session || !p->device ||
+	    p->sequence < 3 || p->sequence == UINT64_MAX || r->sequence != p->sequence + 1 ||
+	    r->session != p->session || r->device != p->device ||
+	    xtx_blank_compare(&p->display, &r->display, 0) != XTX_BLANK_OBSERVED ||
+	    !xtx_blank_matches(p, &s->memory) || !xtx_blank_matches(r, m) ||
+	    !xtx_offscreen_stable(&s->memory.sample, &m->sample)) {
+		s->tracking = -1;
+		return 0;
+	}
+	s->last = *r;
+	s->memory = *m;
+	return 1;
+}
 #endif
