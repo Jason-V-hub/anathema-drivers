@@ -244,6 +244,7 @@ struct Hgt {
 	uint64_t silentNs;                  // the chip hasn't answered since then, with something on the ring
 	uint64_t deafNs;                    // it doesn't wake from its rest, since then
 	uint32_t silences, again;           // how often it was silent or a write to it was lost; how often it was told of what is on the ring once more
+	uint64_t againNs;                   // since when it has been told of the same again
 	bool unbound;                       // entries of the chip's address table were written and didn't get there
 	HgtSpace *twice;                    // its directory wasn't loaded right: it gets one more try
 	HgtSpace *residue;                  // whose data may still be in the execution units; HGT_NOBODY: of someone who is gone

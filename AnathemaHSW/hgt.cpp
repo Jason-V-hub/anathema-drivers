@@ -1495,9 +1495,12 @@ static bool unheard(Hgt *h)
 		if (h->waitNs > t) h->waitNs = t;
 		h->silentNs = 0;
 	}
-	if (h->again == 3 || !unknown(h)) return false;
-	LOG(h, "client %u: the chip doesn't know of its job (tail %x, not %x): told again", h->cur ? h->cur->idx : 0, rd(h, RING_TAIL), h->tail);
-	h->again++;
+	// As long as a silence may last, not a number of times: while writes get lost the repeats do too, and three were over after 0.3 s. Then WindowServer was stopped for a job that the idle
+	// engine never had (HD 4600, 2027-01-01). No client can write what `unknown` reads, so none gets more time by it
+	if (!unknown(h)) { if (h->again > 3) LOG(h, "the chip knows of its job after %u times", h->again); h->again = 0; return false; }
+	if (!h->again) h->againNs = t;
+	if (t - h->againNs > HGT_BACK_MS * 1000000ull) return false;
+	if (++h->again <= 3) LOG(h, "client %u: the chip doesn't know of its job (tail %x, not %x): told again", h->cur ? h->cur->idx : 0, rd(h, RING_TAIL), h->tail);
 	sendAgain(h);
 	h->startNs = h->issueNs = t;
 	if (h->waitNs) h->waitNs = t;

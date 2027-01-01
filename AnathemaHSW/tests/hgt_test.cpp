@@ -192,6 +192,20 @@ int main(int argc, char **)
 		if (over) continue;
 		ca.store(0x10800, 3); CHECK(!ca.go(&q)); r.run(); CHECK(ca.p()[512] == 3 && !a->dead);
 	}
+	// The same with registers that answer, with what they said before or with any number, while what is written is lost: every repeat of the job's hand-over during that time is lost too
+	// (HD 4600, 2027-01-01: three repeats were all it got, then WindowServer was stopped for a job the idle engine never had)
+	for (uint32_t kind : {4u, 0u}) for (uint32_t ms : {30u, 1000u, 3500u, 8000u}) for (uint32_t seed = 1; seed < (kind ? 2 : 8); seed++) for (int who = 0; who < 3; who++) {
+		Rig r(v); HgtSpace *a = open(r), *b = open(r); uint64_t q;
+		Buf ca(r, a, 0x10000, 1), cb(r, b, 0x10000, 1);
+		cb.store(0x10800, 1); cb.go(&q); r.run(); ca.store(0x10800, 1); ca.go(&q); r.run();
+		r.s.wildKind = kind; r.s.wildSeed = seed * 7919; r.s.wildAll = true; r.s.wildIn = 1; const uint64_t t0 = r.s.t; r.s.wildUntil = t0 + ms * 1000000ull;
+		if (who != 1) { ca.store(0x10800, 2); CHECK(!ca.go(&q)); }
+		if (who) { cb.store(0x10800, 2); CHECK(!cb.go(&q)); }
+		r.run(); const uint64_t took = (r.s.t - t0) / 1000000;
+		const bool fine = !r.h->lost && !a->dead && !b->dead && !r.h->st.hangs && (who == 1 || ca.p()[512] == 2) && (!who || cb.p()[512] == 2);
+		if (v || !fine) printf("  writes lost for %u ms, kind %u seed %u, who %d: %s after %lu ms, dead %d %d, hangs %llu, says %u %u\n", ms, kind, seed, who, r.h->lost ? "given up" : "goes on", took, a->dead, b->dead, (unsigned long long)r.h->st.hangs, ca.p()[512], cb.p()[512]);
+		CHECK(fine && took <= ms + 2500 && !r.s.violations);
+	}
 	for (uint32_t kind : {1u, 2u}) for (uint32_t ms : {0u, 2000u, 8000u}) {       // a job that never ends is stopped all the same, the silence doesn't count, and whoever waited goes on
 		Rig r(v); HgtSpace *a = open(r), *b = open(r); uint64_t q; Buf ca(r, a, 0x10000, 1), cb(r, b, 0x10000, 1);
 		ca.put({MI(OP_BATCH_START, 0) | MI_BATCH_PPGTT, 0x10000}); ca.go(&q); const uint64_t t0 = r.s.t; hgtPump(r.h.get()); cb.store(0x10800, 2); cb.go(&q);
