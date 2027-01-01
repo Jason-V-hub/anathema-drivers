@@ -586,7 +586,23 @@ int main() {
             mp[at]^=1; checksum(); db(0,false,"","profile-mismatch"); mp[at]^=1;
         }
         auto harvest=table+table[28]+256*table[29];
-        put(harvest+8,255); put(table+30,sum(harvest,8+32*4)); checksum();
+        auto exclude=[&](unsigned id, unsigned instance) {
+            put(harvest+8,id); harvest[10]=instance;
+            put(table+30,sum(harvest,8+32*4)); checksum();
+        };
+        // A parsed table can still exclude the DCN or MMHUB we need.
+        for (unsigned id:{271u,34u}) {
+            exclude(id,0);
+            for (const char *arg:{"xtx-dark","xtx-vga","xtx-vga-db"}) {
+                AnathemaRadeonP0 p;
+                start(p,"profile-mismatch",arg);
+                assert(!strcmp(p.harvestTable,"parsed") && !strcmp(p.issue,"harvested"));
+                assert(p.failedId==id && !p.runtimeDB[0] && !p.sawScpm && !zero.dbCalls && !sleeps);
+            }
+            exclude(id,1); // A different instance must not hide instance zero.
+            db(2,true);
+        }
+        exclude(255,0);
         db(0,false,"","profile-mismatch");
         for (unsigned bases:{4u,6u}) {
             displayFixture(true,bases); put32(mp+8,0x16000); checksum(); db(0);
