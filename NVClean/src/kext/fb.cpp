@@ -1620,6 +1620,7 @@ struct SleepIo {
     void away()
     {
         mk_log("wake: the card does not answer; the screen stays dark until it does");
+        card->gpu->wasAway();
         persist_result("away after a sleep");
         lookAgain();
     }

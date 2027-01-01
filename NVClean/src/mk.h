@@ -130,6 +130,7 @@ mk_pci *mk_pci_find(uint32_t domain, uint8_t bus, uint8_t dev, uint8_t fn);
 void mk_pci_put(mk_pci *p);
 /* width in bytes: 1, 2 or 4; off must be aligned to it */
 uint32_t mk_pci_read(mk_pci *p, uint32_t off, int width);
+uint32_t mk_pci_read_untold(mk_pci *p, uint32_t off);      /* a dword whose value stays out of the record: a serial number */
 void mk_pci_write(mk_pci *p, uint32_t off, uint32_t val, int width);
 
 uint8_t mk_inb(uint16_t port);
@@ -221,6 +222,18 @@ enum {
     NVC_FAMILY_AD10X,           /* Ada AD102..AD107: as Ampere, with its own start programs and classes; no card has run, opt-in */
 };
 
+/* What the card's PCI mailbox said, kept over its starts (src/nvos/mailbox.h). One for each NVCleanGPU, so two cards never share one and a card
+ * that is attached anew begins without. */
+typedef struct { uint32_t id, revision, subsystem, boot0, serial[2]; } nvc_card_marks;
+typedef struct {
+    nvc_card_marks card;            /* of which card: compared at every start */
+    int kept;                       /* it gave no UUID there, with this status */
+    uint32_t status;
+    uint8_t uuid[16];               /* of the last start, only for the log's "the same" */
+    int uuid_known;
+} nvc_mailbox_keep;
+void nvc_mailbox_forget(nvc_mailbox_keep *k, const char *why);
+
 /* The GPU as the kext sees it: filled by the kext before nvc_gpu_start. */
 typedef struct {
     mk_pci *pci;
@@ -233,6 +246,7 @@ typedef struct {
     uint32_t boot42;                            /* NV_PMC_BOOT_42 as read for the family (0: Turing, by device ID) */
     int headless;                               /* no outputs (PCI class 3D controller): the boot screen is another card's */
     uint64_t bar1_reach;                        /* bytes from BAR1's start the CPU can reach (bridge, address width) */
+    nvc_mailbox_keep *mailbox;                  /* lives as long as the card is attached; 0: nothing is kept */
 } nvc_gpu_desc;
 
 /* Which family the card is (fills d->family and d->boot42) and whether this build may drive it. Turing is told by its

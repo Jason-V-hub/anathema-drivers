@@ -262,6 +262,8 @@ The mock card needs no firmware files, so a run on the mock does not notice when
 | `nvc_gputest_fault=1` | only with `nvc_gputest=3` or `4`: a last step in which the GPU reads where nothing is mapped. RM has to kill that channel, and a new one has to work |
 | `nvc_gputest_delay=S` | how long after the display came up the test starts (default 40 s, at most 600) |
 | `nvc_panicwait=S` | after a panic during the start, hold the restart for S seconds so that its text can be photographed (default 60) |
+| `nvc_mailbox=0` | for comparing only: the card's PCI mailbox is not asked before the GSP starts, and no answer is kept. NVIDIA's resource manager then asks it itself with the GSP running, which takes 1.5 to 1.9 s at every start on an RTX 3070 in a VM (src/nvos/mailbox.h) |
+| `nvc_uuidsum=1` | logs 16 bits of the card's UUID, to compare it over restarts; the UUID itself is never logged |
 | `nvc_sleep=1` | not yet seen to work on a card (rtx 3070 in a VM: the card did not start at the wake, for want of contiguous memory; cured since, host tests only): lets the machine sleep when the processor draws the desktop (`nvc_accel=0`); the card is stopped before and started as at boot afterwards. Without it the card keeps the machine awake |
 | `nvc_sleep=2` | simulated card only, never tried on a real one: lets the machine sleep with the card drawing the desktop, NVIDIA's own way; programs and their video memory stay (docs/DISPLAY-CHANGES.md, Sleep and wake) |
 | `nvc_linger=S` | keep writing the record for S seconds after the start (default 120) |

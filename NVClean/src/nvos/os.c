@@ -12,6 +12,7 @@
  */
 #include "nvos.h"
 #include "sema.h"
+#include "mailbox.h"
 
 NvU64  os_page_size     = 4096;
 NvU64  os_max_page_size = 4096;
@@ -420,9 +421,9 @@ void *NV_API_CALL os_pci_init_handle(NvU32 domain, NvU8 bus, NvU8 slot, NvU8 fn,
     /* the handle lives as long as the driver: RM keeps handles to the GPU and its upstream bridges */
     return p;
 }
-NV_STATUS NV_API_CALL os_pci_read_byte(void *h, NvU32 off, NvU8 *v) { if (!h || off >= 4096) return NV_ERR_NOT_SUPPORTED; *v = (NvU8)mk_pci_read(h, off, 1); return NV_OK; }
+NV_STATUS NV_API_CALL os_pci_read_byte(void *h, NvU32 off, NvU8 *v) { if (!h || off >= 4096) return NV_ERR_NOT_SUPPORTED; *v = nvc_mailbox_byte((NvU8)mk_pci_read(h, off, 1)); return NV_OK; }
 NV_STATUS NV_API_CALL os_pci_read_word(void *h, NvU32 off, NvU16 *v) { if (!h || off >= 4096) return NV_ERR_NOT_SUPPORTED; *v = (NvU16)mk_pci_read(h, off, 2); return NV_OK; }
-NV_STATUS NV_API_CALL os_pci_read_dword(void *h, NvU32 off, NvU32 *v) { if (!h || off >= 4096) return NV_ERR_NOT_SUPPORTED; nvc_times_config(off); *v = mk_pci_read(h, off, 4); return NV_OK; }
+NV_STATUS NV_API_CALL os_pci_read_dword(void *h, NvU32 off, NvU32 *v) { if (!h || off >= 4096) return NV_ERR_NOT_SUPPORTED; nvc_times_config(off); *v = mk_pci_read(h, off, 4); nvc_mailbox_dword(off, *v); return NV_OK; }
 NV_STATUS NV_API_CALL os_pci_write_byte(void *h, NvU32 off, NvU8 v) { if (!h || off >= 4096) return NV_ERR_NOT_SUPPORTED; mk_pci_write(h, off, v, 1); return NV_OK; }
 NV_STATUS NV_API_CALL os_pci_write_word(void *h, NvU32 off, NvU16 v) { if (!h || off >= 4096) return NV_ERR_NOT_SUPPORTED; mk_pci_write(h, off, v, 2); return NV_OK; }
 NV_STATUS NV_API_CALL os_pci_write_dword(void *h, NvU32 off, NvU32 v) { if (!h || off >= 4096) return NV_ERR_NOT_SUPPORTED; mk_pci_write(h, off, v, 4); return NV_OK; }

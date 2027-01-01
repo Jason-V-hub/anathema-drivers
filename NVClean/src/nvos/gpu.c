@@ -9,6 +9,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "nvos.h"
+#include "mailbox.h"
 #include "nv-gpu-info.h"
 
 nvc_dev *nvc_the_dev;
@@ -507,6 +508,8 @@ int nvc_gpu_start(const nvc_gpu_desc *desc, nvc_progress_fn *cb, void *ctx)
     d->dynamic_power = 1;
     mk_trace_pin("dynamic power management set up (never powers down); console_device %d", nv->console_device);
 
+    nvc_mailbox_ask(nv, desc);              /* here in NVIDIA's probe too: before the GSP runs */
+
     rm_set_rm_firmware_requested(NULL, nv);
     mk_log("GSP firmware %s", nv->request_firmware ? "requested" : "NOT requested (open RM needs it)");
     if (!nv->request_firmware) goto fail;
@@ -559,10 +562,8 @@ int nvc_gpu_start(const nvc_gpu_desc *desc, nvc_progress_fn *cb, void *ctx)
     nv->flags |= NV_FLAG_INITIALIZED;
     nvc_check_adapter_done(d);
     mk_trace_sync(nvc_sync_lines(), 0);
-    /* The UUID: RM first asks the card's PBI mailbox (config 0xb4: command 0xb8, mutex 0xc4), polling up to 100 ms;
-     * on GSP Turing it times out and RM takes the UUID GSP reported. NVIDIA's Linux driver makes the same call. */
     nvc_stage("GPU UUID");
-    rm_get_gpu_uuid_raw(NULL, nv);
+    nvc_mailbox_told(nv, desc);
     nvc_check_after_start(d);
     if (desc->headless) {
         mk_trace_pin("no outputs: BAR1 stays RM's, GPU clients can run");
