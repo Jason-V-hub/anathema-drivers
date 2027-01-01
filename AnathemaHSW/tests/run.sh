@@ -17,6 +17,8 @@ ${CXX:-c++} $F -DHGT_GEN=8 desk_test.cpp -o "$B/desk8_test"
 "$B/desk8_test"
 bash ./record.sh
 "$B/hgt_test" "$@"
+${CXX:-c++} -std=gnu++17 -g -O2 -Wall fair_test.cpp ../hgt.cpp ../hgt_eu.cpp ../hgt_parse.cpp -o "$B/fair_test"
+"$B/fair_test"
 "$B/cut_test" "$@"
 "$B/accel_test"
 mkdir -p "$B/inc/IOKit" "$B/inc/sys"; for h in IOKit/IOLib IOKit/IOLocks IOKit/IOUserClient sys/kauth sys/proc; do echo '#include "limit_kern.h"' > "$B/inc/$h.h"; done

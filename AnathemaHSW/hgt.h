@@ -75,12 +75,19 @@ struct HgtUser {
 	uint32_t uid, refs, jobs;           // refs: its processes. With none it is remembered until the place is needed, so that leaving pays no debts
 	uint64_t used, floor;               // time on the engine and for checking batches; HgtProgram.used of its process that had the engine last
 	uint64_t endedAt;                   // when its last job ended: from then on what it had more than others wears off
-	uint64_t lost, lostAt;              // time that others lost to its programs' jobs (HGT_LOST_*); right for this time
+	uint64_t lost, lostAt;              // what its programs' accounts took (HGT_LOST_*); right for this time
+};
+// What is held against a program: kept when it is gone, until the place is needed, or whoever starts again would begin anew
+struct HgtAccount {
+	HgtOwner who;                       // its user and code count, not its number
+	uint32_t refs;                      // processes that run it
+	uint64_t lost, lostAt;              // time that others lost to its jobs; right for this time
 };
 // A process and what it has of the engine, through all its connections
 struct HgtProgram {
 	HgtOwner who;
 	HgtUser *user;
+	HgtAccount *account;
 	uint32_t refs, jobs, copy, checks;  // connections; jobs waiting or running; pages of copies; batches being checked
 	bool ran;                           // one of its jobs has ended
 	uint64_t used, given;               // time on the engine and for checking its batches, to share it out evenly; what of that it only started with, not to be ahead of the others
@@ -121,13 +128,14 @@ struct HgtSpace {
 	uint64_t good;                      // the last one that the chip finished
 };
 
-// How long a job may take while others wait: HGT_JOB_MS. But each user has an account of the time that others lost to its programs' jobs that were stopped, or that
-// nobody could expect: longer than twice what the program's long jobs have taken lately, or than HGT_USUAL_NS if it had none. A second of it wears off in HGT_LOST_WEARS. With more than HGT_LOST_FREE
-// on it, the user's jobs are stopped when they take longer than that. Nobody is refused, and WindowServer has no such account
+// How long a job may take while others wait: HGT_JOB_MS. But each program of a user has an account of the time that others lost to its jobs that were stopped, or that
+// nobody could expect: longer than twice what its long jobs have taken lately, or than HGT_USUAL_NS if it had none. A second of it wears off in HGT_LOST_WEARS. With more than HGT_LOST_FREE
+// on it, its jobs are stopped when they take longer than that. Its user's other programs don't pay for it, unless several have run up twice as much between them: a program chooses its code
+// itself. Nobody is refused, and WindowServer has no such account
 static const uint64_t HGT_SLOW_NS = 50000000;                 // idle for so long: the lowest clock step
 static const uint64_t HGT_ASK_NS = 100000000;                 // nothing comes of what is on the ring for so long: does the chip answer at all?
 static const uint64_t HGT_USUAL_NS = 100000000, HGT_LOST_FREE = 6ull * 1000000000, HGT_LOST_MOST = 9ull * 1000000000;       // two jobs stopped at the limit; it never grows over the second
-enum { HGT_LOST_WEARS = 30, HGT_JOB_MS = 3000, HGT_JOB_ALONE_MS = 10000, HGT_LEAVE_MS = 3000, HGT_RING_JOBS = 4,
+enum { HGT_GONE = 16, HGT_LOST_WEARS = 30, HGT_JOB_MS = 3000, HGT_JOB_ALONE_MS = 10000, HGT_LEAVE_MS = 3000, HGT_RING_JOBS = 4,
 	HGT_BACK_MS = 20000, HGT_BACK_POWER_MS = 5000 };          // an engine that doesn't come back from a reset is asked for so long       // of a job alone; of one whose program is gone, alone; what is on the ring can't be taken back
 
 // A job of several dispatches or many draws goes on the ring in parts, and between two of them other programs may have the engine: nothing can be stopped inside of a command. A part has as many
@@ -190,6 +198,7 @@ struct Hgt {
 	HgtCheck check[HGT_CHECKS];
 	HgtProgram program[HGT_SPACES];
 	HgtUser user[HGT_SPACES];
+	HgtAccount account[HGT_SPACES + HGT_GONE];
 	uint64_t shortUntil, strictUntil;   // the engine has done long jobs: until then those with short ones go first; and until then also before programs nobody knows yet,
 	uint32_t strictUser;                // of this user, whose last new one had a long job
 	uint64_t keepFrom, keepBusy, keepShort;     // the last long job's end; what the engine has worked since, and of that for programs with short jobs
