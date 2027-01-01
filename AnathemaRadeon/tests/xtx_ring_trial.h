@@ -28,6 +28,9 @@ capture_test_write(struct amdgpu_device *adev, u32 index, u64 bytes)
 	u64 next = bell.origin + 16;
 
 	CHECK(r && adev == &gpu && bell.calls == 0);
+	CHECK(vm_wb_slot(addr, 4) && vm_wb_slot(r->rptr_gpu_addr, 8) && vm_wb_slot(r->wptr_gpu_addr, 8));
+	CHECK(vm_lookup(r->gpu_addr) == (ring_dma[r->me][0] | 0x27));
+	CHECK(vm_lookup(r->gpu_addr + 4096) == (ring_dma[r->me][1] | 0x27));
 	++bell.calls;
 	CHECK(index == 24 + 4 * r->me && bytes == 4 * next && r->wptr == next);
 	CHECK(r->funcs->get_rptr(r) == bell.origin && r->funcs->get_wptr(r) == next);

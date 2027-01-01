@@ -259,8 +259,12 @@ One process runs per case. The host intercepts register reads, writes and
 doorbells. Invented addresses refer only to test buffers. The normal case
 runs both self-tests and follows each with a 57,344-byte modeled copy.
 It compares the command with the client encoder, checks both guarded
-buffers and requires one fence per copy. The host rejects 47 faults and a
-duplicate completion on each engine. Two timeout cases and four late
+buffers and requires one fence per copy. One 4 MiB synthetic aperture
+covers both rings, both IBs, shared writeback and the four data buffers.
+The model maps 63 pages, leaves the guard pages unmapped and checks
+read and write permissions independently. Six cases substitute valid
+mappings or addresses from the other engine. Each engine rejects 53
+faults and a duplicate completion. Two timeout cases and four late
 register writes each require zero copies, even if the first engine is ready.
 All cases check that both queues on each engine are disabled before halt.
 

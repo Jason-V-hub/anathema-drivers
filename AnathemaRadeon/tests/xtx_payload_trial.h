@@ -3,14 +3,19 @@
 
 // Include after discovery_packet_matches in discovery_host.c.
 int discovery_payload_trial(const uint32_t *cmd, const uint64_t *ptes,
-    unsigned engine, unsigned sequence, unsigned *copied)
+    uint64_t aperture, unsigned engine, unsigned sequence, unsigned *copied)
 {
 	_Static_assert(XTX_SIZE == 16 * XTX_GUARD && XTX_BYTES == 14 * XTX_GUARD,
 	    "one guard page at each end");
-	if (!cmd || !ptes || !copied || engine > 1 ||
-	    !discovery_packet_matches(cmd, 0x120001000ULL, 0x230001000ULL))
-		return -1;
-
+	if (!cmd || !ptes || !copied || engine > 1 || (aperture & 0x3fffff) ||
+	    !aperture || aperture > UINT64_MAX-0x3fffff) return -1;
+	// Independently decode both 64-bit packet addresses. Never use them
+	// as host pointers. Require this engine's aligned guarded pair.
+	const uint64_t source = (uint64_t)cmd[3] | ((uint64_t)cmd[4] << 32);
+	const uint64_t target = (uint64_t)cmd[5] | ((uint64_t)cmd[6] << 32);
+	if (source != aperture + 0x41000 + engine*0x40000 ||
+	    target != source + XTX_SIZE || !discovery_packet_matches(cmd, source, target)) return -1;
+	ptes += (source - aperture) / XTX_GUARD - 1;
 	const uint64_t base = 0x5100000000ULL + engine * 0x20000000ULL;
 	// Scatter the source and destination into independent backing pages.
 	// The producer and verifier use slot order, the copy uses translations.

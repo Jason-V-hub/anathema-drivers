@@ -27,7 +27,7 @@ check() {
     run_host "$mode" 3>&1 | awk -v mode="$mode" -v summary="$summary" -v copies="$6" '
         /post-start/ {
             if (init || seen[$3]++) bad = 1
-            if ($0 !~ /^CPU only: sdma[01] committed post-start IB, rejected 47 faults and duplicate, modeled 57344 guarded bytes and one private fence$/) bad = 1
+            if ($0 !~ /^CPU only: sdma[01] committed post-start IB, rejected 53 faults and duplicate, modeled 57344 guarded bytes and one private fence$/) bad = 1
             reports++
         }
         /Unexpected CPU|CPU model refused|comparison failed/ { bad = 1 }

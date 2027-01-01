@@ -3,7 +3,15 @@
  * has a unique synthetic GPU address and private storage. */
 extern const unsigned xtx_payload_bytes;
 static u64 ring_base;
-static u32 scratch[2][524288] __attribute__((aligned(4096)));
+/* The modeled GPU stride is independent of the two-page CPU allocation. */
+static u32 scratch[2][2048] __attribute__((aligned(4096)));
+static u64 ring_va(unsigned i) { return ring_base + 4096 + i * 0x200000ULL; }
+static bool ring_output(unsigned i, struct amdgpu_bo **bo, u64 *va, void **ptr)
+{
+	if (i >= 2) return false;
+	struct amdgpu_ring *r = &gpu.sdma.instance[i].ring;
+	return bo == &r->ring_obj && va == &r->gpu_addr && ptr == (void **)&r->ring;
+}
 static struct amdgpu_bo objects[2];
 static u32 writeback[8 * AMDGPU_MAX_WB] __attribute__((aligned(4096)));
 static unsigned allocations, releases;
@@ -11,20 +19,21 @@ static unsigned allocations, releases;
 int __wrap_amdgpu_bo_create_kernel(struct amdgpu_device *adev, unsigned long bytes, int align,
                                   u32 domain, struct amdgpu_bo **bo, u64 *va, void **ptr)
 {
-	if (adev != &gpu || allocations >= 2 || !bytes || bytes > sizeof(scratch[0]) ||
-	    align != PAGE_SIZE || domain != AMDGPU_GEM_DOMAIN_GTT || !bo || !va || !ptr) return -EINVAL;
+	if (adev != &gpu || allocations >= 2 || bytes != sizeof(scratch[0]) ||
+	    align != PAGE_SIZE || domain != AMDGPU_GEM_DOMAIN_GTT ||
+	    !ring_output(allocations, bo, va, ptr) || *bo || *va || *ptr) return -EINVAL;
 	unsigned i = allocations++;
 	*bo = &objects[i];
-	*va = ring_base + 4096 + i * sizeof(scratch[0]);
+	*va = ring_va(i);
 	*ptr = scratch[i];
 	return 0;
 }
 
 void __wrap_amdgpu_bo_free_kernel(struct amdgpu_bo **bo, u64 *va, void **ptr)
 {
-	if (!bo || !va || !ptr || releases >= allocations ||
+	if (releases >= allocations || !ring_output(releases, bo, va, ptr) ||
 	    *bo != &objects[releases] || *ptr != scratch[releases] ||
-	    *va != ring_base + 4096 + releases * sizeof(scratch[0])) {
+	    *va != ring_va(releases)) {
 		unexpected++;
 		return;
 	}
@@ -34,34 +43,74 @@ void __wrap_amdgpu_bo_free_kernel(struct amdgpu_bo **bo, u64 *va, void **ptr)
 	*ptr = NULL;
 }
 
-/* CPU-only GART image for the two simulated kernel rings. No process
- * VA, physical page, table binding, TLB invalidation or GPU access. */
+/* VMID zero in the CPU model. Map both rings, shared writeback, both
+ * command buffers and both guarded pairs in a single 4 MiB aperture. */
 static const u64 ring_dma[2][2] = {
 	{0x1110003000ULL, 0x2220007000ULL},
 	{0x3330005000ULL, 0x4440001000ULL}
 };
-static u64 ring_ptes[516];
+enum { VM_PAGES = 1024, VM_WB = 16, VM_IB = 32, VM_FIRST = 64, VM_STRIDE = 64 };
+static u64 ring_ptes[VM_PAGES] __attribute__((aligned(4096)));
+
+static u64 vm_va(unsigned slot) { return ring_base + 4096ULL * slot; }
+static unsigned vm_ib(unsigned me) { return VM_IB + 2 * me; }
+static unsigned vm_pair(unsigned me) { return VM_FIRST + VM_STRIDE * me; }
+
+static u64 vm_lookup(u64 va)
+{
+	if (va < ring_base || (va - ring_base) / 4096 >= VM_PAGES) return 0;
+	return ring_ptes[(va - ring_base) / 4096];
+}
+
+static bool vm_wb_slot(u64 va, unsigned bytes)
+{
+	return bytes && bytes <= 4096 && va >= gpu.wb.gpu_addr &&
+	       va - gpu.wb.gpu_addr <= 4096 - bytes && vm_lookup(va) == 0x5550002067ULL;
+}
 
 static int test_ring_gart(void)
 {
-	const u64 flags = AMDGPU_PTE_VALID | AMDGPU_PTE_SYSTEM |
+	const u64 rd = AMDGPU_PTE_VALID | AMDGPU_PTE_SYSTEM |
 	    AMDGPU_PTE_SNOOPED | AMDGPU_PTE_READABLE;
-	/* One leading guard page, 2 MiB spacing, two pages and a guard. */
-	static u64 expected[ARRAY_SIZE(ring_ptes)];
-	CHECK(PAGE_SIZE == 4096 && flags == 0x27);
-	memset(ring_ptes, 0xa4, sizeof(ring_ptes));
-	memset(expected, 0xa4, sizeof(expected));
+	const u64 rw = rd | AMDGPU_PTE_WRITEABLE;
+	static u64 expected[VM_PAGES];
+	dma_addr_t wb = 0x5550002000ULL;
+	CHECK(PAGE_SIZE == 4096 && rd == 0x27 && rw == 0x67 && !(ring_base & 0x3fffff));
+	CHECK(gpu.wb.gpu_addr == vm_va(VM_WB));
+	memset(ring_ptes, 0, sizeof(ring_ptes));
+	memset(expected, 0, sizeof(expected));
+	amdgpu_gart_map(&gpu, VM_WB * 4096, 1, &wb, rw, ring_ptes);
+	expected[VM_WB] = 0x5550002067ULL;
 	for (unsigned i = 0; i < 2; ++i) {
-		const struct amdgpu_ring *r = gpu.rings[i];
+		struct amdgpu_ring *r = gpu.rings[i];
 		const unsigned first = i ? 513 : 1;
 		dma_addr_t dma[2] = {ring_dma[i][0], ring_dma[i][1]};
+		dma_addr_t code = 0x5500000000ULL + i * 4096;
 		CHECK(r && r->ring == scratch[i] && r->ring_size == 8192);
-		CHECK(r->gpu_addr == ring_base + first * 4096ULL);
-		amdgpu_gart_map(&gpu, r->gpu_addr - ring_base, 2, dma, flags, ring_ptes);
+		CHECK(r->gpu_addr == vm_va(first));
+		amdgpu_gart_map(&gpu, r->gpu_addr - ring_base, 2, dma, rd, ring_ptes);
 		expected[first] = ring_dma[i][0] | 0x27;
 		expected[first + 1] = ring_dma[i][1] | 0x27;
-		CHECK(!memcmp(ring_ptes, expected, sizeof(expected)) && !unexpected);
+		amdgpu_gart_map(&gpu, vm_ib(i)*4096, 1, &code, rd, ring_ptes);
+		expected[32 + 2*i] = code | 0x27;
+		for (unsigned side = 0; side < 2; ++side) {
+			dma_addr_t frames[14];
+			const unsigned slot = 1 + side * 16;
+			for (unsigned j = 0; j < 14; ++j) {
+				frames[j] = 0x5100000000ULL + i*0x20000000ULL + (slot+j)*0x11000ULL;
+				expected[64+64*i+slot+j] = frames[j] | (side ? 0x67 : 0x27);
+			}
+			amdgpu_gart_map(&gpu, (vm_pair(i)+slot)*4096, 14, frames, side ? rw : rd, ring_ptes);
+		}
+		CHECK(vm_wb_slot(r->rptr_gpu_addr, 8) && vm_wb_slot(r->wptr_gpu_addr, 8));
+		CHECK(vm_wb_slot(r->fence_gpu_addr, 4));
 	}
+	CHECK(!memcmp(ring_ptes, expected, sizeof(expected)) && !unexpected);
+	CHECK(!vm_lookup(ring_base - 1) && !vm_lookup(vm_va(VM_PAGES)) && !vm_lookup(UINT64_MAX));
+	CHECK(!vm_wb_slot(gpu.wb.gpu_addr + 4092, 8) && !vm_wb_slot(gpu.wb.gpu_addr - 4, 4));
+	ring_ptes[VM_WB] ^= 0x40;
+	CHECK(!vm_wb_slot(gpu.wb.gpu_addr, 4));
+	ring_ptes[VM_WB] ^= 0x40;
 	printf("CPU only: GART encoded four discontiguous ring pages with intact guards\n");
 	return 0;
 }
@@ -73,9 +122,7 @@ static bool ring_read_words(const struct amdgpu_ring *r, u32 words[14], const u3
 	for (unsigned i = 0; i < 14; ++i) {
 		unsigned word = (start + i) % 2048;
 		u64 va = r->gpu_addr + word * 4ULL;
-		if (va < ring_base || (va - ring_base) / 4096 >= ARRAY_SIZE(ring_ptes))
-			return false;
-		u64 entry = ring_ptes[(va - ring_base) / 4096];
+		u64 entry = vm_lookup(va);
 		if ((entry & 4095) != 0x27) return false;
 		unsigned page;
 		for (page = 0; page < 4; ++page)
@@ -120,8 +167,8 @@ static int test_model(struct amdgpu_ip_block *copy)
 	CHECK(gpu.sdma.instance[0].ring.funcs && gpu.sdma.instance[1].ring.funcs);
 	gpu.wb.wb = writeback;
 	/* Exercise the high DWORD of both kinds of address in the model. */
-	ring_base = 0x12343ffff000ULL;
-	gpu.wb.gpu_addr = 0x12345670000ULL;
+	ring_base = 0x123440000000ULL;
+	gpu.wb.gpu_addr = vm_va(VM_WB);
 	gpu.wb.num_wb = AMDGPU_MAX_WB;
 	spin_lock_init(&gpu.wb.lock);
 	amdgpu_gpu_recovery = 0;
