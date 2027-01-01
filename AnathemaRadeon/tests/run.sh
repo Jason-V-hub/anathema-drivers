@@ -80,6 +80,10 @@ cez() {
   fi
 }
 ulimit -c 0
+echo "== IH6 and two pending SDMA fences in RAM"
+"$out/chip/ih6"
+"$out/chip/ih6" reverse
+
 rm -f "$out"/*.failed
 P=$out/chip/cez
 runs=()

@@ -394,6 +394,21 @@ def host_flags(base):
     return hbase
 
 
+def link_ih6(out, hdir, hbase, cjobs, ren, hobjs):
+    """Exercise the IH6 decoder and two SDMA fence drivers with an in-memory ring."""
+    (src, old, extra), = (job for job in cjobs if os.path.basename(job[0]) == 'sdma_v6_0.c')
+    obj = os.path.join(hdir, 'xtx_ih_test.o')
+    subprocess.run(hbase + extra + ['-I' + os.path.dirname(src), os.path.join(HERE, 'tests', 'xtx_ih_test.c'),
+                                    '-o', obj], check=True)
+    check_licences([old, obj])
+    subprocess.run(['llvm-objcopy', '--redefine-syms=' + ren, obj], check=True)
+    linked = list(hobjs)
+    linked[linked.index(old[:-2] + '.r.o')] = obj
+    subprocess.run(['clang', '-O1', '-g', '-fno-pic', '-no-pie', '-o', os.path.join(out, 'ih6'),
+                    os.path.join(HERE, 'xb', 'xb_host.c')] + linked +
+                   ['-lpthread', '-Wl,--wrap=amdgpu_device_rreg,--wrap=amdgpu_device_wreg'], check=True)
+
+
 def host_test(out, chip=False):
     """The layer and its self-tests as a Linux program on xb_host.c (pthreads), run once. chip: with amdgpu itself, on the
     pretend Cezanne (built only, see tests/cez/README.md), or run the CPU frame test when chip is 'present'."""
@@ -452,6 +467,7 @@ def host_test(out, chip=False):
 
 def link_discovery(out, hdir, hbase, cjobs, ren, hobjs):
     """Compare P0 with the linked amdgpu on Linux, using only in-memory fixtures."""
+    link_ih6(out, hdir, hbase, cjobs, ren, hobjs)
     tests = os.path.join(HERE, 'tests')
     hobjs = hobjs + ['-Wl,--wrap=xb_vtophys,--wrap=xb_pages_alloc,--wrap=xb_pages_free']
     src, amd_obj, extra = next(job for job in cjobs if os.path.basename(job[0]) == 'amdgpu_discovery.c')
