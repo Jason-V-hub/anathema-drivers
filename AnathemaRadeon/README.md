@@ -236,6 +236,34 @@ must propagate a missing VBIOS table and, on success, replace only the
 board data with the simulated SMC DPM record. The test does not send a
 mailbox request, read an actual ROM or determine the physical security mode.
 
+Run `CHIP_OUT/pmfw` for a separate CPU test of the SMU 13.0.0 transport.
+It keeps the linked firmware request and table transfer routines and
+intercepts register access inside this host executable. First it exercises
+the linked driver-table placement callback with an invented 64-bit address.
+The high and low words must be acknowledged in order. The test rejects
+suppressed or missing placement, partial placement, timeouts, stale state and
+errors on either word. It calls the placement and setup callbacks directly,
+without simulating tool buffers or memory pool setup between them.
+The fake device uses the path without a ROM overlay. It provides an invented 16 KiB
+reply only after the expected mailbox exchange and cache invalidation.
+The test compares the full transfer, the smaller packed table and the
+extracted driver table. It rejects a stale success word, timeouts, error
+responses and previously staged data returned without a new command.
+
+Four synthetic replies exercise GPIO power source notification, BACO,
+MACO, fan control, thermal controller type and overdrive limits. The
+fixture clears the borrowed table and overdrive views before reusing
+combo storage. It resets derived flags between profiles and checks that
+transport failure leaves these initial values untouched. The linked helper
+does not perform this reset for the caller. The synthetic header and
+version values identify the fixture only. No board policy is inferred.
+
+Run `CHIP_OUT/pmfw command-failed` as well. Some compatibility headers
+give EIO and EREMOTEIO the same value. A failed command can then latch
+the same hang as an unreadable response. Each terminal case starts in a
+new process and checks whether the next request was actually issued.
+No hardware, external selector substitution or firmware files are involved.
+
 The host compares the requested names with the candidates P0 lists for that block and returns
 no file. Missing-image messages are expected. The integrated SMU requests nothing here.
 The list of candidates does not give the request order. These trials do not identify every
