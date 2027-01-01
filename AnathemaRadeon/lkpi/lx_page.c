@@ -458,6 +458,7 @@ linux_dma_alloc_coherent(struct device *dev, size_t size, dma_addr_t *dma_handle
 	uint64_t mask = d->coherent_mask ? d->coherent_mask : 0xffffffffULL;
 	struct palloc *a;
 	uint64_t phys;
+	size_t off = 0;
 
 	if (size == 0 || size > SIZE_MAX - (PAGE_SIZE - 1))
 		return (NULL);
@@ -470,12 +471,15 @@ linux_dma_alloc_coherent(struct device *dev, size_t size, dma_addr_t *dma_handle
 	 * before publishing the first address. The span check bounds phys+off. */
 	if ((phys & (PAGE_SIZE - 1)) || !dma_span_ok(phys, size, mask))
 		goto invalid;
-	for (size_t off = PAGE_SIZE; off < size; off += PAGE_SIZE)
+	for (off = PAGE_SIZE; off < size; off += PAGE_SIZE)
 		if (xb_vtophys((char *)a->va + off) != phys + off)
 			goto invalid;
 	*dma_handle = phys;
 	return (a->va);
 invalid:
+	/* page 0: the start or the range as a whole; any other page: not behind the one before it */
+	printf("xkpi: coherent allocation of %#zx bytes refused, mask %#jx, page %zu of %zu\n", size,
+	    (uintmax_t)mask, off / PAGE_SIZE, a->size / PAGE_SIZE);
 	kmem_free(a->va, a->size);
 	return (NULL);
 }
