@@ -54,9 +54,13 @@ struct IOMemoryMap {
     bool held=false;
     uint64_t *changeConsole=nullptr;
     uint32_t *changeOnMap=nullptr;
-    std::function<void()> onMap{}, onRelease{};
+    std::function<void()> onMap{}, onAddress{}, onRelease{};
     bool rejectAddress=false;
-    uintptr_t getVirtualAddress() { assert(!rejectAddress); return (uintptr_t)p; }
+    uintptr_t getVirtualAddress() {
+        assert(!rejectAddress);
+        if (onAddress) onAddress();
+        return (uintptr_t)p;
+    }
     size_t getLength() { return n; }
     void release() {
         assert(held); held=false; ++released;
@@ -135,7 +139,7 @@ struct IOService {
     char harvestTable[16]={};
     char primary[80]={}, secondary[80]={};
     char runtimeDB[96]={};
-    bool sawScpm=false;
+    bool sawScpm=false, sawSize=false;
     virtual bool start(IOService *) { return true; }
     OSData *getProperty(const char *s) {
         const char *keys[]={"vendor-id","device-id","revision-id","subsystem-vendor-id",
@@ -163,6 +167,7 @@ struct IOService {
         if (!strcmp(key,"ProfileHWID")) { assert(bits==32); failedId=value; }
         if (!strcmp(key,"DiscoveryTableVersion")) { assert(bits==32); version=value; }
         if (!strcmp(key,"DiscoveryDies")) { assert(bits==32); dies=value; }
+        if (!strcmp(key,"VRAMMiB")) sawSize=true;
         if (!strcmp(key,"DiscoveryBlocks")) { assert(bits==32); blocks=value; }
     }
     unsigned getDeviceMemoryCount() { ++enumerations; return count; }
@@ -526,6 +531,53 @@ int main() {
             assert(pci.bars[n]==&same && !p.blocks && !p.source[0] && !zero.dbCalls);
             zero.map.onRelease={}; pci.bars[n]=original;
         }
+        // A new, plausible size or ready word can disappear on release.
+        // Never obtain the window pointer when the initial pair changed.
+        for (bool restore:{false,true}) for (auto word:{&msg,&mb}) {
+            uint32_t saved=*word;
+            uint32_t alternate=word==&msg ? msg^1u : (mb==24576 ? 24560u : 24576u);
+            for (uint32_t value:{0u,~0u,alternate}) {
+                assert(value!=saved);
+                zero.map.rejectAddress=true;
+                zero.map.onMap=[&] { *word=value; };
+                zero.map.onRelease=[&] { if (restore) *word=saved; };
+                AnathemaRadeonP0 p;
+                start(p,"unstable-status",mode);
+                assert(zero.calls==1 && !p.blocks && !p.source[0] && !zero.dbCalls);
+                assert(!p.sawSize && *word==(restore ? saved : value));
+                zero.map.onMap={}; zero.map.onRelease={};
+                zero.map.rejectAddress=false;
+                *word=saved;
+            }
+        }
+        for (auto word:{&msg,&mb}) {
+            uint32_t saved=*word;
+            zero.map.changeOnRelease=word;
+            AnathemaRadeonP0 p;
+            start(p,"unstable-status",mode);
+            assert(!zero.map.changeOnRelease && !p.sawSize && !p.source[0] && !p.blocks && !zero.dbCalls);
+            *word=saved;
+        }
+        // Change after the first check, then restore on release. The
+        // second check must discard the copy before the mapping is gone.
+        for (auto word:{&msg,&mb,&pci.command,&pci.hi}) {
+            uint32_t saved=*word;
+            bool changed=false;
+            zero.map.onAddress=[&] { *word^=word==&pci.command ? 4u : 1u; changed=true; };
+            zero.map.onRelease=[&] { *word=saved; };
+            AnathemaRadeonP0 p;
+            start(p,(word==&msg || word==&mb) ? "unstable-status" : "board-changed",mode);
+            assert(changed && *word==saved && !p.sawSize && !p.source[0] && !p.blocks && !zero.dbCalls);
+            zero.map.onAddress={}; zero.map.onRelease={};
+        }
+        {
+            uint32_t saved=mb;
+            mb=256;
+            AnathemaRadeonP0 p;
+            start(p,"unexpected-vram",mode);
+            assert(p.sawSize && !strcmp(p.source,"none") && !zero.calls);
+            mb=saved;
+        }
         msg=0; changeOnPoll=&pci.command;
         check("board-changed",mode);
         assert(!changeOnPoll && sleeps==1 && !zero.calls);
@@ -533,7 +585,13 @@ int main() {
     }
     // PCI status above the command word can change independently.
     zero.map.onMap=[&] { pci.command ^= 1u<<16; };
-    dark("idle-samples-only");
+    {
+        AnathemaRadeonP0 p;
+        guard="idle-samples-only";
+        start(p,"offscreen-observed-only","xtx-dark");
+        assert(p.sawSize && !strcmp(p.source,"BAR0"));
+        guard="";
+    }
     zero.map.onMap={}; pci.command=2;
     flip=&pci.hi; dark("board-changed"); flip=nullptr; pci.hi=0xf0;
     flip=&desktop.hi; dark("apu-bar-stale"); flip=nullptr; desktop.hi=0;
