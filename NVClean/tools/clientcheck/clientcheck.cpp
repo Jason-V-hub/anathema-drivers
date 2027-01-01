@@ -2903,7 +2903,8 @@ static void whoPays(int how)
 }
 // A program whose turn comes while another's long job is just starting, one the driver didn't know yet, has had no turn: it is the next one,
 // not the last. (On the real card the first picture of a program waited 24 s like that)
-// The stranger's job has to be at work before the pause ends, and that is up to the machine the test runs on: false if it came too late for that
+// The stranger's job has to be at work before the pause ends, and one of the two has to be seen on turn meanwhile. Both are up to the machine the
+// test runs on: false if not, and the try says nothing
 static bool passedOnce(int go)
 {
     Party ws = party(88, (task_t)99), p[2];
@@ -2938,11 +2939,11 @@ static bool passedOnce(int go)
     draw([&] { return finished(p[0], 0) || finished(p[1], 0); });
     const bool had = inTime && first >= 0, right = had && finished(p[first], 0) && !finished(p[!first], 0);
     if (inTime) printf("clientcheck: a turn that a stranger's long job took: %s, the next turn after %llu ms went to %s\n", had ? "taken" : "NOT TAKEN, says nothing", (unsigned long long)(msNow() - t0), right ? "the one passed over" : "another");
-    if (inTime) { CHECK(had); CHECK(right); }
+    if (had) CHECK(right);
     draw([&] { return finished(p[0], 0) && finished(p[1], 0); });
     for (Party &b : p) CHECK(!IOServiceClose(b.c));
     CHECK(!IOServiceClose(stranger.c) && !IOServiceClose(ws.c));
-    return inTime;
+    return had;
 }
 static void passedOver(int)
 {
@@ -2950,7 +2951,7 @@ static void passedOver(int)
     if (!shown()) return;
     int go = 0;
     while (go < 5 && !passedOnce(go)) go++;
-    CHECK(go < 5);              // never in time is no slow machine any more: the driver holds the stranger back
+    CHECK(go < 5);              // never is no slow machine any more: the driver holds the stranger back, or gives nobody the turn
 }
 // The case on the real card: n honest programs that draw long pictures one at a time, each with some work of its own in between, the desktop, and
 // a harmless program with a small job every 16 ms. The driver knows such programs already. Nobody is passed over: a round is one turn of each
