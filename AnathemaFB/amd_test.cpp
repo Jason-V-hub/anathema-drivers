@@ -244,7 +244,9 @@ static void lateWrite(IOReturn failure, int prior)
 	amdFlipPush(&h);
 	CHECK(amdPower(&h, true));
 	pass(17000);
-	CHECK(R(0x625) == p.home && !screenIs(13) && !screenIs(9) && !screenIs(12));     // none of them is lit again
+	CHECK(!amdShows(&h) && !screenIs(13) && !screenIs(9) && !screenIs(12));          // none of them is lit again: dark until a new one
+	live(3100);
+	CHECK(amdShows(&h) && R(0x625) == p.home && !screenIs(13) && !screenIs(9) && !screenIs(12));
 	shown(10); CHECK(screenIs(10));
 	amdSleep(&h); pass(17000); CHECK(amdWake(&h));
 	shown(11); CHECK(screenIs(11));
