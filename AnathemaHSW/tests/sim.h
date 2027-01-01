@@ -61,6 +61,7 @@ struct Sim {
 	// The manuals don't say where an engine goes that meets an entry which isn't there, so there must be none. In every test each entry that the engine could use is looked at, not only those
 	// a job does use, and the test ends as failed if one is missing, whatever else it checks
 	int absent = 0;
+	uint32_t dirAt = 0;                             // the directory loaded last: its first entry in the global table
 	uint64_t audits = 0;
 	void gone(const char *w, uint32_t at) { if (absent++ < 3) printf("  violation: no entry, %s (%x)\n", w, at); violations++; }
 	bool mayRun() { return reg[RING_CTL] & 1 || inBatch || resetting; }      // with the ring off a job's threads go on until a reset is answered
@@ -96,7 +97,7 @@ struct Sim {
 	}
 	void loadDir(uint32_t v)
 	{
-		reg[PP_DIR_BASE] = v;
+		reg[PP_DIR_BASE] = v; dirAt = v >> 12;
 		for (int i = 0; i < 512; i++) pde[i] = gtt[(v >> 10) / 4 + i];
 		audit("directory loaded");
 	}
@@ -229,9 +230,9 @@ struct Sim {
 	void wr(uint32_t r, uint32_t v)
 	{
 		if (r >= GSM) { if ((r - GSM) / 4 < BORDER + HGT_GUARD) bad("wrote a GGTT entry of the display"); else if (!v && reg[RING_CTL] & 1 && (r - GSM) / 4 == reg[RING_START] >> 12) bad("the addresses of a running engine taken away"); else {
-			const uint32_t n = (r - GSM) / 4, d = reg[PP_DIR_BASE] >> 12;
+			const uint32_t n = (r - GSM) / 4, d = dirAt;
 			gtt[n] = v;
-			if (mayRun() && (!(v & 1) || (n >= d && n < d + 512 && !leads(v)))) gone(n >= d && n < d + 512 ? "taken out of the directory the engine has" : "taken out of the global table", n);
+			if ((!(v & 1) || (n >= d && n < d + 512 && !leads(v))) && mayRun()) gone(n >= d && n < d + 512 ? "taken out of the directory the engine has" : "taken out of the global table", n);
 		} return; }
 		if (r == FORCEWAKE_MT && !wakes) return;
 		if (!duped && r != FORCEWAKE_MT && r < GT_DOMAIN_END && (!(reg[FORCEWAKE_ACK] & 1) || resetting)) bad("register of a sleeping engine written");
