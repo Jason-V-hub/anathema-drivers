@@ -21,7 +21,7 @@ struct TouchTrack {
     enum { kSlow = 8, kSlowFrames = 4 };
 
     Touchpad pad;
-    struct Place { uint32_t id; int32_t x, y; } place[kPlaces];
+    struct Place { uint32_t id; int32_t x, y; uint16_t touch, across; uint8_t going; } place[kPlaces];
     uint16_t mask;                          // the places that are taken
     TouchFrame told;                        // the last frame handed on
     bool started, ended;                    // ended: told was the end of a touch
@@ -69,11 +69,11 @@ struct TouchTrack {
                 }
                 if (k == kPlaces) continue;
                 cur |= (uint16_t)(1u << k);
-                place[k] = {f.id, f.x, f.y};
+                place[k] = {f.id, f.x, f.y, f.touch, f.across, f.going};
             }
         watchRest(in.clock, gap, in.count == 1 ? cur : 0);
         for (unsigned k = 0; k < kPlaces; k++)
-            if (cur >> k & 1) out.finger[out.count++] = {k, true, false, place[k].x, place[k].y};
+            if (cur >> k & 1) out.finger[out.count++] = {k, true, false, place[k].x, place[k].y, place[k].touch, place[k].across, place[k].going};
         out.button = in.button;
         const bool end = mask && !cur;
         mask = cur;

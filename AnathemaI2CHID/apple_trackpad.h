@@ -133,8 +133,11 @@ struct AppleTrackpad {
     int unitsX(int x) const { return limit(between(x, pad.minX, pad.maxX, wide(kLeft) / 2, wide(kRight) / 2)); }
     int unitsY(int y) const { return limit(between(y, pad.minY, pad.maxY, high(kFingerTop) / 2, high(kFingerBottom) / 2)); }
 
-    struct Finger { uint8_t id, state; int16_t x, y; };
+    struct Finger { uint8_t id, state; int16_t x, y; uint8_t wide, across; };    // wide 0: the pad tells no size
 
+    // Measured in 26C62 (2027-01-01): with one size for every finger the pointer went up to 15 points further while the finger left the
+    // pad, and a tap whose finger slipped 2.4 mm in leaving was lost. With the contact's own size, which shrinks then, neither happens
+    static uint8_t size(unsigned v) { v = (v * 2 + 12) / 25; return v < 1 ? 1 : v > 255 ? 255 : (uint8_t)v; }   // in 0.01 mm: a usual finger gets about 47 and 42
     static void frame(Reports &r, const Finger *f, unsigned nf, uint32_t ms, bool button, bool zero) {
         if (r.count >= kMaxReports) return;
         uint8_t *b = r.bytes[r.count];
@@ -152,7 +155,8 @@ struct AppleTrackpad {
             const uint32_t v = (uint32_t)(f[i].x & 0x1fff) | (uint32_t)(f[i].y & 0x1fff) << 13 | (uint32_t)type << 26 |
                                (uint32_t)(zero ? kInactive : f[i].state) << 29;
             p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24);
-            if (touching) { p[4] = p[5] = 20; p[6] = 10; p[7] = button ? 120 : 5; }     // a finger's size and pressure: this makes the click, not b[1]
+            if (touching) { p[4] = f[i].wide ? f[i].wide : 20; p[5] = f[i].wide ? f[i].across : 20; p[6] = f[i].wide ? (uint8_t)((p[4] + p[5] + 2) / 4) : 10;
+                            p[7] = button ? 120 : 5; }     // a finger's size and pressure: this makes the click, not b[1]
             p[8] = (uint8_t)((f[i].id + 1) & 15) | (4 << 5);    // contact ID, and an angle of a quarter turn
         }
         r.length[r.count++] = (uint8_t)(kHeader + kFinger * nf);
@@ -163,13 +167,15 @@ struct AppleTrackpad {
     void convert(const TouchFrame &in, Reports &out) {
         out.count = 0;
         uint16_t cur = 0;
-        int x[16] = {}, y[16] = {};
+        int x[16] = {}, y[16] = {}; uint8_t wide[16] = {}, across[16] = {}, going[16] = {};
         for (unsigned i = 0; i < in.count; ++i) {
             const auto &f = in.finger[i];
             if (!f.tip || f.palm || f.id > 15) continue;
             cur |= (uint16_t)(1u << f.id);
             x[f.id] = unitsX(f.x);
             y[f.id] = unitsY(f.y);
+            if (f.touch) { wide[f.id] = size(f.touch); across[f.id] = size(f.across); }
+            going[f.id] = f.going;
         }
         const uint32_t gap = started ? (uint16_t)(in.scan - lastScan) : 0;
         lastScan = in.scan;
@@ -183,11 +189,11 @@ struct AppleTrackpad {
         for (unsigned id = 0; id < 16 && nf < kFrameFingers; ++id) {
             const uint16_t bit = (uint16_t)(1u << id);
             if (cur & bit) {
-                f[nf++] = {(uint8_t)id, (uint8_t)(mask & bit ? kActive : kStart), (int16_t)x[id], (int16_t)y[id]};
+                f[nf++] = {(uint8_t)id, (uint8_t)(!(mask & bit) ? kStart : going[id] ? going[id] : kActive), (int16_t)x[id], (int16_t)y[id], wide[id], across[id]};
                 lastX[id] = (int16_t)x[id];
                 lastY[id] = (int16_t)y[id];
             } else if (leaving & bit) {
-                f[nf++] = {(uint8_t)id, kStop, lastX[id], lastY[id]};
+                f[nf++] = {(uint8_t)id, kStop, lastX[id], lastY[id], 0, 0};
             }
         }
         frame(out, f, nf, ticks / 10, in.button, false);
@@ -205,7 +211,7 @@ struct AppleTrackpad {
         Finger f[kFrameFingers];
         unsigned nf = 0;
         for (unsigned id = 0; id < 16 && nf < kFrameFingers; ++id)
-            if (mask & (1u << id)) f[nf++] = {(uint8_t)id, kStop, lastX[id], lastY[id]};
+            if (mask & (1u << id)) f[nf++] = {(uint8_t)id, kStop, lastX[id], lastY[id], 0, 0};
         frame(out, f, nf, ticks / 10, false, false);
         ended(out, f, nf, false);
         pressed = false;

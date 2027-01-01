@@ -37,6 +37,9 @@ M = [
  ('buffer of odd size', 'size = (about.longest + packet - 1) / packet * packet;', 'size = about.longest;'),
  ('fingers without numbers', 'if (!about.numbered) follow.take(about, &f);', ''),
  ('no memory for the buffer', '        if (!buffer) return false;\n', ''),
+ ('no sizes', 'p.major, p.minor, p.going}', '0, 0, p.going}'),
+ ('the axes the wrong way round', 'p.major, p.minor, p.going}', 'p.minor, p.major, p.going}'),
+ ('nobody hears that a finger is leaving', 'p.major, p.minor, p.going}', 'p.major, p.minor, 0}'),
  ('two reads at once', '!broken && !reading;', '!broken;'),
 ]
 want = sys.argv[1:]

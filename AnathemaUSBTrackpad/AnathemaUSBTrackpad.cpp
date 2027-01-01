@@ -169,7 +169,7 @@ class AnathemaUSBTrackpad : public IOService {
             // them beside a two-finger tap make a double tap of it (Safari zoomed where the menu should open). One that is down
             // stays down whatever the pad calls it: gone for a frame and back would be two taps as well. Nor is a press ever lost
             if (p.near && !f.button && !holds(p.id)) continue;
-            t.finger[t.count++] = {p.id, true, p.palm, inside(p.x, about.minX, about.maxX), inside(p.y, about.minY, about.maxY)};
+            t.finger[t.count++] = {p.id, true, p.palm, inside(p.x, about.minX, about.maxX), inside(p.y, about.minY, about.maxY), p.major, p.minor, p.going};
         }
         device->take(t);
         return device->touched();

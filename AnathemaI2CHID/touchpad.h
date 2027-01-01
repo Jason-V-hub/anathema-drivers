@@ -177,7 +177,8 @@ struct TouchFrame {
     bool button;
     uint16_t scan;                  /* 100 us, by the pad */
     uint32_t clock;                 /* 100 us, by us */
-    struct { uint32_t id; bool tip, palm; int32_t x, y; } finger[Touchpad::kSlots];
+    /* touch and across: how much of it touches, in the pad's own numbers; going: the pad says it is leaving, 5 or 6. 0: the pad doesn't tell */
+    struct { uint32_t id; bool tip, palm; int32_t x, y; uint16_t touch, across; uint8_t going; } finger[Touchpad::kSlots];
 };
 
 /* A pad whose report holds fewer fingers than there are sends the rest in more reports, with a count of 0. */

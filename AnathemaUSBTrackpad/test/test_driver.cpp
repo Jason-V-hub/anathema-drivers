@@ -183,14 +183,14 @@ static void part(const char *s) { printf("%s\n", s); }
 #ifdef REAL_FORMAT
 /* The same with the format of 05ac:0291 (pad_format.h). An identity it uses again after a lift that got lost looks like the same
  * finger: macOS must be told of a lift in between, whatever the cause */
-struct Finger { uint8_t id, state; int x, y, touch; };
+struct Finger { uint8_t id, state; int x, y, touch, across = 0; };
 static std::vector<uint8_t> real(std::vector<Finger> f, bool button = false) {
     std::vector<uint8_t> r(38 + 28 * f.size());
     const uint32_t ms = (uint32_t)(clockNs / 1000000);
     r[0] = 2; r[1] = button; r[20] = (uint8_t)(28 * f.size()); r[21] = (uint8_t)(28 * f.size() >> 8); r[22] = (uint8_t)f.size(); r[23] = button;
     for (int i = 0; i < 4; i++) r[12 + i] = (uint8_t)(ms >> 8 * i);
     uint8_t *p = &r[36];
-    for (Finger &a : f) { p[0] = a.id; p[1] = a.state; int k = 4; for (int v : {a.x, a.y}) { p[k] = (uint8_t)v; p[k + 1] = (uint8_t)(v >> 8); k += 2; } p[17] = 0x40; p[18] = (uint8_t)a.touch; p[20] = (uint8_t)a.touch; p += 28; }
+    for (Finger &a : f) { p[0] = a.id; p[1] = a.state; int k = 4; for (int v : {a.x, a.y}) { p[k] = (uint8_t)v; p[k + 1] = (uint8_t)(v >> 8); k += 2; } p[17] = 0x40; const int s = a.across ? a.across : a.touch; p[18] = (uint8_t)a.touch; p[19] = (uint8_t)(a.touch >> 8); p[20] = (uint8_t)s; p[21] = (uint8_t)(s >> 8); p += 28; }
     return r;
 }
 /* RECORDING=FILE: what a real pad said (a line "seconds ep 83 len N HEX" each), with its own pauses, and what Apple's driver is told at
@@ -242,6 +242,18 @@ int main(int argc, char **argv) {
         r.say(two(4, 280)); r.pass(150); CHECK(!r.t()->touched()); r.say(two(near, 30)); CHECK(!r.t()->touched());     // silence was the lift: the old fingers are not "still down"
         r.finish(false); }
     leaks("near");
+    part("macOS hears how much of a finger touches, and that it is leaving: the sizes shrink with it, each finger has its own");
+    { Rig r; CHECK(make(r)); r.multitouch(true); auto byte = [&](int finger, int k) { return (int)r.t()->last[12 + 9 * finger + k]; };
+      auto one = [&](uint8_t state, int touch, int across) { r.say(real({{3, state, 100, 3100, touch, across}})); };
+      one(3, 254, 253); one(4, 246, 275); const int longer = byte(0, 4), shorter = byte(0, 5), size = byte(0, 6);
+      CHECK(longer == 47 && shorter == 42 && size == 22 && byte(0, 3) >> 5 == 4);       // the larger axis first, whichever the pad sends first
+      one(4, 104, 104); CHECK(byte(0, 4) < longer / 2 && byte(0, 6) < size / 2 && byte(0, 3) >> 5 == 4);
+      one(5, 48, 40); CHECK(byte(0, 4) < 10 && byte(0, 6) < 5 && byte(0, 3) >> 5 == 5); one(6, 30, 28); CHECK(byte(0, 3) >> 5 == 6);
+      one(5, 1, 1); CHECK(byte(0, 4) >= 1 && byte(0, 5) >= 1);       // never nothing while it touches
+      one(4, 65535, 65535); CHECK(byte(0, 4) == 255 && byte(0, 5) == 255 && byte(0, 6) >= 127);     // no wrapping round to a small one
+      one(7, 0, 0); CHECK(!r.t()->touched());
+      r.say(real({{3, 3, -1400, 3100, 280}, {4, 3, 1390, 3100, 140}})); r.say(real({{3, 4, -1400, 3100, 280}, {4, 5, 1390, 3100, 60}}));
+      CHECK(r.fingers() == 2 && byte(0, 4) > 2 * byte(1, 4) && byte(0, 3) >> 5 == 4 && byte(1, 3) >> 5 == 5); r.say(real({})); r.finish(false); }
     part("reports longer than expected: each read has room for 512 bytes, one too many is an overrun, and the pad goes on");
     for (uint16_t packet : {8, 16, 32, 64}) { Rig r; r.u->cfg.e[1].wMaxPacketSize = packet; CHECK(make(r)); r.multitouch(true); const uint32_t room = r.u->pipe->room;
         CHECK(room >= 512 && room % packet == 0);

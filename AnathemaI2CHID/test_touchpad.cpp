@@ -333,7 +333,23 @@ static void saysWhatItSends() {
     assert(longest / 8 + 1 > AppleTrackpad::kReportSize);   // room for every finger
 }
 
+// A pad that tells no sizes (every I2C one) gets what it always got; one that does gets its own
+static void sizes() {
+    AppleTrackpad a; a.pad.minX = a.pad.minY = 0; a.pad.maxX = 1000; a.pad.maxY = 1000; a.pad.width = 10000; a.pad.height = 6000;
+    AppleTrackpad::Reports r;
+    for (unsigned ms = 8; ms < 40; ms += 8) {
+        a.convert(frameOf({{0, 500, 500}}, ms), r);
+        const uint8_t *p = r.bytes[0] + AppleTrackpad::kHeader;
+        assert(p[4] == 20 && p[5] == 20 && p[6] == 10 && p[7] == 5 && p[3] >> 5 == (ms == 8 ? AppleTrackpad::kStart : AppleTrackpad::kActive));
+    }
+    TouchFrame f = frameOf({{0, 500, 500}}, 40); f.finger[0].touch = 591; f.finger[0].across = 529; f.finger[0].going = 5;
+    a.convert(f, r);
+    const uint8_t *p = r.bytes[0] + AppleTrackpad::kHeader;
+    assert(p[4] == 47 && p[5] == 42 && p[6] == 22 && p[3] >> 5 == 5);
+}
+
 int main() {
+    sizes();
     uint8_t d[1024], p[20], out[80];
     const size_t n = bytes(kCirque, d);
     Touchpad t;
