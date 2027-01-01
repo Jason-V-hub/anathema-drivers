@@ -240,7 +240,7 @@ static void watch(void *)
 		const uint64_t t = mk_now_ns(), first = d.first;
 		const AccelJobs jobs = accelJobsUnpack(nvc_server_jobs());
 		const int was = d.openPid;
-		if (HGT_GEN == 8 && was && now.serverAt && now.pid != was) d.leftPid = leftItself(was) ? was : 0;
+		if (was && now.serverAt && now.pid != was) d.leftPid = leftItself(was) ? was : 0;
 		const HswDeskSays s = hswDeskLook(&d, now, t, jobs, handed, HGT_JOB_ALONE_MS);     // no job may take longer, not even one that nobody waits for
 		if (HGT_GEN == 8) tellSteps(d, now, t, jobs);
 		if (!first && d.first) mk_log("desktop: first picture %llu ms after WindowServer's open", (d.first - d.seen) / 1000000);

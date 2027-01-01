@@ -97,13 +97,12 @@ static inline bool hswDeskAgain(HswDesk *d, const IntelDesk &now, uint64_t t)
 	return loops;
 }
 
-// Broadwell has two rules more: a WindowServer that ends again and again, and a black screen that lasts no longer than the chip has a reason for.
-// Haswell keeps the times its desktop was tested with
+// Broadwell has one rule more: a black screen that lasts no longer than the chip has a reason for. Haswell keeps the times its desktop was tested with
 static inline HswDeskSays hswDeskLook(HswDesk *d, const IntelDesk &now, uint64_t t, const AccelJobs &jobs, uint64_t handed, uint32_t jobLimitMs)
 {
 	// Without a monitor WindowServer draws nothing: as good as not there. Else a PC whose monitor is switched on after some minutes, or
 	// that is switched off at its button because the screen is black, would lose the chip for that
-	if (HGT_GEN == 8 && hswDeskAgain(d, now, t)) return kDeskLoops;
+	if (hswDeskAgain(d, now, t)) return kDeskLoops;
 	const bool dark = now.serverAt && now.dark;
 	if (!now.serverAt || dark) {
 		const bool was = (d->here || (dark && !d->dark)) && !d->good && !d->plain;

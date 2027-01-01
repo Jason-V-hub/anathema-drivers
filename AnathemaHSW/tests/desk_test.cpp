@@ -4,7 +4,7 @@
 #include <stdio.h>
 #include "../desk_watch.h"
 static const uint64_t S = 1000000000ull;
-static const bool g8 = HGT_GEN == 8;             // the two rules only Broadwell has (desk_watch.h); run.sh builds this test for both
+static const bool g8 = HGT_GEN == 8;             // the rule only Broadwell has (desk_watch.h); run.sh builds this test for both
 // Both try again after a failure that macOS outlived (ACCEL_RETRY in their build.sh), so they count those apart; what it then does: record_test.cpp
 static uint32_t fails(const AccelRecord &r) { return r.bad + accelFailures(r); }
 struct Start {
@@ -68,6 +68,21 @@ static void loops()
 		s.other(2); s.run(5, true); s.close(); s.run(1, false);
 		s.other(3); s.run(5, true); s.close(); s.run(1, false);
 		assert(s.other(4) == kDeskLoops);
+	}
+	{	// the next one comes a minute late: the time without any is no part of a life
+		AccelRecord r; Start s(r);
+		for (int pid = 1; pid < 3; pid++) { assert(s.other(pid) != kDeskLoops); s.run(50, true); s.close(); s.run(60, false); }
+		assert(s.other(3) == kDeskLoops);
+	}
+	{	// it opens its pipe only after the first look at it: still a black screen, though it gave up the display itself
+		AccelRecord r; Start s(r);
+		for (int pid = 1; pid < 3; pid++) { assert(s.other(pid, false) != kDeskLoops); s.run(1, false); s.now.pipe = 1; s.run(5, false); s.d.leftPid = pid; s.close(); s.run(2, false); }
+		assert(s.other(3) == kDeskLoops);
+	}
+	{	// those that draw in software end for reasons of their own: nothing against the chip
+		AccelRecord r; Start s(r);
+		for (int pid = 1; pid < 6; pid++) { assert(s.other(pid, false) != kDeskLoops); s.run(70, false); assert(s.d.plain); s.close(); s.run(2, false); }
+		assert(!s.off);
 	}
 	// log outs, however quick and however many, are not ends of that kind: each WindowServer gives up the display pipe itself (kIntelDeskLeft)
 	for (int first : {1, 5, 30, 60, 89, 200}) for (int then : {1, 5, 30, 60, 89, 200}) for (int seen = 0; seen < 2; seen++) for (int pipe = 0; pipe < 2; pipe++) {
@@ -171,8 +186,8 @@ static void screens()
 }
 int main()
 {
-	if (g8) { loops(); black(); }
-	else { AccelRecord a; Start s(a); for (int pid = 1; pid < 6; pid++) { assert(s.other(pid) == kDeskThere); s.run(5, true); s.close(); s.run(1, false); } assert(!s.off); }
+	loops();
+	if (g8) black();
 	screens();
 	AccelRecord r;
 	{ Start s(r); assert(s.use); s.open(true); s.run(60, true); }                                                   // power cut a minute after the first picture
