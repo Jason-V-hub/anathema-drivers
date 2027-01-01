@@ -88,6 +88,7 @@ struct SleepIo {
 	bool mayRetry() { return false; }
 	void redraw() {}
 	void away() { LOCK_BAD("the card is away"); }
+	void failed() { LOCK_BAD("the card didn't start"); }
 	void lost() { LOCK_BAD("the card is lost"); }
 	void ms(unsigned n) { clockNS += n * 1000000ull; }
 };
