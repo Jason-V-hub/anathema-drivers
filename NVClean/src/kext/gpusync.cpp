@@ -548,7 +548,7 @@ IOReturn gsync_wait(GSyncWaitPoint *p, uint32_t n, uint32_t flags, uint64_t time
             rc = kIOReturnSuccess;
             break;
         }
-        if (closing && *closing) { rc = kIOReturnNotAttached; break; }
+        if (closing && __atomic_load_n(closing, __ATOMIC_RELAXED)) { rc = kIOReturnNotAttached; break; }
         if (!timeout_ns) { rc = kIOReturnTimeout; break; }
         int w = sleepFor(p, n, flags & GSYNC_WAIT_SUBMITTED, closing, deadline);
         if (w == THREAD_TIMED_OUT) deadline = 0, timeout_ns = 0;     // one last check, then the timeout
@@ -590,7 +590,7 @@ IOReturn gsync_wait_work(GSyncWaitPoint *p, uint32_t n, const void *mine, volati
             else if (!late || (late == 1 && s->submitted >= p[i].value)) foreign = true;
         }
         if (!own && !foreign) break;
-        if (closing && *closing) { rc = kIOReturnNotAttached; break; }
+        if (closing && __atomic_load_n(closing, __ATOMIC_RELAXED)) { rc = kIOReturnNotAttached; break; }
         int w = sleepFor(p, n, false, closing, foreign ? until[late] : UINT64_MAX);
         if (w == THREAD_TIMED_OUT) late++;
         else if (w == THREAD_INTERRUPTED) { rc = kIOReturnAborted; break; }

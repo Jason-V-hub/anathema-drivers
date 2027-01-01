@@ -32,7 +32,8 @@ static int err(int e)
 }
 
 void hswAccelUse(Hgt *h, uint16_t device) { if (H && !h) stuck = stuck || H->stuck; H = h; devId = device; gen++; }
-void hswAccelDone() { if (notify) notify(); }
+// the interrupt's thread asks while the first client sets it
+void hswAccelDone() { if (auto fn = __atomic_load_n(&notify, __ATOMIC_ACQUIRE)) fn(); }
 
 int nvc_accel_ready(void) { Locked l; return H && H->up && !H->lost; }
 int nvc_accel_mock(void) { return 0; }
@@ -251,4 +252,4 @@ int nvc_accel_chan_push(nvc_accel_chan *ch, const struct agpu_exec_push *p, uint
 uint64_t nvc_accel_chan_completed(nvc_accel_chan *ch) { Locked l; HgtSpace *s = space(ch->c); return s ? s->good : 0; }
 int nvc_accel_chan_error(nvc_accel_chan *ch) { Locked l; HgtSpace *s = space(ch->c); return !s || s->dead || s->leaving; }
 void nvc_accel_chan_dump(nvc_accel_chan *, const char *) {}     // hgt logged the registers when it stopped the client
-void nvc_accel_set_notify(void (*fn)(void)) { notify = fn; }
+void nvc_accel_set_notify(void (*fn)(void)) { __atomic_store_n(&notify, fn, __ATOMIC_RELEASE); }

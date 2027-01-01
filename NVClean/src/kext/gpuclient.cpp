@@ -393,7 +393,9 @@ static void troublePause(Chan *c, uint64_t ns, uint64_t end)
         x->good = false;
     }
     if (!counted) troubleBy++;
-    if (c->lost || c->leaving) offUntil = end + longTurns.pause(ns, end, takeTurns(c));       // else holdOver does it
+    // Not for one that ends behind its job: that it can do again at once, under another name
+    if (c->lost && !c->leaving) offUntil = end + longTurns.pauseCut(ns, end, takeTurns(c));
+    else if (c->lost || c->leaving) offUntil = end + longTurns.pause(ns, end, takeTurns(c));       // else holdOver does it
 }
 // Takes turns for jobs of 30 to 100 ms, and no long one is known of its program. The pause after somebody else's long job isn't for it: with pictures of
 // 60 ms it had one turn in 4.4 s, as long as another program went on with jobs of 400 ms. It pauses after its own, as long as they were
@@ -1095,7 +1097,8 @@ class NVCleanGPUClient : public IOUserClient {
     uint32_t nbinds, bindCap;
     Cost sparse;                    // of its sparse ranges, which go with the VA space
     uint32_t active;
-    volatile bool closing;
+    // teardown sets it without the lock (see there), the calls read it wherever they are: one load each, which the thread checker knows for one
+    struct Mark { volatile bool v; operator bool() const { return __atomic_load_n(&v, __ATOMIC_RELAXED); } } closing;
     uint64_t closeBy;           // teardown: channels are waited for until then
     uint64_t sfrOwner;              // this connection in the surface fence registry
     NVCleanGPUClient *nextClient;   // every open connection (clientsLock)
@@ -1311,7 +1314,7 @@ IOReturn NVCleanGPUClient::syncStatus(const agpu_sync_status *q, uint64_t *how)
     uint32_t h = GSYNC_NOT_KNOWN;
     IOReturn rc = kIOReturnNoResources;
     if (!hooks || glimit_take(account, GL_HOOKS, hooks)) {
-        rc = gsync_how(s, q->value, q->timeout_ns, &h, &closing);
+        rc = gsync_how(s, q->value, q->timeout_ns, &h, &closing.v);
         glimit_give(account, GL_HOOKS, hooks);
     }
     gsync_unref(s);
@@ -1336,7 +1339,7 @@ IOReturn NVCleanGPUClient::syncWait(const agpu_sync_wait *w, const agpu_sync_poi
                      (w->flags & AGPU_SYNC_WAIT_SUBMITTED ? GSYNC_WAIT_SUBMITTED : 0);
         const uint32_t hooks = w->timeout_ns ? r.n : 0;
         if (hooks && !glimit_take(account, GL_HOOKS, hooks)) rc = kIOReturnNoResources;
-        else { rc = gsync_wait(r.p, r.n, f, w->timeout_ns, &hit, &closing); glimit_give(account, GL_HOOKS, hooks); }
+        else { rc = gsync_wait(r.p, r.n, f, w->timeout_ns, &hit, &closing.v); glimit_give(account, GL_HOOKS, hooks); }
         *first = hit;
     }
     r.drop();
@@ -1802,7 +1805,7 @@ IOReturn NVCleanGPUClient::vmBind(const agpu_vm_bind *a)
 IOReturn NVCleanGPUClient::waitWork(SyncRefs *w)
 {
     if (!glimit_take(account, GL_HOOKS, w->n)) return kIOReturnNoResources;
-    IOReturn rc = gsync_wait_work(w->p, w->n, account, &closing);
+    IOReturn rc = gsync_wait_work(w->p, w->n, account, &closing.v);
     glimit_give(account, GL_HOOKS, w->n);
     return rc;
 }
@@ -2382,7 +2385,7 @@ void NVCleanGPUClient::teardown()
 {
     if (closing) return;
     closeBy = mk_now_ns() + 1000000000ull;
-    if (__atomic_exchange_n(&closing, true, __ATOMIC_SEQ_CST)) return;
+    if (__atomic_exchange_n(&closing.v, true, __ATOMIC_SEQ_CST)) return;
 #ifdef AGPU_LEAVES
     if (conn) nvc_accel_leave(conn);
 #endif
@@ -2393,7 +2396,7 @@ void NVCleanGPUClient::teardown()
     while (pins) IOLockSleep(clientsLock, &pins, THREAD_UNINT);
     IOLockUnlock(clientsLock);
     if (drew) scan_twin_gone(task);
-    gsync_kick(&closing);
+    gsync_kick(&closing.v);
     IOLockLock(lock);
     while (active) IOLockSleep(lock, &active, THREAD_UNINT);
     IOLockUnlock(lock);

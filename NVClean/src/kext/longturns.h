@@ -15,7 +15,7 @@
 #include <string.h>
 
 struct LongTurns {
-    static constexpr uint64_t kSec = 1000000000ull, kWithin = 10 * kSec, kForget = 30 * kSec, kFreeze = kSec / 4, kTurn = 12 * kSec;
+    static constexpr uint64_t kSec = 1000000000ull, kWithin = 10 * kSec, kForget = 30 * kSec, kFreeze = kSec / 4, kTurn = 12 * kSec, kOnce = kSec / 2;
     static constexpr uint32_t kFew = 3, kOften = 10;
     uint64_t at[3] = {}, last = 0;      // the last three, newest first
     bool often = false;
@@ -39,6 +39,16 @@ struct LongTurns {
     {
         const uint64_t few = kFew * ns, full = times(ns, now) * ns, each = kTurn / (programs ? programs : 1), most = each > ns ? each - ns : 0;
         return full <= most ? full : most > few ? most : few;
+    }
+
+    // The same after a job that never came to its end: the card or its program's end cut it off. The first in half a minute, with no long job before it
+    // either, says nothing about the next: the program that opens the card again after one bad job waited six seconds beside a desktop that
+    // draws. It waits half a second, and the next one of anybody's within that time costs the whole pause
+    uint64_t pauseCut(uint64_t ns, uint64_t now, uint32_t programs)
+    {
+        const bool first = !last || now > last + kForget;
+        const uint64_t whole = pause(ns, now, programs);
+        return first && whole > kOnce ? kOnce : whole;
     }
 };
 
