@@ -34,6 +34,10 @@ a separate test comparison checks the fixed fourth slot and locates the
 GC payload through its directory entry. C assertions pin offsets against
 the project's AMD discovery header.
 
+The test flips each bit of the 16-bit outer checksum with every inner
+record intact. It also changes one padding byte before the relocated GC
+table. Correcting just the outer checksum must restore a successful parse.
+
 The F32 observation uses two distinct replies in RAM. The short aperture
 case must return no sample and make no reads. This is a host test. It
 cannot establish power state, ring readiness, or permission to submit work.
