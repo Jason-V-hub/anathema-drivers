@@ -66,6 +66,9 @@ echo "== SMU 13.0.0 combo-table mailbox (CPU only)"
 echo "== the same programs in a Mac without the chip"
 bash "$T/cez/run_nochip.sh" "$DRMKMOD" "$out/nochip"
 
+echo "== C8 training page offsets against linked TTM (synthetic, no firmware)"
+"$out/chip/discovery" training-layout
+
 echo "== rollback after DMA mapping failure"
 "$out/chip/discovery" tt-rollback
 
