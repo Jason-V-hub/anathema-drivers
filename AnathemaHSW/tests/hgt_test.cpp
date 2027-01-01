@@ -208,10 +208,11 @@ int main(int argc, char **)
 	}
 	// The engine's registers say any number for 6 s, all or half or a tenth of the time, what is written arrives and the rest of the chip answers: programs that take turns. What was read then is no
 	// reason to end anybody's (HD 4600, 2027-01-01: "left something running", and WindowServer was out with its session)
-	for (uint32_t in : {1u, 2u, 10u}) for (uint32_t seed = 1; seed <= 12; seed++) {
+	for (uint32_t kind : {0u, 1u, 2u, 3u}) for (bool all : {false, true}) for (uint32_t in : {1u, 2u, 10u}) for (uint32_t seed = 1; seed <= (kind || all ? 4 : 12); seed++) {
+		if (all && in > 1) continue;       // the whole chip silent: all the time
 		Rig r(v); HgtSpace *a = open(r), *b = open(r), *c = open(r); uint64_t q; Buf ca(r, a, 0x10000, 1), cb(r, b, 0x10000, 1), cc(r, c, 0x10000, 1);
 		ca.store(0x10800, 1); ca.go(&q); r.run(); cb.store(0x10800, 1); cb.go(&q); r.run(); cc.store(0x10800, 1); cc.go(&q); r.run();
-		r.s.wildKind = 0; r.s.wildSeed = seed * 104729; r.s.wildAll = false; r.s.wildIn = in; const uint64_t t0 = r.s.t; r.s.wildUntil = t0 + 6000000000ull;
+		r.s.wildKind = kind; r.s.wildSeed = seed * 104729; r.s.wildAll = all; r.s.wildIn = in; const uint64_t t0 = r.s.t; r.s.wildUntil = t0 + (all ? 3000000000ull : 6000000000ull);
 		uint32_t turns = 0, failed = 0;
 		for (uint32_t i = 2; r.s.t < r.s.wildUntil + 100000000 && turns < 3000; i++, turns++) {
 			ca.store(0x10800, i); cb.store(0x10800, i); cc.store(0x10800, i);
@@ -221,7 +222,7 @@ int main(int argc, char **)
 			if (failed) break;
 		}
 		const bool fine = !failed && !r.h->lost && !a->dead && !b->dead && !c->dead;
-		if (v || !fine) printf("  odd answers, 1 in %u, seed %u: %s in turn %u after %lu ms, dead %d %d %d, hangs %llu, resets %llu\n", in, seed, r.h->lost ? "given up" : fine ? "goes on" : "a program is out", turns, (r.s.t - t0) / 1000000, a->dead, b->dead, c->dead, (unsigned long long)r.h->st.hangs, (unsigned long long)r.h->st.resets);
+		if (v || !fine) printf("  odd answers, kind %u%s, 1 in %u, seed %u: %s in turn %u after %lu ms, dead %d %d %d, hangs %llu, resets %llu\n", kind, all ? " everywhere" : "", in, seed, r.h->lost ? "given up" : fine ? "goes on" : "a program is out", turns, (r.s.t - t0) / 1000000, a->dead, b->dead, c->dead, (unsigned long long)r.h->st.hangs, (unsigned long long)r.h->st.resets);
 		CHECK(fine && !r.s.violations);
 	}
 	for (uint32_t kind : {1u, 2u}) for (uint32_t ms : {0u, 2000u, 8000u}) {       // a job that never ends is stopped all the same, the silence doesn't count, and whoever waited goes on
