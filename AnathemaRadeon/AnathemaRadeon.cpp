@@ -42,6 +42,9 @@ int xkpi_gate_munmap(void *cookie, uint64_t addr);
 int xkpi_present_bind(const uint64_t *phys, uint32_t n, void **out);
 void xkpi_present_unbind(void *cookie);
 int xkpi_present_copy(void *cookie, uint64_t off, uint32_t row, uint32_t w, uint32_t h, uint64_t to);
+int xkpi_twin_get(void *client, uint64_t va, uint64_t size, uint32_t row, void **out);
+void xkpi_twin_put(void *cookie);
+int xkpi_twin_copy(void *cookie, uint32_t row, uint32_t w, uint32_t h, uint64_t to);
 void xkpi_thread_release(void);	// lkpi/bsd_thread.c
 extern unsigned int xkpi_dcn_base;
 }
@@ -144,6 +147,7 @@ backlight(IOPCIDevice *pci)
 
 static IOLock *presentLock;	// the desktop's frames, below
 static IOLock *sleepLock;	// mainDone
+static void twins_start(bool on);	// twins.h
 static bool mainDone, mainFailed;
 
 class AnathemaRadeon : public IOService {
@@ -250,10 +254,9 @@ AnathemaRadeon::start(IOService *provider)
 	}
 	device.pci->retain();
 	presentLock = IOLockAlloc();
-	twinLock = IOLockAlloc();
 	uint32_t twins = 1;
 	PE_parse_boot_argn("radeontwin", &twins, sizeof(twins));	// 0: every picture goes through the surface's pages
-	twinsOn = twins != 0 && twinLock != NULL;
+	twins_start(twins != 0);
 	sleepLock = IOLockAlloc();
 	if (presentLock == NULL || sleepLock == NULL) {
 		device.pci->setProperty(kRadeonDeskWait, false);

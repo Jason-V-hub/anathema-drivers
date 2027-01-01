@@ -23,6 +23,14 @@ twins_now()
 	return ns;
 }
 
+// before anybody can ask
+static void
+twins_start(bool on)
+{
+	twinLock = IOLockAlloc();
+	twinsOn = on && twinLock != NULL;
+}
+
 // a program's thread only: it may wait for the PC to wake, AnathemaFB's may not
 static void
 twins_drain()

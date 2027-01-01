@@ -14,6 +14,7 @@ static int bad;
 #define CHECK(c) do { if (!(c)) { bad = 1; printf("FAILED line %d: %s\n", __LINE__, #c); } } while (0)
 struct IOLock { int held = 0; };
 static IOLock locks[2], *presentLock = &locks[0];
+static IOLock *IOLockAlloc() { return &locks[1]; }
 static void IOLockLock(IOLock *l) { CHECK(!l->held); l->held = 1; }
 static void IOLockUnlock(IOLock *l) { CHECK(l->held); l->held = 0; }
 static void IOLog(const char *, ...) {}
@@ -64,8 +65,8 @@ static uint32_t set(uint32_t sid) { return twins_set(&ws, &root, sid, 0x100000, 
 
 int main()
 {
-	twinLock = &locks[1];
-	twinsOn = true;
+	twins_start(false); CHECK(!twinsOn);
+	twins_start(true); CHECK(twinsOn && twinLock != NULL);
 	CHECK(set(5) == 0 && alive.empty());
 	CHECK(frame(5) == -1 && twins_state(&ws, 5) == TWIN_SHOWN);
 	getResult = ENOENT; CHECK(set(5) == TWIN_SHOWN && alive.empty() && frame(5) == -1);	// no such buffer, or not the program's
