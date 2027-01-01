@@ -43,6 +43,9 @@ done
 sed -n '/^AnathemaRadeon::probe/,/^}/p' "$R/AnathemaRadeon.cpp" >"$out/probe.inc"
 $CXX -std=gnu++17 -Wall -Werror $SAN -I"$out" -o "$out/probe_test" probe_test.cpp
 "$out/probe_test"
+sed -n '/^AnathemaRadeon::serializeProperties/,/^}/p' "$R/AnathemaRadeon.cpp" >"$out/serialize.inc"
+$CXX -std=gnu++17 -Wall -Werror $SAN -I"$out" -o "$out/work_list_test" work_list_test.cpp
+"$out/work_list_test"
 $CC -Wall -Werror $SAN -I"$R/user" -pthread -o "$out/andrm_test" andrm_test.c "$R/user/andrm.c"
 "$out/andrm_test"
 
@@ -129,7 +132,7 @@ start() {
 }
 for s in discovery selftest; do start $s "$P" $s; done
 start nofirmware env -u XB_FIRMWARE_DIR "$P" gmc
-for t in prog spaces compute register stray again reggfx regcomp straygfx straycomp alias closed length endless stubborn stuck double killnext killcomp killboth toldgfx toldcomp toldlong toldfull queue lost exit exitlate exitlive exitpair outlate hog vmid reach regread leftover apart seen aparthung1 aparthung2 aparthung3 aparthung4 died price wiped flood maps scatter changes brim crowd mem refused kinds range; do
+for t in prog spaces compute register stray again reggfx regcomp straygfx straycomp alias closed length endless stubborn stuck double killnext killcomp killboth toldgfx toldcomp toldlong toldfull queue lost exit exitlate exitlive exitpair outlate counts hog vmid reach regread leftover apart seen aparthung1 aparthung2 aparthung3 aparthung4 died price wiped flood maps scatter changes brim crowd mem refused kinds range; do
   start $t "$P" sdma $t
 done
 # the PC's sleep: the chip keeps its power, or loses it (off)

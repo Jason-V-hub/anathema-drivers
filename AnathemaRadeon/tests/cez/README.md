@@ -25,6 +25,7 @@ invalidation, a ring entry read before it was written, a write pointer inside a 
 | `sleepwait`, `offwait` | a job that has its VMID and waits for another program when the PC goes to sleep: it runs after waking, without a page fault, and no program is told of a reset |
 | `sleeptwo`, `offtwo` | two programs' jobs behind each other on one ring when the PC goes to sleep (chip keeps its power, loses it): either, both or none hangs; and 24 programs whose jobs hang. What ends by itself is not put out, what hangs is, the PC sleeps and the GPU works after waking. CEZ_K: one case |
 | `lost` | nothing helps: programs are told, nobody claims a reset |
+| `counts` | the driver's count of finished jobs and of the time they took, in all and for each program |
 | `exit`, `hog` | a program dies with work under way; one program's share of the memory |
 | `exitlate` | the same with two endless jobs on one ring, the first freed 50 ms late (a busy PC): closing stays under a second. Without the look behind an ended job (`kill_heads`) it takes three, and the others wait five |
 | `exitlive` | another program's running job is ahead of the hung one when its program closes: that one is not put out, the hung one goes as soon as it is through. Without asking again while closing (`xkpi_app_close`) it takes three seconds |

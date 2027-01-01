@@ -30,6 +30,7 @@ struct xkpi_app {
 	int busy;			/* its fpriv is in use by the time-out code; xkpi_app_close waits */
 	uint64_t bytes;
 	int ctxs, lists, syncs;
+	uint64_t jobs, ran;		/* its jobs that the graphics and compute queues finished, and how long those took; ns */
 	uint64_t maps, maps_paid;	/* places its buffers are mapped at: at most so many, and how many its bytes hold already */
 };
 
@@ -87,6 +88,12 @@ int xkpi_wipe_again(struct amdgpu_device *adev);
 void xkpi_units_stand(struct amdgpu_device *adev, u64 code);	/* xkpi_block.c */
 void xkpi_wipe_long(u32 pasid, u64 ms);	/* its job has run so long, and others wait */
 int xkpi_apps_use(uint64_t *v);	/* connections of programs, their bytes, of the system, its bytes, closed ones with buffers left, jobs ended (left behind, hung), resets */
+/* the chip's work since the start: what the queues finished, without jobs that were cut off and without the driver's own. A queue's time counts once: a job's
+ * begins when the one before it has ended */
+struct xkpi_work { int pid, system; uint64_t jobs, ran; };
+enum { XKPI_WORKERS = 64 };
+void xkpi_app_ran(u32 pasid, int compute, uint64_t ns);
+int xkpi_apps_work(uint64_t *v, struct xkpi_work *w, int max);	/* v: graphics jobs, ns, compute jobs, ns. w: a line for each program that is connected; how many */
 void xkpi_gate_shut(void);		/* xkpi_gate.c: no new connection, no new work */
 
 #endif
