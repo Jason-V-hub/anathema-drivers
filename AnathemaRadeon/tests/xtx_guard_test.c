@@ -1115,6 +1115,43 @@ series_test(struct xtx_blank_record a, struct xtx_blank_record b, struct xtx_bla
 	}
 #undef BREAK_RETAINED
 
+	/* Two cards of one model keep a trace each. The other card's
+	 * predecessor never confirms a pair, also with equal register values. */
+	struct xtx_blank_series other = seed, other_saved;
+	++other.last.device;
+	++other.memory.device;
+	struct xtx_blank_record other_r = r;
+	struct xtx_memory_record other_m = m;
+	++other_r.device;
+	++other_m.device;
+	other_saved = other;
+	assert(xtx_blank_advance(&other_saved, &other_r, &other_m));
+	s = other_saved;
+	assert(xtx_blank_revalidate(&s, &other));
+	assert(!xtx_blank_revalidate(&s, &seed) && s.tracking == -1);
+	s = saved;
+	assert(!xtx_blank_revalidate(&s, &other) && s.tracking == -1);
+
+	/* Sleep, a reset or a removed card between the pair and its use:
+	 * the predecessor is of another session or epoch, or its trace ended. */
+	earlier = seed;
+	++earlier.last.session;
+	++earlier.memory.session;
+	s = saved;
+	assert(!xtx_blank_revalidate(&s, &earlier) && s.tracking == -1);
+	earlier = seed;
+	++earlier.last.display.epoch;
+	++earlier.memory.epoch;
+	s = saved;
+	assert(!xtx_blank_revalidate(&s, &earlier) && s.tracking == -1);
+	earlier = seed;
+	earlier.tracking = -1;
+	s = saved;
+	assert(!xtx_blank_revalidate(&s, &earlier) && s.tracking == -1);
+	s = saved;
+	s.last.display.pg[0] = UINT32_MAX; /* the card no longer answers */
+	assert(!xtx_blank_revalidate(&s, &seed) && s.tracking == -1);
+
 	/* The cursor owns a copy. Reusing input storage must not change
 	 * the previous sample that a later one is checked against. */
 	s = seed;
