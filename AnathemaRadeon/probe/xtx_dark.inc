@@ -210,6 +210,9 @@ const char *xtxDark(IOService *service, Regs &regs, const rp_result &res, uint32
 			return "unexpected-mmhub";
 	}
 	if (!dcn || !hub || regs.dwords < xtxGuardWords) return "missing-segment";
+	// Discovery v3 records exclusions separately. An absent table leaves
+	// the per-block harvest flags clear even when availability is unknown.
+	if (!res.has_harvest_table) return "missing-harvest";
 	xtx_guard_regs io{xtxRegister, &regs, uint64_t(regs.dwords)*4, xtxDcn, xtxHub};
 	xtx_offscreen_sample a{}, b{};
 	XtxDesktop first{}, last{};
