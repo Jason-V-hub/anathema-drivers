@@ -47,11 +47,11 @@ void kfree_data_external(void *p, vm_size_t n) { fk_free(p, n, "kfree_data"); }
 /* ---- processes and their signatures ---- */
 struct cs_blob { const char *xml; size_t len; int err; };
 struct vnode { char path[256]; int type, refs, getattrs, nameless /* loaded by its number: its folder is not in memory */; struct cs_blob *csb; };
-struct proc { int pid, ppid, pgrp, ver, uid, refs, platform, tc; const char *ident; uint64_t uniq; char name[33]; const char *ents[8]; /* held as true, or "key=string" */ struct vnode *exe; };
+struct proc { int pid, ppid, pgrp, ver, uid, ruid1, svuid1 /* + 1; 0: as uid */, refs, platform, tc; const char *ident; uint64_t uniq; char name[33]; const char *ents[8]; /* held as true, or "key=string" */ struct vnode *exe; };
 static struct proc P[600];
 static int nproc_;
 static struct proc *cur;
-struct fcred { int uid; };
+struct fcred { int uid, ruid, svuid; };
 static struct proc *mkproc(const char *name, int uid) {
     struct proc *p = &P[nproc_];
     *p = (struct proc){ .pid = 100 + nproc_, .ver = 1000 + nproc_, .uid = uid, .uniq = 5000 + (uint64_t)nproc_, .platform = 1 };
@@ -75,9 +75,12 @@ int proc_issignal(int pid, sigset_t m) { return killed; }
 struct proc *current_proc(void) { return cur; }
 int proc_suser(struct proc *p) { return p->uid ? EPERM : 0; }
 uint32_t proc_platform(struct proc *p) { return (uint32_t)p->platform; }
-kauth_cred_t kauth_cred_proc_ref(struct proc *p) { struct fcred *c = malloc(sizeof *c); c->uid = p->uid; return c; }
+kauth_cred_t kauth_cred_proc_ref(struct proc *p) { struct fcred *c = malloc(sizeof *c); c->uid = p->uid, c->ruid = p->ruid1 ? p->ruid1 - 1 : p->uid, c->svuid = p->svuid1 ? p->svuid1 - 1 : p->uid; return c; }
 void kauth_cred_unref(kauth_cred_t *c) { free(*c); *c = 0; }
 uid_t kauth_cred_getuid(kauth_cred_t c) { return (uid_t)c->uid; }
+uid_t kauth_cred_getruid(kauth_cred_t c) { return (uid_t)c->ruid; }
+uid_t kauth_cred_getsvuid(kauth_cred_t c) { return (uid_t)c->svuid; }
+pid_t proc_pgrpid(struct proc *p) { return p->pgrp ? p->pgrp : p->pid; }
 task_t proc_task(struct proc *p) { return (task_t)p; }
 static int ent_calls;
 boolean_t IOTaskHasEntitlement(task_t t, const char *e) {
@@ -97,7 +100,6 @@ char *IOTaskGetEntitlement(task_t t, const char *e) {
 uint32_t cs_entitlement_flags(struct proc *p) { return 0; }
 int cs_restricted(struct proc *p) { return 0; }
 int proc_ppid(struct proc *p) { return p->ppid; }
-int proc_pgrpid(struct proc *p) { return p->pgrp; }
 int proc_isinitproc(struct proc *p) { return p->pid == 1; }
 static struct proc *platform_;
 /* tc: 1 platform code by the trust list, 2 by Apple's certificate (CS_ENTITLEMENTS_VALIDATED) */
@@ -1160,6 +1162,143 @@ static void test_full_log(void) {
     anx_lock = l, anx_L.used = used;
 }
 
+/* ---- launchd's question before it stops or restarts a job: every no for its own reason ---- */
+static uint64_t sq[ANX_CALL2_REQ_LEN / 8], sq_ans;
+static void sigreq(struct proc *r, struct proc *t, int sig) {
+    memset(sq, 0, sizeof sq);
+    sq_ans = 0;
+    sq[0] = (uintptr_t)&sq_ans, sq[1] = (uint64_t)r->pid, sq[2] = (uintptr_t)"signal", sq[3] = 0x34, sq[4] = (uint64_t)sig;
+    sq[5] = 0x41000000, sq[6] = (uint64_t)r->ver, sq[14] = (uint64_t)t->pid, sq[15] = (uint64_t)t->ver;
+}
+static struct proc *sq_launchd;
+static int sq_ask(void) { int e = call(sq_launchd, 2, sq); assert(!e); return !sq_ans; } /* 1: yes */
+static int may(struct proc *r, struct proc *t, int sig) { sigreq(r, t, sig); int y = sq_ask(); assert(!r->refs && !t->refs); return y; }
+/* a profile whose answer to "signal" hangs on one filter: match -> flags2, else flags */
+static void sigprof(int id, unsigned arg, unsigned flags, unsigned flags2) {
+    mkprof(1, id, 0, arg, flags, flags2);
+    w16(ANX_SB_HDR + 2 * (uint32_t)anx_op_number("signal"), 0);
+}
+static void test_signal_target(void) {
+    struct vnode *sh = mkfile("/bin/sh", VREG), *own = mkfile("/opt/homebrew/opt/x/bin/x", VREG), *finder = mkfile("/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder", VREG),
+                 *cfp = mkfile("/usr/sbin/cfprefsd", VREG), *local = mkfile("/usr/local/bin/x", VREG);
+    struct proc *l = mkproc("launchd", 0), *u = mkproc("launchctl", 501), *su = mkproc("launchctl", 0), *o = mkproc("launchctl", 502);
+    struct proc *agent = mkproc("sh", 501), *daemon = mkproc("sh", 0), *f = mkproc("Finder", 501), *c = mkproc("cfprefsd", 0), *b = mkproc("x", 501);
+    int realpid = l->pid;
+    l->pid = 1, sq_launchd = l;
+    l->exe = own /* not by its path */, agent->exe = daemon->exe = sh, f->exe = finder, c->exe = cfp, b->exe = own;
+    const int was = anx_enforce, ev = anx_eval_on;
+    /* the table of genuine 27.3, in both modes; "root's job as its user" is what report mode answered yes to before */
+    for (anx_enforce = 0; anx_enforce < 2; anx_enforce++)
+        for (int s = 1; s < 32; s++) {
+            assert(may(u, agent, s) && may(su, agent, s) && may(su, daemon, s) && may(u, b, s));
+            assert(!may(u, daemon, s) && !may(o, agent, s) && !may(o, daemon, s));
+            assert(!may(u, f, s) && !may(su, f, s) && !may(u, c, s) && !may(su, c, s) && !may(su, l, s) && !may(u, l, s));
+        }
+    anx_enforce = 0;
+    assert(!may(u, agent, 0) && !may(u, agent, 32) && !may(su, daemon, -1));
+    b->exe = local; assert(may(u, b, 15));
+    b->exe = 0; assert(!may(u, b, 15)); /* its program is not known */
+    b->exe = own, own->nameless = 1; assert(!may(u, b, 15)); own->nameless = 0;
+    /* xnu's rule: real or effective user of the one, real or saved user of the other */
+    b->svuid1 = 503; assert(may(u, b, 15)); /* real 501 */
+    b->ruid1 = 503; assert(!may(u, b, 15)); /* effective 501 alone does not count for the target */
+    b->svuid1 = 502; assert(may(u, b, 15)); b->ruid1 = b->svuid1 = 0;
+    o->ruid1 = 502; assert(may(o, b, 15)); o->ruid1 = 0;
+    /* a process that is gone, or whose pid somebody else has now */
+    sigreq(u, agent, 15), sq[6]++; assert(!sq_ask());
+    sigreq(u, agent, 15), sq[15]++; assert(!sq_ask());
+    sigreq(u, agent, 15), sq[15] = agent->uniq; assert(!sq_ask());
+    sigreq(u, agent, 15), sq[14] = 99999; assert(!sq_ask());
+    sigreq(u, agent, 15), sq[1] = 99999; assert(!sq_ask());
+    exits_ = agent; assert(!may(u, agent, 15)); exits_ = u; assert(!may(u, agent, 15)); exits_ = 0;
+    /* a form nobody has seen */
+    sigreq(su, daemon, 15), sq[3] = 0x45; assert(!sq_ask());
+    sigreq(su, daemon, 15), sq[5] = 0x01000000; assert(!sq_ask());
+    sigreq(su, daemon, 15), sq[5] |= 0x80000000; assert(!sq_ask());
+    sigreq(su, daemon, 15), sq[4] |= 1ull << 32; assert(!sq_ask());
+    sigreq(su, daemon, 15), sq[0] = 0; assert(call(l, 2, sq) == EFAULT || !sq_ans); /* nowhere to put the no: an error */
+    sigreq(u, daemon, 15), sq[0] = 0; assert(call(l, 2, sq) == EFAULT);
+    /* no memory */
+    fail_at = 0; assert(!may(su, daemon, 15)); fail_at = -1;
+    /* the evaluator is off (ansb_eval=0, ansb_off=1): profiles are not known */
+    anx_eval_on = 0; assert(!may(u, agent, 15) && !may(su, daemon, 15)); anx_eval_on = ev;
+    /* the requester's profile counts in report mode too: denied, by number, by who the target is */
+    struct proc *d = mkproc("launchctl", 501);
+    sigprof(0x34, 9, 0, 5); assert(!apply(d, 0) && may(d, agent, 15) && !may(d, agent, 9) && !may(d, daemon, 15)); exits(d);
+    d = mkproc("launchctl", 501), sigprof(0x34, 99, 5, 5); assert(!apply(d, 0)); for (int s = 1; s < 32; s++) assert(!may(d, agent, s)); exits(d);
+    d = mkproc("launchctl", 0), sigprof(0x34, 99, 5, 5); assert(!apply(d, 0) && !may(d, daemon, 15)); exits(d);
+    d = mkproc("sh", 501), sigprof(ANX_F_TARGET, 1, 5, 0); d->exe = sh; assert(!apply(d, 0) && !may(d, agent, 15) && may(d, d, 15)); exits(d); /* (allow signal (target self)) */
+    d = mkproc("sh", 501), sigprof(ANX_F_TARGET, 3, 0, 5); assert(!apply(d, 0) && !may(d, agent, 15)); exits(d); /* (deny signal (target others)) */
+    d = mkproc("sh", 501), sigprof(ANX_F_TARGET, 2, 5, 0); assert(!apply(d, 0) && !may(d, agent, 15)); d->pgrp = agent->pid; assert(may(d, agent, 15)); exits(d);
+    /* child or same sandbox: not worked out, so neither an allow nor a deny that hangs on it gives a yes */
+    for (int v = 4; v < 6; v++) for (int n = 0; n < 2; n++) { d = mkproc("sh", 501), sigprof(ANX_F_TARGET, (unsigned)v, n ? 5 : 0, n ? 0 : 5); assert(!apply(d, 0) && !may(d, agent, 15)); exits(d); }
+    /* a filter this kext does not compute, on the way to an allow */
+    int k = 0;
+    for (int id = 1; id <= ANX_SB_FILTER_MAX; id++)
+        if (anx_sb_subject(id) == 'T' && id != ANX_F_TARGET && anx_sb_type(id) == 3) { d = mkproc("sh", 501), sigprof(id, 1, 0, 5); if (!apply(d, 0)) k++, assert(!may(d, agent, 15)); exits(d); }
+    printf("signal target: %d filters about the target that are not computed\n", k);
+    assert(k > 0);
+    /* sandboxed by a built-in: only its name is known */
+    d = mkproc("sh", 501); uint64_t r1[4] = { (uintptr_t)"no-network", 0, 0, 0 };
+    assert(!call(d, 1, r1) && !may(d, agent, 15)); exits(d);
+    anx_enforce = was, l->pid = realpid;
+    /* every other question of call 2 is answered as before */
+    uint64_t ans = 7, r[7] = { (uintptr_t)&ans, (uint64_t)u->pid, (uintptr_t)"signal", 0, 0, 0, 0 };
+    assert(!call(l, 2, r) && ans == 7);
+}
+
+/* review of the signal question: what may not turn into a yes on the way in, and who counts as sandboxed */
+static void test_signal_target_review(void) {
+    struct proc *u = mkproc("launchctl", 501), *root = mkproc("sh", 0), *own = mkproc("sh", 501);
+    root->exe = own->exe = mkfile("/bin/sh", VREG);
+    assert(may(u, own, 15) && !may(u, root, 15));
+    /* the request can't be read: an error, not "0, answer left as is" */
+    int e = call(sq_launchd, 2, 0);
+    printf("signal target: unreadable request -> %d\n", e);
+    assert(e == EFAULT);
+    /* the operation's name can't be read, or is too long, in a question about two processes */
+    static char longop[100];
+    memset(longop, 's', sizeof longop - 1);
+    sigreq(u, root, 15), sq[2] = (uintptr_t)longop;
+    assert(call(sq_launchd, 2, sq) || sq_ans);
+    /* an app that has the App Sandbox entitlement and did not enter its sandbox: its rules are not known */
+    struct proc *app = mkproc("App", 501);
+    app->ents[0] = "com.apple.security.app-sandbox";
+    assert(!may(app, own, 15));
+    /* rules this kext does not hold (a built-in's name, bytes it can't parse) stay a no when a readable profile that
+     * allows everything is put on top, which report mode lets through; also for a child */
+    for (int bad = 0; bad < 2; bad++) {
+        struct proc *b = mkproc("sh", 501), *kid = mkproc("launchctl", 501);
+        uint64_t r1[4] = { (uintptr_t)"pure-computation", 0, 0, 0 };
+        mkprof(1, 0x34, 0, 99, 0, 0), prof[0] ^= 0xff, prof[2] = prof[3] = 0xff;
+        assert(bad ? !apply(b, 0) : !call(b, 1, r1));
+        assert(!may(b, own, 15));
+        sigprof(0x34, 99, 0, 0);
+        assert(!apply(b, 0));
+        assert(!may(b, own, 15));
+        forks(b, kid);
+        assert(!may(kid, own, 15));
+        exits(kid), exits(b);
+    }
+    /* started with a profile registered earlier (call 59), which is not held here: a no, and no more than that */
+    struct proc *rt = mkproc("tool", 501), *rkid = mkproc("launchctl", 501);
+    assert(!exec_(rt, 0, "uuid:00112233-4455-6677-8899-aabbccddeeff", ""));
+    assert(!may(rt, own, 15));
+    assert(!anx_sbx_is_sandboxed(rt));
+    forks(rt, rkid);
+    assert(!may(rkid, own, 15));
+    assert(!anx_sbx_is_sandboxed(rkid));
+    sigprof(0x34, 99, 0, 0);
+    assert(!apply(rkid, 0) && !may(rkid, own, 15));
+    exits(rkid), exits(rt);
+    /* another spelling of an Apple path (the volume does not tell case apart) */
+    struct proc *d = mkproc("iostat", 501);
+    d->exe = mkfile("/usr/SBIN/iostat", VREG);
+    assert(!may(u, d, 15));
+    d->exe = mkfile("/usr/sbinx/iostat", VREG);
+    assert(may(u, d, 15));
+}
+
 int main(void) {
     const int own_default = anx_enforce_own;
     cur = mkproc("kernel_task", 0);
@@ -1212,6 +1351,8 @@ int main(void) {
     test_temp_files();
     test_fork();
     test_long_name();
+    test_signal_target();
+    test_signal_target_review();
     test_budget();
     test_bulk();
     test_own();

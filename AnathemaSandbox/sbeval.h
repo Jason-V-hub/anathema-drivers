@@ -147,6 +147,7 @@ struct anx_sbq {
     uint32_t re_wsn;
     uint32_t *work; /* the steps left for this question; anx_sb_check brings its own when NULL */
     void *cx;
+    uint32_t unsure; /* out, from anx_decide_as: ANX_UNSURE_* of the answer */
 };
 
 struct anx_sbr {

@@ -74,6 +74,9 @@ extern int proc_suser(struct proc *p);
 extern kauth_cred_t kauth_cred_proc_ref(struct proc *p);
 extern void kauth_cred_unref(kauth_cred_t *cred);
 extern uid_t kauth_cred_getuid(kauth_cred_t cred);
+extern uid_t kauth_cred_getruid(kauth_cred_t cred);
+extern uid_t kauth_cred_getsvuid(kauth_cred_t cred);
+extern pid_t proc_pgrpid(struct proc *p);
 extern boolean_t IOTaskHasEntitlement(task_t task, const char *entitlement);
 extern void *IOMallocZero_external(vm_size_t size);
 extern void IOFree(void *ptr, vm_size_t size);
@@ -275,6 +278,7 @@ _Static_assert(sizeof anx_Wl / sizeof anx_Wl[0] == ANX_WS_BIG, "a lock per share
 static void anx_sys_note(int call, uint64_t sub, const char *what, const char *args, int e, const char *ans);
 static int anx_profile_container(struct proc *p, user_addr_t upath, uint64_t len, int new);
 static int anx_sbx_record(struct proc *p);
+static int anx_sbx_blind(struct proc *p);
 static int anx_sbx_is_sandboxed(struct proc *q);
 
 /* ---- the evaluator's settings, counters and its log ---- */
@@ -788,6 +792,7 @@ static int anx_decide_as(int enf, struct proc *p, const char *who, struct anx_pr
     anx_inc(evals);
     int d = anx_sb_check(0, &f->sbp, q, &r);
     anx_ws_end(&ws);
+    q->unsure = r.unsure;
     if (!d) return 0;
     if (enf < 0) enf = anx_enforcing(p, who);
     anx_report(who, proc_pid(p), q->op, subj, &r, enf, asker);
@@ -948,6 +953,7 @@ static int anx_c_update_execve(kauth_cred_t old, kauth_cred_t cnew, struct proc 
                anx_spawnattr_on ? ", exec killed (EINVAL)" : ", report only");
         anx_say(kprintf, "AnathemaSandbox: exec pid %d: invalid spawn attributes (%lu bytes)%s\n", proc_pid(p), (unsigned long)attrlen,
                 anx_spawnattr_on ? ", exec killed (EINVAL)" : ", report only");
+        if (!anx_spawnattr_on && anx_sbx_blind(p)) return ENOMEM;
         return anx_spawnattr_on ? EINVAL : 0;
     }
     struct anx_exec_in in = { 0 };
@@ -993,6 +999,7 @@ static int anx_c_update_execve(kauth_cred_t old, kauth_cred_t cnew, struct proc 
     }
     lck_mtx_unlock(anx_Pl);
     if (d == ANX_SX_BUILTIN && anx_sbx_record(p) < 0) e = ENOMEM;
+    if ((d == ANX_SX_RUNTIME || d == ANX_SX_DEXT || d == ANX_SX_EINVAL) && anx_sbx_blind(p)) e = ENOMEM;
     /* a built-in is recorded like call 1 (its compiled profile is Apple's and not here); its container id is not a
      * path, and call 4 answers paths, so it is not kept as the container. A runtime profile (call 59) is not kept
      * here either: nothing is applied. */
@@ -1200,9 +1207,18 @@ static int anx_sbx_record(struct proc *p) {
     lck_mtx_lock(anx_Pl);
     struct anx_proc *e = anx_proc_get(&anx_P, proc_uniqueid(p));
     int r = e ? 0 : (e = anx_proc_add(&anx_P, proc_uniqueid(p), proc_pid(p))) ? 1 : -1;
-    if (e) e->sbx = 1;
+    if (e) e->sbx = e->blind = 1; /* only its name is known */
     lck_mtx_unlock(anx_Pl);
     return r;
+}
+
+/* p should run under rules this kext does not apply: only the signal question looks at that. 0, or -1: no memory */
+static int anx_sbx_blind(struct proc *p) {
+    lck_mtx_lock(anx_Pl);
+    struct anx_proc *e = anx_proc_add(&anx_P, proc_uniqueid(p), proc_pid(p));
+    if (e) e->blind = 1;
+    lck_mtx_unlock(anx_Pl);
+    return e ? 0 : -1;
 }
 
 /* mpo_proc_check_fork: every fork and posix_spawn asks it first and it may refuse, so the child's entry is made here */
@@ -1268,6 +1284,15 @@ static int anx_sbx_is_sandboxed(struct proc *q) {
     if (!s) return 0;
     kfree_data_external(s, strlen(s) + 1);
     return 1;
+}
+
+/* some sandbox it is in has rules not held here, whatever other profile was put on top in report mode */
+static int anx_sbx_is_blind(struct proc *q) {
+    lck_mtx_lock(anx_Pl);
+    struct anx_proc *e = anx_proc_get(&anx_P, proc_uniqueid(q));
+    int hit = e && (e->blind || (e->sbx && !e->prof));
+    lck_mtx_unlock(anx_Pl);
+    return hit;
 }
 
 static void anx_sys_note(int call, uint64_t sub, const char *what, const char *args, int e, const char *ans) {
@@ -1990,6 +2015,94 @@ static int anx_register_app_container(struct proc *p, user_addr_t arg) {
     return e;
 }
 
+/* ---- may process r signal process t? (libsandbox's sandbox_check_process_signal_target) ----
+ * launchd asks this before it stops or restarts a job for somebody (launchctl kill, bootout, kickstart -k). For
+ * kickstart -k it checks nothing else, not even the user: a yes here IS the permission to restart root's services. So
+ * this question is not like the others of call 2: it is decided for real also in report mode, and everything not known
+ * is a no. A yes needs all of these:
+ *  - both processes are found, are the ones the tokens name (pid version), and the signal is a real one;
+ *  - the target is not launchd, nor one of Apple's own programs, for root neither (genuine 27.3 refuses `kill` on Finder
+ *    and cfprefsd for their user; shells and tools in /bin and /usr/bin are what people's own jobs run, and are not meant);
+ *  - xnu's own rule for kill(2) (bsd/kern/kern_sig.c, cansignal): root, or the requester's real or effective user is the
+ *    target's real or saved user. Its extra right to SIGCONT within a session is left out: a job is in none of ours;
+ *  - the requester's profile allows it. A sandboxed requester whose rules this kext does not hold gets a no.
+ * Returns why not, or NULL for yes. */
+/* the volume does not tell case apart, and a path can come back the way somebody spelled it */
+static char anx_lower(char c) { return c >= 'A' && c <= 'Z' ? (char)(c + 32) : c; }
+static int anx_apple_program(const char *p) {
+    static const char *const dirs[] = { "/system/", "/usr/libexec/", "/usr/sbin/", "/usr/lib/", "/usr/share/", "/usr/standalone/", "/sbin/", "/library/apple/" };
+    for (size_t i = 0; i < sizeof dirs / sizeof *dirs; i++) {
+        size_t n = 0;
+        while (dirs[i][n] && anx_lower(p[n]) == dirs[i][n]) n++;
+        if (!dirs[i][n]) return 1;
+    }
+    return 0;
+}
+static const char *anx_signal_refused(struct proc *r, struct proc *t, int sig) {
+    if (sig < 1 || sig >= 32 /* xnu's NSIG */) return "not a signal";
+    if (proc_pid(t) <= 1 || proc_isinitproc(t)) return "launchd";
+    if (proc_exiting(r) || proc_exiting(t)) return "exiting";
+    kauth_cred_t rc = kauth_cred_proc_ref(r), tc = kauth_cred_proc_ref(t);
+    uid_t re = kauth_cred_getuid(rc), rr = kauth_cred_getruid(rc), tr = kauth_cred_getruid(tc), ts = kauth_cred_getsvuid(tc);
+    kauth_cred_unref(&rc);
+    kauth_cred_unref(&tc);
+    if (re && re != tr && re != ts && rr != tr && rr != ts) return "another user's";
+
+    char *path = IOMallocZeroData_external(ANX_PATH_MAX);
+    if (!path) return "no memory";
+    struct vnode *vp = proc_getexecutablevnode(t);
+    int len = ANX_PATH_MAX, e = vp ? vn_getpath(vp, path, &len) : ENOENT;
+    if (vp) vnode_put(vp);
+    const char *no = e || path[0] != '/' ? "program not known" : anx_apple_program(path) ? "Apple's program" : 0;
+    IOFreeData(path, ANX_PATH_MAX);
+    if (no) return no;
+
+    if (!anx_eval_on) return "evaluator off";
+    if (anx_sbx_is_blind(r)) return "requester's rules not known";
+    struct anx_ctr *c;
+    struct anx_prof *f = anx_prof_get(r, &c);
+    if (!f) /* also an app that has not entered its App Sandbox (yet) */
+        return anx_sbx_is_sandboxed(r) || IOTaskHasEntitlement(proc_task(r), "com.apple.security.app-sandbox") ? "requester's rules not known" : 0;
+    char who[ANX_WHO];
+    anx_strlcpy(who, proc_best_name(r), sizeof who);
+    int rel = r == t ? 1 << 1 | 1 << 2 | 1 << 5 : 1 << 3 | (proc_pgrpid(r) == proc_pgrpid(t) ? 1 << 2 : 0);
+    /* child and same sandbox are not worked out here: the answer has to be yes whichever way they are */
+    for (int v = 0; v < (r == t ? 1 : 4) && !no; v++) {
+        struct anx_sbq q = { 0 };
+        q.op = anx_op_number("signal");
+        q.num_id = ANX_F_SIGNAL_NUMBER, q.num = (uint64_t)sig;
+        q.target_rel = (uint8_t)(rel | (v & 1 ? 1 << 4 : 0) | (v & 2 ? 1 << 5 : 0));
+        if (q.op < 0 || anx_decide_as(1, r, who, f, c, &q, "signal", "launchd", 0, 0, 0)) no = "requester's rules";
+        else if (q.unsure) no = "requester's rules not understood";
+    }
+    anx_prof_put(f, c);
+    return no;
+}
+
+/* only the pid version counts here: anx_find takes a unique id too */
+static struct proc *anx_find_ver(int pid, uint64_t ver) {
+    struct proc *p = proc_find(pid);
+    if (p && (uint32_t)proc_pidversion(p) != ver) proc_rele(p), p = 0;
+    return p;
+}
+
+static int anx_signal_target(user_addr_t arg) {
+    uint64_t w[ANX_CALL2_REQ_LEN / 8], one = 1;
+    struct anx_sigreq s;
+    int e = copyin(arg, w, sizeof w);
+    if (e) return e; /* an error is a no to libsandbox */
+    const char *no = "request not understood";
+    if (!anx_sigreq_read(w, &s)) {
+        struct proc *r = anx_find_ver(s.from, s.from_ver), *t = anx_find_ver(s.to, s.to_ver);
+        no = r && t ? anx_signal_refused(r, t, s.sig) : "no such process";
+        if (t) proc_rele(t);
+        if (r) proc_rele(r);
+    }
+    if (no) e = copyout(&one, w[0], 8);
+    anx_sys_note(2, anx_log_key("signal", 0, 0, 0x5160 + (no ? 1 : 0)), "signal_target", no ? no : "allowed", e, no ? "denied" : "0 allow");
+    return e;
+}
+
 int anx_sbx_syscall(struct proc *p, int call, user_addr_t arg) {
     uint64_t a[7], one = 1;
     char args[72], t[24];
@@ -2062,8 +2175,9 @@ int anx_sbx_syscall(struct proc *p, int call, user_addr_t arg) {
         return 0;
     }
     if ((e = copyin(arg, a, call == 6 || call == 7 || call == 80 ? 0x18 : sizeof a))) {
-        anx_sys_note(call, 0, "copyin_failed", "", 0, "0 (as the stand-in)");
-        return 0;
+        /* call 2 with 0 and the answer left as it is would be a yes, to the signal question too */
+        anx_sys_note(call, 0, "copyin_failed", "", call == 2 ? e : 0, call == 2 ? "error" : "0 (as the stand-in)");
+        return call == 2 ? e : 0;
     }
     if (ext) return call == 5 ? anx_ext_issue_call(p, a) : call == 6 ? anx_ext_consume_call(p, a) : anx_ext_release_call(p, a, call);
     /* evaluator off (ansb_eval=0), as before it: extension issue (5): the sentinel string serves as the token, written to the 0x3ff0-byte buffer libsandbox
@@ -2085,11 +2199,15 @@ int anx_sbx_syscall(struct proc *p, int call, user_addr_t arg) {
     if (a[2]) {
         char op[64];
         size_t done = 0;
-        if (copyinstr(a[2], op, sizeof op, &done)) anx_strlcpy(op, "?", sizeof op);
+        if (copyinstr(a[2], op, sizeof op, &done)) {
+            if (a[ANX_CALL2_FLAGS_WORD] & ANX_CALL2_SECOND) return EFAULT; /* may be the signal question: no yes */
+            anx_strlcpy(op, "?", sizeof op);
+        }
         at = anx_strlcpy(args, "pid ", sizeof args);
         at += anx_fmt_i(args + at, sizeof args - at, (int)a[1]);
         at = anx_cat(args, sizeof args, at, " op ");
         anx_cat(args, sizeof args, at, op);
+        if (anx_call2_is_signal(a, op)) return anx_signal_target(arg); /* whatever the mode: also with the evaluator off */
         if (anx_call2_is_approval(a)) {
             /* approval-policy query: the OUT length pointer is at +0x48, past the 0x38 bytes read above */
             uint64_t r[ANX_CALL2_REQ_LEN / 8];
@@ -2201,6 +2319,11 @@ SYSCTL_STRING(_security_mac_sandbox, OID_AUTO, sentinel, CTLFLAG_RD | CTLFLAG_LO
 SYSCTL_INT(_security_mac_sandbox, OID_AUTO, unimpl_serial, CTLFLAG_RW | CTLFLAG_LOCKED, &anx_L.serial, 0,
            "print new unimplemented-call entries to the kernel log");
 
+/* 1: call 2 decides "may this process signal that one" for real (anx_signal_target). launchd's bridge asks for a yes only
+ * where this is 1: an older AnathemaSandbox, or none, would say yes to everybody (tools/m27/aot, bridge.rs) */
+static int anx_signal_target_on __attribute__((unused)) = 1;
+SYSCTL_INT(_security_mac_sandbox, OID_AUTO, signal_target, CTLFLAG_RD | CTLFLAG_LOCKED, &anx_signal_target_on, 0, "");
+
 /* both logs are for root only (EPERM), like the profile below */
 static int anx_sysctl_unimpl SYSCTL_HANDLER_ARGS {
     if (proc_suser(current_proc())) return EPERM;
@@ -2296,6 +2419,7 @@ static void anx_initbsd(void *conf) {
     sysctl_register_oid(&sysctl__security_mac_sandbox_eval);
     sysctl_register_oid(&sysctl__security_mac_sandbox_profile_pid);
     sysctl_register_oid(&sysctl__security_mac_sandbox_profile);
+    sysctl_register_oid(&sysctl__security_mac_sandbox_signal_target);
 }
 
 /* ---- policy ---- */
