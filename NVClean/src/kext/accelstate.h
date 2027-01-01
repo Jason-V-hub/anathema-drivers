@@ -177,14 +177,14 @@ static inline bool accelServerThere(AccelRecord &r, bool there, bool some)
 }
 
 // WindowServer opened the display again: did the one before live so briefly that it must have crashed? The second such end in
-// a row switches acceleration off for this start. (It also ends at a log out, which nobody does within these seconds twice.)
+// a row switches acceleration off for this start. A log out ends it too, however soon and however often, and is not counted.
 static const uint64_t kAccelShortLifeNs = 90000000000ULL;
 static const uint32_t kAccelShortLives = 2;
 // left: it took its picture off the display pipe itself ("from accelerated"), as at a log out. One that crashes is gone without that word (seen twice
 // on a real chip). piped: it had opened a display pipe; drew: a picture of its came through. One that gives up a pipe on which nothing ever came is
 // counted all the same: the screen was black.
 static inline bool accelLoggedOut(bool left, bool piped, bool drew) { return left && (drew || !piped); }
-static inline bool accelServerGone(uint32_t &shortLives, uint64_t lifeNs, bool loggedOut = false)      // NVClean doesn't ask for log outs yet
+static inline bool accelServerGone(uint32_t &shortLives, uint64_t lifeNs, bool loggedOut)
 {
     if (loggedOut) return false;
     shortLives = lifeNs < kAccelShortLifeNs ? shortLives + 1 : 0;

@@ -103,6 +103,8 @@ class NVCleanFB : public IOFramebuffer {
         uint64_t serverAt;
         volatile uint64_t serverHere;   // the same time while it has the display, 0 when it is gone (accelWatch)
         uint32_t shortLives, pipesAtOpen;
+        uint64_t shownAtOpen;
+        volatile int leftPid;           // the WindowServer that took its picture off the display pipes itself (accelLoggedOut)
         uint32_t serversLost;           // WindowServers whose work on the card RM ended, and the last one ended for it
         int serverEnded;
         volatile UInt32 restarting;     // cardLost
@@ -970,9 +972,16 @@ void NVCleanFB::serverOpens()
     if (pid == card->serverPid) return;
     // Plain from here on: it looks for display pipes for 30 s (CoreDisplay is set to use them, "no display pipes are present"), then it draws
     // by the processor. The picture stands that long, with our line on it (seen on the mock card, 12-24).
-    if (card->serverPid && !card->accelIsOff && accelServerGone(card->shortLives, now - card->serverAt))
-        accelOff("WindowServer ended twice within seconds", true);
-    card->pipesAtOpen = pipeOpens();
+    const uint32_t pipes = pipeOpens();
+    const uint64_t shown = card->shown();
+    if (card->serverPid) {
+        const bool out = accelLoggedOut(card->leftPid == card->serverPid, pipes > card->pipesAtOpen && !card->drawnPlain, shown != card->shownAtOpen);
+        mk_log("WindowServer %d is gone after %llu s, %llu pictures: %s", card->serverPid, (now - card->serverAt) / 1000000000,
+               (unsigned long long)(shown - card->shownAtOpen), out ? "logged out" : "it did not log out");
+        if (!card->accelIsOff && accelServerGone(card->shortLives, now - card->serverAt, out)) accelOff("WindowServer ended twice within seconds", true);
+    }
+    card->pipesAtOpen = pipes;
+    card->shownAtOpen = shown;
     if (s->pipe) scan_look(s->pipe, card->atOpen);
     card->serverPid = pid;
     card->serverAt = now;
@@ -1775,6 +1784,11 @@ IOReturn NVCleanFB::setAttribute(IOSelect attribute, uintptr_t value)
         }
         IOFree(io, sizeof(SleepIo));
         return kIOReturnSuccess;
+    }
+    if (attribute == kIOWindowServerActiveAttribute && card) {
+        const uint32_t st = value & kIOWSAA_StateMask;
+        if (st == kIOWSAA_From_Accelerated) card->leftPid = card->serverPid;
+        else if (st == kIOWSAA_Accelerated || st == kIOWSAA_To_Accelerated) card->leftPid = 0;
     }
     if (attribute == kIOMirrorAttribute && s && several()) card->mirror.inMirror((uint32_t)s->n);
     return IOFramebuffer::setAttribute(attribute, value);
