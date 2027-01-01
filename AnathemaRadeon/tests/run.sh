@@ -84,6 +84,9 @@ if [[ -n ${XTX_C8_DIR:-} ]]; then
   bash "$T/run_xtx_sdma_model.sh" "$out/chip/discovery" "$XTX_C8_DIR"
 fi
 
+echo "== SOC21 doorbell indices and NBIO 4.3 routing in RAM"
+"$out/chip/nbio"
+
 # one run of the program: log name, then settings and arguments
 cez() {
   local n=$1
