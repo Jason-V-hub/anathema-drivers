@@ -56,6 +56,8 @@ void mk_log(const char *f, ...)
     __builtin_va_list a; __builtin_va_start(a, f); vsnprintf(said + n, sizeof(said) - n, f, a); __builtin_va_end(a);
 }
 uint64_t mk_now_ns(void) { return clock; }
+static int onepage;     /* nvc_onepage */
+uint64_t mk_boot_arg(const char *name, uint64_t def) { return onepage && strstr(name, "nvc_onepage") ? (uint64_t)onepage : def; }
 void mk_trace(const char *f, ...) {}
 void mk_trace_error(const char *f, ...) {}
 nvc_dev *nvc_the_dev;
@@ -192,6 +194,16 @@ int main(void)
     now = "a wake with memory in one piece";        /* single pages all the same: nothing is tried first */
     CHECK(start()); nvc_pages_keep(1); stop(); searches = 0; CHECK(start() && !searches && fell_back(1)); nvc_pages_keep(0); CHECK(taken == full);
     fresh();
+
+    now = "in how many pieces";
+    said[0] = 0; CHECK(start() && strstr(said, "4458 pages for the firmware in 1 pieces") && strstr(said, "13733 pages for the firmware in 1 pieces") && !strstr(said, " 130 pages"));
+    nvc_pages_keep(1); stop(); said[0] = 0; CHECK(start() && strstr(said, "4458 pages for the firmware in 1 pieces") && strstr(said, "13733 pages for the firmware in 13733 pieces"));
+    fresh();
+    now = "single pages at the first start, when asked to";
+    onepage = 1; said[0] = 0;
+    CHECK(start() && fell_back(1) && !aliases && strstr(said, "4458 pages for the firmware in 1 pieces") && strstr(said, "13733 pages: nvc_onepage=1") && !strstr(said, "at a wake"));
+    full = taken; nvc_pages_keep(1); stop(); said[0] = 0; CHECK(start() && strstr(said, "13733 pages: at a wake") && !strstr(said, "nvc_onepage")); nvc_pages_keep(0); CHECK(taken == full);
+    onepage = 0; fresh();
 
     now = "where the time goes";
     fragmented = 1; said[0] = 0; nvc_times_begin();

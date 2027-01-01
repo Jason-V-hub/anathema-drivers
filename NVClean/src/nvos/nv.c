@@ -127,6 +127,14 @@ void nvc_pages_keep(int on)
                                (unsigned long long)used, (unsigned long long)unused);
 }
 
+/* In how many pieces a large buffer lies in physical memory. The GSP reads it itself while it boots, so this stands beside the start times */
+static NvU64 pieces(const nvc_alloc *a)
+{
+    NvU64 i, n = 1;
+    for (i = 1; i < a->num_pages; i++) n += a->phys[i] != a->phys[i - 1] + 4096;
+    return n;
+}
+
 static NV_STATUS alloc_pages(nv_state_t *nv, NvU32 page_count, NvU64 page_size, NvBool contiguous,
                              NvU32 cache_type, NvU64 *pte_array, void **priv_data)
 {
@@ -163,8 +171,10 @@ static NV_STATUS alloc_pages(nv_state_t *nv, NvU32 page_count, NvU64 page_size, 
         /* At a wake no search: it took 0.36 to 0.97 s in 9 wakes of an rtx 3070 and found nothing in any of them (2027-01-01), with the
          * screen dark meanwhile. Who asks for more than MAP_AGAIN_MAX pages takes 4 KiB pages as well (above), and the card gets each
          * page's address. The firmware's other large buffer was kept over the sleep, in one piece, and does not come here. */
-        const int single = waking();
-        if (single) mk_log("system memory: %u pages: at a wake without a search, RM asks for single pages", page_count);
+        /* nvc_onepage=1, to compare: a first start with its memory as at a wake. The smaller buffer (4,458 pages) is in one piece at both */
+        const int asked = !waking() && page_count > 8192 && mk_boot_arg("nvc_onepage", 0) == 1, single = asked || waking();
+        if (asked) mk_log("system memory: %u pages: nvc_onepage=1, RM asks for single pages at the first start too", page_count);
+        else if (single) mk_log("system memory: %u pages: at a wake without a search, RM asks for single pages", page_count);
         else whole = mk_dma_alloc_aligned((NvU64)page_count * 4096, page_size, mk_cache_of(cache_type), bits);
         if (!single && !whole) {
             whole = mk_dma_alloc_aligned((NvU64)page_count * 4096, 4096, mk_cache_of(cache_type), bits);
@@ -194,6 +204,7 @@ have:
     for (i = 0; i < (contiguous ? 1 : page_count); i++) pte_array[i] = a->phys[i];
     a->refs = 1;
     a->wake = wakes;
+    if (page_count > MAP_AGAIN_MAX) mk_log("system memory: %u pages for the firmware in %llu pieces", page_count, (unsigned long long)pieces(a));
     *priv_data = a;
     return NV_OK;
 }
