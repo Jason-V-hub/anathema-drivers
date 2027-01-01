@@ -295,7 +295,12 @@ bool startEngine(Hgt *h, HgtSpace *s)
 	rd(h, PP_DIR_BASE);
 #endif
 	wr(h, GFX_MODE, mEn(PPGTT_ENABLE));
+#if HGT_GEN == 8                                            // Broadwell still counts: not changed without a run on one
 	for (int i = 0; i < 1000 && (wr(h, RING_HEAD, 0), rd(h, RING_HEAD)); i++) h->ops.delay(h->ops.ctx, 10);
+#else
+	const uint64_t end = h->ops.now(h->ops.ctx) + 10000000;   // by the clock: how long a look takes is the chip's affair
+	for (int more = 16; wr(h, RING_HEAD, 0), rd(h, RING_HEAD); h->ops.delay(h->ops.ctx, 10)) if (h->ops.now(h->ops.ctx) > end && !more--) break;      // more: see until()
+#endif
 	wr(h, RING_TAIL, 0);
 	h->tail = h->ringDone = 0;
 	if (!until(h, RING_HEAD, ~0u, 0, 200) || !until(h, RING_TAIL, ~0u, 0, 200)) return false;

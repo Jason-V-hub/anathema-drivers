@@ -773,6 +773,18 @@ int main(int argc, char **)
 		{ Buf ca(r, h->cur == a ? b : a, 0x10000, 1); ca.store(0x10800, 5); ca.go(&q); for (int i = 0; i < 1000 && !hgtIdle(h); i++) hgtPump(h); CHECK(ca.p()[512] == 0 && h->lost); }
 		h->ops.rd = r.o.rd; hgtClose(h, a); hgtClose(h, b); hgtStop(h);
 	}
+	{   // a look at a register that takes 58 us (seen on a real chip by another driver of ours) makes no wait longer than it is meant to be, and none shorter: the ring's head never reads 0 after a reset
+		for (uint32_t us : {0u, 58u}) {
+			Rig r(v); Hgt *h = r.h.get(); uint64_t q; r.s.verbose = false; HgtSpace *a = open(r); static uint64_t from, last, longest; static uint32_t cost; static bool hit; from = last = longest = 0; cost = us * 1000; hit = false;
+			{ Buf ca(r, a, 0x10000, 1); ca.store(0x10800, 1); ca.go(&q); r.run(); CHECK(ca.p()[512] == 1);
+			  h->ops.rd = [](void *c, uint32_t reg) { Sim *s = (Sim *)c; s->t += cost; const uint32_t x = s->rd(reg); return reg == RING_HEAD && hit && !(s->reg[RING_CTL] & 1) ? x | 4 : x; };
+			  h->ops.wr = [](void *c, uint32_t reg, uint32_t x) { Sim *s = (Sim *)c; if (reg == GDRST) hit = true; if (reg != RING_HEAD) from = 0; else if (!from) from = s->t; last = s->t; if (from && last - from > longest) longest = last - from; s->wr(reg, x); };
+			  ca.at = 0; ca.put({MI(OP_BATCH_START, 0) | MI_BATCH_PPGTT | MI_BATCH_NON_SECURE, 0x10000}); ca.go(&q); for (int i = 0; i < 2000000 && !h->lost && longest < 5000000; i++) { hgtPump(h); r.s.t += 50000; }
+			  if (v) printf("  the ring's head stays: waited %.1f ms when a look takes %u us\n", longest / 1e6, us);
+			  CHECK(hit && longest >= 10000000 && longest < 12000000); }
+			h->ops = r.o; hgtClose(h, a); hgtStop(h); CHECK(!r.s.allocs);
+		}
+	}
 	{   // tiled memory isn't swizzled, whatever the driver before us left, also after a reset
 		Sim s; HgtOps o = s.ops(); std::unique_ptr<Hgt> h{new Hgt()}; s.reg[ARB_MODE] = ARB_MODE_SWIZZLE | 1; s.reg[TILECTL] = 0xf01;
 		CHECK(!hgtStart(h.get(), &o, (uint64_t)BORDER << 12) && s.reg[ARB_MODE] == 1 && s.reg[TILECTL] == 0xf00);
