@@ -250,6 +250,12 @@ class AnathemaFB : public IOFramebuffer {
 	IOWorkLoop *flipLoop;          // not irqLoop: there is none without an interrupt
 	IOTimerEventSource *flipTimer;
 	static void flipTick(OSObject *owner, IOTimerEventSource *t);
+	IOTimerEventSource *lightTimer;                            // looks for the first new picture while the panel's light is held
+	static void lightTick(OSObject *owner, IOTimerEventSource *t);
+	bool flipsIn;                  // WindowServer's pictures come as frames here (the last thing it said before it went to sleep)
+	void lightOff();
+	void lightOn();
+	void noPicture(const char *why);
 	uint32_t irqBack;
 	uint32_t drySeen, drySaid;
 	uint64_t vblanks, vblankAt;    // counted in the interrupt
@@ -592,7 +598,7 @@ bool AnathemaFB::start(IOService *provider)
 		snprintf(place, sizeof place, "%x", (unsigned)hw.head);
 		setLocation(place);
 	}
-	if (hw.intel) light = panelLightStart(this, &hw, intelPanelIO(&hw));       // before the family asks for "backlight"
+	if (hw.intel) light = panelLightStart(this, &hw, intelPanelIO(&hw), intelPanelIO(&hw, true));       // before the family asks for "backlight"
 	hw.powerGoes = radeonMaySleep() && radeonSleepsOff();
 	hw.powerStays = radeonMaySleep() && !hw.powerGoes;
 	if (!IOFramebuffer::start(provider)) {
@@ -634,6 +640,10 @@ bool AnathemaFB::start(IOService *provider)
 	if ((hw.kind == kFBIntelHSW || hasVblank()) && (flipLoop = IOWorkLoop::workLoop())) {
 		flipTimer = IOTimerEventSource::timerEventSource(this, flipTick);
 		if (flipTimer && flipLoop->addEventSource(flipTimer) == kIOReturnSuccess) flipTimer->setTimeoutMS(1000);
+		if (light && (lightTimer = IOTimerEventSource::timerEventSource(this, lightTick))) {
+			if (flipLoop->addEventSource(lightTimer) == kIOReturnSuccess) panelLightTimer(light, lightTimer);
+			else OSSafeReleaseNULL(lightTimer);
+		}
 	}
 	if (hw.kind == kFBSvga) startTools();
 	sleepWake = registerPrioritySleepWakeInterest(systemPower, this);
@@ -719,6 +729,12 @@ void AnathemaFB::stop(IOService *provider)
 {
 	if (sleepWake) { sleepWake->remove(); sleepWake = nullptr; }
 	if (colours) colours->stop();        // before the chip lets go of the memory it shows
+	panelLightTimer(light, nullptr);
+	if (lightTimer) {                    // it uses the light
+		lightTimer->cancelTimeout();
+		flipLoop->removeEventSource(lightTimer);
+		OSSafeReleaseNULL(lightTimer);
+	}
 	panelLightStop(light);
 	stopInterrupts();
 	if (wakeLook) {
@@ -1448,6 +1464,7 @@ void AnathemaFB::hardwareSleep()
 	if (poweredOff) return;
 	darkWakeOver("asleep again");
 	dropPicture("system sleep");       // IOFramebuffer has saved it by now
+	lightOff();
 	if (colours) colours->setAwake(false);
 	if (hw.kind == kFBVirtio) virtioSleep(&hw);
 	if (hw.kind == kFBSvga) svgaSleep(&hw);
@@ -1478,7 +1495,7 @@ void AnathemaFB::hardwareWake(bool lit)
 	darkWake = !lit;
 	darkWakeAt = uptimeMS();
 	darkLooks = darkLit = 0;
-	if (lit) panelLightAgain(light);
+	if (lit) lightOn();
 	if (lit && plugTimer) plugTimer->setTimeoutMS(2000);       // pulled during the sleep: no interrupt told
 	if (lit && hw.kind == kFBAmd && refreshTimer) refreshTimer->setTimeoutMS(1);
 	if (colours) colours->setAwake(true);
@@ -1488,6 +1505,32 @@ void AnathemaFB::hardwareWake(bool lit)
 	if (!lit && wakeLook) wakeLook->setTimeoutMS(1);
 	if (!lit && darkTimer) darkTimer->cancelTimeout();
 	if (lit && !ok && darkTimer && intelDark(&hw)) darkTimer->setTimeoutMS(2000);      // without a WindowServer nobody else asks for it again
+}
+
+// The panel's light is held back only for a WindowServer whose pictures can be counted. Drawing with the processor can't be
+void AnathemaFB::lightOff() { if (flipsIn) panelLightHold(light); }
+
+void AnathemaFB::lightOn()
+{
+	if (panelLightOn(light, uptimeNS(), intelFlipFrames(&hw))) FB_LOG("output %u: the panel stays dark until there is a new picture", hw.head);
+}
+
+void AnathemaFB::lightTick(OSObject *owner, IOTimerEventSource *t)
+{
+	AnathemaFB *fb = (AnathemaFB *)owner;
+	switch (panelLightLook(fb->light, uptimeNS(), intelFlipFrames(&fb->hw))) {
+	case LightHold::nothing: break;
+	case LightHold::waits: t->setTimeoutMS(4); break;
+	case LightHold::picture: FB_LOG("output %u: a new picture, the panel is lit", fb->hw.head); break;
+	case LightHold::limit: FB_LOG("output %u: no new picture since the display was asked for: lit without", fb->hw.head); break;
+	}
+}
+
+// Software draws from now on, or nobody does: text may come at any moment
+void AnathemaFB::noPicture(const char *why)
+{
+	flipsIn = false;
+	if (panelLightRelease(light)) FB_LOG("output %u: %s, the panel is lit", hw.head, why);
 }
 
 // What macOS drew stays in the memory while the display is off, and the wake shows it until WindowServer has drawn again. It
@@ -1532,7 +1575,8 @@ void AnathemaFB::displayPower(bool on)
 		}
 	}
 	if (first && plugTimer) plugTimer->setTimeoutMS(2000);     // pulled during the sleep: no interrupt told
-	if (on && darkAt) panelLightAgain(light);
+	if (!on) lightOff();
+	else if (darkAt) lightOn();
 	darkAt = on ? 0 : darkAt ? darkAt : uptimeMS();
 	if (colours) colours->setLit(on);
 	if (hw.kind == kFBAmd) {
@@ -1571,6 +1615,7 @@ void AnathemaFB::close()
 {
 	deskAt = 0;
 	deskTask = nullptr;
+	noPicture("WindowServer is gone");
 	// The family may paint the screen black here. As at the wake (setAttribute): nothing is written to a card that is not
 	// there, a restart waited 15 s for that (VMware's card in QEMU).
 	volatile unsigned char *const picture = fFrameBuffer;
@@ -1619,7 +1664,12 @@ IOReturn AnathemaFB::setAttribute(IOSelect attribute, uintptr_t value)
 		uint32_t v = (uint32_t)value, st = v & kIOWSAA_StateMask;
 		bool take = metalOn() && st <= kIOWSAA_Sleep;
 		// also when Metal went off meanwhile: software draws into its own screen, which has to be the one shown
-		if (hw.kind == kFBIntelHSW && st != kIOWSAA_Accelerated && st != kIOWSAA_To_Accelerated) intelFlipHome(&hw, true);
+		// What that screen holds is from before the first frame, the boot's text with -v: black first
+		if (hw.kind == kFBIntelHSW && st != kIOWSAA_Accelerated && st != kIOWSAA_To_Accelerated) {
+			if (intelFlipped(&hw)) dropPicture("WindowServer's frames stop");
+			intelFlipHome(&hw, true);
+			if (st != kIOWSAA_Sleep) noPicture("WindowServer draws in software");
+		} else if (hw.kind == kFBIntelHSW) flipsIn = metalOn();
 		if (hw.kind == kFBAmd) amdFlipServer(&hw, st == kIOWSAA_Accelerated || st == kIOWSAA_To_Accelerated);
 		FB_LOG("output %u: WindowServer %s%s (wsrv 0x%x, was 0x%x): %s", hw.head, st <= 5 ? names[st] : "?",
 		       (v & kIOWSAA_Transactional) ? ", transactional" : "", v, wsaa,

@@ -1042,6 +1042,16 @@ IOMemoryDescriptor *intelFlipMemory(FBHW *h)
 }
 
 uint64_t intelFlipHanded(FBHW *h) { return I(h) ? I(h)->flipHanded : 0; }
+// one of the pipe's screens is what was asked for last
+bool intelFlipped(FBHW *h)
+{
+	Intel *in = I(h);
+	if (!in || !in->flipLock) return false;
+	IOLockLock(in->flipLock);
+	const bool ours = in->flip.n && in->flip.front >= 0;
+	IOLockUnlock(in->flipLock);
+	return ours;
+}
 uint64_t intelFlipFrames(FBHW *h) { return I(h) ? I(h)->flip.seq + I(h)->copied : 0; }
 
 // The accelerator has copied a frame that show() declined into what intelFlipMemory gave: that is what has to be on the screen
@@ -1669,7 +1679,9 @@ int intelColour(FBHW *h, const AnaRamp *t, bool all)
 	if (t) I(h)->colourNone = false;
 	return r;
 }
-PanelIO intelPanelIO(FBHW *h) { return PanelIO{h, ioRd, ioWr}; }
+static uint32_t rawRd(void *c, uint32_t r) { return rd32((FBHW *)c, r); }
+static void rawWr(void *c, uint32_t r, uint32_t v) { wr32((FBHW *)c, r, v); }
+PanelIO intelPanelIO(FBHW *h, bool panic) { return panic ? PanelIO{h, rawRd, rawWr} : PanelIO{h, ioRd, ioWr}; }
 
 void intelStop(FBHW *h)
 {

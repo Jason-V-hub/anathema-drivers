@@ -217,7 +217,7 @@ void intelStop(FBHW *h);
 void intelFree(FBHW *h);
 bool intelSetsModes(FBHW *h);      // real mode sets, power and interrupts (Haswell with an external monitor)
 bool intelPower(FBHW *h, bool on);
-struct PanelIO intelPanelIO(FBHW *h);  // the display registers, for the panel's light (panel_light.h)
+struct PanelIO intelPanelIO(FBHW *h, bool panic = false);  // the display registers, for the panel's light (panel_light.h). panic: without our lock
 bool intelFenceBack(FBHW *h);     // Broadwell's tiled picture: true where there is none
 bool intelWake(FBHW *h, bool lit);  // out of a system sleep. lit: intelPower(on), else all is ready for it and the output stays off (a dark wake)
 bool intelShows(FBHW *h);         // the chip sends a picture, whatever this driver believes. Only reads
@@ -246,6 +246,7 @@ bool intelSocketsChanged(FBHW *h);
 IOMemoryDescriptor *intelFlipMemory(FBHW *h);                      // not retained; null: no pipe here
 IOReturn intelFlipShow(FBHW *h, AnaScanoutFrame *f);
 bool intelFlipDone(FBHW *h, uint64_t seq);
+bool intelFlipped(FBHW *h);                                        // the plane is on one of the pipe's own screens
 uint64_t intelFlipFrames(FBHW *h);                                 // shown since the start
 void intelCopied(FBHW *h);                                         // the accelerator copied one into software's screen
 uint64_t intelFlipHanded(FBHW *h);                                 // given to intelFlipShow while the screen was on, shown or not

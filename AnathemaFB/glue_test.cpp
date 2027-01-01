@@ -109,8 +109,8 @@ static const uint8_t *virtioEdidBlock(FBHW *, uint32_t) { return nullptr; }
 struct PanelIO {};
 struct AnathemaPanelPWM {} aLight;
 static int lights, lightsLate;
-static PanelIO intelPanelIO(FBHW *) { return {}; }
-static AnathemaPanelPWM *panelLightStart(void *, FBHW *, const PanelIO &) { lights++; return &aLight; }
+static PanelIO intelPanelIO(FBHW *, bool = false) { return {}; }
+static AnathemaPanelPWM *panelLightStart(void *, FBHW *, const PanelIO &, const PanelIO &) { lights++; return &aLight; }
 static void panelLightStop(AnathemaPanelPWM *&l) { if (l) { lights--; if (stops) lightsLate++; } l = nullptr; }
 static void intelStop(FBHW *) { stops++; }
 static void svgaStop(FBHW *) { stops += 100; }
@@ -167,7 +167,7 @@ static bool wakeLights;            // the driver before the dark wake was known
 static bool intelWake(FBHW *, bool lit) { return !(chipDark = !(chipUp && (lit || wakeLights))); }
 static bool intelFenceBack(FBHW *) { return true; }
 static int panelLit;
-static void panelLightAgain(AnathemaPanelPWM *) { panelLit++; }
+static bool intelFlipped(FBHW *) { return flipped; }
 static void virtioSleep(FBHW *) {} static bool virtioWake(FBHW *) { return true; }
 static void svgaSleep(FBHW *) {} static bool svgaWake(FBHW *) { return true; }
 static void bochsSleep(FBHW *) {} static bool bochsWake(FBHW *) { return true; }
@@ -243,6 +243,11 @@ struct AnathemaFB : IOFramebuffer {
 	void displayPower(bool on);
 	bool oldPicture = false;
 	void dropPicture(const char *when);
+	// the panel's light while there is no picture: console_wake_test.cpp
+	bool flipsIn = false;
+	void lightOff() {}
+	void lightOn() { panelLit++; }
+	void noPicture(const char *) { flipsIn = false; }
 	void darkWakeOver(const char *how);
 	static void darkWakeLook(OSObject *owner, IOTimerEventSource *t);
 	uint32_t gtStormsSaid = 0, irqBack = 0, drySeen = 0, drySaid = 0;

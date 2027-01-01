@@ -36,6 +36,13 @@ for o in -O0 -O2 -O3 "-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=
 	# shellcheck disable=SC2086
 	${CXX:-c++} -std=gnu++17 -Wall -Wextra -Werror -Wno-unused-parameter -pthread -Ihosttest/colour_threads -Ihosttest/colour $o -fno-sanitize=vptr colour_threads_test.cpp -o "$T/t"
 	"$T/t"
+	# the display goes off and comes back: what the panel shows, in every order macOS may ask for it
+	echo "== ${CXX:-c++} $o console_wake_test.cpp"
+	mkdir -p "$T/wake"
+	bash ./console_wake_parts.sh "$T/wake"
+	# shellcheck disable=SC2086
+	${CXX:-c++} -std=gnu++17 -Wall -Wextra -Werror -Wno-multichar -Wno-unused-function -Wno-unused-parameter $o -I"$T/wake" console_wake_test.cpp -o "$T/t"
+	"$T/t"
 	# the virtio driver's own code against a device that is gone, silent or odd, and without memory (hosttest/ stands in for IOKit)
 	echo "== ${CXX:-c++} $o virtio_fault_test.cpp"
 	# shellcheck disable=SC2086
