@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Check the byte offsets and write widths used by xtx_c8_gc_table().
+// Check the byte offsets and write widths used by the C8 discovery fixture.
 #include <stddef.h>
 #include <stdint.h>
 
@@ -7,6 +7,7 @@
 #define LITTLEENDIAN_CPU 1
 #define __packed __attribute__((packed))
 #include "amd/discovery.h"
+#include "amd/soc15_hw_ip.h"
 #undef __packed
 #undef LITTLEENDIAN_CPU
 #undef DECLARE_FLEX_ARRAY
@@ -14,6 +15,19 @@
 #define CHECK_FIELD(type, member, pos, bytes) \
 	_Static_assert(offsetof(type, member) == (pos), #type "." #member " offset"); \
 	_Static_assert(sizeof(((type *)0)->member) == (bytes), #type "." #member " size")
+
+_Static_assert(GC_HWID == 11 && SDMA0_HWID == 42 && SDMA1_HWID == 43, "C8 engine IDs");
+_Static_assert(MMHUB_HWID == 34 && DMU_HWID == 271, "C8 hub and display IDs");
+CHECK_FIELD(ip_v3, hw_id, 0, 2);
+CHECK_FIELD(ip_v3, instance_number, 2, 1);
+CHECK_FIELD(ip_v3, num_base_address, 3, 1);
+CHECK_FIELD(ip_v3, revision, 6, 1);
+_Static_assert(offsetof(ip_v3, base_address) == 8, "v3 segment offset");
+_Static_assert(sizeof(((ip_v3 *)0)->base_address[0]) == 4, "v3 segment size");
+_Static_assert(sizeof(harvest_table) == 136, "harvest size");
+CHECK_FIELD(harvest_table, list[0].hw_id, 8, 2);
+CHECK_FIELD(harvest_table, list[0].number_instance, 10, 1);
+CHECK_FIELD(harvest_table, list[1].hw_id, 12, 2);
 
 _Static_assert(GC_TABLE_ID == 0x4347, "GC table ID");
 _Static_assert(sizeof(struct gc_info_v1_2) == 132, "GC v1.2 table size");
