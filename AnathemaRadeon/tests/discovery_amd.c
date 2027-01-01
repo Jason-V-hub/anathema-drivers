@@ -231,6 +231,34 @@ static int check_combo_path(void)
 	CHECK(!memcmp(&extracted.SkuTable, &reply.smc_pptable.SkuTable, sizeof(extracted.SkuTable)));
 	CHECK(!memcmp(&extracted.BoardTable, &board_fixture.board, sizeof(extracted.BoardTable)));
 	CHECK(!memcmp(&fixture, &reply, sizeof(reply)) && !unexpected);
+
+	/* Keep the previous result and all its storage live across a failed
+	 * lookup and a retry. A failed setup can already have copied PMFW
+	 * bytes. Only the return code tells us whether setup succeeded. */
+	const unsigned combos = combo_calls, lookups = board_calls, supplied = board_supplied;
+	board_available = observed;
+	board_fixture.header.structuresize = cpu_to_le16(observed);
+	memset(&reply.smc_pptable.SkuTable, 0x26, sizeof(reply.smc_pptable.SkuTable));
+	memset(&reply.smc_pptable.BoardTable, 0x37, sizeof(reply.smc_pptable.BoardTable));
+	CHECK(smu->ppt_funcs->setup_pptable(smu) == -EINVAL);
+	CHECK(combo_calls == combos + 1 && board_calls == lookups + 1 && board_supplied == supplied);
+	CHECK(t->boot_values.pp_table_id == 3900 && !unexpected);
+
+	/* Distinct patterns throughout each input expose stale tails as
+	 * well as a PMFW board left in place of the synthetic ATOM board. */
+	board_available = full;
+	board_fixture.header.structuresize = cpu_to_le16(full);
+	memset(&reply.smc_pptable.SkuTable, 0x53, sizeof(reply.smc_pptable.SkuTable));
+	memset(&reply.smc_pptable.BoardTable, 0x64, sizeof(reply.smc_pptable.BoardTable));
+	memset(&board_fixture.board, 0x75, sizeof(board_fixture.board));
+	CHECK(!smu->ppt_funcs->setup_pptable(smu));
+	CHECK(combo_calls == combos + 2 && board_calls == lookups + 2 && board_supplied == supplied + 1);
+	CHECK(t->boot_values.pp_table_id == 3900 && !unexpected);
+	CHECK(t->power_play_table == &fixture && t->power_play_table_size == sizeof(fixture));
+	CHECK(!memcmp(&fixture, &reply, sizeof(reply)));
+	CHECK(!memcmp(&extracted.SkuTable, &reply.smc_pptable.SkuTable, sizeof(extracted.SkuTable)));
+	CHECK(!memcmp(&extracted.BoardTable, &board_fixture.board, sizeof(extracted.BoardTable)));
+	printf("CPU C8: SMU retry after board refusal matched fresh PMFW and ATOM inputs\n");
 	printf("CPU C8: mock refused %u board records including the 460-byte profile, setup propagated all errors\n", n);
 	printf("CPU C8: linked SMU setup, combo error, board error and both synthetic board paths passed\n");
 	return 0;
