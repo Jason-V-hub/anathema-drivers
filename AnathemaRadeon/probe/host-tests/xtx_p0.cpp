@@ -417,9 +417,13 @@ int main() {
         for (unsigned bit : {1u,3u,16u,17u,18u,19u}) {
             h ^= 1u<<bit; vga("blank-not-drained"); h ^= 1u<<bit;
         }
+        // A fault on this pipe must win even when only its blank request is absent.
+        const auto blanked=h;
         for (unsigned bit : {2u,11u,20u,21u,22u,23u,28u,29u,30u}) {
-            h ^= 1u<<bit; vga("display-fault"); h ^= 1u<<bit;
+            h=blanked | (1u<<bit); vga("display-fault");
+            h &= ~1u; vga("display-fault");
         }
+        h=blanked;
     }
     for (unsigned n=0;n<4;n++) {
         auto &t=regs[xtxDcn+XTX_OTG_CONTROL+n*XTX_OTG_STRIDE];
