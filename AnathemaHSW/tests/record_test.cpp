@@ -1,5 +1,5 @@
 // host test of the record from start to start: accelkeep.cpp as it is in the kext, on a drive that outlives every start. Each start is a process
-// of its own, so that nothing but the file gets from one to the next. -DACCEL_RETRY: AnathemaHSW; without it: NVClean and AnathemaBDW
+// of its own, so that nothing but the file gets from one to the next. -DACCEL_RETRY: AnathemaHSW and AnathemaBDW; without it: NVClean
 // SPDX-License-Identifier: MIT
 #include "record_kern.h"
 #include <sys/mman.h>
@@ -21,7 +21,7 @@ int mk_thread_start(mk_thread_fn *fn, void *arg) { struct A { mk_thread_fn *f; v
 vfs_context_t persist_context(void) { return drive->fails ? nullptr : vfs_context_create(nullptr); }
 
 // How a start goes if the chip is tried. Dies: hang, panic, reset. Silent: fails before anybody was offered it. Fault: after it worked
-enum How { Good, Dies, Silent, Fault, GoodThenFault, Brief, Slow };
+enum How { Good, Dies, Silent, Fault, GoodThenFault, Brief, Slow, LogOuts, Crashes };      // the last two: 20 WindowServers of 5 s each, that log out or crash
 // One start. soft: what it is like in software, when the chip isn't tried: good, or over too soon
 static int start(How how, bool soft = true)
 {
@@ -38,6 +38,11 @@ static int start(How how, bool soft = true)
 			if (how == Fault || how == GoodThenFault) persist_accel_result(false, "the chip's engine stopped working");
 			if (how == Brief) persist_accel_server(false, false);
 			if (how == Slow) persist_accel_slow("slow");
+			uint32_t lives = 0;
+			for (int i = 0; i < 20 && how >= LogOuts; i++) {
+				if (accelServerGone(lives, i ? 5000000000ull : ~0ull, accelLoggedOut(how == LogOuts, true, true))) { persist_accel_result(false, "WindowServer ended twice within seconds"); break; }
+				persist_accel_server(true, false); persist_accel_server(false, false);
+			}
 		} else if (soft && sh->use == kAccelPauses) persist_accel_rested(why);
 		persist_accel_next(sh->next, sizeof sh->next);
 		sh->left = accel.again ? accel.again - 1 : -1;
@@ -77,6 +82,10 @@ int main()
 	fresh(); start(Fault); start(Brief); CHECK(start(Silent) == kAccelUse && sh->failures == 2 && sh->left == 3);
 	fresh(); start(Fault); start(Slow); CHECK(start(Fault) == kAccelUse && sh->failures == 2);
 	fresh(); start(GoodThenFault); CHECK(sh->failures == 1); start(GoodThenFault); CHECK(sh->failures == 2 && sh->left == 3); CHECK(until(GoodThenFault) == 3 && sh->left == 6);     // good for a while, start after start
+	// quick log outs are no failure and start no pause, alone or after failures; a WindowServer that crashes again and again is one, and does
+	fresh(); for (int i = 0; i < 12; i++) CHECK(start(LogOuts) == kAccelUse && !sh->failures && sh->left == -1 && has("state ended\nbad 0\n"));
+	start(Fault); for (int i = 0; i < 12; i++) CHECK(start(LogOuts) == kAccelUse && sh->failures == 1 && sh->left == -1);
+	CHECK(start(Crashes) == kAccelUse && sh->failures == 2 && sh->left == 3); CHECK(until(LogOuts) == 3 && start(LogOuts) == kAccelUse && sh->failures == 2); CHECK(start(Crashes) == kAccelUse && sh->left == 6);
 	// the log's line: why, and when
 	fresh(); start(Fault); start(Fault); CHECK(start(Good) == kAccelPauses && !strcmp(sh->why, "the chip's engine stopped working") && has("why the chip's engine stopped working\n") && has("again 3\n"));
 	start(Good); start(Good); CHECK(!strcmp(sh->next, "off after 2 failures, the next start tries it again")); CHECK(start(Good) == kAccelUse);

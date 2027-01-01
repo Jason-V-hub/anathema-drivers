@@ -23,8 +23,10 @@ M = [
     (S, "return *t ? 0 : n;", "return n;"),
     (S, "    r.again--;\n", ""),
     (S, "r.again < 2 || r.bad", "r.bad"),
+    (S, "    if (loggedOut) return false;\n", ""),                                            # log outs are failures
+    (S, "return left && (drew || !piped);", "return true;"),                                   # no crash is one
     (F, "accelFailed(accel, kAccelRetry, offered)", "accelFailed(accel, kAccelRetry)"),
-    (F, "accelFailed(accel, kAccelRetry, offered)", "accelFailed(accel, true, offered)"),     # NVClean and AnathemaBDW changed as well
+    (F, "accelFailed(accel, kAccelRetry, offered)", "accelFailed(accel, true, offered)"),     # NVClean changed as well
     (F, "accelRested(accel) && accelKeep(why)", "accelRested(accel)"),                        # not written down
     (F, "accelRested(accel) && accelKeep(why)", "accelRested(accel) && accelKeep(\"\")"),
     (F, "accelNumber(step, kAccelStepMax)", "accelNumber(step, ~0u)"),

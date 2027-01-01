@@ -1,6 +1,6 @@
 // desk.cpp: may this start draw the desktop on the chip, and how did it go? The record is NVClean's (accelkeep.cpp, accelstate.h), in
 // /private/var/db/anathema-hsw.accel: a start that hung or lost its power is followed by a plain one, two of them turn it off. What
-// macOS outlived turns it off for some starts only (ACCEL_RETRY, AnathemaHSW).
+// macOS outlived turns it off for some starts only (ACCEL_RETRY).
 // The chip's engine is not touched before the record says "trying" on the disk, nor at all in a plain start.
 // SPDX-License-Identifier: MIT
 #include <IOKit/IOLib.h>

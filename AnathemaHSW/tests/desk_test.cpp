@@ -5,7 +5,7 @@
 #include "../desk_watch.h"
 static const uint64_t S = 1000000000ull;
 static const bool g8 = HGT_GEN == 8;             // the two rules only Broadwell has (desk_watch.h); run.sh builds this test for both
-// Haswell tries again after a failure that macOS outlived (ACCEL_RETRY in its build.sh), so it counts those apart; what it then does: record_test.cpp
+// Both try again after a failure that macOS outlived (ACCEL_RETRY in their build.sh), so they count those apart; what it then does: record_test.cpp
 static uint32_t fails(const AccelRecord &r) { return r.bad + accelFailures(r); }
 struct Start {
 	AccelRecord &r; HswDesk d = {}; uint64_t t = 20 * S; IntelDesk now = {}; uint64_t handed = 0; bool use, off = false; AccelJobs jobs = accelJobsUnpack(accelJobsPack(false, 0, g8, g8));
@@ -17,7 +17,7 @@ struct Start {
 		if (s == kDeskGone || s == kDeskPlain) accelServerThere(r, false, false);
 		if (s == kDeskGoneAfterSome) accelServerThere(r, false, true);
 		if (s == kDeskGood) accelGood(r);
-		if (s == kDeskStuck || s == kDeskLoops || s == kDeskNotShown) { accelFailed(r, !g8); off = true; }
+		if (s == kDeskStuck || s == kDeskLoops || s == kDeskNotShown) { accelFailed(r, true); off = true; }
 		if (s == kDeskTooSlow) { accelSlow(r); off = true; }
 		return s;
 	}
