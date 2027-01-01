@@ -3,6 +3,7 @@
 #include "amdgpu.h"
 #include "amdgpu_smu.h"
 #include "atomfirmware.h"
+#include "xtx_coherent_trial.h"
 #include "smu13_driver_if_v13_0_0.h"
 #include "smu_v13_0_0_pptable.h"
 extern void smu_v13_0_0_set_ppt_funcs(struct smu_context *);

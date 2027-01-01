@@ -59,6 +59,7 @@ echo "== the same programs in a Mac without the chip"
 bash "$T/cez/run_nochip.sh" "$DRMKMOD" "$out/nochip"
 
 echo "== P0 and amdgpu on the same discovery records"
+"$out/chip/discovery" coherent-pages
 for profile in apu dgpu; do
   "$out/chip/discovery" "$profile"
   for block in psp smu gfx; do
