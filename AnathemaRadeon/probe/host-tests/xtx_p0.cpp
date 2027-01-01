@@ -16,6 +16,11 @@ using UInt32 = uint32_t;
 #define OSDynamicCast(t,x) static_cast<t *>(x)
 static const char *boot;
 static void PE_parse_boot_argn(const char *, char *out, size_t n) { snprintf(out,n,"%s",boot); }
+// Only the firmware-ready and size words may precede display admission.
+static unsigned extraReads;
+static void noteRead(uint32_t reg) {
+    if (reg!=RP_mmRCC_CONFIG_MEMSIZE && reg!=RP_mmMP0_SMN_C2PMSG_33) ++extraReads;
+}
 static unsigned sleeps, allocs, frees, fail, mapped, released;
 struct PE_Video { uint64_t v_baseAddr, v_rowBytes, v_height, v_length, v_offset, v_width, v_depth; };
 static PE_Video console{0x90000001,7680,1080,0,0,1920,32};
@@ -170,7 +175,10 @@ struct IOService {
         if (!strcmp(key,"VRAMMiB")) sawSize=true;
         if (!strcmp(key,"DiscoveryBlocks")) { assert(bits==32); blocks=value; }
     }
-    unsigned getDeviceMemoryCount() { ++enumerations; return count; }
+    unsigned changeCountAt=0;
+    unsigned getDeviceMemoryCount() {
+        return ++enumerations==changeCountAt ? count+1 : count;
+    }
     IODeviceMemory *getDeviceMemoryWithIndex(unsigned i) { return bars[i]; }
     void registerService() { published=true; }
 };
@@ -305,7 +313,7 @@ int main() {
     unsigned hubpMask=0, dppMask=0;
     const char *guard="";
     auto start=[&](AnathemaRadeonP0 &p,const char *want,const char *arg) {
-        pci.enumerations=0; ++checks; boot=arg;
+        pci.enumerations=extraReads=0; ++checks; boot=arg;
         allocs=frees=mapped=released=sleeps=zero.calls=five.calls=zero.dbCalls=0;
         bool ok=p.start(&pci);
         assert(mapped==released && frees+(fail && fail<=allocs)==allocs);
@@ -473,11 +481,22 @@ int main() {
     for(unsigned n=0;n<4;++n) regs[xtxDcn+XTX_HUBP_CNTL+n*XTX_HUBP_STRIDE]=0xf000b;
     // Same display and valid segment bases. Only the separate v3
     // harvest table distinguishes the two discovery results.
-    dark("missing-harvest"); assert(!sleeps && !zero.dbCalls);
+    dark("missing-harvest"); assert(!extraReads && !sleeps && !zero.dbCalls);
     displayFixture(true);
     pci.revision++; check("xtx-bar-stale","xtx-dark"); assert(!five.calls); pci.revision--;
     pci.subsystem++; check("xtx-bar-stale","xtx-dark"); assert(!five.calls); pci.subsystem--;
     pci.command=0; check("xtx-bar-stale","xtx-dark"); assert(!five.calls && !zero.calls); pci.command=2;
+    // No additional non-null BAR and no descriptor change. A different
+    // count alone invalidates the enumeration, even during the recheck.
+    for (unsigned at:{2u,4u}) {
+        pci.changeCountAt=at;
+        check(at==2 ? "board-changed" : "xtx-bar-stale","xtx-dark");
+        assert(pci.enumerations==at && !five.calls && !zero.calls);
+    }
+    pci.changeCountAt=0;
+    // A valid status half must not rescue a missing command word.
+    pci.command=0xffff; check("xtx-bar-stale","xtx-dark");
+    assert(!five.calls && !zero.calls); pci.command=2;
     pci.hi++; check("xtx-bar-stale","xtx-dark"); assert(!five.calls); pci.hi--;
     pci.bar5+=4096; check("xtx-bar-stale","xtx-dark"); assert(!five.calls); pci.bar5-=4096;
     // Mapping can drop the original PCI observation. No caller may request
@@ -595,7 +614,20 @@ int main() {
     zero.map.onMap={}; pci.command=2;
     flip=&pci.hi; dark("board-changed"); flip=nullptr; pci.hi=0xf0;
     flip=&desktop.hi; dark("apu-bar-stale"); flip=nullptr; desktop.hi=0;
-    dark("idle-samples-only"); assert(sleeps==20);
+    dark("idle-samples-only"); assert(sleeps==20 && extraReads);
+    // Both old and new APU ranges contain the same picture, with matching
+    // PCI values each time. Only the range comparison can see the change.
+    for (bool base:{false,true}) {
+        consoleAt=2;
+        afterConsole=[&] {
+            if (base) { igpu.address-=0x1000000; desktop.lo-=0x1000000; }
+            else igpu.size/=2;
+        };
+        dark("console-changed");
+        assert(!consoleAt && !sleeps && extraReads);
+        afterConsole={};
+        igpu.address=0x90000000; desktop.lo=0x9000000c; igpu.size=256ULL<<20;
+    }
     apus=0; dark("apu-absent"); apus=2; dark("apu-ambiguous"); apus=1;
     validRegistry=false; dark("registry-changed"); validRegistry=true;
     igpu.size=7680*1080-1; dark("picture-outside-apu"); igpu.size=256ULL<<20;
@@ -660,8 +692,8 @@ int main() {
             if (!strcmp(result,"profile-mismatch")) assert(p.failedId==255);
         };
         check("profile-match-only");
-        vga("missing-harvest"); assert(!sleeps && !zero.dbCalls);
-        db(0,false,"missing-harvest");
+        vga("missing-harvest"); assert(!extraReads && !sleeps && !zero.dbCalls);
+        db(0,false,"missing-harvest"); assert(!extraReads);
         exclusions(0,0);
         withTable=true;
         // Even with the complete fixture, only the exact opt-in may map the DB.
@@ -733,7 +765,7 @@ int main() {
                 AnathemaRadeonP0 p;
                 start(p,"profile-mismatch",arg);
                 assert(!strcmp(p.harvestTable,"parsed") && !strcmp(p.issue,"harvested"));
-                assert(p.failedId==id && !p.runtimeDB[0] && !p.sawScpm && !zero.dbCalls && !sleeps);
+                assert(!extraReads && p.failedId==id && !p.runtimeDB[0] && !p.sawScpm && !zero.dbCalls && !sleeps);
             }
             exclude(id,1); // A different instance must not hide instance zero.
             db(2,true);
@@ -870,6 +902,9 @@ int main() {
     desktop.registry=0; vga("vga-bar-stale"); desktop.registry=2;
     desktop.command=0; vga("vga-bar-stale"); desktop.command=2;
     desktop.lo|=4; vga("vga-bar-stale"); desktop.lo=0x80000008;
+    // The picture still fits and the PCI value agrees with the descriptor.
+    igpu.address-=0x800000; desktop.lo-=0x800000; vga("vga-bar-stale");
+    igpu.address+=0x800000; desktop.lo+=0x800000;
     igpu.size*=2; vga("vga-bar-stale"); igpu.size/=2;
     flip=&desktop.lo; vga("vga-bar-stale"); flip=nullptr; desktop.lo=0x80000008;
     console.v_baseAddr=0x80fff001; vga("picture-outside-vga");
