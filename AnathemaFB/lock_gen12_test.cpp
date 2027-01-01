@@ -52,8 +52,6 @@ static int run(const char *name, bool flipped)
 		return gen12Flip(&fb.hw, frameMD[shown], nullptr, 0, W, H, W * 4, &seq) == kIOReturnSuccess;
 	};
 	p.onlyFlipped = flipped;
-	// dropPicture doesn't leave a flipped screen here: it stands all through the sleep
-	p.gaps = flipped ? LOCK_ANY(kLockDisplay) : 0;
 	return lockRun(p, 55, kLockGapSlow);           // not measured on a Gen12: the HD 4600's
 }
 

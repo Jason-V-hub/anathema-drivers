@@ -102,6 +102,9 @@ bool amdRise(FBHW *, bool) { return true; }
 bool amdSleep(FBHW *, bool) { return true; }
 bool amdWake(FBHW *, bool) { return true; }
 #endif
+#ifndef LOCK_GEN12
+void gen12FlipRestore(FBHW *) {}
+#endif
 #ifndef LOCK_VIRTIO
 void virtioPipeRelease(FBHW *) {}
 void virtioSleep(FBHW *) {}

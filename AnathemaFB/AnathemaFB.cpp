@@ -1477,6 +1477,7 @@ void AnathemaFB::dropPicture(const char *when)
 	// a screen flipped to is not that memory: this one is shown again. Intel at the firmware's mode has no intelPower to do it
 	if (hw.kind == kFBVirtio) virtioPipeRelease(&hw);
 	if (hw.kind == kFBIntelHSW) intelFlipHome(&hw, true);
+	if (hw.kind == kFBIntelGen12) gen12FlipRestore(&hw);      // its output stays on: a flipped screen would be seen all through the sleep
 }
 
 // The display alone goes to sleep or wakes, the machine is awake: power state 1 or 2 of the family, or the end of a dark wake
