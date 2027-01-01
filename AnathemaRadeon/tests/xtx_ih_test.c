@@ -103,6 +103,86 @@ static int drain(void)
 	return 0;
 }
 
+/* The two allocations are associated with the IH test's fences only.
+ * No IB is submitted. Keep a guard on each side of the 512-byte pool. */
+enum { SLICE = 256 };
+static u8 storage[4*SLICE] __attribute__((aligned(SLICE)));
+static unsigned recycled;
+
+static int hold_ibs(void)
+{
+	struct amdgpu_sa_manager *p = &card.ib_pools[AMDGPU_IB_POOL_DIRECT];
+	CHECK(!p->bo && !p->base.size && !p->cpu_ptr && !p->gpu_addr);
+	memset(storage, 0xa5, sizeof(storage));
+	p->cpu_ptr = storage + SLICE;
+	p->gpu_addr = 0x123410000000ULL; /* packet data only */
+	drm_suballoc_manager_init(&p->base, 2*SLICE, SLICE);
+	for (unsigned i = 0; i < 2; ++i) {
+		struct amdgpu_ib ib = {0};
+		CHECK(!amdgpu_ib_get(&card, NULL, SLICE, AMDGPU_IB_POOL_DIRECT, &ib));
+		CHECK(ib.sa_bo && ib.flags == AMDGPU_IB_FLAG_EMIT_MEM_SYNC);
+		CHECK((void *)ib.ptr == storage + (1+i)*SLICE && ib.gpu_addr == p->gpu_addr + i*SLICE);
+		memset(ib.ptr, 0x30+i, SLICE);
+		amdgpu_ib_free(&ib, pending[i]);
+		CHECK(!ib.sa_bo);
+	}
+	return 0;
+}
+
+/* An empty client handle does not imply free space. Even with both
+ * writebacks visible, each unsignaled slice still needs its own fence. */
+static int retained_ibs(unsigned done)
+{
+	struct drm_suballoc_manager *m = &card.ib_pools[AMDGPU_IB_POOL_DIRECT].base;
+	struct drm_suballoc *sa;
+	unsigned seen = 0;
+	list_for_each_entry(sa, &m->olist, olist) {
+		unsigned i = sa->soffset == SLICE;
+		CHECK(sa->manager == m && sa->soffset == i*SLICE && sa->eoffset == (1+i)*SLICE);
+		CHECK(!(seen & (1u << i)) && sa->fence == pending[i]);
+		seen |= 1u << i;
+	}
+	CHECK((seen | done) == 3);
+	const u8 expected[] = {0xa5, recycled == 1 ? 0x70 : 0x30, recycled == 2 ? 0x71 : 0x31, 0xa5};
+	for (unsigned i = 0; i < sizeof(storage); ++i)
+		CHECK(storage[i] == expected[i / SLICE]);
+	return 0;
+}
+
+/* Only the synchronous userspace test calls this between the two
+ * dispatches. A real interrupt handler must not allocate a buffer. */
+static int reuse_first(void)
+{
+	struct amdgpu_sa_manager *p = &card.ib_pools[AMDGPU_IB_POOL_DIRECT];
+	struct amdgpu_ib one = {0};
+	CHECK(!recycled && dma_fence_is_signaled(pending[first]));
+	CHECK(!dma_fence_is_signaled(pending[1-first]));
+	CHECK(!amdgpu_ib_get(&card, NULL, SLICE, AMDGPU_IB_POOL_DIRECT, &one));
+	CHECK((void *)one.ptr == storage + (1+first)*SLICE && one.gpu_addr == p->gpu_addr + first*SLICE);
+	memset(one.ptr, 0x70+first, SLICE);
+	amdgpu_ib_free(&one, NULL); /* no submission for this allocation */
+	recycled = 1u << first;
+	CHECK(!one.sa_bo && !retained_ibs(recycled));
+	return 0;
+}
+
+static int reclaim_ibs(void)
+{
+	struct amdgpu_sa_manager *p = &card.ib_pools[AMDGPU_IB_POOL_DIRECT];
+	struct amdgpu_ib joined = {0};
+	CHECK(recycled == (1u << first));
+	CHECK(dma_fence_is_signaled(pending[0]) && dma_fence_is_signaled(pending[1]));
+	CHECK(!amdgpu_ib_get(&card, NULL, 2*SLICE, AMDGPU_IB_POOL_DIRECT, &joined));
+	CHECK((void *)joined.ptr == storage + SLICE && joined.gpu_addr == p->gpu_addr);
+	amdgpu_ib_free(&joined, NULL);
+	CHECK(!joined.sa_bo && list_empty(&p->base.olist) && !retained_ibs(3));
+	drm_suballoc_manager_fini(&p->base);
+	p->cpu_ptr = NULL;
+	p->gpu_addr = 0;
+	printf("SDMA 6 IB: reclaimed SDMA%u alone, then both slices after IH dispatch\n", first);
+	return 0;
+}
+
 static int prepare(unsigned i)
 {
 	struct amdgpu_ring *r = &card.sdma.instance[i].ring;
@@ -129,6 +209,7 @@ static int prepare(unsigned i)
 
 static int check_pair(unsigned mask)
 {
+	CHECK(!retained_ibs(mask));
 	for (unsigned i = 0; i < 2; ++i) {
 		struct amdgpu_fence_driver *d = &card.rings[i]->fence_drv;
 		int done = (mask >> i) & 1;
@@ -136,6 +217,7 @@ static int check_pair(unsigned mask)
 		CHECK(d->fences[1] == (done ? NULL : pending[i]));
 		CHECK(dma_fence_is_signaled(pending[i]) == done && dma_fence_get_status(pending[i]) == done);
 	}
+	if (mask == (1u << first)) CHECK(!reuse_first());
 	return 0;
 }
 
@@ -195,8 +277,9 @@ int main(int argc, char **argv)
 	sdma_v6_0_set_ring_funcs(&card);
 	sdma_v6_0_set_irq_funcs(&card);
 	CHECK(!amdgpu_irq_add_id(&card, CLIENT, TRAP_ID, &card.sdma.trap_irq));
-	CHECK(!prepare(0) && !prepare(1) && !check_pair(0));
+	CHECK(!prepare(0) && !prepare(1));
 	CHECK(pending[0] != pending[1] && pending[0]->context != pending[1]->context);
+	CHECK(!hold_ibs() && !check_pair(0));
 
 	struct amdgpu_ip_block block = { .adev = &card, .version = &ih_v6_0_ip_block };
 	CHECK(!block.version->funcs->early_init(&block));
@@ -239,6 +322,7 @@ int main(int argc, char **argv)
 	CHECK(!drain() && !check_pair(3));
 	CHECK(!errors && wraps == 2 && consumed == 8 && !head && !tail && acknowledgements == 6 && writes == 7);
 	ih->enabled = false;
+	CHECK(!reclaim_ibs());
 	for (unsigned i = 0; i < 2; ++i) dma_fence_put(pending[i]);
 	amdgpu_fence_driver_sw_fini(&card);
 	amdgpu_irq_fini_sw(&card);

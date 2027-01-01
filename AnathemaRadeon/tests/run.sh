@@ -104,8 +104,9 @@ cez() {
 }
 ulimit -c 0
 echo "== IH6 and two pending SDMA fences in RAM"
-"$out/chip/ih6"
-"$out/chip/ih6" reverse
+# A broken deferred IB reclaim can wait for a fence that this test itself must signal.
+timeout -k 2s 30s "$out/chip/ih6"
+timeout -k 2s 30s "$out/chip/ih6" reverse
 
 rm -f "$out"/*.failed
 echo "== PSP 13.0.0 boot staging and KM failure cleanup in RAM"
