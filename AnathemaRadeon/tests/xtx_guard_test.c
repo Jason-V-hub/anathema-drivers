@@ -1049,6 +1049,31 @@ paired_records(struct xtx_blank_snapshot after)
 	third = second; ++third.sequence;
 	assert(xtx_offscreen_capture(&second.sample, &io, &memory));
 	assert(xtx_offscreen_capture(&third.sample, &io, &memory));
+	/* Include the all-four transition. With all requests already set,
+	 * there is no newly observed transition to pair with the captures. */
+	const unsigned all = (1u << XTX_PIPES) - 1;
+	for (unsigned before = 0; before <= all; ++before) {
+		r = a;
+		for (unsigned i = 0; i < XTX_PIPES; ++i)
+			r.display.controls.hubp[i] = (after.controls.hubp[i] & ~1u) | ((before >> i) & 1u);
+		assert(xtx_blank_correlated(&r, &b, &c, &second, &third) == (before != all));
+		for (unsigned i = 0; i < XTX_PIPES; ++i) {
+			struct xtx_blank_record late = c;
+			y = third;
+			late.display.controls.hubp[i] &= ~1u;
+			y.sample.controls.hubp[i] &= ~1u;
+			assert(!xtx_blank_correlated(&r, &b, &late, &second, &y));
+
+			struct xtx_blank_record early = r;
+			early.display.controls.hubp[i] = UINT32_MAX;
+			assert(xtx_blank_compare(&early.display, &b.display, 1) == XTX_BLANK_UNSAFE);
+			assert(!xtx_blank_correlated(&early, &b, &c, &second, &third));
+			early = r;
+			early.display.controls.hubp[i] |= XTX_HUBP_SEG_ERR;
+			assert(!strcmp(xtx_control_issue(&early.display.controls), "display-fault"));
+			assert(!xtx_blank_correlated(&early, &b, &c, &second, &third));
+		}
+	}
 	assert(xtx_blank_correlated(&a, &b, &c, &second, &third));
 	assert(!xtx_blank_correlated(&a, &b, &c, &third, &second));
 	assert(!xtx_blank_correlated(&a, &b, &c, &second, &second));
