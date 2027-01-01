@@ -95,7 +95,7 @@ struct SleepIo {
 static NVCleanFB screen;
 static void power(uintptr_t v) { screen.setAttribute(kIOPowerAttribute, v); }
 
-static int run(const char *name, bool sleeps, bool keeps, uint32_t gaps)
+static int run(const char *name, bool sleeps, bool keeps)
 {
 	static ScanPipe pipe;
 	static NVCleanFB::Card card;
@@ -121,12 +121,10 @@ static int run(const char *name, bool sleeps, bool keeps, uint32_t gaps)
 	p.sleep = [] { power(0); };
 	p.wake = [](bool lit) { power(lit ? 2 : 1); };
 	if (sleeps) p.slept = [] {};
-	p.gaps = gaps;
 	return lockRun(p, 2200, kLockGapSlow);         // 8100 KB in 18 ms, the slowest display sleep measured on a card
 }
 
-// nvc_sleep=2: setAttribute lights the heads after a wake in the dark with nvc_display_dark(0) alone: nothing forgets what was drawn in it
 int main()
 {
-	return run("NVIDIA", false, false, 0) | run("NVIDIA, nvc_sleep=1", true, false, 0) | run("NVIDIA, nvc_sleep=2", true, true, LOCK_LATE(kLockSystemDark) | LOCK_LATE(kLockStraightDark));
+	return run("NVIDIA", false, false) | run("NVIDIA, nvc_sleep=1", true, false) | run("NVIDIA, nvc_sleep=2", true, true);
 }
