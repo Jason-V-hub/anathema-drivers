@@ -54,7 +54,7 @@ typedef uint32_t IOPMDriverAssertionLevel;
 enum { kBuf = 1024, kIo = 4096, kIn = 512, kVendorIntel = 0x8087, kVendorRealtek = 0x0bda, kVendorMediaTek = 0x0e8d };
 
 /* on the device object: it lives exactly as long as the chip keeps what we gave it */
-static const char kReady[] = "AnathemaBTReady", kAsked[] = "AnathemaBTAsked", kAnswers[] = "AnathemaBTAnswers";   /* the last one: btway_judge() */
+static const char kReady[] = "AnathemaBTReady", kAsked[] = "AnathemaBTAsked", kAnswers[] = "AnathemaBTAnswers", kSilent[] = "AnathemaBTSilent";   /* the last two: btway_judge() */
 
 /* the host family has two numbers for it: IOReturn.h's, and kIOUSBTransactionTimeout of USB.h */
 static bool timedOut(IOReturn r) { return r == kIOReturnTimeout || r == (IOReturn)0xe0004051; }
@@ -1512,6 +1512,8 @@ bool AnathemaBTFirmware::start(IOService *provider)
 			dev->setProperty(kAsked, kOSBooleanTrue);
 		if (btway_answers(st == BTFW_RUNNING || (st == BTFW_NEEDS && p.loads), silent))
 			dev->setProperty(kAnswers, kOSBooleanTrue);
+		if (silent)
+			dev->setProperty(kSilent, kOSBooleanTrue);
 		if (st != BTFW_FAILED) {
 			remember({ location, ids, 0, 0, 0 });
 			showAs();

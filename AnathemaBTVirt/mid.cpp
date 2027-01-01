@@ -55,7 +55,7 @@ static enum btway_see plain(bool *aside)
 		if (ours || (!busy && !answers && !bluetoothFirst(d)))
 			continue;
 		uint32_t looks = busy || answers ? 0 : number(d, kLooks);
-		enum btway_see is = btway_judge(busy, answers, looks);
+		enum btway_see is = btway_judge(busy, answers, d->getProperty("AnathemaBTSilent"), looks);
 		if (is == BTWAY_COMING && !busy)
 			d->setProperty(kLooks, looks + 1, 32);
 		if (is == BTWAY_DEAD && !d->getProperty(kAside)) {

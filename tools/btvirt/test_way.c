@@ -89,11 +89,12 @@ static int before(void)
 static int judge(void)
 {
 	for (uint32_t n = 0; n < 40; n++) {
-		OK(btway_judge(true, false, n) == BTWAY_COMING && btway_judge(true, true, n) == BTWAY_COMING);  // in our hands: the service can't have it
-		OK(btway_judge(false, true, n) == BTWAY_READY);
-		OK(btway_judge(false, btway_answers(true, false), n) == BTWAY_READY);
-		OK(btway_judge(false, btway_answers(true, true), BTWAY_LOOKS) == BTWAY_DEAD && !btway_answers(false, false));  // told its name, then silent
-		OK(btway_judge(false, false, n) == (n < BTWAY_LOOKS ? BTWAY_COMING : BTWAY_DEAD));
+		OK(btway_judge(true, false, false, n) == BTWAY_COMING && btway_judge(true, true, false, n) == BTWAY_COMING);  // in our hands: the service can't have it
+		OK(btway_judge(false, true, false, n) == BTWAY_READY);
+		OK(btway_judge(false, btway_answers(true, false), false, n) == BTWAY_READY);
+		OK(btway_judge(false, btway_answers(true, true), true, n) == BTWAY_DEAD && !btway_answers(false, false));  // told its name, then silent
+		OK(btway_judge(true, false, true, n) == BTWAY_COMING);                                      // still in our hands: its number isn't ours to change
+		OK(btway_judge(false, false, false, n) == (n < BTWAY_LOOKS ? BTWAY_COMING : BTWAY_DEAD));
 	}
 	return 0;
 }

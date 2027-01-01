@@ -53,10 +53,11 @@ struct btway { uint64_t seen, from; bool asked, had, asleep, late; };   /* late:
  * have that one, where it's the only one. Next to ours it doesn't count: ours made room for it, and there was no Bluetooth (2027-01-01) */
 static inline bool btway_answers(bool told, bool silent) { return told && !silent; }
 /* does a plain one work? `busy`: AnathemaBTFirmware is at it; `answers`: its chip has answered commands, as the service's first ones;
- * `looks`: how often it was seen with neither. Nobody's word is taken for it: a dead stick must not take Bluetooth from a good adapter */
-static inline enum btway_see btway_judge(bool busy, bool answers, uint32_t looks)
+ * `silent`: AnathemaBTFirmware waited for it for seconds, which needs no more looks: ours came while the dead one still had its number, and
+ * the service took that one, twice (116 s without Bluetooth, 2027-01-01). `looks`: how often it was seen with neither. Nobody's word is taken for it: a dead stick must not take Bluetooth from a good adapter */
+static inline enum btway_see btway_judge(bool busy, bool answers, bool silent, uint32_t looks)
 {
-	return busy ? BTWAY_COMING : answers ? BTWAY_READY : looks < BTWAY_LOOKS ? BTWAY_COMING : BTWAY_DEAD;
+	return busy ? BTWAY_COMING : answers ? BTWAY_READY : !silent && looks < BTWAY_LOOKS ? BTWAY_COMING : BTWAY_DEAD;
 }
 
 /* our adapter could be shown from now on */
