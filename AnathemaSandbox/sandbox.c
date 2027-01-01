@@ -1244,7 +1244,9 @@ static int anx_sbx_record(struct proc *p) {
     return r;
 }
 
-/* p should run under rules this kext does not apply: only the signal question looks at that. 0, or -1: no memory */
+/* p should run under rules this kext does not apply: only the signal question asks for the mark. 0, or -1: no memory. The
+ * entry made for it is seen by call 67 too: an App Sandbox program that had none yet (its signature has seatbelt-profiles or
+ * :embedded, and no other name was given) is told "container expected, none there" from its exec on, not only from call 0 */
 static int anx_sbx_blind(struct proc *p) {
     lck_mtx_lock(anx_Pl);
     struct anx_proc *e = anx_proc_add(&anx_P, proc_uniqueid(p), proc_pid(p));
