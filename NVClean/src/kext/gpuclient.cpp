@@ -403,6 +403,8 @@ static bool midLocked(const Chan *c, uint64_t now)
 }
 static void blocksLocked(Chan *c)
 {
+    // no long job is known of it yet. Its first turns may begin at 30.0 ms and that job count as 29.9 in the end: nothing else would say so then
+    if (!c->blocks || c->suspect) c->mid = true;
     c->suspect = 0;
     if (!c->blocks) mk_log("work: %s[%d] of user %u keeps WindowServer waiting: takes turns from now on", c->name, c->pid, c->uid);
     c->blocks = c->hadTurn = true;          // its first long job as well: nobody had given that one a turn
@@ -469,7 +471,7 @@ static void holdOver(uint64_t end, Chan *ended)
         if (dear && c->jobSince > from) finishedLocked(c, ns);
         else if (dear) c->owes = ns;    // its end isn't seen yet: it was interrupted, or the card has ended it, which its error will say
         if (!c->yielding) {             // else it is about to get buffers
-            blocksLocked(c);
+            blocksLocked(c); c->mid = !dear;
             if (onTurn && onTurn->pid != c->pid) onTurn->passed = true;
             if (!dear) { midUntil = end + ns; if (offUntil < midUntil) offUntil = midUntil; }       // it may have had its turn in a long job's pause, which goes on
             else if (!c->leaving || !nvc_accel_rule(NVC_RULE_NEW)) offUntil = end + longTurns.pause(ns, end, takeTurns(c));     // troublePause has done it: one job counts once

@@ -2512,7 +2512,7 @@ static void solidAway(int arg)
     const int chans4 = way == 4 ? 16 : way == 5 ? 32 : 0; const bool back = way <= 1;
     for (int i = 0; i < chans4; i++) { many[i] = make(way == 4 ? 4 : 40 + i, way == 4 ? 4 : 40 + i, way == 4 ? 600 : 600 + i, i & 1 ? 400 : 5); CHECK(turn(many[i], 5000) != ~0ull); }
     if (way == 9) { front = make(5, 5, 505, 6); slow = make(4, 4, 600, 400); CHECK(turn(front, 5000) != ~0ull && turn(slow, 5000) != ~0ull); }
-    int pics = 0, did = 0, jobs = 0, found = -1, pid = 100, refused = 0, blameAt = -1, at = 0;
+    int unspared = 0, pics = 0, did = 0, jobs = 0, found = -1, pid = 100, refused = 0, blameAt = -1, at = 0;
     const char *reason = nullptr;
     uint64_t draw = 0, next = 0, sentWs = 0, mostWs = 0, sent = 0, most = 0;
     bool shutOut = false;
@@ -2560,6 +2560,8 @@ static void solidAway(int arg)
         for (int u = 600; u < 632; u++) guilty = guilty || has((uint32_t)u, known);
         if (back) { uint8_t id[20] = {}; const uint64_t v = 4004; memcpy(id, &v, 8); IOLockLock(pollLock); guilty = slowPrograms.has(id, mk_now_ns()) || lostTime.over(id, mk_now_ns()); IOLockUnlock(pollLock); }
         if (found < 0 && guilty) found = jobs;
+        // On turns, no long job of its own known, and still not one of those that are spared the other's pause: 4 s of it are to come
+        if (calmMs && has(503, [](Chan *c) { return c->blocks && !c->suspect && !c->mid && !holdFrom; })) unspared++;
         if (blameAt < 0) {
             // Keep the first positive check in the original order. More than one may hold.
             if (has(503, known)) reason = "slow program or time owed";
@@ -2574,7 +2576,7 @@ static void solidAway(int arg)
     if (k.ran) pthread_join(k.th, nullptr);
     if (reason) printf("clientcheck: way %d, first check that flagged the harmless program at %d ms: %s\n", arg, blameAt, reason);
     // half of the other's pause, which is ten times its 400 ms
-    if (calmMs) CHECK(most < 2000 && did > 100);
+    if (calmMs) CHECK(most < 2000 && did > 100 && !unspared);
     CHECK(blameAt < 0 && did && pics); SPEED(pics > 600); SPEED(mostWs < 1300);
     CHECK(!IOServiceClose(ws.c) && !IOServiceClose(calm.c));
     for (int i = 0; i < chans4; i++) CHECK(!IOServiceClose(many[i].c));
