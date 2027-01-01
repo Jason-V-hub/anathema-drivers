@@ -67,7 +67,8 @@ bool AnathemaBTVReal::start(IOService *p)
 		super::stop(p);
 		return false;
 	}
-	p->setProperty("AnathemaBTLater", kOSBooleanTrue);      /* before the question: ours may become free right after it */
+	if (gMid.mode == BTWAY_AUTO)
+		p->setProperty("AnathemaBTLater", kOSBooleanTrue);      /* before the question: ours may become free right after it */
 	bool mine = gMid.take(this);
 	if (mine)
 		p->removeProperty("AnathemaBTLater");

@@ -54,7 +54,7 @@ typedef uint32_t IOPMDriverAssertionLevel;
 enum { kBuf = 1024, kIo = 4096, kIn = 512, kVendorIntel = 0x8087, kVendorRealtek = 0x0bda, kVendorMediaTek = 0x0e8d };
 
 /* on the device object: it lives exactly as long as the chip keeps what we gave it */
-static const char kReady[] = "AnathemaBTReady", kAsked[] = "AnathemaBTAsked";
+static const char kReady[] = "AnathemaBTReady", kAsked[] = "AnathemaBTAsked", kAnswers[] = "AnathemaBTAnswers";   /* the last one: btway_judge() */
 
 /* the host family has two numbers for it: IOReturn.h's, and kIOUSBTransactionTimeout of USB.h */
 static bool timedOut(IOReturn r) { return r == kIOReturnTimeout || r == (IOReturn)0xe0004051; }
@@ -972,6 +972,8 @@ IOService *AnathemaBTFirmware::probe(IOService *provider, SInt32 *score)
 	uint16_t vendor = OSSwapLittleToHostInt16(dd->idVendor);
 	if (getProperty("AnathemaOwnIdsOnly") && vendor != kVendorRealtek && vendor != kVendorMediaTek) {
 		if (btid_untouched(vendor) && !d->getProperty(kReady) && !anxOff("btfirmware")) {
+			if (btway_mode(virt) == BTWAY_AUTO && !d->getProperty(kAsked))
+				return this;    /* start() asks whether it lives: a better one may be waiting behind it */
 			nameAs(d, false);
 			given(d, false);
 		}
@@ -1442,6 +1444,22 @@ bool AnathemaBTFirmware::start(IOService *provider)
 	ids = (uint32_t)vendor << 16 | product;
 	if (OSNumber *n = OSDynamicCast(OSNumber, provider->getProperty("locationID")))
 		location = n->unsigned32BitValue();
+	if (getProperty("AnathemaOwnIdsOnly") && btid_untouched(vendor)) {
+		if (take(d)) {
+			btfw_init(&core, &ops, this, BTFW_ANY, product);
+			core.release = OSSwapLittleToHostInt16(dd->bcdDevice);
+			if (btfw_identify(&core) != BTFW_FAILED)
+				d->setProperty(kAnswers, kOSBooleanTrue);
+			quiet();
+		}
+		LOG("%04x:%04x %s", vendor, product, d->getProperty(kAnswers) ? "answers, needs nothing from us" : "does not answer");
+		d->setProperty(kAsked, kOSBooleanTrue);
+		nameAs(d, false);               /* from here on as probe() does it without AnathemaBTVirt */
+		given(d, false);
+		giveBack();
+		super::stop(provider);
+		return false;
+	}
 	if (holds() && hold(d))
 		return true;
 	enum btfw_state st = BTFW_FAILED;
@@ -1489,6 +1507,8 @@ bool AnathemaBTFirmware::start(IOService *provider)
 		LOG("%04x:%04x %s", vendor, product, why);
 		if (!getProperty("AnathemaAsk"))
 			dev->setProperty(kAsked, kOSBooleanTrue);
+		if (st == BTFW_RUNNING || (st == BTFW_NEEDS && p.loads))
+			dev->setProperty(kAnswers, kOSBooleanTrue);
 		if (st != BTFW_FAILED) {
 			remember({ location, ids, 0, 0, 0 });
 			showAs();
@@ -1645,6 +1665,7 @@ again:
 			LOG("%s loaded in %llu ms", core.files[0], nowMs() - t);
 		remember({ location, ids, 0, 0, 0 });
 		dev->setProperty(kReady, kOSBooleanTrue);
+		dev->setProperty(kAnswers, kOSBooleanTrue);
 		showAs();
 		nameAs(dev, btid_shown(ids) != ids && !anxOff("btid"));
 		given(dev, true);

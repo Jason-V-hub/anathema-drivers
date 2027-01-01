@@ -48,7 +48,7 @@ struct Middle : VirtBack {
 	struct btway ways;                      /* `automatic`: ours or a plain one */
 	enum btway_mode mode;
 	uint64_t lookAt;                        /* not with every packet */
-	bool waits;                             /* an adapter that take() turned away */
+	bool waits;                             /* an adapter that take() turned away, or a dead one put aside. `automatic` only */
 	IONotifier *power;
 	uint64_t lastReset;
 	uint32_t resets;

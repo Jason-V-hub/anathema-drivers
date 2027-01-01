@@ -70,15 +70,62 @@ static int choice(void)
 	OK(btway_family(0x2357, 0, 0, 0, 0) == BTWAY_REALTEK && btway_family(0x05ac, 0, 1, 0, 0) == BTWAY_RUNS && btway_family(0x0e8d, 0, 0, 0, 0) == BTWAY_MEDIATEK);
 	return 0;
 }
+// 0 and 1 as before `automatic` was there (280caf014): AnathemaBTFirmware left every adapter alone if the argument wasn't 0, and
+// AnathemaBTVirt took all its rows then. Only values nobody was told of, 2 and above, mean something else now
+static int before(void)
+{
+	for (uint32_t arg = 0; arg < 2; arg++)
+		for (unsigned v = 0; v < 8; v++)
+			for (unsigned m = 0; m < 16; m++) {
+				static const uint32_t vs[] = { 0x8087, 0x0a12, 0x0a5c, 0x0cf3, 0x2357, 0x0bda, 0x0e8d, 0x05ac };
+				OK(btway_virtual(btway_mode(arg), btway_family(vs[v], m & 1, m & 2, m & 4, m & 8)) == (arg != 0));
+			}
+	return 0;
+}
+static int judge(void)
+{
+	for (uint32_t n = 0; n < 40; n++) {
+		OK(btway_judge(true, false, n) == BTWAY_COMING && btway_judge(true, true, n) == BTWAY_COMING);  // in our hands: the service can't have it
+		OK(btway_judge(false, true, n) == BTWAY_READY);
+		OK(btway_judge(false, false, n) == (n < BTWAY_LOOKS ? BTWAY_COMING : BTWAY_DEAD));
+	}
+	return 0;
+}
 static int pairs(void)
 {
-	struct pc p = start(true, BTWAY_NONE);          // one adapter, ours: no delay
+	struct pc p = start(true, BTWAY_NONE);          // one adapter, ours: after the short wait for a stick, and not later
+	go(&p, BTWAY_START_MS / 1000);
+	OK(!p.shown);
 	step(&p);
 	OK(p.shown && p.shows == 1);
 	go(&p, 1000);
 	OK(p.shown && p.shows == 1 && !p.hides);
 	nap(&p, true); go(&p, 5000); nap(&p, false); go(&p, 100);
 	OK(p.shown && p.shows == 1 && !p.hides);
+
+	p = start(true, BTWAY_NONE);                    // a start where the stick is found after the built-in one: no switch-over
+	go(&p, BTWAY_START_MS / 1000 - 1); p.plain = BTWAY_COMING; go(&p, 6); p.plain = BTWAY_READY; go(&p, 600);
+	OK(!p.shows && !p.hides);
+	for (int i = 1; i <= 5; i++) {                  // pulled and plugged in five times: each time a working one, never two
+		p.plain = BTWAY_NONE; go(&p, BTWAY_GONE_MS / 1000 + 2);
+		OK(p.shown && p.shows == (uint32_t)i);
+		p.plain = BTWAY_COMING; go(&p, 6); OK(p.shown);
+		p.plain = BTWAY_READY; go(&p, 30);
+		OK(!p.shown && p.hides == (uint32_t)i && !p.maxBoth);
+	}
+	for (int i = 0; i < 5; i++) { p.plain = BTWAY_NONE; go(&p, 3); p.plain = BTWAY_COMING; go(&p, 4); p.plain = BTWAY_READY; go(&p, 2); }
+	OK(!p.shown && p.shows == 5);                   // quickly: ours stays out of it
+
+	p = start(true, BTWAY_DEAD);                    // a dead stick beside ours: it costs the short wait, nothing more
+	go(&p, BTWAY_START_MS / 1000);
+	OK(!p.shown);
+	step(&p);
+	OK(p.shown && p.shows == 1);
+	go(&p, 600); p.plain = BTWAY_NONE; go(&p, 20); p.plain = BTWAY_COMING; go(&p, BTWAY_LOOKS); p.plain = BTWAY_DEAD; go(&p, 600);
+	OK(p.shown && p.shows == 1 && !p.hides);        // plugged in while ours is used: no change
+	p = start(true, BTWAY_READY);                   // it worked, and comes back dead after a loose contact
+	go(&p, 60); p.plain = BTWAY_COMING; go(&p, BTWAY_LOOKS); p.plain = BTWAY_DEAD; go(&p, 1);
+	OK(p.shown && p.maxNone <= BTWAY_GONE_MS);
 
 	p = start(true, BTWAY_COMING);                  // both from the start; the plain one leaves the bus once with its firmware
 	go(&p, 3); p.plain = BTWAY_NONE; go(&p, 2); p.plain = BTWAY_COMING; go(&p, 4); p.plain = BTWAY_READY; go(&p, 3600);
@@ -170,13 +217,13 @@ static int sleeps(void)
 	OK(p.shown && p.shows == 1);
 	intel(&p, false); go(&p, 12);                   // ours pulled for good: gone, and no trace of it when it comes again
 	OK(!p.shown);
-	intel(&p, true); go(&p, 1);
+	intel(&p, true); go(&p, BTWAY_START_MS / 1000 + 1);
 	OK(p.shown);
 	return 0;
 }
 int main(void)
 {
-	if (choice() || pairs() || sleeps())
+	if (choice() || before() || judge() || pairs() || sleeps())
 		return 1;
 	printf("way: %u checks\n", checks);
 	return 0;

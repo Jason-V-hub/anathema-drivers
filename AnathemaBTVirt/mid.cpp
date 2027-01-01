@@ -21,9 +21,20 @@ void virtBoard(IOUSBHostDevice *d)
 
 Middle gMid;
 
-static const char kLater[] = "AnathemaBTLater";
-/* the adapters AnathemaBTFirmware has or had, and CSR's and Broadcom's, which the service drives as they are */
-static enum btway_see plain()
+static const char kLater[] = "AnathemaBTLater", kLooks[] = "AnathemaBTLooks", kAside[] = "AnathemaBTAside";
+static void numberOf(IOUSBHostDevice *d, uint32_t to)
+{
+	d->setProperty("idVendor", to >> 16, 16);
+	d->setProperty("idProduct", to & 0xffff, 16);
+}
+static uint32_t number(IOUSBHostDevice *d, const char *name)
+{
+	OSNumber *n = OSDynamicCast(OSNumber, d->getProperty(name));
+	return n ? n->unsigned32BitValue() : 0;
+}
+/* the best of the Bluetooth adapters that aren't ours (btway.h). *aside: one was put aside just now: it answers nobody, and with a
+ * number nobody drives the service can't choose it instead of ours */
+static enum btway_see plain(bool *aside)
 {
 	enum btway_see best = BTWAY_NONE;
 	OSDictionary *m = IOService::serviceMatching("IOUSBHostDevice");
@@ -31,31 +42,51 @@ static enum btway_see plain()
 	while (OSObject *o = it && best != BTWAY_READY ? it->getNextObject() : nullptr) {
 		auto *d = OSDynamicCast(IOUSBHostDevice, o);
 		const StandardUSB::DeviceDescriptor *dd = d && !d->isInactive() && !OSDynamicCast(AnathemaBTVDevice, d) ? d->getDeviceDescriptor() : nullptr;
-		if (!dd)
+		if (!dd || d->getProperty(kLater) || OSSwapLittleToHostInt16(dd->idVendor) == 0x8087)
 			continue;
 		OSIterator *c = d->getClientIterator();
-		bool busy = false;
-		while (OSObject *x = c ? c->getNextObject() : nullptr)
+		bool busy = false, ours = false;
+		while (OSObject *x = c ? c->getNextObject() : nullptr) {
 			busy = busy || !strcmp(x->getMetaClass()->getClassName(), "AnathemaBTFirmware");
+			ours = ours || OSDynamicCast(AnathemaBTVReal, x);
+		}
 		OSSafeReleaseNULL(c);
-		if (busy)
-			best = BTWAY_COMING;
-		else if (d->getProperty("AnathemaBTReady") || (btid_untouched(OSSwapLittleToHostInt16(dd->idVendor)) && bluetoothFirst(d)))
-			best = BTWAY_READY;
+		bool answers = d->getProperty("AnathemaBTAnswers");
+		if (ours || (!busy && !answers && !bluetoothFirst(d)))
+			continue;
+		uint32_t looks = busy || answers ? 0 : number(d, kLooks);
+		enum btway_see is = btway_judge(busy, answers, looks);
+		if (is == BTWAY_COMING && !busy)
+			d->setProperty(kLooks, looks + 1, 32);
+		if (is == BTWAY_DEAD && !d->getProperty(kAside)) {
+			d->setProperty(kAside, number(d, "idVendor") << 16 | (number(d, "idProduct") & 0xffff), 32);
+			numberOf(d, 0xffffffff);
+			LOG("%04x:%04x answers nobody: put aside", OSSwapLittleToHostInt16(dd->idVendor), OSSwapLittleToHostInt16(dd->idProduct));
+			*aside = true;
+		}
+		best = is > best ? is : best;
 	}
 	OSSafeReleaseNULL(it);
 	OSSafeReleaseNULL(m);
 	return best;
 }
-/* ours is free: whoever was turned away may try again */
-static void offer()
+/* ours is free: whoever was turned away or put aside may try again */
+static void offer(bool again)
 {
 	OSDictionary *m = IOService::serviceMatching("IOUSBHostDevice");
 	OSIterator *it = m ? IOService::getMatchingServices(m) : nullptr;
 	while (OSObject *o = it ? it->getNextObject() : nullptr) {
 		auto *d = OSDynamicCast(IOUSBHostDevice, o);
-		if (!d || d->isInactive() || !d->getProperty(kLater))
+		bool aside = d && d->getProperty(kAside);
+		if (!d || d->isInactive() || (!aside && !d->getProperty(kLater)))
 			continue;
+		if (aside) {
+			numberOf(d, number(d, kAside));
+			d->removeProperty(kAside);
+			d->removeProperty(kLooks);
+		}
+		if (!again)
+			continue;       /* an unload: only its number back */
 		d->removeProperty(kLater);
 		LOG("the other adapter's turn");
 		d->registerService();
@@ -171,6 +202,8 @@ void Middle::down()
 	if (ticker) { thread_call_cancel_wait(ticker); thread_call_free(ticker); ticker = nullptr; }
 	if (shower) { thread_call_cancel_wait(shower); thread_call_free(shower); shower = nullptr; }
 	boardStays(true);
+	if (mode == BTWAY_AUTO)
+		offer(false);
 	OSSafeReleaseNULL(dev);
 	if (v) { IOFree(v, sizeof *v); v = nullptr; }
 	/* the lock stays with a real adapter that is not gone yet; on is false, nobody goes further */
@@ -260,7 +293,7 @@ bool Middle::take(AnathemaBTVReal *r)
 		return false;
 	IOLockLock(lock);
 	bool ok = on && !real;
-	if (on && !ok)
+	if (on && !ok && mode == BTWAY_AUTO)
 		waits = true;
 	if (ok) {
 		real = r;
@@ -383,7 +416,7 @@ bool Middle::hide(bool room)
 	IOLockUnlock(lock);
 	if (!d) {
 		if (next)
-			offer();
+			offer(true);
 		return next;
 	}
 	if (over)
@@ -395,7 +428,7 @@ bool Middle::hide(bool room)
 	boardStays(false);
 	d->release();
 	if (next)
-		offer();
+		offer(true);
 	return true;
 }
 /* `automatic`: macOS sees one adapter, and a plain one that works comes first (btway.h). Not under our lock */
@@ -403,8 +436,10 @@ enum btway_next Middle::way()
 {
 	if (mode != BTWAY_AUTO)
 		return BTWAY_SHOW;
-	enum btway_see see = plain();
+	bool aside = false;
+	enum btway_see see = plain(&aside);
 	IOLockLock(lock);
+	waits = waits || aside;
 	enum btway_next n = on && real ? btway_next(&ways, virtMs(), there && btv_known(v), dev != nullptr, see) : BTWAY_STAY;
 	IOLockUnlock(lock);
 	if (n == BTWAY_SHOW)

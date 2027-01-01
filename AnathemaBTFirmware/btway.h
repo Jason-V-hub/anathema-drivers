@@ -38,13 +38,22 @@ static inline bool btway_virtual(enum btway_mode m, enum btway_family f) { retur
 /* One of each. macOS uses one adapter and pairs with that one only, so it gets to see one, and always the same: a plain one that
  * works comes first, whichever was there earlier. Otherwise a start of macOS would decide anew with which one the keyboard
  * is paired. Ours stays behind it, with its chip running, and comes when the plain one is gone for good */
-enum btway_see { BTWAY_NONE, BTWAY_COMING, BTWAY_READY };       /* the best plain one: none, still without firmware, ready for the service */
+enum btway_see { BTWAY_NONE, BTWAY_DEAD, BTWAY_COMING, BTWAY_READY };    /* the best plain one: none, one that answers nobody, not decided yet, works */
 enum btway_next { BTWAY_STAY, BTWAY_SHOW, BTWAY_HIDE };
 enum {
 	BTWAY_GONE_MS = 10000,          /* as BTGONE_MS: a reset after the firmware, a quick replug, the bus after a sleep */
 	BTWAY_COMING_MS = 30000,        /* firmware takes 1 to 6 s; longer is a chip without a file, or one that doesn't take it */
+	BTWAY_START_MS = 5000,          /* at a start of macOS the built-in one may be found first: so long a stick has to appear. Our chip's firmware takes most of it anyway */
+	BTWAY_LOOKS = 5,                /* about a second apart: a new device that no driver has looked at yet */
 };
 struct btway { uint64_t seen, from; bool asked, had, asleep; };
+
+/* does a plain one work? `busy`: AnathemaBTFirmware is at it; `answers`: its chip has answered commands, as the service's first ones;
+ * `looks`: how often it was seen with neither. Nobody's word is taken for it: a dead stick must not take Bluetooth from a good adapter */
+static inline enum btway_see btway_judge(bool busy, bool answers, uint32_t looks)
+{
+	return busy ? BTWAY_COMING : answers ? BTWAY_READY : looks < BTWAY_LOOKS ? BTWAY_COMING : BTWAY_DEAD;
+}
 
 /* our adapter could be shown from now on */
 static inline void btway_ask(struct btway *w, uint64_t now) { w->seen = w->from = now; w->asked = true; w->had = false; }
@@ -65,13 +74,14 @@ static inline enum btway_next btway_next(struct btway *w, uint64_t now, bool abl
 	}
 	if (!w->asked)
 		btway_ask(w, now);
-	if (see != BTWAY_NONE) {
+	if (see >= BTWAY_COMING) {
 		w->seen = now;
 		w->had = true;
 	}
 	if (see == BTWAY_READY)
 		w->from = now;
-	bool go = see == BTWAY_NONE ? !w->had || now - w->seen >= BTWAY_GONE_MS : see == BTWAY_COMING && now - w->from >= BTWAY_COMING_MS;
+	bool go = see == BTWAY_NONE ? now - w->seen >= (w->had ? BTWAY_GONE_MS : BTWAY_START_MS) : see == BTWAY_DEAD ? now - w->from >= BTWAY_START_MS :
+	    see == BTWAY_COMING && now - w->from >= BTWAY_COMING_MS;
 	if (go && able)
 		w->asked = false;
 	return go && able ? BTWAY_SHOW : BTWAY_STAY;
