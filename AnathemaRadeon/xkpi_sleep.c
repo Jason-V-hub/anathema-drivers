@@ -108,7 +108,10 @@ drain(struct amdgpu_device *adev)
 				drm_sched_wqueue_stop(&r->sched);
 				busy = 1;
 			}
-			busy |= !xkpi_ring_empty(r);
+			if (!xkpi_ring_empty(r)) {
+				busy = 1;
+				xkpi_ring_ended(r);	/* or one that hangs behind it is never ended */
+			}
 		}
 		if (xkpi_gpu_is_lost())
 			return (0);

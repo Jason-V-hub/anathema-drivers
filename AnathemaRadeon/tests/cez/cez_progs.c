@@ -1487,6 +1487,124 @@ t_sleephung(void)
 	xkpi_gate_close(b.p.cl);
 }
 
+/* Two programs' jobs stand behind each other on one ring when the PC goes to sleep. While it does, the scheduler frees nothing, so the first one stays
+ * first when it has ended, and the one behind it must be looked at all the same: a job that hangs there kept the PC from sleeping, and the GPU was
+ * given up (one of 35 long runs, 2026-12-31). first, second: how many ms into the sleep the job ends by itself, or ~0u: it hangs, and its
+ * program is put out. What would have ended by itself must end so. */
+struct late { volatile uint32_t *at[2]; unsigned int ms[2]; };
+
+static void *
+late_run(void *v)
+{
+	struct late *l = v;
+	unsigned int t;
+	int i;
+
+	for (t = 0; t < 2000; t++, usleep(1000))
+		for (i = 0; i < 2; i++)
+			if (l->ms[i] == t)
+				*l->at[i] = 1;
+	return (NULL);
+}
+
+static void
+sleep_two(const char *name, unsigned int first, unsigned int second)
+{
+	const struct cez_stats *st = cez_stats(cez_host_chip());
+	static struct late l;
+	struct prog a[2], c;
+	struct buf ia[2], da[2], ic, dc;
+	pthread_t th;
+	uint64_t seq[2], t0, took;
+	int i, r;
+
+	l = (struct late){ .ms = { first, second } };
+	CHECK(prog_open(&c) == 0 && buf_all(&c, &ic, 4096, GTT, VA(1)) == 0 && buf_all(&c, &dc, 4096, GTT, VA(2)) == 0);
+	for (i = 0; i < 2; i++) {
+		const struct buf *use[1] = { &da[i] };
+		uint32_t w[] = { 0xc0053c00, 0x13, (uint32_t)VA(2), (uint32_t)(VA(2) >> 32), 1, ~0u, 4 };
+
+		CHECK(prog_open(&a[i]) == 0 && buf_all(&a[i], &ia[i], 4096, GTT, VA(1)) == 0 && buf_seen(&a[i], &da[i], 4096, VA(2)) == 0);
+		if (bad)
+			return;
+		memcpy(ia[i].p, w, sizeof(w));
+		l.at[i] = da[i].p;
+		CHECK(submit(&a[i], &ia[i], 7, GFX, 0, use, 1, &seq[i]) == 0);
+		usleep(20000);
+	}
+	CHECK(pthread_create(&th, NULL, late_run, &l) == 0);
+	t0 = ms();
+	r = pc_sleep(s3 ? SL_LOST : SL_KEPT, 50);
+	took = ms() - t0;
+	pthread_join(th, NULL);
+	printf("sleeptwo, %s: %d, %llu ms in all, %u queues and %u times everything reset\n", name, r, (unsigned long long)took, st->queue_resets, st->mode2_resets);
+	CHECK(r == 0 && !xkpi_gpu_is_lost() && took < 8000);	/* one job's five seconds, and what the other one may have */
+	for (i = 0; i < 2; i++) {
+		r = wait_for(&a[i], GFX, 0, seq[i], 3000);
+		printf("sleeptwo, %s: job %d: %d\n", name, i, r);
+		CHECK(l.ms[i] == ~0u ? r != 0 && r != ETIME : r == 0);
+	}
+	CHECK(job(&c, &ic, &dc, GFX, 0, 1, 0x77) == 0 && dc.p[1] == 0x77 && job(&c, &ic, &dc, COMP, 0, 2, 0x78) == 0 && dc.p[2] == 0x78);
+	for (i = 0; i < 2; i++)
+		xkpi_gate_close(a[i].cl);
+	xkpi_gate_close(c.cl);
+}
+
+/* more programs than a ring has room for, all with a job that hangs. Each reset starts the scheduler for a moment, and the next one may get on the
+ * ring then: the PC must not wait for all of them, one after the other */
+static void
+sleep_crowd(void)
+{
+	enum { N = 24 };
+	static struct buf ia[N], da[N];
+	static struct prog a[N];
+	uint64_t seq, t0;
+	int i, r;
+
+	for (i = 0; i < N; i++) {
+		const struct buf *use[1] = { &da[i] };
+		uint32_t w[] = { 0xc0053c00, 0x13, (uint32_t)VA(2), (uint32_t)(VA(2) >> 32), 1, ~0u, 4 };
+
+		CHECK(prog_open(&a[i]) == 0 && buf_all(&a[i], &ia[i], 4096, GTT, VA(1)) == 0 && buf_seen(&a[i], &da[i], 4096, VA(2)) == 0);
+		if (bad)
+			return;
+		memcpy(ia[i].p, w, sizeof(w));
+		CHECK(submit(&a[i], &ia[i], 7, GFX, 0, use, 1, &seq) == 0);
+	}
+	usleep(20000);
+	t0 = ms();
+	r = pc_sleep(s3 ? SL_LOST : SL_KEPT, 50);
+	printf("sleeptwo, a crowd: %d, %llu ms in all\n", r, (unsigned long long)(ms() - t0));
+	CHECK(r == 0 && !xkpi_gpu_is_lost() && ms() - t0 < 8000);
+	for (i = 0; i < N; i++) {
+		*da[i].p = 1;
+		xkpi_gate_close(a[i].cl);
+	}
+}
+
+/* CEZ_K: only this one */
+static int which(const char *name, int otherwise);
+static void
+t_sleeptwo(void)
+{
+	static const struct { const char *name; unsigned int first, second; } k[] = {
+		{ "both end", 300, 600 }, { "the second hangs", 300, ~0u }, { "the first hangs", ~0u, 300 }, { "both hang", ~0u, ~0u } };
+	const int only = which("CEZ_K", -1);
+	int i;
+
+	for (i = 0; i < 4 && !bad; i++) {
+		if (only >= 0 && i != only)
+			continue;
+		if (only < 0 && i != 0)		/* who had long jobs stands back for 10 s (xkpi_wipe.c), and wouldn't be on the ring */
+			usleep(11000000);
+		sleep_two(k[i].name, k[i].first, k[i].second);
+	}
+	if (only < 0 && !bad)
+		usleep(11000000);
+	if ((only < 0 || only == 4) && !bad)
+		sleep_crowd();
+}
+
 /* the chip is not what it was: programs are told, nobody waits for ever, software draws */
 static void
 broken(int what)
@@ -1517,6 +1635,7 @@ static void t_sleepnoirq(void) { broken(SL_NO_IRQ); }
 static void t_offsleep(void) { s3 = 1; t_sleep(); }
 static void t_offbusy(void) { s3 = 1; t_sleepbusy(); }
 static void t_offhung(void) { s3 = 1; t_sleephung(); }
+static void t_offtwo(void) { s3 = 1; t_sleeptwo(); }
 static void t_offkept(void) { s3 = 1; broken(SL_KEPT); }	/* the sleep was called off: it would need a reset of the whole GPU */
 static void t_offgone(void) { s3 = 1; broken(SL_GONE); }
 static void t_offdeaf(void) { s3 = 1; broken(SL_DEAF); }
@@ -3533,6 +3652,7 @@ static const struct { const char *name; void (*fn)(void); } tests[] = {
 	{ "offsleep", t_offsleep },
 	{ "offbusy", t_offbusy },
 	{ "offhung", t_offhung },
+	{ "offtwo", t_offtwo },
 	{ "offkept", t_offkept },
 	{ "offgone", t_offgone },
 	{ "offdeaf", t_offdeaf },
@@ -3542,6 +3662,7 @@ static const struct { const char *name; void (*fn)(void); } tests[] = {
 	{ "offstuck", t_offstuck },
 	{ "offnopost", t_offnopost },
 	{ "sleephung", t_sleephung },
+	{ "sleeptwo", t_sleeptwo },
 	{ "sleepdoor", t_sleepdoor },
 	{ "sleeplost", t_sleeplost },
 	{ "sleepgone", t_sleepgone },

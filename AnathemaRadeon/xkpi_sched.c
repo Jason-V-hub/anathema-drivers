@@ -294,6 +294,21 @@ at_its_end(struct amdgpu_ring *ring)
 
 int xkpi_ring_empty(struct amdgpu_ring *ring) { return (at_its_end(ring)); }
 
+/* the ring stands still for the PC's sleep, and its first job has ended: the time-out frees it (job_timedout), and the next one is looked at */
+void
+xkpi_ring_ended(struct amdgpu_ring *ring)
+{
+	struct drm_sched_job *j;
+	int ended;
+
+	spin_lock(&ring->sched.job_list_lock);
+	j = list_first_entry_or_null(&ring->sched.pending_list, struct drm_sched_job, list);
+	ended = j != NULL && dma_fence_is_signaled(&j->s_fence->finished);
+	spin_unlock(&ring->sched.job_list_lock);
+	if (ended)
+		call(ring);
+}
+
 /* the first job of each ring, when its program is out or closing: no need to wait for its time-out. Returns how many there are */
 static int
 kill_heads(struct amdgpu_device *adev)
@@ -633,7 +648,13 @@ job_timedout(struct drm_sched_job *s_job)
 	if (dma_fence_is_signaled(&s_job->s_fence->finished) || (parent != NULL && dma_fence_is_signaled(parent))) {
 		if (refused && (by == 0 || !has_job(ring, by)))
 			xkpi_fault_done(ring);
-		put_back(s_job);
+		/* While the PC goes to sleep the scheduler frees nothing (pause_submit, xkpi_sleep.c). The ended job would stay the first one, every
+		 * time-out would be about it, and one behind it that hangs would never be looked at. It is off the list: freed here, as the
+		 * scheduler does with a guilty one. Not before "finished": drm_sched_job_done still has the job until then */
+		if (READ_ONCE(s_job->sched->pause_submit) && dma_fence_is_signaled(&s_job->s_fence->finished))
+			s_job->sched->ops->free_job(s_job);
+		else
+			put_back(s_job);
 		return (DRM_GPU_SCHED_STAT_NOMINAL);
 	}
 	wiping = !READ_ONCE(lost) && xkpi_wipe_hung();

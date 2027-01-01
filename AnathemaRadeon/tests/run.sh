@@ -128,6 +128,9 @@ start nofirmware env -u XB_FIRMWARE_DIR "$P" gmc
 for t in prog spaces compute register stray again reggfx regcomp straygfx straycomp alias closed length endless stubborn stuck double killnext killcomp killboth toldgfx toldcomp toldlong toldfull queue lost exit hog vmid reach regread leftover apart seen aparthung1 aparthung2 aparthung3 aparthung4 died price wiped flood maps scatter changes brim crowd mem refused kinds range; do
   start $t "$P" sdma $t
 done
+# the PC's sleep: the chip keeps its power, or loses it (off)
+for t in sleep sleepbusy sleepdesk sleephung sleepdoor sleeplost sleepgone sleepdeaf sleepnoirq offsleep offbusy offdesk offhung offkept offgone offdeaf offnoirq offsmu offpsp offstuck offnopost; do start $t "$P" sdma $t; done
+for t in sleeptwo offtwo; do for k in 0 1 2 3 4; do start $t$k CEZ_K=$k "$P" sdma $t; done; done
 start killfine CEZ_FINE=1 "$P" sdma killnext
 for k in 0 1 2 3 4 5; do start nonsense$k CEZ_K=$k "$P" sdma nonsense; done
 start holderwake "$P" sdma holderwake

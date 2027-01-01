@@ -22,6 +22,7 @@ invalidation, a ring entry read before it was written, a write pointer inside a 
 | `reggfx`, `regcomp`, `straygfx`, `straycomp` | one of these at a time, for a real chip |
 | `alias`, `closed`, `length` | a buffer given back is nobody else's while the program or the GPU can still reach it; a wrong length or address is refused |
 | `endless`, `stubborn`, `stuck`, `double`, `queue` | a job that never ends: ended by its waves, by a reset of the ring; two in a row; what others have on the same queue behind it runs after the reset |
+| `sleeptwo`, `offtwo` | two programs' jobs behind each other on one ring when the PC goes to sleep (chip keeps its power, loses it): either, both or none hangs; and 24 programs whose jobs hang. What ends by itself is not put out, what hangs is, the PC sleeps and the GPU works after waking. CEZ_K: one case |
 | `lost` | nothing helps: programs are told, nobody claims a reset |
 | `exit`, `hog` | a program dies with work under way; one program's share of the memory |
 | `vmid`, `reach`, `regread` | what one program's commands can name of another's: its address space, addresses nobody mapped for it, registers |
