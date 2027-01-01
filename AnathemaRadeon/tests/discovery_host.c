@@ -8,6 +8,7 @@
 #include "probe/host-tests/discovery_fixture.h"
 
 int xkpi_init(int);
+int discovery_tt_trial(void);
 int amd_discovery_test(const uint8_t *, size_t, unsigned gc, unsigned sdma, int apu, unsigned slot);
 
 int discovery_coherent_trial(void);
@@ -65,6 +66,11 @@ int __wrap_xb_firmware(const char *name, const void **data, size_t *size)
 
 int main(int argc, char **argv)
 {
+	if (argc == 2 && !strcmp(argv[1], "tt-rollback")) {
+		if (xkpi_init(0) || discovery_tt_trial()) return 1;
+		puts("CPU TT rollback passed at every page, including clean retries");
+		return 0;
+	}
 	struct rp_result result;
 	if (argc == 2 && !strcmp(argv[1], "coherent-pages")) {
 		if (xkpi_init(0) || discovery_coherent_trial()) return 1;

@@ -58,6 +58,9 @@ python3 -I "$R/build.py" --chip-test "$out/chip"
 echo "== the same programs in a Mac without the chip"
 bash "$T/cez/run_nochip.sh" "$DRMKMOD" "$out/nochip"
 
+echo "== rollback after DMA mapping failure"
+"$out/chip/discovery" tt-rollback
+
 echo "== P0 and amdgpu on the same discovery records"
 "$out/chip/discovery" coherent-pages
 for profile in apu dgpu; do

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /* Compiled with amdgpu's flags for the Linux host test only. */
 #include "amdgpu.h"
+#include "xtx_tt_trial.h"
 #include "amdgpu_smu.h"
 #include "atomfirmware.h"
 #include "xtx_coherent_trial.h"
