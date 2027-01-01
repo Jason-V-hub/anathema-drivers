@@ -73,7 +73,7 @@ M = [
 	("buffers larger than we hold", " && le16(ret + 1) > BTV_DATA - 4)", " && 0)"),
 	("an adapter without an address", "		if (op == 0x1009 && !(ret[1]", "		if (0 && !(ret[1]"),
 	("asks beyond the chip's room", "		v->doubt = v->now + CMD_MS;\n		pump(v);", "		send_op(v, 0x1009, NULL, 0);\n		v->fl.mine = PROBE;"),
-	("data is no sign of life", "		v->doubt = 0;\n		if (k->wide == 1)", "		if (k->wide == 1)"),
+	("data is no sign of life", "		v->doubt = 0;\n		if (kind == BTV_SCO) {\n", "		if (kind == BTV_SCO) {\n"),
 	("an answer is no sign of life", "		v->doubt = 0;\n		v->credit = ", "		v->credit = "),
 	("silent twice in a row is spared", " || v->doubt || !t", " || !t"),
 	("what waits behind a silence stays there", "CMD_MS;\n		pump(v);", "CMD_MS;"),
@@ -214,9 +214,12 @@ def run(m):
 		if head: open(d + "/" + test, "w").write(open(here + "/" + test).read())
 		c = subprocess.run(["clang", "-std=gnu2x", "-O1", "-g", "-w", "-fsanitize=address,undefined", "-fno-sanitize-recover", "-I" + here, "-I" + FW, *INC, *([d + "/" + test] if head else [d + "/" + file, here + "/" + test]), *([here + "/msbc.c"] if file == "btv.c" else []), *(CODERS if file in ("btv.c", "msbc.c") else []), "-lm", "-o", d + "/t"], capture_output=True, text=True)
 		if c.returncode: return name, "DOES NOT COMPILE\n" + c.stderr
-		try: r = subprocess.run([d + "/t", sys.argv[1] if len(sys.argv) > 1 else "60"], capture_output=True, text=True, timeout=300)
-		except subprocess.TimeoutExpired: return name, None
-		return name, None if r.returncode else "NOT CAUGHT"
+		few = sys.argv[1] if len(sys.argv) > 1 else "60"
+		for rounds in (few, str(10 * int(few))) if a != b else (few,):      # some show only in rare random orders
+			try: r = subprocess.run([d + "/t", rounds], capture_output=True, text=True, timeout=300)
+			except subprocess.TimeoutExpired: return name, None
+			if r.returncode: return name, None
+		return name, "NOT CAUGHT"
 if not M: sys.exit("no mistake of that name")
 if any(run(("", m[1], m[1], m[3]))[1] != "NOT CAUGHT" for m in (M[0], M[-1])): sys.exit("the tests fail without any mistake planted")
 with ThreadPoolExecutor(8) as x: res = list(x.map(run, M))
