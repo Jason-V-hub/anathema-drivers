@@ -49,6 +49,11 @@ $CXX -std=gnu++17 -Wall -Werror $SAN -I"$out" -o "$out/work_list_test" work_list
 $CC -Wall -Werror $SAN -I"$R/user" -pthread -o "$out/andrm_test" andrm_test.c "$R/user/andrm.c"
 "$out/andrm_test"
 
+echo "== pictures in the chip's own memory: the rules, the glue, the engine's queue"
+bash "$T/run_twin_table.sh"
+bash "$T/run_twins.sh"
+bash "$T/run_present.sh"
+
 echo "== the shaders that wipe the units, on a model of one unit"
 if python3 -c "import numpy" 2>/dev/null && command -v llvm-mc >/dev/null; then python3 -I "$T/wipe_code.py"; else echo "NOT RUN: needs numpy and llvm-mc"; fi
 

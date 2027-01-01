@@ -27,6 +27,7 @@ struct Amd {
 	uint32_t row, from, to;                         // the copy into the screen shown (amdLook)
 	IOService *engine;                              // AnathemaRadeon, whose copy engine takes the frames to the screens
 	uint32_t scrBase;                               // start of the mapping, even after a screen is retired
+	bool twinsOff;                                  // AnathemaRadeon was told that nothing is shown
 	uint64_t engineNS;                              // not asked again before then
 	struct { uint64_t frames, engine, waitNS, copyNS, worstNS, saidNS, said; } n;   // kFlipsKey
 	bool dark, due;                                 // the screen is to be off; due: the chip gave no sense when it was to go off or on, amdLook does the rest
@@ -145,6 +146,15 @@ static uint8_t *at(FBHW *h, uint32_t off)
 struct Surface { IOMemoryDescriptor *md; uint64_t base; };
 static bool readSurface(void *c, uint64_t from, void *to, uint32_t n) { Surface *s = (Surface *)c; return s->md->readBytes(s->base + from, to, n) == n; }
 
+// Lock held. A surface's picture may be in the chip's memory instead of in its pages (AnathemaRadeon/twins.h)
+static bool twinCall(Amd *a, uint32_t what, uint32_t sid)
+{
+	const OSSymbol *call = a->engine ? OSSymbol::withCString("AnathemaRadeonTwin") : nullptr;
+	const IOReturn r = call ? a->engine->callPlatformFunction(call, true, (void *)(uintptr_t)what, (void *)(uintptr_t)sid, nullptr, nullptr) : kIOReturnNotReady;
+	OSSafeReleaseNULL(call);
+	return r == kIOReturnSuccess;
+}
+
 // Lock held. Ask the copy engine for a whole frame. The processor reads a surface that is write combined
 // far slower than the engine does.
 static IOReturn engineCopy(FBHW *h, const AnaScanoutFrame *f, uint32_t to)
@@ -153,6 +163,7 @@ static IOReturn engineCopy(FBHW *h, const AnaScanoutFrame *f, uint32_t to)
 	const FBMode *m = &h->modes[0];
 	// Only a hidden spare can be retired if the device never signals.
 	if (a->p.n != 3 || a->p.stuck || a->p.off || to == a->p.newest) return kIOReturnNotReady;
+	if (f->mdOffset >> 32) return kIOReturnNotReady;
 	if (to == a->p.home || f->stride != h->stride || f->w != m->srcW || f->h != m->srcH || nowNS() < a->engineNS) return kIOReturnNotReady;
 	if (!a->engine) {
 		OSIterator *it = h->pci->getClientIterator();
@@ -161,10 +172,10 @@ static IOReturn engineCopy(FBHW *h, const AnaScanoutFrame *f, uint32_t to)
 		OSSafeReleaseNULL(it);
 	}
 	const OSSymbol *call = a->engine ? OSSymbol::withCString("AnathemaRadeonPresent") : nullptr;
-	const IOReturn r = call ? a->engine->callPlatformFunction(call, true, f->md, (void *)f->mdOffset,
+	const IOReturn r = call ? a->engine->callPlatformFunction(call, true, f->md, (void *)((uint64_t)f->sid << 32 | f->mdOffset),
 	                              (void *)((uint64_t)to << 32 | f->stride), (void *)((uint64_t)f->h << 32 | f->w)) : kIOReturnNotReady;
 	OSSafeReleaseNULL(call);
-	if (r != kIOReturnSuccess) a->engineNS = nowNS() + kBackNS;     // asking costs time too
+	if (r != kIOReturnSuccess && r != kIOReturnAborted) a->engineNS = nowNS() + kBackNS;     // asking costs time too
 	return r;
 }
 
@@ -239,6 +250,8 @@ static bool put(FBHW *h, const FlipSource *from, uint32_t stride, uint32_t w, ui
 			apRetire(&a->p, to);
 			if (!apTarget(&a->p, &to) && !apSpare(&a->p, &to)) return false;
 		}
+		// Its picture is in a twin that can't be shown: the pages are older than what is on the screen, which stays
+		if (!engine && f && twinCall(a, 'miss', f->sid)) return true;
 		if (!engine && !flipCopy(at(h, to), h->stride, h->modes[0].srcW, h->modes[0].srcH, from, stride, w, rows, format, a->line)) return false;
 		__asm__ volatile("sfence" ::: "memory");
 		*seq = apShow(&a->p, to, nowNS(), &busy);
@@ -257,16 +270,19 @@ IOReturn amdFlipShow(FBHW *h, AnaScanoutFrame *f)
 {
 	Amd *a = A(h);
 	const int format = flipFormat(f->format);
-	if (!format || f->addressFormat || f->compression || !f->md || f->md->prepare(kIODirectionOut) != kIOReturnSuccess) return kIOReturnUnsupported;
+	const bool wired = format && !f->addressFormat && !f->compression && f->md && f->md->prepare(kIODirectionOut) == kIOReturnSuccess;
 	IOReturn r = kIOReturnUnsupported;
 	IOLockLock(a->lock);
-	if (f->mdOffset < f->md->getLength() && screens(h)) {
+	if (a->twinsOff && !a->dark && !a->p.off) a->twinsOff = !twinCall(a, 'lit ', 0);
+	if (wired && f->mdOffset < f->md->getLength() && screens(h)) {
 		Surface src = {f->md, f->mdOffset};
 		const FlipSource from = {&src, readSurface, f->md->getLength() - f->mdOffset};
 		if (put(h, &from, f->stride, f->w, f->h, format, &f->seq, f)) r = kIOReturnSuccess;
 	}
+	// the display pipe would copy the pages itself
+	if (r != kIOReturnSuccess && twinCall(a, 'miss', f->sid)) f->seq = 0, r = kIOReturnSuccess;
 	IOLockUnlock(a->lock);
-	f->md->complete(kIODirectionOut);
+	if (wired) f->md->complete(kIODirectionOut);
 	return r;
 }
 
@@ -327,6 +343,8 @@ static bool goDark(FBHW *h)      // lock held; then wait for the black picture
 {
 	Amd *a = A(h);
 	uint32_t to;
+	twinCall(a, 'dark', 0);                        // no picture from before is shown once it is lit again
+	a->twinsOff = a->engine;
 	screens(h);
 	if (!apDark(&a->p, &to)) return false;
 	if (apBlack(&a->p, to)) memset(at(h, to), 0, h->surfMax);
