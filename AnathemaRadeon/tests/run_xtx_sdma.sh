@@ -39,7 +39,7 @@ sed -n '/^#define LINUX_IOCTL_MIN_PTR /p; /^struct submission {/,/^}$/p' xkpi_ga
 "$cc" -std=gnu11 "${flags[@]}" tests/xtx/submission_copy.c -o "$tmp/submission"
 "$tmp/submission"
 sed '/^int main(void)/,$d' tests/xtx/test.c > "$tmp/transport.inc"
-sed -n '/^static int xtx_open_node(void)/,/^}$/p' user/xtx/xtx.c > "$tmp/client_open.inc"
+sed -n '/^static int xtx_open_node(void)/,/^#define do_close /p' user/xtx/xtx.c > "$tmp/client_open.inc"
 sed -n '/^static int issue(/,/^}$/p; /^static void \*map_bo(/,/^}$/p; /^static int unmap_bo(/,/^}$/p' user/xtx/xtx.c > "$tmp/client_maps.inc"
 sed -n '/^static void report_ip(/,/^}$/p; /^static const char \*xtx_run(/,/^}$/p; /^static int xtx_result(/,/^}$/p' user/xtx/xtx.c > "$tmp/client_result.inc"
 sed -n '/^typedef uint32_t port;/,/^int64_t andrm_be_user_now(/{ /^int64_t /!p; }' user/xtx/native.c > "$tmp/native.inc"
@@ -51,6 +51,7 @@ fi
 [[ $(grep -Fxc 'Mock XTX: readback, source, guard or packet mismatch' "$tmp/diagnostics") == 1 ]]
 [[ $(grep -Fxc 'Mock XTX: fence wait failed or timed out' "$tmp/diagnostics") == 1 ]]
 [[ $(grep -c '^render connection close:' "$tmp/diagnostics") == 2 ]]
+[[ $(grep -Fxc 'IOServiceClose failed (0x5).' "$tmp/diagnostics") == 2 ]]
 grep -Fxq 'No AnathemaRadeon service. No GPU submission.' "$tmp/diagnostics"
 grep -Fxq 'Ambiguous Radeon services.' "$tmp/diagnostics"
 # The first identity refusal is a failed ABI check. No PCI fields are valid yet.

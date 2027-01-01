@@ -61,6 +61,11 @@ The build never runs the client. On Linux it uses a single matching
 amdgpu render node. On macOS it requires exactly one accessible
 AnathemaRadeon service. The client uses its own IOKit binding to count
 services before opening one and the repository's andrm code for requests.
+Before reporting success, the standalone native client requires both a
+successful descriptor close and a successful `IOServiceClose` on that
+call. A service error or a reference that defers the final close gives
+exit status 4. The client still reports an earlier copy or wait error.
+This checks the host-side close results only. It cannot prove GPU idle.
 
 On Anathema, a successful `andrm_info` reply prints the connected function
 to stderr before the board check. For example, if the only service belongs

@@ -22,9 +22,6 @@ static int fixture_clock(clockid_t id, struct timespec *ts)
 #include "transport.inc"
 #undef clock_gettime
 #include "client_open.inc"
-#define do_ioctl andrm_ioctl
-#define do_map andrm_mmap
-#define do_unmap andrm_munmap
 #include "client_maps.inc"
 #undef do_ioctl
 #undef do_map
@@ -96,7 +93,7 @@ static int close_port(uint32_t port)
 {
     assert(port == PORT && opened == closed + 1 && mapped == released && !refs);
     ++closed;
-    return 0;
+    return wait_case == FINAL_COPY || wait_case == TIMEOUT_UNMAP ? 5 : 0;
 }
 
 /* Advance past the client deadline after the first simulated timeout. */
@@ -225,13 +222,15 @@ static void check_waits(void)
         assert(retries == (wait_case != WAIT_ERROR));
         assert(queries == (wait_case == FINAL_COPY || wait_case == FINAL_SHORT ? 3u : 2u));
         assert(unmap_errors == (wait_case == TIMEOUT_UNMAP));
-        assert(!andrm_close(fd) && closed == before + 1 && opened == closed);
-        // Replay the client's exit decision with successful and failed closes.
-        if (wait_case == FINAL_COPY || wait_case == FINAL_SHORT)
-            assert(xtx_result(err, 0) == (wait_case == FINAL_COPY ? 0 : 3));
+        errno = 0;
+        int close_error = do_close(fd);
+        assert(closed == before + 1 && opened == closed);
         if (wait_case == FINAL_COPY || wait_case == TIMEOUT_UNMAP) {
-            errno = EIO;
-            assert(xtx_result(err, -1) == 4);
+            assert(close_error == -1 && errno == EIO);
+            assert(xtx_result(err, close_error) == 4);
+        } else {
+            assert(!close_error);
+            if (wait_case == FINAL_SHORT) assert(xtx_result(err, close_error) == 3);
         }
     }
     wait_case = NORMAL;
@@ -314,8 +313,29 @@ int main(void)
     info.slot = 0x1b;
     int moved = xtx_open_node();
     assert(moved >= 0 && !requests);
-    assert(!andrm_close(moved) && opened == closed);
+    /* A duplicate keeps the service open. Neither the descriptor close
+     * nor a previous successful callback can stand in for its last close. */
+    int alias = andrm_dup(moved);
+    assert(alias >= 0 && alias != moved && andrm_is(alias));
+    errno = 0;
+    assert(do_close(moved) == -1 && errno == EIO);
+    assert(opened == closed + 1 && !andrm_is(moved) && andrm_is(alias));
+    int last = do_close(alias);
+    assert(!last && opened == closed && !andrm_is(alias));
+    assert(xtx_result(NULL, last) == 0);
+    errno = 0;
+    assert(do_close(-1) == -1 && errno == EBADF);
+    /* A live CPU mapping also defers the callback until its unmap. */
     info = board;
+    int held = xtx_open_node();
+    assert(held >= 0 && !requests);
+    void *view = map_bo(held, offsets[0]);
+    assert(view == data[0] && mapped == 1 && !released);
+    errno = 0;
+    assert(do_close(held) == -1 && errno == EIO);
+    assert(opened == closed + 1 && !andrm_is(held));
+    assert(!unmap_bo(view) && released == 1 && opened == closed);
+    map_attempts = 0;
     unsigned replayed = 0;
     for (test = 0; test < COUNT; ++test) {
         /* Direct transport tests can return an alias or NULL from map.
