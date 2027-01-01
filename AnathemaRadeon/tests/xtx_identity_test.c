@@ -157,6 +157,10 @@ int main(void) {
         r=valid; r.block[i].revision++; assert(!xtx_blocks_match(&r,&profile));
         r=valid; r.block[i].harvest=1; assert(!xtx_blocks_match(&r,&profile));
         r=valid; r.block[i].num_base=0; assert(!xtx_blocks_match(&r,&profile));
+        r=valid; r.block[i].instance=1; assert(!xtx_blocks_match(&r,&profile));
+        r=valid; r.block[i].die=1; assert(!xtx_blocks_match(&r,&profile));
+        r=valid; r.block[i].major++; assert(!xtx_blocks_match(&r,&profile));
+        r=valid; r.block[i].minor=1; assert(!xtx_blocks_match(&r,&profile));
         r=valid; r.block[i].hw_id=12; assert(!xtx_blocks_match(&r,&profile));
         r=valid; r.block[5]=r.block[i]; r.count=6; assert(!xtx_blocks_match(&r,&profile));
         r.block[5].instance=1; assert(!xtx_blocks_match(&r,&profile));
