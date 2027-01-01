@@ -25,7 +25,7 @@ static_assert(SDMA0_F32_CNTL__HALT_MASK==1 && SDMA1_F32_CNTL__HALT_MASK==1);
 #endif
 // Build valid v3 bytes even for the negative cases. The observation
 // gate must reject the parsed layout before asking for any register.
-static rp_result parsed(unsigned sdma1_base0, unsigned harvested)
+static rp_result parsed(unsigned sdma1_base0, unsigned harvested, bool with_table=true)
 {
     const ipdef ips[] = {
         {11,0,11,0,0,0,0,4}, {42,0,6,0,0,0,0,4}, {43,0,6,0,0,0,0,4}
@@ -38,17 +38,20 @@ static rp_result parsed(unsigned sdma1_base0, unsigned harvested)
     w32(0xc0,0xa000); w32(0xd8,0xa000); w32(0xf0,0xa000);
     w16(14,sum(0x60,n-0x60));
 
-    constexpr unsigned bytes=8+32*4;
-    assert(n+bytes<=sizeof(bin));
-    w32(n,0x56524148);
-    w32(n+4,1);
-    w16(n+8,harvested);
-    w16(28,n); w16(30,sum(n,bytes)); w16(32,bytes);
-    n+=bytes;
+    if (with_table) {
+        constexpr unsigned bytes=8+32*4;
+        assert(n+bytes<=sizeof(bin));
+        w32(n,0x56524148);
+        w32(n+4,1);
+        w16(n+8,harvested);
+        w16(28,n); w16(30,sum(n,bytes)); w16(32,bytes);
+        n+=bytes;
+    }
     w16(10,n); w16(8,sum(10,n-10));
 
     rp_result r{};
     assert(!rp_parse_discovery(bin,n,&r,nullptr,0));
+    assert(r.has_harvest_table==with_table);
     assert(r.count==3 && r.block[0].hw_id==11);
     for(unsigned i=0;i<3;++i) assert(r.block[i].base1==0xa000);
     assert(r.block[1].hw_id==42 && r.block[2].hw_id==43);
@@ -64,9 +67,9 @@ static void engine_pair(xtx_sdma::Field field, unsigned first, unsigned last)
     rp_result r=parsed(0x1260,0);
     unsigned checks=0, reads=0, lost=0, bad=0;
     Pair p{};
-    auto current=[&] {return ++checks!=lost;};
+    auto current=[&] {assert(checks==reads); return ++checks!=lost;};
     auto read=[&](unsigned index) {
-        assert(reads<2 && index==(reads ? last : first));
+        assert(checks==reads+1 && reads<2 && index==(reads ? last : first));
         return ++reads==bad ? ~0u : reads;
     };
     auto run=[&](unsigned words) {
@@ -80,13 +83,17 @@ static void engine_pair(xtx_sdma::Field field, unsigned first, unsigned last)
     assert(bit0(p,0)==Indication::set && bit0(p,1)==Indication::clear);
     assert(bit0(p,2)==Indication::unknown);
     assert(!run(last) && !checks && !reads);
-    for (lost=1;lost<=3;lost++) assert(!run(last+1) && reads==lost-1);
+    for (lost=1;lost<=3;lost++) assert(!run(last+1) && checks==lost && reads==lost-1);
     lost=0;
-    for (bad=1;bad<=2;bad++) assert(!run(last+1) && reads==bad);
+    for (bad=1;bad<=2;bad++) assert(!run(last+1) && checks==bad && reads==bad);
     bad=0;
-    r.has_harvest_table=0;
+    r=parsed(0x1260,0,false);
     assert(!run(last+1) && !checks && !reads);
-    r.has_harvest_table=1;
+    r=parsed(0x1260,0);
+    Field saved=field;
+    field=static_cast<Field>(99);
+    assert(!run(last+1) && !checks && !reads);
+    field=saved;
     for (unsigned i=0;i<3;++i) {
         r.block[i].harvest=1;
         assert(!run(last+1) && !reads);
@@ -102,7 +109,37 @@ static void engine_pair(xtx_sdma::Field field, unsigned first, unsigned last)
     }
 }
 
+static void mixed_words()
+{
+    using namespace xtx_sdma;
+    constexpr uint32_t words[]={0, 2, 3, ~0u};
+    constexpr auto unknown=Observation::unknown, clear=Observation::enable_bits_clear,
+                   set=Observation::enable_bit_set;
+    // Rows are ring controls, columns are indirect-buffer controls.
+    constexpr Observation expected[4][4]={
+        {unknown, unknown, set, unknown},
+        {unknown, clear,   set, unknown},
+        {set,     set,     set, unknown},
+        {unknown, unknown, unknown, unknown}
+    };
+    constexpr Indication bit[]={Indication::unknown, Indication::clear,
+                                Indication::set, Indication::unknown};
+    for (unsigned i=0; i<2; ++i) {
+        Pair p={{2,2}};
+        Snapshot s={{2,2},{2,2}};
+        for (unsigned a=0; a<4; ++a) {
+            p.raw[i]=s.ring[i]=words[a];
+            assert(bit0(p,i)==bit[a] && bit0(p,1-i)==Indication::clear);
+            for (unsigned b=0; b<4; ++b) {
+                s.indirect[i]=words[b];
+                assert(classify(s,i)==expected[a][b] && classify(s,1-i)==clear);
+            }
+        }
+    }
+}
+
 int main() {
+    mixed_words();
     engine_pair(xtx_sdma::Field::status,0x1285,0x1885);
     engine_pair(xtx_sdma::Field::f32,0xf89a,0xf8ba);
     // WideLab STATUS_REG reads from both engines. No live F32 sample.
@@ -124,21 +161,24 @@ int main() {
     assert(classify(recorded,2)==Observation::unknown);
     rp_result r=parsed(0x1260,0);
     unsigned checks=0,reads=0,stale=0,bad=0;
-    auto current=[&] {return ++checks!=stale;};
+    auto current=[&] {assert(checks==reads); return ++checks!=stale;};
     auto read=[&](unsigned index) {
         const unsigned offsets[]={0x12e0,0x12ea,0x18e0,0x18ea};
-        assert(reads<4 && index==offsets[reads]);
+        assert(checks==reads+1 && reads<4 && index==offsets[reads]);
         return ++reads==bad ? ~0u : reads;
     };
     xtx_sdma::Snapshot s{};
     auto run=[&](unsigned words=0x18eb) {
         reads=checks=0;
+        s={{7,7},{7,7}};
         bool ok=xtx_sdma::sample(r,words,current,read,s);
         if(!ok) assert(!(s.ring[0]|s.ring[1]|s.indirect[0]|s.indirect[1]));
         return ok;
     };
     assert(run() && reads==4 && checks==5);
     assert(s.ring[0]==1 && s.indirect[0]==2 && s.ring[1]==3 && s.indirect[1]==4);
+    r=parsed(0x1260,0,false);
+    assert(!run() && !checks && !reads);
     r=parsed(0x1261,0);
     assert(!run() && !checks && !reads);
     r=parsed(0x1260,42);
@@ -148,9 +188,9 @@ int main() {
     r=parsed(0x1260,0);
     assert(run() && reads==4);
     assert(!run(0x18ea) && !reads);
-    for(unsigned i=1;i<=5;i++) {stale=i; assert(!run() && reads==i-1);}
+    for(unsigned i=1;i<=5;i++) {stale=i; assert(!run() && checks==i && reads==i-1);}
     stale=0;
-    for(unsigned i=1;i<=4;i++) {bad=i; assert(!run() && reads==i);}
+    for(unsigned i=1;i<=4;i++) {bad=i; assert(!run() && checks==i && reads==i);}
     bad=0;
     for(unsigned i=0;i<3;i++) {
         auto &b=r.block[i];

@@ -20,6 +20,9 @@ grep -q 'XTX P0 requires the aperture-only build' "$tmp/err"
 "${CXX:-c++}" -x c++ -std=c++17 "${flags[@]}" host-tests/xtx_runtime_db.c -o "$tmp/runtime-cpp"
 "$tmp/runtime-cpp"
 
+# Also parse the header without the optional harvest-table field.
+"${CXX:-c++}" -std=gnu++17 -Wall -Wextra -Werror -x c++ -fsyntax-only -include xtx_sdma_status.h /dev/null
+
 extra=()
 if [[ -n ${ASIC_REG:-} ]]; then extra=(-DCHECK_GC -I"$ASIC_REG"); fi
 "${CXX:-c++}" -std=gnu++17 "${flags[@]}" "${extra[@]}" host-tests/xtx_sdma_status.cpp "$tmp/probe.o" -o "$tmp/status"

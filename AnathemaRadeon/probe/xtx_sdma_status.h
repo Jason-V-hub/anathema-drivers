@@ -25,22 +25,36 @@ inline bool layout(const rp_result &r)
     return seen==7;
 }
 
+// The generic P0 result does not report whether the harvest table was
+// parsed. Its block layout alone cannot justify sampling either engine.
+inline bool observed_layout(const rp_result &r)
+{
+#ifdef RADEON_P0_XTX_ONLY
+    return layout(r) && r.has_harvest_table;
+#else
+    (void)r;
+    return false;
+#endif
+}
+
 // A successful read sequence only means the addresses and device checks
-// succeeded. A pair of zeros cannot establish the state of either queue.
+// succeeded. A set enable bit is a reason to stop even if its peer is
+// zero. Require two usable control words before reporting both bits clear.
 enum class Observation { unknown, enable_bits_clear, enable_bit_set };
 inline Observation classify(const Snapshot &s, unsigned engine)
 {
     if (engine >= 2) return Observation::unknown;
     uint32_t r=s.ring[engine], i=s.indirect[engine];
-    if (!(r|i) || r==~0u || i==~0u) return Observation::unknown;
-    return ((r|i)&1) ? Observation::enable_bit_set : Observation::enable_bits_clear;
+    if (r==~0u || i==~0u) return Observation::unknown;
+    if ((r|i)&1) return Observation::enable_bit_set;
+    return r && i ? Observation::enable_bits_clear : Observation::unknown;
 }
 
 template<class Current, class Read>
 bool sample(const rp_result &r, unsigned dwords, Current current, Read read, Snapshot &out)
 {
     out = {};
-    if (!layout(r) || dwords <= gc+stride+ib) return false;
+    if (!observed_layout(r) || dwords <= gc+stride+ib) return false;
     Snapshot s{};
     for (unsigned i=0; i<2; ++i) {
         if (!current()) return false;
@@ -71,7 +85,7 @@ template<class Current, class Read>
 bool sample_pair(const rp_result &r, Field field, unsigned dwords, Current current, Read read, Pair &out)
 {
     out = {};
-    if (!layout(r) || !r.has_harvest_table) return false;
+    if (!observed_layout(r)) return false;
     unsigned first, step;
     switch (field) {
     case Field::status:
