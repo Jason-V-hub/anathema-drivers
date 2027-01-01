@@ -15,6 +15,7 @@ ${CXX:-c++} $F desk_test.cpp -o "$B/desk_test"
 "$B/desk_test"
 ${CXX:-c++} $F -DHGT_GEN=8 desk_test.cpp -o "$B/desk8_test"
 "$B/desk8_test"
+bash ./record.sh
 "$B/hgt_test" "$@"
 "$B/cut_test" "$@"
 "$B/accel_test"

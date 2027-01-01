@@ -44,6 +44,16 @@ AnathemaFB has the GGTT entries below the length of BAR 2 and the display regist
 the render engine's registers. It never touches 0x44000-0x4403f outside the function it will register with AnathemaFB's
 `AnathemaIntelGTInterrupt`, and resets the render engine only, never the whole chip.
 
+## When the desktop on the chip failed
+`/private/var/db/anathema-hsw.accel` carries over from start to start (`../NVClean/src/kext/accelstate.h`, `accelkeep.cpp`; `ACCEL_RETRY` in build.sh). A file that is missing, damaged or of another build of the driver counts as none.
+- The driver gave up and macOS went on (chip silent, desktop lost): the next start tries the chip again. Still the same fault, so before WindowServer was offered the chip: counted once, and the next start tries again. After that the
+  chip rests for 3 good starts in software, then 6, 12 and 24, and is never given up. A good start in software is one in which one WindowServer had the screen for three minutes; no clock is asked. One good start on the chip and all is forgotten.
+- The start itself died on the chip (hang, panic, reset, power cut): the next one is in software, the one after tries once more. A second one, or one together with a failure of the first kind, turns the chip off until another build
+  of the driver, another card, or "Try Again" in the companion app, which deletes the file: a try could cost a start each time.
+- The log has one line on it: `desktop: software in this start (WHY): off after 2 failures, tried again after 3 good starts in software`.
+
+Host test: `tests/record.sh` (each start a process of its own, the file all they share); `tests/record_mut.py` takes the rules out one by one.
+
 ## Batches
 The kernel copies each batch into memory that only it and the engine reach, checks every command of the copy against a list with exact lengths, and
 runs the copy, still without privilege. Anything not on the list, a register outside the list or an address outside the client's 2 GB refuses the whole job

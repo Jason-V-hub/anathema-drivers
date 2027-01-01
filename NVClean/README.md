@@ -204,6 +204,7 @@ With `nvc_accel=1` the card is tried at every start and nothing is counted, with
 is lost each time then costs one restart per try and never a loop.
 
 "Off" ends with another build of the driver, another card, `nvc_accel=1`, or "Try again" in the companion app, which removes the file.
+A driver built with `ACCEL_RETRY` (AnathemaHSW) also tries again by itself after some good starts in software, if macOS had outlived the failures: see its README.
 
 What the system drive needs besides macOS 27.3, for WindowServer to draw through Metal, Vulkan and this driver:
 
