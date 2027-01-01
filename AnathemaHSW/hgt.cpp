@@ -506,6 +506,10 @@ bool reset(Hgt *h, bool rested = false, bool planned = false)      // planned: n
 
 bool silent(Hgt *h) { for (int i = 0; i < 2; i++) { const uint32_t c = rd(h, LCPLL_CTL); if (c != ~0u && c & LCPLL_LOCK) return false; } return true; }     // its main clock's register answers whatever the engine does
 
+// Do the engine's own registers say anything at all, while the rest of the chip answers? Where the ring starts is written by this driver alone (0 after a reset), no client can change it. What was
+// read next to another answer is no proof against anybody (HD 4600, 2027-01-01: WindowServer "left something running", and the session was over)
+bool babbles(Hgt *h) { for (int i = 0; i < 32; i++) { const uint32_t v = rd(h, RING_START); if (v && v != (h->border + P_RING) << 12) return true; } return false; }
+
 void rebind(Hgt *h);
 void answers(Hgt *h, uint64_t since)                    // again
 {
@@ -828,7 +832,7 @@ bool enter(Hgt *h, HgtSpace *s)
 	h->partAt = t;
 	h->waitNs = 0;                                          // others have waited for the one who had it until now
 	const uint32_t n = h->silences;
-	auto quiet = [h, n] { return n != h->silences || silent(h); };        // then nobody is to blame
+	auto quiet = [h, n] { return n != h->silences || silent(h) || babbles(h); };        // then nobody is to blame
 	bool fresh = false;                                     // just reset
 	if (h->cur && !leave(h)) {
 		if (h->lost) return false;
@@ -856,7 +860,7 @@ bool enter(Hgt *h, HgtSpace *s)
 		if (!reset(h, true)) return false;
 		for (uint32_t m = h->silences, i = 0; !clearEU(h, 4); m = h->silences) {
 			if (h->lost) return false;
-			if ((m == h->silences && !silent(h)) || i++ == 3) return lose(h);
+			if ((m == h->silences && !silent(h) && !babbles(h)) || i++ == 3) return lose(h);
 			if (!reset(h, true)) return false;
 		}
 		h->cur = nullptr;
