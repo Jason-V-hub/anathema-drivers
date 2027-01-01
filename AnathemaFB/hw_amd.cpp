@@ -3,6 +3,7 @@
 // in adisp.cpp, which frame goes where in apanel.h. No mode sets: a panel that is dark when this starts is left to IONDRV.
 #include "hw.h"
 #include "apanel.h"
+#include "adisp_edid.h"
 #include "flip.h"
 #include "AnaScanout.h"
 #include "../shared/radeon_desk.h"
@@ -92,7 +93,12 @@ bool amdProbe(FBHW *h)
 	h->stride = d.strideBytes;
 	h->pipe = d.pipe;
 	h->native = d.mode;
+	static_assert(sizeof h->edid == kADEdidMax, "the whole EDID has room");
+	ADEdid e;
+	adEdid(&d, nowUs, h->modes, h->edid, &e);       // none: no size, no name and no sharp sizes, but the picture is as good
+	h->edidLen = e.len;
 	apInit(&a->p, base);
+	FB_LOG("radeon: EDID %u bytes (%d), transmitter %d, %s %d", e.len, e.why, e.port, e.aux ? "aux" : "ddc", e.line);
 	FB_LOG("radeon: pipe %d, %ux%u, %u kHz (counted: %u), row %u, picture at 0x%llx of the window", d.pipe, d.mode.srcW, d.mode.srcH, d.mode.pclkKHz, d.measuredKHz, h->stride, h->surfOffset);
 	return true;
 }

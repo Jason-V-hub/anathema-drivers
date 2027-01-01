@@ -26,8 +26,20 @@ static void pass(uint64_t us)
 }
 #include "amd_kit.h"
 class IOService;
+// the panel's EDID needs a chip that answers; everything else is plain memory, as above
+#include "edid_chip.h"
+static EdidChip screens_;
+static bool answers;
+struct ChipReg {
+	uint32_t r;
+	operator uint32_t() const { return answers ? screens_.read(r) : regs[r]; }
+	void operator=(uint32_t v) const { if (answers) screens_.write(r, v); else regs[r] = v; }
+};
+#define AMD_REG(h, r) (ChipReg{(uint32_t)(r)})
 #include "hw_amd.cpp"
+#include "edid.cpp"
 #include "probe_policy.h"
+#include "sharp.h"
 #include "../shared/radeon_sleep.h"
 #include "../AnathemaRadeon/lkpi/xkpi_screens.h"
 #ifdef AMD_TEST_OLD          // against the source before these four existed: what AnathemaFB.cpp did then
@@ -410,6 +422,29 @@ int main()
 	up(true); R(0x60b) = R(0x626) = 0xf5; CHECK(!amdProbe(&h)); down();
 	up(true); R(0x5f3) = 1; CHECK(!amdProbe(&h)); down();                                   // dark panel
 	up(true); memset(regs, 0xff, sizeof regs); gone = true; CHECK(!amdProbe(&h)); down();
+	// the panel's EDID gets to macOS, and with it the sharp size; without a good one all is as it was
+	for (int i = 0; i < 8; i++) {
+		up(true);
+		R(0x5ea) = 1600 << 16 | 2560; R(0x607) = 2560; R(0x1b2a) = 2719; R(0x1b2b) = 80 << 16 | 2640; R(0x1b2f) = 1645; R(0x1b36) = 41 << 16 | 1641;
+		EdidChip &c = screens_;
+		c.regs = regs; c.size = REGS / 4; c.clear(); c.light(0, 0, 0, 0); c.screen(0, 2560, 1600, 2);
+		if (i == 1) c.has[0] = 0;
+		if (i == 2) c.edid[0][70] ^= 1;
+		if (i == 3) c.stuck = true;
+		if (i == 4) c.defer = true;
+		if (i == 5) c.screen(0, 1920, 1200, 2);
+		if (i == 6) c.fwOwns = true, c.R(0x1f52) = 8;
+		if (i == 7) c.R(0x20b0) = 0;
+		answers = true;
+		const uint64_t t = ns;
+		CHECK(amdProbe(&h) && amdStart(&h) && h.native.srcW == 2560 && h.native.srcH == 1600 && h.modeCount == 1 && h.curMode == 0 && !memcmp(&h.modes[0], &h.native, sizeof h.native));
+		CHECK(ns - t < 1500000000ull && R(0x60a) == HOME);
+		const uint32_t n = sharpTwin(h.modes, h.modeCount, FB_MAX_MODES, h.edid, h.edidLen);
+		if (!i) CHECK(h.edidLen == 256 && !memcmp(h.edid, c.edid[0], 256) && n == 2 && h.modes[1].sharp && h.modes[1].srcW == 2560 && h.modes[1].srcH == 1600);
+		else { uint32_t any = 0; for (uint8_t x : h.edid) any |= x; CHECK(h.edidLen == 0 && !any && n == 1); }
+		answers = false;
+		down();
+	}
 	printf(bad ? "amd: FAILED\n" : "amd: ok\n");
 	return bad != 0;
 }

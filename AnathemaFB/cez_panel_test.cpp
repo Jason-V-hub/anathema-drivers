@@ -25,6 +25,7 @@ struct Reg {
 #include "amd_kit.h"
 class IOService;
 #include "hw_amd.cpp"
+#include "edid.cpp"
 
 static const char *scene = "";
 static int noDma(void *, uint64_t, void *, unsigned, int) { return -1; }
