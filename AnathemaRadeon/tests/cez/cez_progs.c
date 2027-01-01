@@ -24,6 +24,9 @@ int xkpi_gate_munmap(void *cookie, uint64_t addr);
 struct amdgpu_bo;
 int xkpi_gate_buffer(void *cookie, uint64_t va, uint64_t size, struct amdgpu_bo **bo, uint64_t *off);
 void amdgpu_bo_unref(struct amdgpu_bo **bo);
+int xkpi_twin_get(void *client, uint64_t va, uint64_t size, uint32_t row, void **out);	/* xkpi_present.c */
+void xkpi_twin_put(void *cookie);
+int xkpi_twin_copy(void *cookie, uint32_t row, uint32_t w, uint32_t h, uint64_t to);
 
 /* as gate_enter in AnathemaRadeon.cpp: every call waits while the PC sleeps */
 struct gated { int what, pid, system; void *cookie, **out, *data, *task; unsigned int cmd; uint64_t offset, size, fixed, *addr; };
@@ -39,6 +42,8 @@ gated_body(void *p)
 	case 2: return (xkpi_gate_ioctl(g->cookie, g->cmd, g->data));
 	case 5: return (xkpi_gate_buffer(g->cookie, g->fixed, g->size, (struct amdgpu_bo **)g->out, g->addr));
 	case 6: amdgpu_bo_unref((struct amdgpu_bo **)g->out); return (0);
+	case 7: return (xkpi_twin_get(g->cookie, g->fixed, g->size, g->cmd, g->out));
+	case 8: xkpi_twin_put(g->cookie); return (0);
 	case 3: return (xkpi_gate_mmap(g->cookie, g->task, g->offset, g->size, g->fixed, g->addr));
 	}
 	return (xkpi_gate_munmap(g->cookie, g->fixed));
@@ -504,6 +509,15 @@ t_twinbuf(void)
 	CHECK(FIND(1, VA(2) + 8192, ROOM - 8192, other) == 0 && off == 8192 && other == bo);
 	DROP(other);
 	CHECK(FIND(0, VA(2) + 4096, ROOM, other) == ENOENT && FIND(0, VA(2) - 4096, ROOM, other) == ENOENT);	/* over the end, before the start */
+	{	/* half of a buffer is at this address: no more than that half */
+		struct buf h;
+
+		CHECK(buf_new(&p[0], &h, ROOM, VRAM, 0) == 0);
+		h.size = ROOM / 2;
+		CHECK(buf_gpu(&p[0], &h, VA(10), AMDGPU_VA_OP_MAP) == 0 && FIND(0, VA(10), ROOM / 2, other) == 0);
+		DROP(other);
+		CHECK(FIND(0, VA(10), ROOM, other) == ENOENT);
+	}
 	CHECK(FIND(0, VA(2), 0, other) == EINVAL && FIND(0, ~4095ull, 8192, other) == EINVAL);
 	CHECK(FIND(0, VA(4), ROOM, other) == ENOENT && FIND(0, VA(6), ROOM, other) == ENOENT && FIND(0, VA(8), ROOM, other) == ENOENT);
 	CHECK(FIND(2, VA(2), ROOM, other) == ENOENT && FIND(3, VA(6), ROOM, other) == EPERM && FIND(4, VA(2), ROOM, other) == EPERM);
@@ -2022,6 +2036,189 @@ t_sleepdesk(void)
 	CHECK(!xkpi_gpu_is_lost());
 }
 static void t_offdesk(void) { s3 = 1; t_sleepdesk(); }
+
+/* ---- twins: what the screen shows when the program gives the buffer back, or dies, while the copy engine reads it ---- */
+
+enum { TW_SIZE = FR_WORDS * 4, TW_AT = 65536, TW_ROOM = TW_SIZE + TW_AT, TW_NEXT = 12, TW_THEIRS = 0xbbbbbbbb };
+struct copying { void *twin; uint64_t to; int r, pause; pthread_t t; };
+
+static uint32_t tw_word(uint32_t seed, int i) { return ((seed * 0x01000193u + (uint32_t)i) & 0x7fffffff); }	/* never TW_THEIRS */
+
+static void
+tw_paint(struct buf *b, uint32_t seed)
+{
+	int i;
+
+	for (i = 0; i < TW_AT / 4; i++)
+		b->p[i] = 0xdeadbeef;		/* in front of the picture */
+	for (i = 0; i < FR_WORDS; i++)
+		b->p[TW_AT / 4 + i] = tw_word(seed, i);
+}
+
+/* how many words on a screen aren't this picture's; *theirs: how many are another program's */
+static int
+tw_wrong(int screen, uint32_t seed, int *theirs)
+{
+	const uint32_t *panel;
+	uint64_t off, room;
+	int i, n = 0;
+
+	CHECK(xkpi_desk_state(&off, &room) & 1);
+	panel = (const uint32_t *)(uintptr_t)(cez_host_vram() + off + screen * room);
+	for (*theirs = 0, i = 0; i < FR_WORDS; i++)
+		n += panel[i] != tw_word(seed, i), *theirs += panel[i] == TW_THEIRS;
+	return (n);
+}
+
+static void *
+tw_copy(void *v)
+{
+	struct copying *c = v;
+
+	c->r = xkpi_twin_copy(c->twin, FR_W * 4, FR_W, FR_H, c->to);
+	return (NULL);
+}
+
+static void *tw_goes_on(void *v) { usleep(((struct copying *)v)->pause * 1000); cez_break(cez_host_chip(), 0); return (NULL); }
+
+static uint64_t
+tw_screen(int screen)
+{
+	uint64_t off, room;
+
+	CHECK(xkpi_desk_state(&off, &room) & 1);
+	return (off + screen * room);
+}
+
+#define TWIN(p_, va_, to) gated((struct gated){ .what = 7, .cookie = (p_)->cl, .fixed = (va_), .size = TW_SIZE, .cmd = FR_W * 4, .out = &(to) })
+#define UNTWIN(x) gated((struct gated){ .what = 8, .cookie = (x) })
+
+/* somebody else takes all the memory he gets and writes his words into it */
+static void
+tw_others(struct prog *b, struct buf *e, uint32_t domain)
+{
+	int i, k;
+
+	for (k = 0; k < TW_NEXT; k++) {
+		CHECK(buf_new(b, &e[k], TW_ROOM, domain, 0) == 0 && buf_cpu(b, &e[k]) == 0);
+		if (bad)
+			return;
+		for (i = 0; i < TW_ROOM / 4; i++)
+			e[k].p[i] = TW_THEIRS;
+	}
+}
+
+static void
+tw_others_go(struct prog *b, struct buf *e)
+{
+	int k;
+
+	for (k = 0; k < TW_NEXT; k++) {
+		xkpi_gate_munmap(b->cl, (uintptr_t)e[k].p);
+		buf_close(b, &e[k]);
+	}
+}
+
+static void
+tw_open(struct prog *p, int pid, int system)
+{
+	memset(p, 0, sizeof(*p));
+	CHECK(xkpi_gate_open(pid, system, &p->cl) == 0);
+}
+
+static void
+t_twincopy(void)
+{
+	struct prog a, b;
+	struct buf d, next, e[TW_NEXT];
+	pthread_t on;
+	int k, theirs, n;
+
+	tw_open(&b, 701, 1);
+	for (k = getenv("CEZ_K") ? atoi(getenv("CEZ_K")) : 0; k < 4 && !bad; k++) {	/* in both kinds of memory: given back while it is copied, the program died meanwhile */
+		const uint32_t domain = k & 1 ? GTT : VRAM;
+		struct copying c = { .pause = 250 };
+		void *again = NULL;
+
+		tw_open(&a, 700, 1);
+		CHECK(buf_all(&a, &d, TW_ROOM, domain, VA(2)) == 0);
+		if (bad)
+			return;
+		tw_paint(&d, 10 + k);
+		CHECK(TWIN(&a, VA(2) + TW_AT, c.twin) == 0);
+		if (bad)
+			return;
+		c.to = tw_screen(0);
+		cez_break(cez_host_chip(), CEZ_COPY_WAITS);
+		pthread_create(&c.t, NULL, tw_copy, &c);
+		usleep(50000);
+		pthread_create(&on, NULL, tw_goes_on, &c);
+		if (k < 2)
+			CHECK(xkpi_gate_munmap(a.cl, (uintptr_t)d.p) == 0 && buf_gpu(&a, &d, VA(2), AMDGPU_VA_OP_UNMAP) == 0 && buf_close(&a, &d) == 0);
+		else {
+			xkpi_gate_close(a.cl);
+			tw_open(&a, 700, 1);	/* the next one even has its number */
+			CHECK(TWIN(&a, VA(2) + TW_AT, again) == ENOENT);
+		}
+		tw_others(&b, e, domain);
+		pthread_join(c.t, NULL);
+		pthread_join(on, NULL);
+		n = tw_wrong(0, 10 + k, &theirs);
+		printf("twincopy %d: copy %d, %d words of the screen are not the picture's, %d another program's\n", k, c.r, n, theirs);
+		CHECK(c.r == 0 && n == 0);
+		/* the same address again, another buffer: the twin stays the old one, and who asks for the address gets the new one */
+		CHECK(buf_all(&a, &next, TW_ROOM, domain, VA(2)) == 0);
+		if (bad)
+			return;
+		tw_paint(&next, 20 + k);
+		CHECK(TWIN(&a, VA(2) + TW_AT, again) == 0);
+		CHECK(xkpi_twin_copy(c.twin, FR_W * 4, FR_W, FR_H, tw_screen(1)) == 0 && tw_wrong(1, 10 + k, &theirs) == 0);
+		CHECK(xkpi_twin_copy(again, FR_W * 4, FR_W, FR_H, tw_screen(2)) == 0 && tw_wrong(2, 20 + k, &theirs) == 0);
+		UNTWIN(c.twin);
+		UNTWIN(again);
+		tw_others_go(&b, e);
+		xkpi_gate_close(a.cl);
+	}
+	xkpi_gate_close(b.cl);
+}
+
+/* The copy takes longer than anybody waits, and the twin is the last that holds the buffer: the memory goes to others only once the
+ * engine has read it. Given back before the copy on purpose: a job of the program's after it, or its end, would wait for the engine too. */
+static void
+t_twinlate(void)
+{
+	struct prog a, b;
+	struct buf d, e[TW_NEXT];
+	struct copying c = { .pause = 2000 };
+	pthread_t on;
+	int theirs, n;
+
+	tw_open(&a, 700, 1);
+	tw_open(&b, 701, 1);
+	CHECK(buf_all(&a, &d, TW_ROOM, GTT, VA(2)) == 0);	/* the carve-out is wiped by the same engine before others get it */
+	if (bad)
+		return;
+	tw_paint(&d, 30);
+	CHECK(TWIN(&a, VA(2) + TW_AT, c.twin) == 0);
+	if (bad)
+		return;
+	CHECK(xkpi_gate_munmap(a.cl, (uintptr_t)d.p) == 0 && buf_gpu(&a, &d, VA(2), AMDGPU_VA_OP_UNMAP) == 0 && buf_close(&a, &d) == 0);
+	c.to = tw_screen(0);
+	cez_break(cez_host_chip(), CEZ_COPY_WAITS);
+	pthread_create(&on, NULL, tw_goes_on, &c);
+	tw_copy(&c);
+	CHECK(c.r == ETIMEDOUT || c.r == 60);		/* FreeBSD's number */
+	UNTWIN(c.twin);
+	tw_others(&b, e, GTT);
+	CHECK(pthread_tryjoin_np(on, NULL) == EBUSY);	/* else this showed nothing: the engine went on too early */
+	pthread_join(on, NULL);
+	usleep(300000);
+	n = tw_wrong(0, 30, &theirs);
+	printf("twinlate: %d words of the screen are not the picture's, %d another program's\n", n, theirs);
+	CHECK(n == 0);
+	xkpi_gate_close(a.cl);
+	xkpi_gate_close(b.cl);
+}
 
 static void *close_thread(void *p) { xkpi_gate_close(((struct prog *)p)->cl); return (NULL); }
 static void *open_thread(void *p) { return ((void *)(uintptr_t)prog_open(p)); }
@@ -3937,6 +4134,8 @@ static const struct { const char *name; void (*fn)(void); } tests[] = {
 	{ "spaces", t_spaces },
 #ifndef __APPLE__
 	{ "twinbuf", t_twinbuf },
+	{ "twincopy", t_twincopy },
+	{ "twinlate", t_twinlate },
 #endif
 	{ "alias", t_alias },
 	{ "endless", t_endless },

@@ -69,6 +69,7 @@ python3 -I "$R/build.py" --present-test "$out/chip"
 
 echo "== amdgpu on the pretend Cezanne"
 python3 -I "$R/build.py" --chip-test "$out/chip"
+python3 -I "$R/build.py" --twin-mistakes "$out/chip"
 
 echo "== SMU 13.0.0 combo-table mailbox (CPU only)"
 "$out/chip/pmfw"
@@ -137,7 +138,7 @@ start() {
 }
 for s in discovery selftest; do start $s "$P" $s; done
 start nofirmware env -u XB_FIRMWARE_DIR "$P" gmc
-for t in prog spaces twinbuf compute register stray again reggfx regcomp straygfx straycomp alias closed length endless stubborn stuck double killnext killcomp killboth toldgfx toldcomp toldlong toldfull queue lost exit exitlate exitlive exitpair outlate counts hog vmid reach regread leftover apart seen aparthung1 aparthung2 aparthung3 aparthung4 died price wiped flood maps scatter changes brim crowd mem refused kinds range; do
+for t in prog spaces twinbuf twincopy twinlate compute register stray again reggfx regcomp straygfx straycomp alias closed length endless stubborn stuck double killnext killcomp killboth toldgfx toldcomp toldlong toldfull queue lost exit exitlate exitlive exitpair outlate counts hog vmid reach regread leftover apart seen aparthung1 aparthung2 aparthung3 aparthung4 died price wiped flood maps scatter changes brim crowd mem refused kinds range; do
   start $t "$P" sdma $t
 done
 # the PC's sleep: the chip keeps its power, or loses it (off)
@@ -157,6 +158,10 @@ for t in leftover apart aparthung1 aparthung2 aparthung3 aparthung4; do start no
 start nowalkreach CEZ_OPEN=1 "$P" sdma reach; start reusealias CEZ_REUSE=1 "$P" sdma alias	# must fail: below
 start deskbeside CEZ_DESK=3 "$P" sdma apart; start deskalways CEZ_DESK=1000 "$P" sdma apart	# another program between a program's own two jobs; the second must fail: below
 start brimbeside CEZ_DESK=1 "$P" sdma brim; start brimkept CEZ_DESK=200 "$P" sdma brim; start brimswap CEZ_DESK=1 CEZ_SWAP=1 "$P" sdma brim	# a desktop makes buffers meanwhile; the second and third must fail: below
+# who owns a twin's memory, each rule taken away once (build.py, TWIN_MISTAKES): all must fail, below
+for t in anyprogram anyconnection anybody pastend; do start $t "$out/chip/mistake-$t" sdma twinbuf; done
+start noreference "$out/chip/mistake-noreference" sdma twincopy; start nofence "$out/chip/mistake-nofence" sdma twinlate
+start remembered CEZ_K=1 "$out/chip/mistake-remembered" sdma twincopy; start remembereddead CEZ_K=3 "$out/chip/mistake-remembered" sdma twincopy
 start noreport radeonprivint=0 "$P" sdma reggfx
 start barcelo CEZ_DEVICE=15e7 "$P" sdma prog; start biosother CEZ_DEVICE=15e7 CEZ_VFCT=1638 "$P" sdma prog	# the sister chip; its BIOS tables for another chip: must fail
 for t in fuzz work; do start $t CEZ_SEED=1 CEZ_CALLS=2000 "$P" sdma $t; done
@@ -183,7 +188,9 @@ for n in nowipeleftover nowipeapart nowipeaparthung1 nowipeaparthung2 nowipeapar
   if [ -e "$out/$n.failed" ] && grep -q "524288 of 524288 words are the other's marks\|still runs: .* found: vector registers 131072 of" "$out/$n.log"; then rm "$out/$n.failed"; echo "ok      $n fails, as it must"
   else echo "$n.log: this run must find the other program's marks" >>"$out/$n.log"; touch "$out/$n.failed"; fi
 done
-for n in "nowalkreach FAILED.*vm_faults" "reusealias FAILED.*hit == 0" "deskalways FAILED.*rest == UNITWORDS" "brimkept FAILED.*i < 100" "brimswap FAILED.*round for ever" "biosother Unable to locate a BIOS ROM"; do
+for n in "nowalkreach FAILED.*vm_faults" "reusealias FAILED.*hit == 0" "deskalways FAILED.*rest == UNITWORDS" "brimkept FAILED.*i < 100" "brimswap FAILED.*round for ever" "biosother Unable to locate a BIOS ROM" \
+    "anyprogram FAILED.*FIND(2, VA(2)" "anyconnection FAILED.*FIND(0, VA(8)" "anybody FAILED.*== EPERM" "pastend FAILED.*VA(10), ROOM" "noreference fault at" "nofence FAILED.*n == 0" \
+    "remembered FAILED.*tw_wrong(2" "remembereddead FAILED.*again) == ENOENT"; do
   t=${n#* } n=${n%% *}
   if [ -e "$out/$n.failed" ] && grep -q "$t" "$out/$n.log"; then rm "$out/$n.failed"; echo "ok      $n fails, as it must"
   else echo "$n.log: this run must fail at '$t'" >>"$out/$n.log"; touch "$out/$n.failed"; fi
