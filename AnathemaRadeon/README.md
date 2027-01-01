@@ -247,6 +247,22 @@ Use the default fetch to add it to the same source directory.
     tests/fetch_sources.sh SRC
     tests/run.sh SRC OUT
 
+### PSP startup observations on the host
+
+The chip test build also produces `psp-test`. Run it with one of `alloc`,
+`kdb`, `spl`, `sys`, `sos`, `pre` or `km` to stop at a selected failure
+in the linked PSP 13.0.0 startup routine. Each invocation uses RAM, invented
+descriptors and scripted replies. It checks the full staging buffer before
+each command and accounts for the PSP kernel-mode ring allocation and
+cleanup. The firmware mutex and reset-domain state belong to the fixture.
+
+Two observations merit review if the linked revision changes. The SPL
+command stages the key database a second time even with distinct SPL
+bytes available. The cleanup path requests ring destruction even when
+ring allocation failed. These are observations of the software, not
+instructions for a device. No firmware runs. No hardware, live memory
+mapping or SDMA initialization is involved.
+
 ## Firmware
 
 No AMD firmware is in the repo. `build.sh`, which makes the kext installers carry, embeds the files for the chips in `Info.plist` (Cezanne
