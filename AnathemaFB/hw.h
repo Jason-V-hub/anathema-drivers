@@ -42,6 +42,9 @@ struct FBHW {
 	IOPhysicalAddress apertureBase;
 	uint64_t apertureLen;
 	IOMemoryMap *apertureMap;      // mapped on demand (clearing the screen on a mode change)
+	// The same picture through the kernel's own cached mapping, where it lies in main memory (virtio), else null. Every mapping of
+	// fFrameBuffer is uncached there (cached_map.h), and on an AMD host that is real: 4 MB of black took 0.4 to 3 s, this way under 1 ms
+	uint8_t *picture;
 
 	// scanout surface inside the aperture: offset, and how many bytes from there we may use
 	uint64_t surfOffset;

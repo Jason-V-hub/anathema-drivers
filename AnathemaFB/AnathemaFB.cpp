@@ -1467,7 +1467,10 @@ void AnathemaFB::dropPicture(const char *when)
 {
 	if (!fFrameBuffer || poweredOff || !cardAnswers()) return;
 	const uint64_t bytes = (uint64_t)hw.stride * hw.modes[hw.curMode].srcH, t0 = uptimeNS();
-	const uint64_t done = paintBlack((volatile uint8_t *)fFrameBuffer, bytes, uptimeNS);
+	const uint64_t done = paintBlack(hw.picture ? hw.picture : (volatile uint8_t *)fFrameBuffer, bytes, uptimeNS);
+	// others write this memory uncached: no line may stay behind in a cache and come out later, over what they have drawn since
+	for (uint64_t o = 0; hw.picture && o < done; o += 64) __builtin_ia32_clflush(hw.picture + o);
+	__sync_synchronize();
 	FB_LOG("output %u: %s, %u of %u KB black in %u us", hw.head, when, (uint32_t)(done >> 10), (uint32_t)(bytes >> 10), (uint32_t)((uptimeNS() - t0) / 1000));
 	// a screen flipped to is not that memory: this one is shown again. Intel at the firmware's mode has no intelPower to do it
 	if (hw.kind == kFBVirtio) virtioPipeRelease(&hw);

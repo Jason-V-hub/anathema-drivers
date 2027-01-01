@@ -70,6 +70,7 @@ struct IOHardwareCursorInfo { int majorVersion; uint32_t cursorWidth, cursorHeig
 
 struct IOPCIDevice { uint64_t getRegistryEntryID() { return 1; } };
 struct FBHW {
+	uint8_t *picture = nullptr;      // hw.h
 	FBKind kind;
 	uint16_t deviceID;
 	bool bdw, staysLit = false;
@@ -925,6 +926,14 @@ static void testPicture()
 		fb.hardwareSleep();                          // the lid: no display sleep before it
 		CHECK(oldRows() == 256);
 		fb.hardwareWake();
+		// main memory: painted through the driver's own mapping, the uncached one is not touched
+		static uint8_t own[sizeof shownRows];
+		fb.hw.picture = own;
+		memset(own, 7, sizeof own); memset(shownRows, 7, sizeof shownRows);
+		fb.displayPower(false);
+		CHECK(oldRows() == sizeof shownRows && !own[0] && !own[63 * 256 - 1] && own[63 * 256] == 7);
+		fb.hw.picture = nullptr;
+		fb.displayPower(true);
 		fb.fFrameBuffer = nullptr;  // not open yet
 		fb.displayPower(false); fb.displayPower(true);
 	}
