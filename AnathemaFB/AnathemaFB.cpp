@@ -1469,7 +1469,9 @@ void AnathemaFB::dropPicture(const char *when)
 	const uint64_t bytes = (uint64_t)hw.stride * hw.modes[hw.curMode].srcH, t0 = uptimeNS();
 	const uint64_t done = paintBlack((volatile uint8_t *)fFrameBuffer, bytes, uptimeNS);
 	FB_LOG("output %u: %s, %u of %u KB black in %u us", hw.head, when, (uint32_t)(done >> 10), (uint32_t)(bytes >> 10), (uint32_t)((uptimeNS() - t0) / 1000));
-	if (hw.kind == kFBVirtio) virtioPipeRelease(&hw);      // a buffer flipped to is not that memory: this one is on the screen again
+	// a screen flipped to is not that memory: this one is shown again. Intel at the firmware's mode has no intelPower to do it
+	if (hw.kind == kFBVirtio) virtioPipeRelease(&hw);
+	if (hw.kind == kFBIntelHSW) intelFlipHome(&hw, true);
 }
 
 // The display alone goes to sleep or wakes, the machine is awake: power state 1 or 2 of the family, or the end of a dark wake

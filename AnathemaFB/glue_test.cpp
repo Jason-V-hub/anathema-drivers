@@ -94,6 +94,7 @@ static uint32_t virtioScanouts(FBHW *) { return scanouts; }
 static void virtioCursorHide(FBHW *) {}
 static bool flipped;                   // a flipped buffer is on the screen
 static void virtioPipeRelease(FBHW *) { flipped = false; }
+static void intelFlipHome(FBHW *, bool program) { if (program) flipped = false; }
 static const uint8_t *virtioEdidBlock(FBHW *, uint32_t) { return nullptr; }
 // a laptop panel's light (panel_light.h): let go of before the chip is
 struct PanelIO {};
@@ -902,10 +903,10 @@ static void testPicture()
 		CHECK(oldRows() == sizeof shownRows);
 		for (int i = 0; i < 3; i++) {
 			memset(shownRows, 7, sizeof shownRows);
-			flipped = kind == kFBVirtio;
+			flipped = kind == kFBVirtio || kind == kFBIntelHSW;
 			fb.displayPower(false);
 			CHECK(!flipped);
-			flipped = kind == kFBVirtio;
+			flipped = kind == kFBVirtio || kind == kFBIntelHSW;
 			CHECK(oldRows() == 256 && (!fb.hw.intel || litOld == 256));
 			memset(shownRows, 9, 512);           // one more frame on the way
 			fb.displayPower(true);
