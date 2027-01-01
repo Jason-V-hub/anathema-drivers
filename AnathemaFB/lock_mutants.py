@@ -31,6 +31,8 @@ PLANTS = {
     'not painted at off': (DISPLAY, [(FB, DROP, '\tif (on && oldPicture) dropPicture("display on");\n')]),
     'not painted at on': (DISPLAY, [(FB, DROP, '\tif (!on) dropPicture("display asleep");\n')]),
     'not painted at a system sleep': (GLUE, [(FB, '\tdropPicture("system sleep");', '\t')]),
+    'no word of a wake in the dark': (GLUE, [(FB, '\toldPicture = !lit;\n', '\tif (lit) oldPicture = false;\n')]),
+    'a lit wake still counts as off': (GLUE, [(FB, '\toldPicture = !lit;\n', '\tif (!lit) oldPicture = true;\n')]),
     'the flipped screen stays (HSW)': (['hsw'], [(FB, '\tif (hw.kind == kFBIntelHSW) intelFlipHome(&hw, true);\n}', '}'), (INTEL, '\tintelFlipHome(h, false);\n\th->curVisible', '\th->curVisible'),
                                                  (INTEL, '\t\tif (!on) intelFlipHome(h, true); ', '\t\t')]),
     'the flipped screen stays (Radeon)': (['amd'], [(AMD, 0, 'a->p.newest = a->p.home;', '')]),
@@ -96,7 +98,7 @@ def run(job):
     bad = [l for l in r.stdout.splitlines() if l.startswith('LOCK ')]
     first = bad[0][:170] if bad else ''
     if not want: return f'{"ok        " if not r.returncode else "RED       "} {name} / {t} {first}', not r.returncode
-    why = [l for l in bad if re.search(r'old rows|lit and not black', l)]
+    why = [l for l in bad if re.search(r'old rows|lit and not black|"on" once more', l)]
     return f'{"caught    " if r.returncode and why else "NOT CAUGHT"} {name} / {t}: {len(bad)} lines, {(why or [first])[0][:170]}', bool(r.returncode and why)
 
 

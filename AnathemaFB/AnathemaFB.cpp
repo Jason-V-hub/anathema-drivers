@@ -1446,6 +1446,8 @@ void AnathemaFB::hardwareWake(bool lit)
 	          intelFenceBack(&hw) && false;                                    // the firmware's picture, should it come back by itself
 	if (hw.intel && (ok || intelSetsModes(&hw))) intelIrqEnable(&hw, true);       // the firmware's output: only with its power there
 	poweredOff = false;
+	// The memory is black since the sleep. What is drawn in a wake in the dark is old once the display comes on; after a lit wake nothing is
+	oldPicture = !lit;
 	darkWake = !lit;
 	darkWakeAt = uptimeMS();
 	darkLooks = darkLit = 0;
