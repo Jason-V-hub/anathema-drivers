@@ -71,6 +71,7 @@ echo "== C8 training page offsets against linked TTM (synthetic, no firmware)"
 
 echo "== rollback after DMA mapping failure"
 "$out/chip/discovery" tt-rollback
+"$out/chip/discovery" tt-pairs
 
 echo "== P0 and amdgpu on the same discovery records"
 "$out/chip/discovery" coherent-pages

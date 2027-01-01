@@ -51,6 +51,7 @@ static const u64 ring_dma[2][2] = {
 };
 enum { VM_PAGES = 1024, VM_WB = 16, VM_IB = 32, VM_FIRST = 64, VM_STRIDE = 64 };
 static u64 ring_ptes[VM_PAGES] __attribute__((aligned(4096)));
+#include "xtx_backing_trial.h"
 
 static u64 vm_va(unsigned slot) { return ring_base + 4096ULL * slot; }
 static unsigned vm_ib(unsigned me) { return VM_IB + 2 * me; }
@@ -97,8 +98,8 @@ static int test_ring_gart(void)
 			dma_addr_t frames[14];
 			const unsigned slot = 1 + side * 16;
 			for (unsigned j = 0; j < 14; ++j) {
-				frames[j] = 0x5100000000ULL + i*0x20000000ULL + (slot+j)*0x11000ULL;
-				expected[64+64*i+slot+j] = frames[j] | (side ? 0x67 : 0x27);
+				frames[j] = backing[2*i+side].dma[((j+1)*13)%16];
+				expected[64+64*i+slot+j] = owned[i].dma[slot+j] | (side ? 0x67 : 0x27);
 			}
 			amdgpu_gart_map(&gpu, (vm_pair(i)+slot)*4096, 14, frames, side ? rw : rd, ring_ptes);
 		}
@@ -106,6 +107,7 @@ static int test_ring_gart(void)
 		CHECK(vm_wb_slot(r->fence_gpu_addr, 4));
 	}
 	CHECK(!memcmp(ring_ptes, expected, sizeof(expected)) && !unexpected);
+	CHECK(backing_mapped() && backing_bytes(0));
 	CHECK(!vm_lookup(ring_base - 1) && !vm_lookup(vm_va(VM_PAGES)) && !vm_lookup(UINT64_MAX));
 	CHECK(!vm_wb_slot(gpu.wb.gpu_addr + 4092, 8) && !vm_wb_slot(gpu.wb.gpu_addr - 4, 4));
 	ring_ptes[VM_WB] ^= 0x40;
@@ -178,7 +180,7 @@ static int test_model(struct amdgpu_ip_block *copy)
 	CHECK(copy->version->funcs->sw_init && copy->version->funcs->sw_fini);
 	CHECK(!copy->version->funcs->sw_init(copy));
 	CHECK(gpu.num_rings == 2 && allocations == 2);
-	CHECK(!test_ring_gart());
+	CHECK(!backing_prepare(ALL_PAGES) && !test_ring_gart());
 	for (unsigned i = 0; i < 2; ++i) {
 		struct amdgpu_ring *r = gpu.rings[i];
 		CHECK(r == &gpu.sdma.instance[i].ring && r->ring_obj == &objects[i]);
@@ -190,6 +192,11 @@ static int test_model(struct amdgpu_ip_block *copy)
 	}
 	CHECK(gpu.rings[0]->fence_gpu_addr != gpu.rings[1]->fence_gpu_addr);
 	CHECK(!test_linked_start(copy));
+	CHECK(!sim.active && !sim.pending && sim.halted == 3 && sim.disabled == 15);
+	CHECK(backing_mapped() && backing_bytes(discovery_model == START_BOTH ? 3 : 0));
+	memset(ring_ptes, 0, sizeof(ring_ptes));
+	CHECK(!backing_drop() && !backing_count && !backing_valid());
+	printf("CPU TT: 64 pages, 56 mapped, 8 guards absent, both pairs checked and released after halt\n");
 	amdgpu_fence_driver_sw_fini(&gpu);
 	CHECK(!copy->version->funcs->sw_fini(copy));
 	CHECK(releases == allocations);
