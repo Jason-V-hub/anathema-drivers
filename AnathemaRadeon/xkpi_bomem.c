@@ -103,9 +103,14 @@ static void
 flush_work_fn(struct work_struct *w)
 {
 	struct flush *f = container_of(w, struct flush, work);
+	/* Called only after the page-table update signaled. Its replacement
+	 * orders the TLB flush, but must also carry any SDMA failure. */
+	int error = f->update->error;
 
 	flush_now(f->adev, f->pasid);
 	dma_fence_put(f->update);
+	if (error < 0)
+		dma_fence_set_error(&f->base, error);
 	dma_fence_signal(&f->base);
 	dma_fence_put(&f->base);
 }
