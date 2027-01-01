@@ -451,6 +451,7 @@ void AnathemaHDADevice::jackTimer(OSObject *owner, IOTimerEventSource *)
 	if (!d->asleep) {	// a pin that doesn't answer counts as plugged in
 		d->jacksChanged(false);
 		d->showLine();
+		d->showMicrophones();
 	}
 }
 
@@ -606,6 +607,7 @@ void AnathemaHDADevice::forget()
 	hdmi.npins = 0;
 	bzero(nOut, sizeof(nOut));
 	nInputs = 0;
+	bzero(inputs, sizeof(inputs));
 	way = kAnaHDASpeakers;
 	bzero(connected, sizeof(connected));
 	lineIn = lineEmpty = lineUsed = lineMuted = split = false;
@@ -913,6 +915,15 @@ void AnathemaHDADevice::setUpRouting()
 			    (w->d.pin.device == CORB_CD_MICIN || w->d.pin.device == CORB_CD_LINEIN))
 				addInput(w->nid);
 		}
+	}
+	// macOS takes the jack of an external microphone before the built-in one, plugged in or not, and would record silence.
+	// A jack that cannot tell, or says so in its defaults, stays a device
+	for (int i = 0; i < nInputs; i++) {
+		bool tells = false;
+		for (int k = 0; k < codec.nsense_pins; k++)
+			tells |= codec.sense_pins[k] == inputs[i].pin;
+		inputs[i].comes = builtIn && inputs[i].code == kIOAudioSelectorControlSelectionValueExternalMicrophone && tells &&
+				  !(CORB_CD_MISC(codec.w[inputs[i].pin].d.pin.config) & 1);
 	}
 }
 
@@ -1283,7 +1294,12 @@ void AnathemaHDADevice::jacksChanged(bool first)
 		applyOutput();	// azalia switches the speakers at every event of a headphone jack, even when they are muted
 	}
 	for (int i = 0; i < nInputs; i++) {
-		bool p = present(inputs[i].pin);
+		uint32_t v = 0;
+		bool p = inputs[i].present;	// no answer changes nothing: it would make a device or take one away
+		if (!inputs[i].comes)
+			p = present(inputs[i].pin);
+		else if (!azalia_comresp(&codec, inputs[i].pin, CORB_GET_PIN_SENSE, 0, &v))
+			p = v & CORB_PS_PRESENCE;
 		if (first || p != inputs[i].present)
 			LOG("%s %s", inputs[i].name, in[p]);
 		inputs[i].present = p;
@@ -1311,6 +1327,38 @@ void AnathemaHDADevice::showLine()
 	}
 	LOG("the line out is %s", lineShown() ? "a device now" : "no device now");
 	routeLine();
+}
+
+bool AnathemaHDADevice::micsCome()
+{
+	for (int i = 0; i < nInputs; i++)
+		if (inputs[i].comes)
+			return true;
+	return false;
+}
+
+// on the work loop: the microphones that are devices only while they are plugged in
+void AnathemaHDADevice::showMicrophones()
+{
+	UInt64 now = anaNow();
+
+	for (int i = 0; i < nInputs && irq; i++) {
+		Input &in = inputs[i];
+		AnathemaHDAEngine *e = engines[kAnaHDAInput + i];
+		if (!in.comes || in.present == !!e)
+			continue;
+		if (e) {
+			dropEngine(kAnaHDAInput + i);
+			in.gone = now;
+		} else if (in.gone && now - in.gone < kLineAgainMs * 1000000ULL) {
+			jackDelay->setTimeoutMS(kLineAgainMs - (UInt32)((now - in.gone) / 1000000));
+			continue;
+		} else if (!publish(kAnaHDAInput, i)) {
+			LOG("no stream is free for %s", in.name);
+			continue;
+		}
+		LOG("%s is %s", in.name, in.present ? "a device now" : "no device now");
+	}
 }
 
 void AnathemaHDADevice::askForJackEvents()
@@ -1648,12 +1696,13 @@ bool AnathemaHDADevice::offer(bool running)
 	if (analog && !publish(kAnaHDAOutput, 0))
 		return false;
 	for (int i = 0; i < nInputs; i++)
-		publish(kAnaHDAInput, i);
+		if (!inputs[i].comes || inputs[i].present)
+			publish(kAnaHDAInput, i);
 	if (digital && !running)
 		publish(kAnaHDADigital, 0);
 	LOG("ready: %d line outs or speakers, %d headphones, %d inputs%s", nOut[kAnaHDASpeakers] + nOut[kAnaHDALineOut], nOut[kAnaHDAHeadphones], nInputs,
 	    engines[kAnaHDADigital] ? ", S/PDIF" : "");
-	if (split)
+	if (split || micsCome())
 		jackDelay->setTimeoutMS(kJackSettleMs);
 	if (hdmi.there())
 		screenDelay->setTimeoutMS(kJackSettleMs);
@@ -1729,7 +1778,7 @@ bool AnathemaHDADevice::bringBack(int times)
 		ringTries = 0;
 		if (immediate)
 			ringsDelay->setTimeoutMS(kRingsMs);
-		if (split)	// the line out's plug may have moved
+		if (split || micsCome())	// their plugs may have moved
 			jackDelay->setTimeoutMS(kJackSettleMs);
 		if (hdmi.there())	// a graphics driver needs its time after a wake, and the output should not go meanwhile
 			screenDelay->setTimeoutMS(kScreenGoneMs);

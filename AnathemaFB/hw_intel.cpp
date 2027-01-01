@@ -20,6 +20,7 @@
 #include "AnaScanout.h"
 #include "intel_colour.h"
 #include "idisp.h"
+#include "sharp.h"
 #include "idisp_fence.h"
 #include <libkern/OSAtomic.h>
 #include <stdarg.h>
@@ -415,7 +416,8 @@ static uint32_t smallest(const FBHW *h)
 
 // Sizes for text drawn sharp, at twice the size ("looks like" 1920x1080 on a 4K monitor): macOS makes none itself. Entries of their
 // own, because macOS no longer gives programs an entry with this flag at one to one: System Settings still has the monitor's 1:1
-// size then, a program's list of screen modes doesn't, so only where the sharp size is a desktop (900 lines). The monitor's largest
+// size then, a program's list of screen modes doesn't, so only where the sharp size is a desktop: 900 lines, on a dense panel what a
+// Mac offers on one (sharp.h). The monitor's largest
 // size, and two below it: with a timing of the monitor's own where there's one as fast, else scaled up to the largest timing. None
 // above it: Haswell's scaler can't make a picture that much smaller. all has room for SHARP_SIZES more
 enum { SHARP_SIZES = 3 };
@@ -430,6 +432,7 @@ static uint32_t sharpSizes(const IDisp *d, FBMode *all, uint32_t n)
 		if (all[i].hActive == 4096 && all[i].vActive == 2160) continue;      // cinema's size: the TVs that list it have 3840 pixels
 		if (idModeOK(d, all[i]) && better(all[i], big)) big = &all[i];
 	}
+	const uint32_t ppi = big ? sharpPPI(d->sink.edid, d->sink.edidLen, big->hActive) : 0;
 	uint32_t k = n;
 	static const uint8_t part[SHARP_SIZES][2] = {{1, 1}, {7, 8}, {5, 6}};
 	for (auto &p : part) {
@@ -438,7 +441,7 @@ static uint32_t sharpSizes(const IDisp *d, FBMode *all, uint32_t n)
 		m.srcW = (big->hActive * p[0] / p[1] + 4) & ~7u;
 		m.srcH = (big->vActive * p[0] / p[1] + 1) & ~1u;
 		if (p[0] == p[1]) { m.srcW = big->hActive; m.srcH = big->vActive; }
-		if (m.srcH < 1800) break;
+		if (m.srcH < 1800 && !sharpFits(ppi, m.srcW, m.srcH)) break;
 		for (uint32_t i = 0; i < n; i++)
 			if (all[i].srcW == m.srcW && all[i].srcH == m.srcH && all[i].refreshMilliHz() >= m.refreshMilliHz() && idModeOK(d, all[i])) m = all[i];
 		m.scaled = m.srcW != m.hActive || m.srcH != m.vActive;
