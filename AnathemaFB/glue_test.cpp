@@ -1008,6 +1008,16 @@ static void testPicture()
 		fb.fFrameBuffer = nullptr;  // not open yet
 		fb.displayPower(false); fb.displayPower(true);
 	}
+	AnathemaFB amd;                                      // the Radeon's own part does it, in steps: nobody waits for a whole screen here
+	amd.hw = FBHW{};
+	amd.hw.kind = kFBAmd;
+	amd.hw.stride = 256; amd.hw.modes[0].srcW = 64; amd.hw.modes[0].srcH = 63;
+	amd.fFrameBuffer = shownRows;
+	memset(shownRows, 7, sizeof shownRows);
+	amd.displayPower(true); amd.displayPower(false); amd.displayPower(true);
+	amd.hardwareSleep(); amd.hardwareWake();
+	CHECK(oldRows() == sizeof shownRows);
+	amd.fFrameBuffer = nullptr;
 	chipUp = false; chipDark = true;
 }
 

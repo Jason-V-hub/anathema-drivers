@@ -1496,6 +1496,7 @@ void AnathemaFB::hardwareWake(bool lit)
 void AnathemaFB::dropPicture(const char *when)
 {
 	if (!fFrameBuffer || poweredOff || !cardAnswers()) return;
+	if (hw.kind == kFBAmd) return;     // hw_amd.cpp blackens it in steps and keeps the lamp off: at once it takes up to 2 s here
 	const uint64_t bytes = (uint64_t)hw.stride * hw.modes[hw.curMode].srcH, t0 = uptimeNS();
 	const uint64_t done = paintBlack(hw.picture ? hw.picture : (volatile uint8_t *)fFrameBuffer, bytes, uptimeNS);
 	// others write this memory uncached: no line may stay behind in a cache and come out later, over what they have drawn since
