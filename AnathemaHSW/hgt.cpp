@@ -1069,7 +1069,13 @@ template <class Account> uint64_t lost(Account *u, uint64_t t)
 	u->lostAt = u->lost ? u->lostAt + n * HGT_LOST_WEARS : t;
 	return u->lost;
 }
-bool owes(HgtProgram *p, uint64_t t) { return lost(p->account, t) > HGT_LOST_FREE || lost(p->user, t) > 2 * HGT_LOST_FREE; }
+bool owes(HgtProgram *p, uint64_t t)
+{
+	const bool a = lost(p->account, t) > HGT_LOST_FREE, u = lost(p->user, t) > 2 * HGT_LOST_FREE;
+	if (!a) p->account->spent = 0;
+	if (!u) p->user->spent = 0;
+	return a || u;
+}
 void blame(Hgt *h, HgtProgram *p, uint64_t ns)
 {
 	if (!p || p->who.uid == HGT_DESKTOP) return;
@@ -1082,14 +1088,26 @@ void blame(Hgt *h, HgtProgram *p, uint64_t ns)
 	if (!was && owes(p, t)) LOG(h, "program %u of user %u: others lost %llu ms to its jobs, %llu to all of the user's: until some of it has worn off they are stopped sooner while others wait", p->who.pid, p->who.uid, (unsigned long long)(a->lost / 1000000), (unsigned long long)(p->user->lost / 1000000));
 }
 // The longest that a job of this program is expected to take
-uint64_t expected(const Hgt *h, const HgtProgram *p, uint64_t t) { return p->ran && isLong(h, p, t) && 2 * p->longNs > HGT_USUAL_NS ? 2 * p->longNs : HGT_USUAL_NS; }
+uint64_t expected(const HgtProgram *p, uint64_t t)
+{
+	if (p->jobs && p->since < t) t = p->since;              // not forgotten while it waits for its turn
+	return p->account->knownUntil > t && 2 * p->account->knownNs > HGT_USUAL_NS ? 2 * p->account->knownNs : HGT_USUAL_NS;
+}
+// Only from a job's end: one that had to be stopped says nothing about how long the program's jobs take
+void endedBy(HgtProgram *p, uint64_t t, uint64_t took)
+{
+	if (took <= HGT_PICTURE_NS) return;
+	HgtAccount *a = p->account;
+	a->knownNs = took > a->knownNs || a->knownUntil <= t ? took : (a->knownNs * 3 + took) / 4;
+	a->knownUntil = t + HGT_LONG_FOR_NS;
+}
 // How long the job that runs may take while others wait
 uint64_t limit(Hgt *h, uint64_t t)
 {
 	const uint64_t most = h->jobMs * 1000000ull;
 	if (!h->cur || !h->cur->prog) return most;
 	if (!owes(h->cur->prog, t)) return most;
-	const uint64_t e = expected(h, h->cur->prog, t);
+	const uint64_t e = h->cur->prog->account->spent >= HGT_SPENT_MOST || h->cur->prog->user->spent >= HGT_SPENT_MOST ? HGT_USUAL_NS : expected(h->cur->prog, t);
 	return e < most ? e : most;
 }
 
@@ -1114,6 +1132,10 @@ void hang(Hgt *h, const char *why, bool sooner = false)       // sooner: because
 	}
 	ranFor(h, s, t, t - h->startNs);
 	s->hangs++;
+	if (s->prog && waited > HGT_USUAL_NS * 3 / 2 && owes(s->prog, t)) {
+		s->prog->account->spent += s->prog->account->lost > HGT_LOST_FREE;
+		s->prog->user->spent += s->prog->user->lost > 2 * HGT_LOST_FREE;
+	}
 	if (!sooner || (s->prog && lost(s->prog->account, t) <= HGT_LOST_FREE)) blame(h, s->prog, waited);      // or whoever takes a new program each time pays nothing
 	if (waited && s->prog && s->owner.uid != HGT_DESKTOP) { // whoever starts it anew at once waits until those with short jobs have had half a second
 		if (h->shortUntil < t + HGT_HOLD_NS) h->shortUntil = t + HGT_HOLD_NS;
@@ -1551,9 +1573,10 @@ static void retire(Hgt *h)
 		h->silentNs = 0; h->again = 0;
 		const uint64_t t = h->ops.now(h->ops.ctx), took = t - h->startNs;
 		// longer than anybody could know, and others lost time to it
-		if (h->waitNs && j.s && j.s->prog && took > expected(h, j.s->prog, t)) { const uint64_t from = h->startNs > h->waitNs ? h->startNs : h->waitNs; if (t - from > HGT_USUAL_NS) blame(h, j.s->prog, t - from); }
+		if (h->waitNs && j.s && j.s->prog && took > expected(j.s->prog, t)) { const uint64_t from = h->startNs > h->waitNs ? h->startNs : h->waitNs; if (t - from > HGT_USUAL_NS) blame(h, j.s->prog, t - from); }
 		const uint64_t usual = j.s ? j.s->jobNs : 0;
 		ranFor(h, j.s, t, took);
+		if (j.s && j.s->prog) endedBy(j.s->prog, t, took);
 		if (j.s && j.progLen && !p.pieces) j.s->jobNs = usual;     // from `shut`: says nothing about its parts
 		if (j.s) learn(j.s, p.pieces, t, took);
 		h->startNs = t;

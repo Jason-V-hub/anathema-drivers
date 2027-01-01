@@ -76,12 +76,15 @@ struct HgtUser {
 	uint64_t used, floor;               // time on the engine and for checking batches; HgtProgram.used of its process that had the engine last
 	uint64_t endedAt;                   // when its last job ended: from then on what it had more than others wears off
 	uint64_t lost, lostAt;              // what its programs' accounts took (HGT_LOST_*); right for this time
+	uint32_t spent;                     // as in HgtAccount
 };
 // What is held against a program: kept when it is gone, until the place is needed, or whoever starts again would begin anew
 struct HgtAccount {
 	HgtOwner who;                       // its user and code count, not its number
 	uint32_t refs;                      // processes that run it
 	uint64_t lost, lostAt;              // time that others lost to its jobs; right for this time
+	uint64_t knownNs, knownUntil;       // how long those of its long jobs take that come to an end
+	uint32_t spent;                     // jobs that were given more time for that since it owes, and had to be stopped all the same: HGT_SPENT_MOST, or one that ends now and then would pay for any number that don't
 };
 // A process and what it has of the engine, through all its connections
 struct HgtProgram {
@@ -129,12 +132,12 @@ struct HgtSpace {
 };
 
 // How long a job may take while others wait: HGT_JOB_MS. But each program of a user has an account of the time that others lost to its jobs that were stopped, or that
-// nobody could expect: longer than twice what its long jobs have taken lately, or than HGT_USUAL_NS if it had none. A second of it wears off in HGT_LOST_WEARS. With more than HGT_LOST_FREE
+// nobody could expect: longer than twice what its long jobs that came to an end have taken lately, or than HGT_USUAL_NS if it had none. A second of it wears off in HGT_LOST_WEARS. With more than HGT_LOST_FREE
 // on it, its jobs are stopped when they take longer than that. Its user's other programs don't pay for it, unless several have run up twice as much between them: a program chooses its code
 // itself. A job that was stopped sooner because of its program's own account isn't counted, or a program that goes on trying would never be forgiven. Nobody is refused, and WindowServer has no such account
 static const uint64_t HGT_SLOW_NS = 50000000;                 // idle for so long: the lowest clock step
 static const uint64_t HGT_ASK_NS = 100000000;                 // nothing comes of what is on the ring for so long: does the chip answer at all?
-enum { HGT_GONE = 16, HGT_LOST_WEARS = 30, HGT_JOB_MS = HGT_GEN == 8 ? 3000 : 2200, HGT_JOB_ALONE_MS = 10000, HGT_LEAVE_MS = 3000, HGT_RING_MS = 3000, HGT_RING_JOBS = 4,
+enum { HGT_GONE = 16, HGT_SPENT_MOST = 2, HGT_LOST_WEARS = 30, HGT_JOB_MS = HGT_GEN == 8 ? 3000 : 2200, HGT_JOB_ALONE_MS = 10000, HGT_LEAVE_MS = 3000, HGT_RING_MS = 3000, HGT_RING_JOBS = 4,
 	HGT_BACK_MS = 20000, HGT_BACK_POWER_MS = 5000 };          // an engine that doesn't come back from a reset is asked for so long       // of a job alone; of one whose program is gone, alone; what is on the ring can't be taken back
 static const uint64_t HGT_USUAL_NS = 100000000, HGT_LOST_FREE = HGT_JOB_MS * 2250000ull, HGT_LOST_OVER = 1500000000;       // two jobs stopped at the limit and what else is unexpected; no account holds more than so much over what is free, and that is gone after 45 s
 
