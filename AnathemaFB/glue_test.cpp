@@ -61,7 +61,14 @@ struct IOInterruptEventSource {};
 struct IOFilterInterruptEventSource : IOInterruptEventSource {};
 struct IOTimerEventSource { uint32_t ms = 0; void setTimeoutMS(uint32_t v) { ms = v; } };
 struct IOWorkLoop {
-	template <typename F> IOReturn runAction(F f, OSObject *o, void *a = nullptr, void *b = nullptr) { return f(o, a, b, nullptr, nullptr); }
+	bool held = false;
+	template <typename F> IOReturn runAction(F f, OSObject *o, void *a = nullptr, void *b = nullptr)
+	{
+		held = true;
+		const IOReturn r = f(o, a, b, nullptr, nullptr);
+		held = false;
+		return r;
+	}
 };
 struct IOHardwareCursorDescriptor { int majorVersion, width, height, bitDepth; };
 struct IOHardwareCursorInfo { int majorVersion; uint32_t cursorWidth, cursorHeight, cursorHotSpotX, cursorHotSpotY; UInt8 *hardwareCursorData; };
@@ -106,7 +113,27 @@ static bool gen12Start(FBHW *) { return gen12Up; }
 static uint32_t irqSays = kIDEvVblank, outputsN = 1;
 static uint32_t intelIrq(FBHW *) { return irqSays; }
 static int probes;
-static int intelReplug(FBHW *, bool probe) { replugs++; probes += probe; return replugSays; }
+struct IntelLook { int step; };
+static IntelLook theLook;
+static IOWorkLoop *gate;              // IOFramebuffer's, while a test watches it
+static bool looking, askNone;         // askNone: nobody there to ask
+static void (*whileAsked)();
+static IntelLook *intelLookBegin(FBHW *, bool probe, int *r)
+{
+	CHECK(!gate || gate->held);
+	replugs++; probes += probe;
+	if (askNone) { *r = replugSays; return nullptr; }
+	theLook.step = 1;
+	return &theLook;
+}
+static void intelLookAsk(FBHW *, IntelLook *l)
+{
+	CHECK(!gate || !gate->held);       // seconds: macOS opens screens, moves the cursor and switches the power under that lock
+	CHECK(l->step++ == 1);
+	if (whileAsked) whileAsked();
+}
+static int intelLookEnd(FBHW *, IntelLook *l) { CHECK(!gate || gate->held); CHECK(l->step == 2); l->step = 0; return replugSays; }
+static bool intelLooking(FBHW *) { return looking; }
 static bool there = true;
 static bool intelMonitorThere(FBHW *) { return there; }
 static bool empty;
@@ -463,6 +490,42 @@ static void testPlugAsleep()
 	lookIn = 0;
 }
 
+// A silent monitor is asked without IOFramebuffer's lock, and what happens meanwhile isn't lost
+static void testSlowLook()
+{
+	static AnathemaFB fb;
+	IOTimerEventSource t;
+	fb.plugTimer = &t;
+	gate = fb.getWorkLoop();
+	CHECK(gate);
+	replugs = probes = 0; replugSays = 4; lookIn = 2000;
+	fb.plugAsked = true;
+	AnathemaFB::plugSettled(&fb, &t);
+	CHECK(replugs == 1 && !fb.plugAsked && t.ms == 2000 && !theLook.step);
+	// a cable is moved while it is asked: looked at again, soon
+	whileAsked = [] { fb.plugAsked = true; };
+	fb.plugAsked = true;
+	AnathemaFB::plugSettled(&fb, &t);
+	whileAsked = nullptr;
+	CHECK(replugs == 2 && fb.plugAsked && t.ms == 500);
+	// cut off: the event or the question stays what it was
+	replugSays = 0;
+	AnathemaFB::plugSettled(&fb, &t);
+	CHECK(replugs == 3 && fb.plugAsked && !fb.probeAsked && t.ms == 500);
+	fb.plugAsked = false; fb.probeAsked = true;
+	AnathemaFB::plugSettled(&fb, &t);
+	CHECK(replugs == 4 && probes == 1 && !fb.plugAsked && fb.probeAsked && t.ms == 500);
+	// another output is asking: not now, and nothing forgotten
+	looking = true; t.ms = 0;
+	AnathemaFB::plugSettled(&fb, &t);
+	CHECK(replugs == 4 && fb.probeAsked && t.ms && t.ms <= 500);
+	looking = false;
+	replugSays = 4; askNone = true;
+	AnathemaFB::plugSettled(&fb, &t);
+	CHECK(replugs == 5 && !fb.probeAsked && t.ms == 2000);
+	askNone = false; gate = nullptr; lookIn = 0; replugSays = 3;
+}
+
 // "Detect Displays": a look at every output, though no interrupt has told of anything
 static void testProbe()
 {
@@ -781,6 +844,7 @@ int main()
 	testTwoIntel();
 	testMirrorEnd();
 	testPlugAsleep();
+	testSlowLook();
 	testProbe();
 	testPlugTold();
 	testEdidBlock();

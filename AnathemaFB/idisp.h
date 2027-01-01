@@ -139,6 +139,7 @@ struct IDisp : IDChip {
 	IDState fw;                       // as the firmware left it
 	IDState cur;                      // running now
 	IDSink sink;
+	const volatile int32_t *hurry;    // not 0 there: somebody waits for the chip, a question to a monitor that doesn't answer is given up. nullptr: never
 	IDGen9Out g9;                     // armed, offFails, onFails: also Broadwell's panel
 	IDPanel panel;
 	bool on;

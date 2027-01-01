@@ -92,6 +92,8 @@ const uint8_t testEdid[] = {
 };
 #endif
 
+bool hurried(const IDisp *d) { return d->hurry && *d->hurry; }
+
 // len: a multiple of 4, at most 128. seg: the 256 byte page of an EDID; it is told in the same transfer, a stop forgets it
 bool gmbusRead(IDisp *d, uint32_t pin, uint8_t addr, uint8_t offset, uint8_t *buf, uint32_t len, uint8_t seg = 0)
 {
@@ -101,6 +103,7 @@ bool gmbusRead(IDisp *d, uint32_t pin, uint8_t addr, uint8_t offset, uint8_t *bu
 	for (uint32_t i = 0; i < len; i++) buf[i] = testEdid[seg * 256u + offset + i];
 	return true;
 #endif
+	if (hurried(d)) return false;
 	gmbusReset(d);
 	wr(d, GMBUS0, pin);                // 100 kHz
 	if (seg) {                         // i915 intel_gmbus.c (MIT): the byte, the cycle without a stop, the wait for its end
@@ -113,7 +116,7 @@ bool gmbusRead(IDisp *d, uint32_t pin, uint8_t addr, uint8_t offset, uint8_t *bu
 		uint32_t st = 0;
 		for (int t = 0; t < 5000; t++) {
 			st = rd(d, GMBUS2);
-			if (st & (GM2_RDY | GM2_NAK)) break;
+			if (st & (GM2_RDY | GM2_NAK) || hurried(d)) break;
 			usleep_(d, 10);
 		}
 		if (!(st & GM2_RDY) || (st & GM2_NAK)) { gmbusReset(d); return false; }
@@ -153,7 +156,7 @@ int auxXfer(IDisp *d, const uint8_t *tx, int txLen, uint8_t *rx, int rxMax)
 	} else {
 		common |= (31u << 5) | 31u;            // 32 sync pulses
 	}
-	for (int attempt = 0; attempt < 5; attempt++) {
+	for (int attempt = 0; attempt < 5 && !hurried(d); attempt++) {
 		for (int i = 0; i < 20; i += 4) {
 			uint32_t v = 0;
 			for (int j = 0; j < 4; j++)
@@ -1179,6 +1182,7 @@ bool idReadSink(IDisp *d)
 	if (isDP(d)) {
 		uint32_t &mute = idChip(d)->mute;
 		if (!aux(d, 9, 0, d->sink.dpcd, 16)) {
+			if (hurried(d)) return false;
 			// some boards report an empty socket as taken for ever, and it is asked again for as long as the machine runs
 			if (!(mute & 1u << d->ddi)) LOG(d, "dp: no answer from the monitor on port %c", 'A' + d->ddi);
 			mute |= 1u << d->ddi;

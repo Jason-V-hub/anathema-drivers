@@ -96,6 +96,8 @@ static IOLock *IOLockAlloc() { return no() ? nullptr : (locks++, new IOLock{fals
 static void IOLockFree(IOLock *l) { CHECK(!l->held); locks--; delete l; }
 static uint32_t held;                      // locks held now, all together
 // one thread: taking a held one would wait for ever. (The Bochs tests make their card without one)
+static void OSIncrementAtomic(volatile int32_t *v) { ++*v; }
+static void OSDecrementAtomic(volatile int32_t *v) { --*v; }
 static void IOLockLock(IOLock *l) { held++; if (l) { CHECK(!l->held); l->held = true; } }
 static void IOLockUnlock(IOLock *l) { held--; if (l) { CHECK(l->held); l->held = false; } }
 struct IOSimpleLock { bool held; };
@@ -230,13 +232,19 @@ uint32_t idTaken(const IDisp *d)
 }
 void idDrop(IDisp *d) { d->sink = IDSink{}; }
 const IDPlug *idPlug(const IDisp *) { static const IDPlug p = {}; return &p; }
+static void (*whileAsked)();          // what others do while a silent monitor is asked
 static int askedInVain;                          // sockets asked that didn't answer
 static uint64_t deafNS;                          // and how long that takes: seconds on a real board
 bool idFindMonitor(IDisp *d, uint32_t at)
 {
 	for (int p = 1; p <= 3; p++)
 		if (at & 1u << p && monitorIn[p]) { d->ddi = p; d->link = kIDDP; d->sink = IDSink{}; d->sink.edidLen = 128; d->sink.edid[0] = monitorIn[p]; return true; }
-		else if (at & 1u << p) { askedInVain++; clockNs += deafNS; }
+		else if (at & 1u << p) {
+			askedInVain++;
+			if (whileAsked) whileAsked();
+			if (d->hurry && *d->hurry) return false;
+			clockNs += deafNS;
+		}
 	return false;
 }
 void idTake(IDisp *d, const IDisp *f) { CHECK(!d->on); d->ddi = f->ddi; d->link = f->link; d->sink = f->sink; d->cold = true; }
@@ -402,6 +410,21 @@ static void testSilentHome(bool clockSeen)
 	surface->release();
 }
 
+static uint64_t gateNS;               // how long looks held IOFramebuffer's lock
+static int intelReplug(FBHW *h, bool probe = false)      // as AnathemaFB::plugSettled does it
+{
+	int r = 0;
+	uint64_t t0 = clockNs;
+	IntelLook *look = intelLookBegin(h, probe, &r);
+	gateNS += clockNs - t0;
+	if (!look) return r;
+	intelLookAsk(h, look);
+	t0 = clockNs;
+	r = intelLookEnd(h, look);
+	gateNS += clockNs - t0;
+	return r;
+}
+
 static void testBiggerMonitor()
 {
 	FBHW h;
@@ -445,6 +468,7 @@ static void testNoMonitor()
 	for (int i = 0; i < 40; i++) CHECK(intelReplug(&h) == 4);
 	CHECK(intelLookAgain(&h) == 30000 && !sets);
 	monitorIn[3] = 5;
+	later(0.5);
 	CHECK(intelReplug(&h) == 3 && !intelNoMonitor(&h) && sets == 1 && I(&h)->d.on && h.ddi == 3 && h.edidLen == 128);
 	CHECK(h.modes[h.curMode].srcW == 2560);                 // its own size: nothing was on screen before
 	CHECK(!intelSocketsChanged(&h));                        // that was the news: no second look that lights it again 2 s later
@@ -473,6 +497,7 @@ static void testDeafSocket(bool besideMonitor)
 	CHECK(askedInVain == 1);
 	// the looks that follow, each output every two seconds for a minute, under the lock macOS needs to open a screen
 	const uint64_t t0 = clockNs;
+	gateNS = 0;
 	for (int s = 0; s < 30; s++) {
 		clockNs += 2000000000;
 		for (FBHW &m : more) if (intelSocketsChanged(&m)) CHECK(intelReplug(&m) == 4);
@@ -481,10 +506,39 @@ static void testDeafSocket(bool besideMonitor)
 	const int asked = askedInVain;
 	idChip(&I(&more[1])->d)->plugSeen = 1u << 3;               // an event there: asked at once
 	CHECK(intelReplug(&more[1]) == 4 && askedInVain == asked + 1);
+	CHECK(intelReplug(&more[0]) == 4 && askedInVain == asked + 1);      // that was the event's answer for all outputs
+	idChip(&I(&more[1])->d)->plugSeen = 1u << 3;               // and a second event is a new one
+	CHECK(intelReplug(&more[0]) == 4 && askedInVain == asked + 2);
+	CHECK(gateNS < 1000000);                                   // not one of those seconds with IOFramebuffer's lock held
+	// somebody needs the chip meanwhile: the look gives up, blames no socket and is made again with its event
+	static Intel *lead;
+	lead = I(&h);
+	const uint64_t vainAt = lead->vainAt;
+	idChip(&lead->d)->plugSeen = 1u << 3;
+	whileAsked = [] { lead->chipWanted++; CHECK(lead->asking); };
+	uint64_t from = clockNs;
+	CHECK(intelReplug(&more[1]) == 0 && askedInVain == asked + 3 && lead->vainAt == vainAt && clockNs - from < 1000000);
+	lead->chipWanted = 0;
+	whileAsked = nullptr;
+	CHECK(!lead->asking && intelReplug(&more[1]) == 4 && askedInVain == asked + 4);
+	// this output is switched off between the steps: the chip may be asleep, nobody touches it. And after the question: made again
+	int r = 9;
+	clockNs += 9000000000;
+	IntelLook *look = intelLookBegin(&more[0], false, &r);
+	CHECK(look && intelPower(&more[0], false));
+	intelLookAsk(&more[0], look);
+	CHECK(askedInVain == asked + 4 && intelLookEnd(&more[0], look) == 0);
+	CHECK((look = intelLookBegin(&more[0], false, &r)) != nullptr);
+	intelLookAsk(&more[0], look);
+	CHECK(askedInVain == asked + 5 && intelPower(&more[0], true) && intelLookEnd(&more[0], look) == 0);
 	clockNs += 9000000000;
 	monitorIn[3] = 7;
 	deafNS = 0;
+	look = intelLookBegin(&more[0], false, &r);                // both find it, one gets it
+	CHECK(look != nullptr);
+	intelLookAsk(&more[0], look);
 	CHECK(intelSocketsChanged(&more[1]) && intelReplug(&more[1]) == 3 && !intelNoMonitor(&more[1]) && more[1].ddi == 3);
+	CHECK(intelLookEnd(&more[0], look) == 0 && intelNoMonitor(&more[0]));
 	for (FBHW &m : more) intelStop(&m);
 	intelStop(&h);
 	for (FBHW &m : more) intelFree(&m);

@@ -57,6 +57,11 @@ struct Intel {
 	Intel *lead, *more[kIDOuts - 1];
 	IOLock *chipLock;                      // around everything idisp does for any of them, but for the interrupt
 	thread_t chipOwner;
+	volatile int32_t chipWanted;           // threads that wait for chipLock: a monitor being asked is given up for them
+	volatile bool asking;                  // a look at the sockets is at its slow part
+	uint32_t slowSaid;                     // such looks in the log: a socket that is silent for ever is asked for ever
+	uint32_t turn;                         // mode sets and power changes of this output: a look from before one is worth nothing
+	uint64_t plugAt;                       // when this output's plugSeen came
 	uint32_t plugSeen;                     // sockets with an event this output hasn't looked at
 	bool setsModes;                        // idisp programs this output; else the firmware's timing stays
 	IOBufferMemoryDescriptor *fb;          // our screen memory, bound at fbGGTT
@@ -112,14 +117,16 @@ Intel *I(FBHW *h) { return (Intel *)h->intel; }
 Intel *nthHead(Intel *in, uint32_t i) { return i ? in->lead->more[i - 1] : in->lead; }         // nullptr: there is none
 uint32_t socketsFor(IDisp *d) { return idPlugged(d) & ~idTaken(d); }          // with something in them that isn't another output's
 
-// Clocks, wells and the monitors' data lines are the chip's: one output at a time. Nothing to take where there is one output
+// Clocks, wells and the monitors' data lines are the chip's: one output at a time, and nobody while a look asks the monitors
 struct ChipLock {
 	Intel *c;
 	explicit ChipLock(FBHW *h) : c(I(h) ? I(h)->lead : nullptr)
 	{
-		if (c && (!c->more[0] || c->chipOwner == current_thread())) c = nullptr;
+		if (c && (!c->chipLock || c->chipOwner == current_thread())) c = nullptr;
 		if (!c) return;
+		OSIncrementAtomic(&c->chipWanted);
 		IOLockLock(c->chipLock);
+		OSDecrementAtomic(&c->chipWanted);
 		c->chipOwner = current_thread();
 	}
 	~ChipLock()
@@ -312,6 +319,7 @@ bool intelProbe(FBHW *h)
 	h->intel = in;
 	in->lead = in;
 	if (!(in->lock = IOSimpleLockAlloc()) || !(in->flipLock = IOLockAlloc()) || !(in->markLock = IOLockAlloc())) return false;
+	in->chipLock = IOLockAlloc();
 	in->colour.init();
 	in->d.io = IDIO{h, ioRd, ioWr, ioDelay, ioLog};
 	in->d.gen = h->kind == kFBIntelHSW ? kIDHaswell : kIDGen9;
@@ -575,8 +583,7 @@ static void freeState(Intel *in)
 static void makeMore(FBHW *h)
 {
 	Intel *in = I(h);
-	if (h->apertureLen < (256ull << 20)) return;
-	if (!(in->chipLock = IOLockAlloc())) return;
+	if (h->apertureLen < (256ull << 20) || !in->chipLock) return;
 	for (uint32_t i = 1; i < kIDOuts; i++) {
 		// its screen would lie on the firmware's picture, which may have to come back
 		if (h->surfOffset + h->surfMax + SCREEN_GUARD * 4096 > screenAt(h, i) - (h->kind == kFBIntelHSW ? SCREEN_GUARD * 4096 : 0)) { FB_LOG("intel: no room for output %u", i); return; }
@@ -635,6 +642,7 @@ static bool findFor(Intel *lead, IDisp *now, uint32_t ask)
 {
 	const uint64_t t0 = nowNS();
 	if (idFindMonitor(now, ask)) return true;
+	if (now->hurry && *now->hurry) return false;   // cut off: that says nothing about the sockets
 	lead->vain = ask;
 	lead->vainAt = nowNS();
 	lead->vainNS = lead->vainAt - t0;
@@ -1195,6 +1203,7 @@ bool intelPower(FBHW *h, bool on)
 		if (!on) intelFlipHome(h, true);                // idisp switches off only what it knows: the firmware's picture
 		return !in->d.g9.armed || idSetPower(&in->d, on);
 	}
+	in->turn++;
 	intelFlipHome(h, false);
 	h->curVisible = false;
 	in->asleep = !on;
@@ -1204,7 +1213,7 @@ bool intelPower(FBHW *h, bool on)
 	if (on && in->fb) ggttBind(h, in->fbGGTT, in->fb, (uint32_t)(in->fbBytes / 4096), SCREEN_GUARD);   // gone after a system sleep
 	if (on && h->hwCursor) ggttBind(h, h->curGGTT, h->curBuf, CUR_PAGES, curGuard(h));
 	if (in->none) return true;
-	// macOS was told that this monitor is gone and nothing is in a socket: nobody to train a link with. intelReplug lights the next one
+	// macOS was told that this monitor is gone and nothing is in a socket: nobody to train a link with. intelLookEnd lights the next one
 	if (on && in->gone && !in->d.on && !socketsFor(&in->d)) return true;
 	if (idSetPower(&in->d, on)) return true;
 	gaveUp(h);
@@ -1280,8 +1289,10 @@ void intelIrqEnable(FBHW *h, bool on)
 
 uint32_t intelIrq(FBHW *h) { RegLock l(h); return idIrq(&I(h)->d, nowNS() / 1000000); }     // interrupt context
 
-bool intelIrqCheck(FBHW *h) { ChipLock c(h); RegLock l(h); return I(h) && idIrqCheck(&I(h)->d); }
-const char *intelGoneNews(FBHW *h) { ChipLock c(h); RegLock l(h); return I(h) ? idGoneNews(&I(h)->d) : nullptr; }
+// once a second: not worth cutting a look off, which would then never come to its end
+bool intelLooking(FBHW *h) { return I(h) && I(h)->lead->asking; }
+bool intelIrqCheck(FBHW *h) { if (intelLooking(h)) return false; ChipLock c(h); RegLock l(h); return I(h) && idIrqCheck(&I(h)->d); }
+const char *intelGoneNews(FBHW *h) { if (intelLooking(h)) return nullptr; ChipLock c(h); RegLock l(h); return I(h) ? idGoneNews(&I(h)->d) : nullptr; }
 uint32_t intelDry(FBHW *h) { return I(h) ? I(h)->d.dry : 0; }
 const uint32_t *intelIrqSaw(FBHW *h) { return idChip(&I(h)->d)->irqSaw; }
 
@@ -1337,7 +1348,7 @@ uint32_t intelLookAgain(FBHW *h)
 	return in->looks >= 30 && !(in->live & ownSocket(in)) ? 30000 : waiting || !idChip(&in->d)->irqHpd || intelSeesUnplug(h) ? 2000 : 0;
 }
 
-// for the looks nobody asked for (no interrupt here, or it was turned off): is there anything to do for intelReplug?
+// for the looks nobody asked for (no interrupt here, or it was turned off): is a look worth it?
 static bool lateWake(const Intel *in) { return in->d.asleep && !in->asleep && in->late < 30; }
 
 bool intelSocketsChanged(FBHW *h)
@@ -1372,9 +1383,13 @@ static uint32_t modeFor(FBHW *h, const FBMode &was)
 	return h->modeCount++;
 }
 
-// after a hot plug event has settled. 1: unplugged, 2: the same monitor is back and macOS never knew, 3: a monitor macOS has to
-// ask about, the mode list may be new, 4: nothing to tell (still none, or not yet sure that it is gone)
-int intelReplug(FBHW *h, bool probe)
+struct IntelLook {
+	IDisp now;                                     // the output runs on while the sockets are asked. As it is when that begins
+	uint32_t here, ask, seen, turn;
+	bool probe, asked, found, cut;
+};
+
+IntelLook *intelLookBegin(FBHW *h, bool probe, int *r)
 {
 	Intel *in = I(h);
 	IDisp *d = &in->d;
@@ -1387,21 +1402,67 @@ int intelReplug(FBHW *h, bool probe)
 		RegLock l(h);
 		seen = idChip(d)->plugSeen;
 		idChip(d)->plugSeen = 0;
-		for (uint32_t i = 0; i < kIDOuts; i++) if (Intel *o = nthHead(in, i)) if (o != in) o->plugSeen |= seen;    // each output looks for itself
-		seen |= in->plugSeen;
+		for (uint32_t i = 0; seen && i < kIDOuts; i++) if (Intel *o = nthHead(in, i)) { o->plugSeen |= seen; o->plugAt = nowNS(); }    // each output looks for itself
+		seen = in->plugSeen;
 		in->plugSeen = 0;
 	}
 	in->sockets = plugged;                         // this look has seen them: the next one of our own must not take it for news and light it again
 	in->live |= here;
 	if (here && !in->gone) in->awayAt = 0;
-	if (!plugged) { in->looks = 0; return pulled(h) ? 1 : 4; }
-	const uint32_t ask = here ? here : seen & plugged ? plugged : worthAsking(in->lead, plugged);      // an event: something new is there
-	if (!ask) { in->looks++; return pulled(h) ? 1 : 4; }
-	IDisp *now = IONew(IDisp, 1);                  // the output runs on while the sockets are asked
-	if (!now) return in->none || in->gone || !here ? 4 : 2;
-	*now = *d;
-	bool found = here ? idFindMonitor(now, here) : findFor(in->lead, now, ask);
-	idChip(d)->mute = idChip(now)->mute;           // the first output's copy is a chip of its own
+	if (!plugged) { in->looks = 0; *r = pulled(h) ? 1 : 4; return nullptr; }
+	// an event: something new is there. Once for all outputs: three that asked a silent socket after each other took six seconds
+	const uint32_t ask = here ? here : seen & plugged && in->plugAt > in->lead->vainAt ? plugged : worthAsking(in->lead, plugged);
+	if (!ask) { in->looks++; *r = pulled(h) ? 1 : 4; return nullptr; }
+	IntelLook *look = IONew(IntelLook, 1);
+	if (!look) { *r = in->none || in->gone || !here ? 4 : 2; return nullptr; }
+	look->here = here;
+	look->ask = ask;
+	look->seen = seen;
+	look->turn = in->turn;
+	look->probe = probe;
+	look->asked = look->found = look->cut = false;
+	if (!in->lead->chipLock) intelLookAsk(h, look);      // no memory for it at the start: then only IOFramebuffer's lock keeps the others off
+	return look;
+}
+
+void intelLookAsk(FBHW *h, IntelLook *look)
+{
+	Intel *in = I(h), *lead = in->lead;
+	if (look->asked) return;
+	look->asked = true;
+	ChipLock c(h);
+	if (in->turn != look->turn) { look->cut = true; return; }      // perhaps for a sleep: hands off
+	IDisp *now = &look->now;
+	*now = in->d;
+	now->hurry = &lead->chipWanted;
+	lead->asking = true;
+	const uint64_t t0 = nowNS();
+	look->found = look->here ? idFindMonitor(now, look->here) : findFor(lead, now, look->ask);
+	look->cut = lead->chipWanted;                  // found or not: it may be half an answer
+	lead->asking = false;
+	now->hurry = nullptr;
+	idChip(&in->d)->mute = idChip(now)->mute;      // the first output's copy is a chip of its own
+	const uint64_t ms = (nowNS() - t0) / 1000000;
+	if (ms >= 250 && lead->slowSaid++ < 8) FB_LOG("intel: output %u asked the sockets %x for %llu ms: %s", h->head, look->ask, ms, look->cut ? "cut off" : look->found ? "a monitor" : "no answer");
+}
+
+// after a hot plug event has settled. 1: unplugged, 2: the same monitor is back and macOS never knew, 3: a monitor macOS has to
+// ask about, the mode list may be new, 4: nothing to tell (still none, or not yet sure that it is gone), 0: look again
+int intelLookEnd(FBHW *h, IntelLook *look)
+{
+	Intel *in = I(h);
+	IDisp *d = &in->d;
+	ChipLock c(h);
+	Changing ch(h);
+	IDisp *now = &look->now;
+	const uint32_t here = look->here, seen = look->seen;
+	const bool probe = look->probe;
+	bool found = look->found;
+	if (look->cut || in->turn != look->turn || (found && idTaken(d) & 1u << now->ddi)) {
+		in->plugSeen |= seen;
+		IODelete(look, IntelLook, 1);
+		return 0;
+	}
 	// another output's monitor in another socket: macOS knows it there, with its place and its windows
 	for (uint32_t i = 0; found && !here && i < kIDOuts; i++) {
 		const Intel *o = nthHead(in, i);
@@ -1410,14 +1471,14 @@ int intelReplug(FBHW *h, bool probe)
 	}
 	if (!found && !here) {
 		in->looks++;
-		IODelete(now, IDisp, 1);
+		IODelete(look, IntelLook, 1);
 		return pulled(h) ? 1 : 4;
 	}
 	// the firmware's picture, and something in the socket that doesn't talk yet; or a monitor that was pulled, and what is there
 	// now may be another one: it gets some looks to say so
 	if (!found && (!d->sink.edidLen || (in->gone && in->looks < 5))) {
 		in->looks++;
-		IODelete(now, IDisp, 1);
+		IODelete(look, IntelLook, 1);
 		return 4;
 	}
 	const bool told = in->gone;                    // then macOS has to hear of the same one too
@@ -1426,7 +1487,7 @@ int intelReplug(FBHW *h, bool probe)
 	const bool same = !in->none && (!found || !memcmp(now->sink.edid, d->sink.edid, sizeof(d->sink.edid)));
 	const bool moved = found && (now->ddi != d->ddi || (now->link == kIDDP) != (d->link == kIDDP));
 	if (same && !moved) {
-		IODelete(now, IDisp, 1);
+		IODelete(look, IntelLook, 1);
 		if (told) in->looks = 0;
 		if (in->asleep) return told ? 3 : 2;       // turning it on trains the link anyway
 		// a DisplayPort receiver lost its training with the cable; and an output that didn't come up without its monitor
@@ -1446,7 +1507,7 @@ int intelReplug(FBHW *h, bool probe)
 		RegLock l(h);
 		idTake(d, now);
 	}
-	IODelete(now, IDisp, 1);
+	IODelete(look, IntelLook, 1);
 	h->ddi = d->ddi;
 	h->ddiMode = d->link;
 	h->edidLen = d->sink.edidLen;
@@ -1484,6 +1545,7 @@ bool intelSetMode(FBHW *h, uint32_t idx)
 {
 	ChipLock c(h);
 	Changing ch(h);
+	I(h)->turn++;
 	intelFlipHome(h, !I(h)->setsModes);
 	if (I(h)->setsModes) return setReal(h, idx);
 	if (!I(h)->d.on && !intelPower(h, true)) return false;         // else the output would come back with the old mode's registers

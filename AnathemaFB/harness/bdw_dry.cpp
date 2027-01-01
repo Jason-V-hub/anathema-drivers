@@ -93,7 +93,9 @@ int main(int argc, char **argv)
 	if (more) {
 		dryPhase("the monitor is pulled");
 		dryUnplug(1);
-		printf("           replug: %d\n", intelReplug(&b, false));
+		int r = 0;
+		if (IntelLook *look = intelLookBegin(&b, false, &r)) { intelLookAsk(&b, look); r = intelLookEnd(&b, look); }
+		printf("           replug: %d\n", r);
 		dryState();
 		intelStop(&b); intelFree(&b);
 	}

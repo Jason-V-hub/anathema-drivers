@@ -67,6 +67,8 @@ struct Sim {
 	uint32_t live = 1u << 21;            // SDEISR: port B has a monitor
 	std::map<uint32_t, uint32_t> r;
 	double us = 0, frames = 0;
+	double hurryAt = 1e99;                 // somebody else wants the chip from then on
+	int32_t hurry = 0;
 	uint32_t deadPll = 0;                  // a PLL setting that never locks
 	uint32_t maxRate = 540000, dpFailRate = 0;
 	uint8_t dpcd[0x700] = {};
@@ -85,6 +87,7 @@ struct Sim {
 		const uint32_t cs = get(0x46104) >> 29;
 		if (cs == 7 || !clock()) dry++;
 	}
+	bool ddcStuck = false;                 // the data line gives neither a yes nor a no
 	uint32_t edidPin = 0, edidAt = 0;      // the DDC pins the monitor answers on, 0: none
 	uint32_t otherPin = 0;                 // a second monitor, 1024x768
 	uint8_t other[128];
@@ -126,7 +129,7 @@ struct Sim {
 		case 0x70040: return (uint32_t)frames;
 		case 0x70048: return (uint32_t)(us - (frames - (uint32_t)frames) * 1e6 / (hz() > 0 ? hz() : 60));
 		case 0xC4000: return live;
-		case 0xC5108: return get(0xC5100) && (get(0xC5100) == edidPin || get(0xC5100) == otherPin) && ((get(0xC5104) >> 1) & 0x7f) == 0x50 ? 1u << 11 : 1u << 10;
+		case 0xC5108: return ddcStuck ? 0 : get(0xC5100) && (get(0xC5100) == edidPin || get(0xC5100) == otherPin) && ((get(0xC5104) >> 1) & 0x7f) == 0x50 ? 1u << 11 : 1u << 10;
 		case 0xC510C: { uint32_t v; memcpy(&v, (get(0xC5100) == otherPin ? other : kEdid) + edidAt % 128, 4); edidAt += 4; return v; }
 		}
 		return get(a);
@@ -188,7 +191,7 @@ static IDIO simIO(Sim *s)
 	io.ctx = s;
 	io.rd = [](void *c, uint32_t a) { return ((Sim *)c)->rd(a); };
 	io.wr = [](void *c, uint32_t a, uint32_t v) { ((Sim *)c)->wr(a, v); };
-	io.delay = [](void *c, uint32_t us) { Sim *s = (Sim *)c; s->us += us; if (s->runs()) s->frames += us * s->hz() / 1e6; };
+	io.delay = [](void *c, uint32_t us) { Sim *s = (Sim *)c; s->us += us; s->hurry = s->us >= s->hurryAt; if (s->runs()) s->frames += us * s->hz() / 1e6; };
 	io.log = simLog;
 	return io;
 }
@@ -493,6 +496,30 @@ static void testPhantom()
 	s.live = 1u << 23;
 	for (int i = 0; i < 3; i++) CHECK(idPlugged(&d) && !idFindMonitor(&d, 1u << 3), "found one");
 	CHECK(told() == 2, "after a new cable: said %d times", told());
+	// that takes long (a real socket: 2.1 s), and ends at once wherever in it somebody needs the chip
+	for (bool stuck : {false, true}) {
+		s.ddcStuck = stuck;
+		d.hurry = nullptr;
+		double from = s.us;
+		CHECK(!idFindMonitor(&d, 1u << 3), "found one");
+		const double whole = s.us - from;
+		CHECK(whole > (stuck ? 3e5 : 4e4), "%.0f us", whole);
+		d.hurry = &s.hurry;
+		idChip(&d)->mute = 0;
+		const int before = told();
+		double worst = 0;
+		for (double at = 0; at < whole; at += stuck ? whole / 23 : 430) {
+			from = s.us;
+			s.hurryAt = from + at;
+			s.hurry = at == 0;
+			CHECK(!idFindMonitor(&d, 1u << 3), "found one");
+			const double late = s.us - s.hurryAt;
+			worst = late > worst ? late : worst;
+			if (at < 40000) CHECK(!idChip(&d)->mute && told() == before, "a look that was cut off blames the monitor");
+		}
+		CHECK(worst < 12000, "%.0f us", worst);
+		printf("idisp: a silent socket takes %.0f ms, cut off it ends within %.1f ms\n", whole / 1000, worst / 1000);
+	}
 }
 
 // a driver died in the middle of a mode set: the pipe runs, its plane doesn't. Nothing of that may be left on when the

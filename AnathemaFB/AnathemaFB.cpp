@@ -950,23 +950,45 @@ void AnathemaFB::plugSettled(OSObject *owner, IOTimerEventSource *)
 {
 	AnathemaFB *fb = (AnathemaFB *)owner;
 	// under IOFramebuffer's lock (its work loop's gate): a mode set must not run at the same time
-	int r = 0;
+	if (intelLooking(&fb->hw)) { fb->plugTimer->setTimeoutMS(250); return; }      // not both at once: this one would cut the other off
+	struct Step { int r; IntelLook *look; bool event, probe; } s = {};
 	fb->monitorIn = false;
-	auto look = [](OSObject *o, void *res, void *, void *, void *) -> IOReturn {
+	auto begin = [](OSObject *o, void *p, void *, void *, void *) -> IOReturn {
 		AnathemaFB *fb = (AnathemaFB *)o;
+		Step *s = (Step *)p;
 		if (fb->poweredOff) return kIOReturnSuccess;
-		const bool probe = fb->probeAsked;
-		fb->probeAsked = false;                            // before the look: one asked for from now on gets its own
-		const bool event = fb->plugAsked || intelSocketsChanged(&fb->hw);
-		*(int *)res = event || probe ? intelReplug(&fb->hw, !event) : 5;
+		s->probe = fb->probeAsked;
+		s->event = fb->plugAsked;
+		fb->probeAsked = fb->plugAsked = false;            // before the look: one asked for from now on gets its own
+		if (!s->event) s->event = intelSocketsChanged(&fb->hw);
+		if (!s->event && !s->probe) s->r = 5;
+		else s->look = intelLookBegin(&fb->hw, !s->event, &s->r);
 		fb->monitorIn = intelMonitorThere(&fb->hw);
 		return kIOReturnSuccess;
 	};
-	if (IOWorkLoop *wl = fb->getWorkLoop()) wl->runAction(look, fb, &r);
-	else look(fb, &r, nullptr, nullptr, nullptr);
+	auto end = [](OSObject *o, void *p, void *, void *, void *) -> IOReturn {
+		AnathemaFB *fb = (AnathemaFB *)o;
+		Step *s = (Step *)p;
+		s->r = intelLookEnd(&fb->hw, s->look);
+		fb->monitorIn = !fb->poweredOff && intelMonitorThere(&fb->hw);
+		return kIOReturnSuccess;
+	};
+	IOWorkLoop *wl = fb->getWorkLoop();
+	if (wl) wl->runAction(begin, fb, &s);
+	else begin(fb, &s, nullptr, nullptr, nullptr);
+	if (s.look) {
+		intelLookAsk(&fb->hw, s.look);                     // seconds, where a socket says "plugged in" and nobody answers
+		if (wl) wl->runAction(end, fb, &s);
+		else end(fb, &s, nullptr, nullptr, nullptr);
+	}
+	const int r = s.r;
 	fb->monitorSeen(fb->monitorIn);                            // before macOS hears of it
-	if (!r) { fb->plugTimer->setTimeoutMS(500); return; }      // the chip is off: after the wake
-	fb->plugAsked = false;
+	if (!r) {                                                  // the chip is off: after the wake. Or the look was overtaken
+		if (s.event) fb->plugAsked = true;
+		if (s.probe) fb->probeAsked = true;
+		fb->plugTimer->setTimeoutMS(500);
+		return;
+	}
 	if (r != 5 && fb->colours) fb->colours->again();           // another monitor: its pipe has forgotten the table
 	if (r == 1) fb->goneAt = fb->uptimeMS();
 	if (fb->swapAt && (r == 1 || !fb->swapLeft())) {           // pulled again meanwhile: macOS needs its display for the lock
@@ -978,7 +1000,8 @@ void AnathemaFB::plugSettled(OSObject *owner, IOTimerEventSource *)
 		fb->monitorBack();
 	}
 	const uint32_t swap = fb->swapLeft(), left = swap ? swap : fb->pullLeft(), ms = intelLookAgain(&fb->hw);
-	if (left || ms) fb->plugTimer->setTimeoutMS(left && (!ms || left < ms) ? left : ms);
+	const bool more = fb->plugAsked || fb->probeAsked;         // came during this look, which has just moved the timer
+	if (left || ms || more) fb->plugTimer->setTimeoutMS(more ? 500 : left && (!ms || left < ms) ? left : ms);
 	if (r > 3 && fb->goneAt && !left) {                        // dark and locked by now
 		fb->goneAt = 0;
 		fb->irqClient[1].call();
