@@ -30,10 +30,13 @@ class IOService;
 #include "edid_chip.h"
 static EdidChip screens_;
 static bool answers;
+#ifndef AMD_WROTE                // lock_amd_test.cpp looks at the screen after every one
+#define AMD_WROTE()
+#endif
 struct ChipReg {
 	uint32_t r;
 	operator uint32_t() const { return answers ? screens_.read(r) : regs[r]; }
-	void operator=(uint32_t v) const { if (answers) screens_.write(r, v); else regs[r] = v; }
+	void operator=(uint32_t v) const { if (answers) screens_.write(r, v); else regs[r] = v; AMD_WROTE(); }
 };
 #define AMD_REG(h, r) (ChipReg{(uint32_t)(r)})
 #include "hw_amd.cpp"
