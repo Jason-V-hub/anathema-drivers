@@ -491,6 +491,14 @@ def link_discovery(out, hdir, hbase, cjobs, ren, hobjs):
     obj = os.path.join(hdir, 'discovery_amd.o')
     subprocess.run(hbase + extra + ['-I' + os.path.dirname(src), os.path.join(tests, 'discovery_amd.c'),
                                     '-o', obj], check=True)
+    # Expose private training geometry in the discovery executable only.
+    (ttm, old, args), = (j for j in cjobs if os.path.basename(j[0]) == 'amdgpu_ttm.c')
+    pages = os.path.join(hdir, 'xtx_ttm_host.o')
+    subprocess.run(hbase + args + ['-I' + os.path.dirname(ttm), os.path.join(tests, 'xtx_ttm_host.c'),
+                                   '-o', pages], check=True)
+    check_licences([old, pages])
+    subprocess.run(['llvm-objcopy', '--redefine-syms=' + ren, pages], check=True)
+    hobjs[hobjs.index(old[:-2] + '.r.o')] = pages
     # Compare the host client packet with the linked SDMA emitter.
     packet = os.path.join(hdir, 'discovery_packet.o')
     subprocess.run(['clang++', '-std=c++17', '-O1', '-g', '-fno-pic', '-fno-exceptions', '-fno-rtti',
