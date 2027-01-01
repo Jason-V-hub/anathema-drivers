@@ -242,6 +242,21 @@ to cover both the runtime directory and discovery. This conservative
 comparison rejects a zero or missing reservation and any byte count that
 would overflow the linked reader's signed 32-bit result.
 
+On one 1002:744c revision C8 board (1eae:7901), two reads of the
+Fedora amdgpu VBIOS cache agreed. The 57,856-byte image passed its
+ROM checksum. FirmwareInfo 3.4 was 108 bytes, with firmware revision
+0x1601020a, selector 3900, capability 0x00104001 and 4096 KiB reserved.
+The two-stage bit was clear. This observation is independent of the
+ACPI VFCT lookup and does not establish the PSP training policy.
+
+The host test puts those numbers into a synthetic ROM. Assuming
+24,560 MiB of usable memory, it retains the top 4 MiB beginning at
+0x5fec00000 and the low 32 MiB. The runtime directory and discovery
+start at 0x5fef00000 and 0x5feff0000 respectively. These are VRAM
+offsets. The clear bit yields no candidate training pages. Neither a
+24 GiB framebuffer window nor a 32 GiB BAR can substitute for that
+size. The calculation does not establish which ranges are free.
+
 With the two-stage capability set, the candidate 4 KiB PSP-to-CPU page
 starts 32 KiB below the end of VRAM. The probe's 10 KiB discovery read
 ends 22 KiB before that page. The CPU-to-PSP page must fit below the
