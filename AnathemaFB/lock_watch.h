@@ -125,11 +125,11 @@ static uint64_t uptimeMS() { return lockNow() / 1000000; }
 struct AnathemaFB {
 	FBHW hw = {};
 	volatile unsigned char *fFrameBuffer = nullptr;
-	bool poweredOff = false, oldPicture = false, darkWake = false, displayOn = false;
+	bool poweredOff = false, oldPicture = false, darkWake = false, displayOn = false, managed = true;
 	uint64_t darkAt = 0, darkWakeAt = 0;
 	uint32_t darkLooks = 0, darkLit = 0;
 	void *light = nullptr;
-	LockTimer *plugTimer = nullptr, *darkTimer = nullptr, *wakeLook = nullptr;
+	LockTimer *plugTimer = nullptr, *darkTimer = nullptr, *wakeLook = nullptr, *refreshTimer = nullptr;
 	LockColours *colours = nullptr;
 	bool cardAnswers() { return true; }
 	void monitorSeen(bool) {}
@@ -152,6 +152,9 @@ struct LockPath {
 	void (*frames)() = nullptr;                // a few refreshes go by
 	bool firmwareOnly = false;                 // without that light there is no picture after a system sleep, and nothing to test
 	bool plain = false;                        // the output is never dark (a VM's window): a late frame is on show until "on" has painted
+	// a driver that lights the screen only with the first new picture, or after so many ns without one. Dark till then: what is left in software's screen
+	// after "off" isn't seen, and it's looked at again once that time is over
+	uint64_t untilDrawn = 0;
 	void (*slept)() = nullptr;                 // what a system sleep does to the chip; null: no system sleep on this path
 	void (*firmware)() = nullptr;              // after slept: the PC's firmware lights the screen by itself, with the picture memory it had at the start, before macOS runs
 #ifdef LOCK_OWN
@@ -216,7 +219,7 @@ static void lockRound(const LockPath &p, LockSleep how, bool flipped, bool late,
 		if (!(lock.gaps & slowBit)) printf("%s: KNOWN GAP: %s: a frame drawn after \"off\" is left in the memory\n", lock.name, what);
 		lock.gaps |= slowBit;
 	} else if (!(p.gaps & anyBit)) {
-		if (const uint32_t n = lockRowsAt((const uint32_t *)p.soft(), kOld)) LOCK_BAD("%s: %u of %u old rows are in the memory after \"off\"", what, n, lock.rows);
+		if (const uint32_t n = p.untilDrawn ? 0 : lockRowsAt((const uint32_t *)p.soft(), kOld)) LOCK_BAD("%s: %u of %u old rows are in the memory after \"off\"", what, n, lock.rows);
 		if (const uint32_t n = lockRows(kOld)) LOCK_BAD("%s: the chip has %u of %u old rows after \"off\"", what, n, lock.rows);
 		if (lock.lit() && lockRows(0) != lock.rows) LOCK_BAD("%s: lit and not black after \"off\"", what);
 	}
@@ -251,6 +254,12 @@ static void lockRound(const LockPath &p, LockSleep how, bool flipped, bool late,
 	lockLook("on");
 	if (p.frames) p.frames();
 	lockLook("on, nothing new drawn yet");
+	if (p.untilDrawn) {
+		if (lock.lit()) LOCK_BAD("%s: lit before anything new was drawn", what);
+		for (const uint64_t end = lockNow() + p.untilDrawn; lockNow() < end;) { lockPass(10000000); p.frames(); }
+		lockLook("on, and nothing new for long");
+		if (!lock.lit()) LOCK_BAD("%s: still dark long after \"on\"", what);
+	}
 	lock.watch = false;
 	const uint32_t is = firmware && p.gaps & kLockGapLit ? kLockGapLit : !late ? anyBit : p.gaps & lateBit || lock.nsPerKB != kLockSlow ? lateBit : slowBit;
 	if (lock.seenOld && p.gaps & is) {

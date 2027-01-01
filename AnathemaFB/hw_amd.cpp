@@ -327,7 +327,7 @@ static void firstFrame(FBHW *h)
 	if (a->p.off) {
 		if (!a->fresh && !(a->p.newest == a->p.home && drawn(h))) {
 			// the old one may still be there in part (no time before the sleep), or have been put back
-			if (a->slept && a->p.newest == a->p.home && !h->textOnly && now + kFirstFrameNS - kOldHomeNS >= a->holdNS && !changed(h) && !homeBlack(h)) {
+			if (a->p.newest == a->p.home && !h->textOnly && now + kFirstFrameNS - kOldHomeNS >= a->holdNS && !changed(h) && !homeBlack(h)) {
 				if (homeThere(h)) paintOn(h, a->p.home, &a->homeDone, 6 * kLookNS);
 				if (now < a->holdNS + kLastPaintNS) return;     // 3 s are the end, this look and the lamp included
 				FB_LOG("radeon: 3 s without a new picture, %llu of %llu KB of the old one painted over: lit as it is", a->homeDone >> 10, h->surfMax >> 10);

@@ -39,6 +39,7 @@ int main()
 	p.home = [] { amdFlipServer(&fb.hw, false); };
 	p.frames = [] { for (int i = 0; i < 60; i++) { amdLook(&fb.hw); IOSleep(1); } };
 	p.slept = [] {};
-	const int r = lockRun(p, 118000, kLockGapAlways);     // 8100 KB in 0.96 s: the laptop, 42 times
+	p.untilDrawn = 3100000000;                            // kFirstFrameNS, and 1 s more where the memory is slow
+	const int r = lockRun(p, 118000, kLockNoGap);         // 8100 KB in 0.96 s: the laptop, 42 times
 	return r || bad;
 }
