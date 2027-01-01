@@ -11,7 +11,9 @@ enum { CLIENT = SOC21_IH_CLIENTID_GFX, TRAP_ID = GFX_11_0_0__SRCID__SDMA_TRAP };
 _Static_assert(CLIENT == 10 && TRAP_ID == 49, "GFX11 SDMA vectors");
 
 static struct amdgpu_device card;
-static struct amdgpu_ih_funcs ops;
+_Static_assert(AMDGPU_NAVI10_DOORBELL_IH == 0x178, "SOC21 IH slot");
+static u32 cell[] = {0x12345678, 0, 0x87654321};
+static unsigned writes;
 static struct dma_fence *pending[2];
 static u32 packet[2][8], wb[2], slots[32], head, tail;
 static bool expect_empty;
@@ -30,6 +32,12 @@ void __wrap_amdgpu_device_wreg(struct amdgpu_device *d, u32 reg, u32 value, u32 
 	++errors;
 }
 
+/* No 64-bit producer doorbell belongs in this IRQ-only fixture. */
+void __wrap_amdgpu_mm_wdoorbell64(struct amdgpu_device *d, u32 index, u64 value)
+{
+	++errors;
+}
+
 /* The decoder takes 32-byte vectors and advances a byte offset. */
 static void enqueue(unsigned client, unsigned source, unsigned ring_id)
 {
@@ -44,18 +52,31 @@ static void enqueue(unsigned client, unsigned source, unsigned ring_id)
 
 /* The first valid trap must retire only its own fence. Append a second
  * trap during acknowledgement. One process call must handle both. */
-static void ack(struct amdgpu_device *d, struct amdgpu_ih_ring *ih)
+void __wrap_amdgpu_mm_wdoorbell(struct amdgpu_device *d, u32 index, u32 value)
 {
+	/* Linked IH6 publishes a byte offset to RAM, then a 32-bit doorbell.
+	 * Two vectors, empty pass, two singles, trap and restart, last pair. */
+	static const u32 offsets[] = {64, 64, 96, 0, 32, 64, 0};
+	struct amdgpu_ih_ring *ih = &card.irq.ih;
+	if (d != &card || card.rmmio || card.doorbell.cpu_addr || !card.no_hw_access ||
+	    !ih->enabled || !ih->use_doorbell || ih->doorbell_index != index || index != 0x2f0 ||
+	    ih->wptr_cpu != &tail || ih->rptr_cpu != &cell[1] || value != cell[1] || value != ih->rptr ||
+	    ih->ring != slots || ih->ring_size != sizeof slots || ih->ptr_mask != sizeof slots - 1 ||
+	    cell[0] != 0x12345678 || cell[2] != 0x87654321 ||
+	    writes >= ARRAY_SIZE(offsets) || value != offsets[writes] || expect_empty != (writes == 1)) {
+		++errors;
+		return;
+	}
+	++writes;
 	unsigned bytes = (queued - consumed) * 32;
 	if (expect_empty) {
-		if (d != &card || ih != &d->irq.ih || !ih->enabled || bytes ||
-		    ih->rptr != tail || tail != head || ih->processed_timestamp != queued)
+		if (bytes || ih->rptr != tail || tail != head || ih->processed_timestamp != queued)
 			++errors;
 		expect_empty = false;
 		return;
 	}
-	if (d != &card || ih != &d->irq.ih || !ih->enabled || ih->rptr != tail ||
-	    !bytes || bytes >= sizeof slots || tail != ((head + bytes) & (sizeof slots - 1)) ||
+	if (ih->rptr != tail || !bytes || bytes >= sizeof slots ||
+	    tail != ((head + bytes) & (sizeof slots - 1)) ||
 	    ih->processed_timestamp != queued) {
 		++errors;
 		return;
@@ -73,7 +94,10 @@ static void ack(struct amdgpu_device *d, struct amdgpu_ih_ring *ih)
 static int drain(void)
 {
 	struct amdgpu_ih_ring *ih = &card.irq.ih;
+	/* Even an empty pass has to store the unchanged pointer again. */
+	cell[1] = ~0u;
 	CHECK(amdgpu_ih_process(&card, ih) == IRQ_HANDLED);
+	CHECK(cell[1] == ih->rptr && cell[0] == 0x12345678 && cell[2] == 0x87654321);
 	CHECK(!errors && head == tail && head == ih->rptr && consumed == queued);
 	return 0;
 }
@@ -131,17 +155,19 @@ int main(int argc, char **argv)
 	CHECK(!block.version->funcs->early_init(&block));
 	struct amdgpu_ih_ring *ih = &card.irq.ih;
 	CHECK(card.irq.ih_funcs && !card.kfd.dev && !card.pdev && !card.rmmio && !ih->enabled);
-	ops = *card.irq.ih_funcs;
-	ops.set_rptr = ack;
-	card.irq.ih_funcs = &ops;
+	CHECK(card.irq.ih_funcs->set_rptr && !card.doorbell.cpu_addr && !amdgpu_sriov_vf(&card));
+	/* Supply ring zero's synthetic slot without entering IH hardware init. */
+	ih->use_doorbell = true;
+	ih->doorbell_index = AMDGPU_NAVI10_DOORBELL_IH << 1;
 	ih->ring = slots;
 	ih->ring_size = sizeof slots;
 	ih->ptr_mask = sizeof slots - 1;
 	ih->wptr_cpu = &tail;
-	ih->rptr_cpu = &head;
+	ih->rptr_cpu = &cell[1];
 	init_waitqueue_head(&ih->wait_process);
 	enqueue(CLIENT, TRAP_ID, 0);
 	CHECK(amdgpu_ih_process(&card, ih) == IRQ_NONE && !consumed && !ih->rptr);
+	CHECK(!errors && !writes && !cell[1]);
 	enqueue(CLIENT, TRAP_ID, 0x10);
 	ih->enabled = true;
 	CHECK(!drain() && consumed == 2 && !check_pair(0) && !wb[0] && !wb[1]);
@@ -153,7 +179,7 @@ int main(int argc, char **argv)
 	 * publishes the unchanged pointer. Neither fence may signal. */
 	expect_empty = true;
 	CHECK(!drain() && !expect_empty && !check_pair(0));
-	CHECK(queued == 2 && consumed == 2 && head == 64 && acknowledgements == 1);
+	CHECK(queued == 2 && consumed == 2 && head == 64 && acknowledgements == 1 && writes == 2);
 	enqueue(CLIENT, TRAP_ID-1, 0);
 	CHECK(!drain() && !check_pair(0));
 	enqueue(CLIENT, TRAP_ID, 0x11);
@@ -164,12 +190,12 @@ int main(int argc, char **argv)
 	enqueue(CLIENT, TRAP_ID, 0);
 	enqueue(CLIENT, TRAP_ID, 0x10);
 	CHECK(!drain() && !check_pair(3));
-	CHECK(!errors && wraps == 2 && consumed == 8 && !head && !tail && acknowledgements == 6);
+	CHECK(!errors && wraps == 2 && consumed == 8 && !head && !tail && acknowledgements == 6 && writes == 7);
 	ih->enabled = false;
 	for (unsigned i = 0; i < 2; ++i) dma_fence_put(pending[i]);
 	amdgpu_fence_driver_sw_fini(&card);
 	amdgpu_irq_fini_sw(&card);
 	CHECK(!errors && !card.irq.client[CLIENT].sources);
-	printf("IH6: SDMA%u first, two ready writebacks, eight vectors, two wraps, RAM only\n", first);
+	printf("IH6: SDMA%u first, two ready writebacks, eight vectors, two wraps, seven RAM publications\n", first);
 	return 0;
 }
