@@ -106,7 +106,8 @@ int model_endless;      /* 1: the next work that starts is a draw that never end
 int model_interleaved, model_limit_ms = 4295;   /* the policy; RM's own limit */
 int model_kill_all;     /* the time limit ends every channel of the culprit's connection, not only its own */
 int model_late_error;   /* so many ms after the time limit has ended a job the channel's error is written: the others' jobs run meanwhile */
-static int stuckChan = -1, firstChan;
+int model_blink;        /* 1: after the channel at work was freed the card's next look comes 20 ms late, as on a busy computer. Whoever opens the next one is faster */
+static int stuckChan = -1, firstChan, blinks;
 static NvU64 stuckSince;
 /* What the card, the driver and the test go by. The card is a thread here: a busy computer leaves it out for 300 ms now and then, and a job of 5 ms has
  * the card for all of that. So with model_fair the time goes on for 1 ms at most after the card's last look and then stands until the next one. Only for
@@ -181,6 +182,13 @@ static void drop(struct obj *o, int all)
         m->va = NULL; m->pages = NULL;
     }
     for (int i = 0; i < NOBJ; i++) if (dmas[i].size && dmas[i].client == c && dmas[i].hDma == h) dmas[i].size = 0;
+    if (ch && ch - chans == stuckChan) {
+        /* RM takes it off the engine before the free returns. Left to the card's next look, a channel made before that one got this place and had
+         * the engine at once, in front of all that wait, until the limit that had begun with the job of the one before: WindowServer waited 2 s, not 1 */
+        firstChan = stuckChan + 1; stuckChan = -1;
+        for (int i = 0; i < NCHAN; i++) if (chans[i].h && !chans[i].dead) chans[i].waiting = 1;
+        blinks = model_blink;
+    }
     if (ch) ch->h = 0;
     o->h = 0;
     for (int i = 0; i < NOBJ; i++) if (objs[i].h && objs[i].client == c && objs[i].parent == h) drop(&objs[i], all);
@@ -622,6 +630,7 @@ static int wants(struct chan *ch)
 }
 int model_gpu(void)
 {
+    if (blinks) { blinks = 0; usleep(20000); }
     NvU32 token = __atomic_exchange_n(&doorbellReg, 0, __ATOMIC_ACQ_REL);
     int waiting = 0, rung = 0;
     if (model_fair) fairNs(1);
@@ -637,8 +646,7 @@ int model_gpu(void)
     if (stuckChan >= 0) {
         int others = 0, next = -1;
         struct chan *s = &chans[stuckChan];
-        if (!s->h) stuckChan = -1;              /* freed: RM takes it off the engine */
-        else if (s->busyUntil && modelMs() >= s->busyUntil) { firstChan = stuckChan + 1; stuckChan = -1; }     /* its job is done */
+        if (s->busyUntil && modelMs() >= s->busyUntil) { firstChan = stuckChan + 1; stuckChan = -1; }     /* its job is done */
         else {
             for (int i = 0; i < NCHAN; i++)
                 if (chans[i].h && i != stuckChan && chans[i].sched && !chans[i].dead && wants(&chans[i])) {     /* who stands at a shut gate doesn't: RTX 3070, 36 s */
