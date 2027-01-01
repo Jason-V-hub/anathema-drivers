@@ -372,6 +372,14 @@ int xkpi_wipe_third = 1;		/* the tests switch it off */
 int xkpi_wipe_holders = 1;		/* the tests switch it off */
 static struct dma_fence *holds[HOLDERS + 1];
 
+#ifdef XKPI_WIPE_TRIAL
+/* A single allocation in the isolated holderwake test. */
+static int holder_fail_at;
+#define HOLDER_ALLOC(n, call) (holder_fail_at == (n) ? (holder_fail_at = 0, NULL) : (call))
+#else
+#define HOLDER_ALLOC(n, call) (call)
+#endif
+
 /* When both ordinary places are taken, either scheduled job can free
  * one. The first can itself wait out several pauses while the second
  * changes hands. Take the references under lock and build the wait after
@@ -384,11 +392,11 @@ either_holder(struct dma_fence *first, struct dma_fence *second)
 
 	/* The imported create helper uses M_WAITOK, which panics on
 	 * failure here. Use fallible storage for both two-element lists. */
-	pair = kmalloc(2 * sizeof(*pair), GFP_ATOMIC);
+	pair = HOLDER_ALLOC(1, kmalloc(2 * sizeof(*pair), GFP_ATOMIC));
 	if (pair != NULL) {
 		pair[0] = first;
 		pair[1] = second;
-		any = kzalloc(sizeof(*any) + 2 * sizeof(any->callbacks[0]), GFP_ATOMIC);
+		any = HOLDER_ALLOC(2, kzalloc(sizeof(*any) + 2 * sizeof(any->callbacks[0]), GFP_ATOMIC));
 		if (any != NULL) {
 			dma_fence_array_init(any, 2, pair, dma_fence_context_alloc(1), 1, true);
 			return (&any->base);
@@ -398,6 +406,8 @@ either_holder(struct dma_fence *first, struct dma_fence *second)
 	dma_fence_put(second);
 	return (first);
 }
+
+#undef HOLDER_ALLOC
 
 static struct dma_fence *
 before_vmid(struct drm_sched_job *sj, struct amdgpu_ring *ring)
