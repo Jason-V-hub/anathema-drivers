@@ -943,18 +943,59 @@ clock_readback(void)
 }
 
 static void
+blank_refused(const struct xtx_blank_snapshot *a, const struct xtx_blank_snapshot *b,
+    enum xtx_blank_result reason)
+{
+	struct xtx_blank_snapshot c = *b;
+
+	assert(xtx_blank_compare(a, b, 1) == reason);
+	assert(xtx_blank_compare(b, &c, 0) == reason);
+	assert(!xtx_blank_recheck(a, b, &c));
+}
+
+static void
 blank_recheck_changes(struct xtx_blank_snapshot b)
 {
 	struct xtx_blank_snapshot a = b, c = b;
 
 	a.controls.hubp[0] &= ~1u;
 	assert(xtx_blank_recheck(&a, &b, &c));
+	assert(xtx_blank_compare(&a, &b, 2) == XTX_BLANK_UNKNOWN);
+	assert(xtx_blank_compare(&a, &b, 0) == XTX_BLANK_CHANGED);
 	assert(!xtx_blank_recheck(NULL, &b, &c));
 	assert(!xtx_blank_recheck(&a, NULL, &c));
 	assert(!xtx_blank_recheck(&a, &b, NULL));
 	assert(!xtx_blank_recheck(&a, &a, &c));
 	assert(!xtx_blank_recheck(&a, &b, &a));
 	assert(!xtx_blank_recheck(&a, &b, &b));
+
+	/* The same bad word in both samples, then drift in just the second or third. */
+#define PROFILE(field, value, reason) do { \
+	struct xtx_blank_snapshot x = a, y = b; \
+	x.field = y.field = (value); \
+	blank_refused(&x, &y, reason); \
+	assert(xtx_blank_compare(&a, &y, 1) == XTX_BLANK_CHANGED); \
+	assert(!xtx_blank_recheck(&a, &b, &y)); \
+} while (0)
+	PROFILE(desktop_owner, a.owner, XTX_BLANK_UNKNOWN);
+	PROFILE(ip_request, 0, XTX_BLANK_UNSAFE);
+	PROFILE(ip_request, 3, XTX_BLANK_UNSAFE); /* enable unchanged */
+	PROFILE(pipe_dis, 0, XTX_BLANK_UNSAFE); /* disable bits unchanged */
+	PROFILE(pipe_dis, b.pipe_dis | 0x1000u, XTX_BLANK_UNSAFE);
+	for (unsigned n = 0; n < XTX_PIPES; ++n) {
+		PROFILE(pipe_dis, b.pipe_dis | (1u << n), XTX_BLANK_UNSAFE);
+		PROFILE(pg[n], 0, XTX_BLANK_UNSAFE);
+		PROFILE(pg[n], b.pg[n] | 0x80000000u, XTX_BLANK_UNSAFE);
+		PROFILE(pg[n], b.pg[n] ^ 1u, XTX_BLANK_UNSAFE);
+		PROFILE(pg_config[n], 1, XTX_BLANK_UNSAFE);
+		PROFILE(pg_config[n], 0x100, XTX_BLANK_UNSAFE);
+		PROFILE(pg_config[n], 2, XTX_BLANK_UNSAFE);
+		PROFILE(dpp[n], UINT32_MAX, XTX_BLANK_UNSAFE);
+		PROFILE(dpp[n], b.dpp[n] ^ 1u, XTX_BLANK_UNSAFE);
+		PROFILE(clocks[n], b.clocks[n] ^ 2u, XTX_BLANK_UNSAFE);
+		PROFILE(controls.otg[n], 0x200, XTX_BLANK_UNSAFE);
+	}
+#undef PROFILE
 
 #define STALE(field, value) do { c = b; c.field = (value); assert(!xtx_blank_recheck(&a, &b, &c)); } while (0)
 	STALE(owner, 0);
@@ -966,6 +1007,7 @@ blank_recheck_changes(struct xtx_blank_snapshot b)
 	STALE(bar_bytes, b.bar_bytes - 4);
 	STALE(dcn, b.dcn + 1);
 	for (unsigned n = 0; n < XTX_PIPES; ++n) {
+		STALE(dpp[n], b.dpp[n] & ~(uint32_t)XTX_DPP_CLOCK_ENABLE);
 		STALE(clocks[n], b.clocks[n] ^ 1u);
 		STALE(clocks[n], b.clocks[n] ^ (1u << 20));
 		STALE(controls.hubp[n], b.controls.hubp[n] & ~1u);
@@ -990,10 +1032,15 @@ blank_contract(void)
 	memset(&a, 0, sizeof a);
 	a.owner = 1; a.epoch = 2; a.desktop_owner = 3;
 	a.bar_bytes = sizeof bar; a.dcn = DCN;
+	a.ip_request = 1;
+	a.pipe_dis = 0x10000;
 	for (unsigned n = 0; n < XTX_PIPES; ++n) {
 		a.controls.hubp[n] = 0xf000au | (n << 4);
 		a.controls.otg[n] = 0x300;
 		a.clocks[n] = 0x500000;
+		a.pg[n] = 0x10000000;
+		a.pg_config[n] = 0;
+		a.dpp[n] = 0x70000010; /* synthetic clock request */
 	}
 	b = a;
 	assert(xtx_blank_compare(&a, &b, 0) == XTX_BLANK_CLOCK_UNREQUESTED);
@@ -1010,14 +1057,17 @@ blank_contract(void)
 		    (mask == 15 ? XTX_BLANK_ALREADY : XTX_BLANK_OBSERVED));
 		c = b;
 		assert(xtx_blank_recheck(&a, &b, &c) == (mask != 15));
-		for (unsigned clock_mask = 0; clock_mask < 15; ++clock_mask) {
-			struct xtx_blank_snapshot x = a, y = b, z;
+		for (unsigned clock_mask = 0; clock_mask <= 15; ++clock_mask) {
+			struct xtx_blank_snapshot x = a, y = b;
 			for (unsigned n = 0; n < XTX_PIPES; ++n)
 				x.clocks[n] = y.clocks[n] = 0x500000u | ((clock_mask >> n) & 1);
-			z = y;
-			assert(xtx_blank_compare(&x, &y, 1) == XTX_BLANK_CLOCK_UNREQUESTED);
-			assert(xtx_blank_compare(&y, &z, 0) == XTX_BLANK_CLOCK_UNREQUESTED);
-			assert(!xtx_blank_recheck(&x, &y, &z));
+			if (clock_mask != 15)
+				blank_refused(&x, &y, XTX_BLANK_CLOCK_UNREQUESTED);
+			for (unsigned n = 0; n < XTX_PIPES; ++n) {
+				x.dpp[n] = y.dpp[n] = 0x70000000;
+				blank_refused(&x, &y, XTX_BLANK_CLOCK_UNREQUESTED);
+				x.dpp[n] = y.dpp[n] = a.dpp[n];
+			}
 		}
 		for (unsigned n = 0; n < XTX_PIPES; ++n) {
 			b.controls.hubp[n] ^= 1;
@@ -1029,6 +1079,9 @@ blank_contract(void)
 			b.clocks[n] ^= 1;
 			assert(xtx_blank_compare(&a, &b, 1) == XTX_BLANK_CHANGED);
 			b.clocks[n] ^= 1;
+			b.dpp[n] ^= XTX_DPP_CLOCK_ENABLE;
+			assert(xtx_blank_compare(&a, &b, 1) == XTX_BLANK_CHANGED);
+			b.dpp[n] ^= XTX_DPP_CLOCK_ENABLE;
 		}
 	}
 	blank_recheck_changes(b);

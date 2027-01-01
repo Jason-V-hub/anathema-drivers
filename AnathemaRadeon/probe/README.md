@@ -330,14 +330,19 @@ checks the same four status words around each sample. Its status check
 cannot establish the meaning of bit 28.
 
 The host-only `scanout/xtx_blank.h` comparison checks three distinct
-snapshots of a proposed transition. It expects independent owner and reset
-evidence, one clock request on every pipe, unchanged routing and stopped
-timing. Only the blank-request bits can change in the middle sample.
-The last sample must confirm the same state. The comparison refuses
-the measured WideLab values with clock requests clear. It also refuses
-a change in the observed clock activity bits, even if all enable bits
-are set. It has no register writer and cannot authorize a display
-change or transfer.
+snapshots of a proposed transition. It requires separate evidence of
+device ownership, desktop ownership and reset epoch. Each snapshot must
+match the raw four-pipe WideLab profile for IP request (1), pipe disable
+(0x10000), PG_CONFIG (0) and PG_STATUS (0x10000000). The comparison
+does not assign a meaning to the desired-power bit.
+
+The positive test uses synthetic HUBP and DPP requests on every pipe
+(0x00500001 and 0x70000010). Neither value was seen on the card.
+Routing, timing, clock activity and the other control bits must stay
+fixed. Only the missing blank-request bits can change in the second
+snapshot, and the third must confirm them all. The observed WideLab
+values still fail. This check cannot establish clock delivery, write
+registers or authorize a transfer.
 
 A `display-fault` refusal means a HUBP reports soft reset, segment allocation
 error, timeout or underflow. The observation never clears these bits.

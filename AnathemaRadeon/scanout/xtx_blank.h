@@ -8,7 +8,9 @@
  * and epoch evidence independently of the display register samples. */
 struct xtx_blank_snapshot {
 	struct xtx_pipe_controls controls;
-	uint32_t clocks[XTX_PIPES];
+	uint32_t clocks[XTX_PIPES], dpp[XTX_PIPES];
+	uint32_t pg[XTX_PIPES], pg_config[XTX_PIPES];
+	uint32_t ip_request, pipe_dis;
 	uint64_t owner, epoch, desktop_owner;
 	uint64_t bar_bytes;
 	uint32_t dcn;
@@ -30,6 +32,11 @@ xtx_blank_compare(const struct xtx_blank_snapshot *a, const struct xtx_blank_sna
 		return XTX_BLANK_UNKNOWN;
 	if (a->owner != b->owner || a->epoch != b->epoch || a->desktop_owner != b->desktop_owner ||
 	    a->bar_bytes != b->bar_bytes || a->dcn != b->dcn) return XTX_BLANK_CHANGED;
+	/* Keep the observed raw DCN 3.2.0 profile. Bit 28 of PG_STATUS
+	 * is compared verbatim. Its polarity and the DPP power state
+	 * cannot be deduced from this snapshot. */
+	if (a->ip_request != 1 || a->pipe_dis != 0x10000) return XTX_BLANK_UNSAFE;
+	if (b->ip_request != a->ip_request || b->pipe_dis != a->pipe_dis) return XTX_BLANK_CHANGED;
 	unsigned missing = 0, disabled = 0;
 	for (unsigned n = 0; n < XTX_PIPES; ++n) {
 		uint32_t h = a->controls.hubp[n], t = a->controls.otg[n], c = a->clocks[n];
@@ -42,12 +49,18 @@ xtx_blank_compare(const struct xtx_blank_snapshot *a, const struct xtx_blank_sna
 		if ((h & ~1u) != (0xf000au | (n << 4)) || t != 0x300 ||
 		    (c & ~1u) != 0x500000)
 			return XTX_BLANK_UNSAFE;
-		if (b->controls.otg[n] != t || b->clocks[n] != c ||
+		if (a->pg[n] != 0x10000000 || a->pg_config[n] ||
+		    (a->dpp[n] & ~(uint32_t)XTX_DPP_CLOCK_ENABLE) != 0x70000000)
+			return XTX_BLANK_UNSAFE;
+		if (b->pg[n] != a->pg[n] || b->pg_config[n] != a->pg_config[n] || b->dpp[n] != a->dpp[n] ||
+		    b->controls.otg[n] != t || b->clocks[n] != c ||
 		    b->controls.hubp[n] != (confirm ? (h | 1u) : h)) return XTX_BLANK_CHANGED;
 		/* A retained request on an unclocked pipe cannot confirm
 		 * the transition of the group. Require all four requests. */
 		if (!(h & 1)) missing |= 1u << n;
-		if (!(c & 1)) disabled |= 1u << n;
+		/* These two enables are necessary in this diagnostic model.
+		 * Neither establishes clock delivery or gives permission to act. */
+		if (!(c & 1) || !(a->dpp[n] & XTX_DPP_CLOCK_ENABLE)) disabled |= 1u << n;
 	}
 	if (disabled) return XTX_BLANK_CLOCK_UNREQUESTED;
 	if (missing && !confirm) return XTX_BLANK_NO_REQUEST;
