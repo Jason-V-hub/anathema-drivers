@@ -118,6 +118,18 @@ int main()
     fixture();
     assert(parse(r) && matches(r));
     aperture(r);
+
+    // Keep every inner checksum and length valid. The previous test
+    // changed a GC field, so the GC check alone could catch that error.
+    for (unsigned bit = 0; bit < 16; ++bit) {
+        char err[96] = {};
+        bin[8 + bit/8] ^= 1u << (bit%8);
+        assert(rp_parse_discovery(bin, size, &r, err, sizeof(err)) == -22);
+        assert(!r.count && !strcmp(err, "binary checksum"));
+        bin[8 + bit/8] ^= 1u << (bit%8);
+        assert(parse(r) && matches(r));
+    }
+
     assert(!parse(r, size-1));
     bin[gc+12] ^= 1;
     assert(!parse(r));
@@ -134,6 +146,11 @@ int main()
     memmove(bin+gc+gap, bin+gc, 132);
     memset(bin+gc, 0, gap);
     w16(20, gc+gap); w16(10, size+gap);
+    w16(8, sum(10, size+gap-10));
+    assert(parse(r, size+gap) && matches(r));
+    // Padding belongs to the outer sum alone. Repair only that sum.
+    bin[gc+gap-1] = 1;
+    assert(!parse(r, size+gap));
     w16(8, sum(10, size+gap-10));
     assert(parse(r, size+gap) && matches(r));
 
