@@ -663,8 +663,9 @@ static void shareLook(void)
     Chan *there = liveChans;            // it may have gone while the later ones were asked
     while (there && there != seen) there = there->nextLive;
     seen = there;
-    // An end that isn't looked at yet: the poller is next
-    if (seen && nvc_accel_chan_completed(seen->nv) != seen->jobDone) { IOLockWakeup(pollLock, &pollEvent, false); return; }
+    // An end that isn't looked at yet, no matter whose: the poller is next. What WindowServer waited until then was for the job that ended. When the
+    // poller came late to that, the one at work after it was taken for the holder of all that time: 30 ms of its own, and it paid for 400 of another
+    if (seen) for (Chan *x = liveChans; x; x = x->nextLive) if (nvc_accel_chan_completed(x->nv) != x->jobDone) { IOLockWakeup(pollLock, &pollEvent, false); return; }
     if (holdSure) {
         if (seen == holder) { holderTill = asked; after = nullptr; }
         else if (seen && seen != after) after = seen;

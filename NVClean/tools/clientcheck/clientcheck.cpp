@@ -53,6 +53,12 @@ static int errorSeen(nvc_accel_chan *c) { const int e = nvc_accel_chan_error(c);
 #define nvc_accel_ready deviceReady
 #define gsync_bind bindSync
 #include GPUCLIENT
+static bool starvable(bool poller)          // pollLock
+{
+    if (!poller) return holdFrom && !looked;
+    if (holdFrom && !holdSure) for (Chan *c = liveChans; c; c = c->nextLive) if (!c->lost && nvc_accel_chan_completed(c->nv) != c->jobDone) return true;
+    return false;
+}
 #undef nvc_accel_keep_pages
 #undef nvc_accel_chan_completed
 #undef nvc_accel_chan_error
@@ -175,14 +181,34 @@ IOLock *IOLockAlloc(void)
     return l;
 }
 void IOLockFree(IOLock *l) { CHECK(!pthread_mutex_destroy(&l->m)); free(l); }
-void IOLockLock(IOLock *l) { if (pthread_mutex_lock(&l->m)) { fail("a lock taken twice", __LINE__); _exit(3); } held++; taken(l); }
+// STARVED="P MS [WHO]": the kernel gives one of the driver's own threads no processor for 1 to MS ms, P times in a thousand, while the card works on: before it gets a
+// lock and after each sleep. On a flooded computer that happens by chance, and only if the threads around it do get one. SEED: other places. WHO: 1 only the
+// poller, 2 only the thread that asks who is on the card, 3 both, but only where a wrong answer could come of it: the one that asks before its first
+// question about a wait, the poller while an end is there that it hasn't read
+static int starveOften, starveMs, starveWho;
+static void pollThread(void *), shareThread(void *);
+static bool starvable(bool poller);
+static thread_local bool pollerThread;
+static std::atomic<unsigned> starvations{0};
+static thread_local bool driverThread;
+static void starve(void)
+{
+    static thread_local unsigned seed = 0;
+    if (!starveOften || !driverThread) return;
+    if (!seed) { static std::atomic<unsigned> n{0}; seed = (getenv("SEED") ? (unsigned)atoi(getenv("SEED")) : 1) * 7919 + ++n; }
+    if (rand_r(&seed) % 1000 >= starveOften) return;
+    starvations++;
+    for (const uint64_t till = now() + (1 + (uint64_t)(rand_r(&seed) % starveMs)) * 1000000ull; now() < till; ) usleep(100);
+}
+void IOLockLock(IOLock *l) { if (starveWho != 3) starve(); if (pthread_mutex_lock(&l->m)) { fail("a lock taken twice", __LINE__); _exit(3); } held++; taken(l); }
 void IOLockUnlock(IOLock *l) { leaving(l); CHECK(!pthread_mutex_unlock(&l->m)); held--; }
 void IOLockWakeup(IOLock *l, void *, bool) { pthread_cond_broadcast(&l->c); }
+static void lateBack(IOLock *l) { if (starveOften && driverThread && (starveWho != 3 || starvable(pollerThread))) { pthread_mutex_unlock(&l->m); starve(); pthread_mutex_lock(&l->m); } }
 static std::atomic<pthread_t> signalled{};       // this thread has a signal: a sleep that can be interrupted ends at once
 int IOLockSleep(IOLock *l, void *, int how)
 {
     if (how == THREAD_ABORTSAFE && signalled.load() == pthread_self()) return THREAD_INTERRUPTED;
-    CHECK(held == 1); leaving(l); pthread_cond_wait(&l->c, &l->m); taken(l); return THREAD_AWAKENED;
+    CHECK(held == 1); leaving(l); pthread_cond_wait(&l->c, &l->m); lateBack(l); taken(l); return THREAD_AWAKENED;
 }
 int IOLockSleepDeadline(IOLock *l, void *, uint64_t d, int how)
 {
@@ -197,6 +223,7 @@ int IOLockSleepDeadline(IOLock *l, void *, uint64_t d, int how)
         t = { (time_t)(till / 1000000000ull), (long)(till % 1000000000ull) };
         late = pthread_cond_timedwait(&l->c, &l->m, &t);
     } while (late && now() < d);
+    lateBack(l);
     taken(l);
     return late ? THREAD_TIMED_OUT : THREAD_AWAKENED;
 }
@@ -379,7 +406,7 @@ void mk_log(const char *fmt, ...)
 void mk_trace_error(const char *, ...) {}
 void mk_trace_pin(const char *, ...) {}
 struct Start { mk_thread_fn *fn; void *arg; };
-static void *threadMain(void *p) { Start s = *(Start *)p; free(p); onKernelStack("a kernel thread", s.fn, s.arg); return nullptr; }
+static void *threadMain(void *p) { Start s = *(Start *)p; free(p); pollerThread = s.fn == pollThread; driverThread = !starveWho || (starveWho != 2 && pollerThread) || (starveWho != 1 && s.fn == shareThread); onKernelStack("a kernel thread", s.fn, s.arg); return nullptr; }
 int mk_thread_start(mk_thread_fn *fn, void *arg)
 {
     Start *s = (Start *)malloc(sizeof *s);
@@ -3781,6 +3808,7 @@ int main(int argc, char **argv)
 #endif
     };
     int part[sizeof(parts) / sizeof(parts[0])], np = 0;
+    if (const char *v = getenv("STARVED")) { if (sscanf(v, "%d %d %d", &starveOften, &starveMs, &starveWho) < 2 || starveMs < 1) starveOften = 0; }
     if (const char *only = getenv("PART")) {        // one of them alone
         if (!strcmp(only, "limits")) return result(inChild([](int) { limits(true, false); }, 0)) ? 1 : 0;
         if (!strcmp(only, "beside")) return result(inChild(beside, 0)) ? 1 : 0;
