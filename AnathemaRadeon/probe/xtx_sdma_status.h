@@ -25,6 +25,18 @@ inline bool layout(const rp_result &r)
     return seen==7;
 }
 
+// The generic P0 result does not report whether the harvest table was
+// parsed. Its block layout alone cannot justify sampling either engine.
+inline bool observed_layout(const rp_result &r)
+{
+#ifdef RADEON_P0_XTX_ONLY
+    return layout(r) && r.has_harvest_table;
+#else
+    (void)r;
+    return false;
+#endif
+}
+
 // A successful read sequence only means the addresses and device checks
 // succeeded. A set enable bit is a reason to stop even if its peer is
 // zero. Require two usable control words before reporting both bits clear.
@@ -42,7 +54,7 @@ template<class Current, class Read>
 bool sample(const rp_result &r, unsigned dwords, Current current, Read read, Snapshot &out)
 {
     out = {};
-    if (!layout(r) || !r.has_harvest_table || dwords <= gc+stride+ib) return false;
+    if (!observed_layout(r) || dwords <= gc+stride+ib) return false;
     Snapshot s{};
     for (unsigned i=0; i<2; ++i) {
         if (!current()) return false;
@@ -73,7 +85,7 @@ template<class Current, class Read>
 bool sample_pair(const rp_result &r, Field field, unsigned dwords, Current current, Read read, Pair &out)
 {
     out = {};
-    if (!layout(r) || !r.has_harvest_table) return false;
+    if (!observed_layout(r)) return false;
     unsigned first, step;
     switch (field) {
     case Field::status:
