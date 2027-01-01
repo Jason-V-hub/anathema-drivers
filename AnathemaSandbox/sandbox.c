@@ -906,6 +906,7 @@ static struct anx_said anx_sa_said; /* of one program with the same outcome only
 static const char anx_ent_spawnattrs[] = "com.apple.private.security.sandbox-spawnattrs";
 static const char anx_ent_prof_macos[] = "com.apple.private.sandbox.profile:macos";
 static const char anx_ent_prof[] = "com.apple.private.sandbox.profile";
+static const char anx_ent_seatbelt[] = "seatbelt-profiles";
 
 static void anx_scopy(char *d, size_t cap, const char *s, uint32_t n) {
     size_t i = 0;
@@ -935,22 +936,26 @@ out:
     if (path) IOFreeData(path, ANX_PATH_MAX);
 }
 
-/* Does the signature of the program in vp name a sandbox profile (com.apple.private.sandbox.profile, :macos, :embedded)? The
- * key's text anywhere in the entitlements counts, in the XML and in the DER copy, whatever its value, and so do
- * entitlements that can't be read. */
+/* Does the signature of the program in vp name a sandbox profile (com.apple.private.sandbox.profile, :macos, :embedded, or
+ * the older key seatbelt-profiles, a list of names)? The key's text anywhere in the entitlements counts, in the XML and in
+ * the DER copy, whatever its value, and so do entitlements that can't be read. No profile is looked for under the name and
+ * none is applied: it is not held here, and the signal question answers no. */
+static int anx_has_text(const char *b, size_t l, const char *k, size_t n) {
+    for (size_t i = 0; b && i + n <= l; i++)
+        if (b[i] == k[0] && !memcmp(b + i, k, n)) return 1;
+    return 0;
+}
 static int anx_names_profile(struct vnode *vp, off_t off) {
     struct cs_blob *csb = vp ? csvnode_get_blob(vp, off) : 0;
     void *xml = 0;
     const void *der = 0;
     size_t lx = 0, ld = 0;
-    const size_t k = sizeof anx_ent_prof - 1;
     if (!csb) return 0; /* not signed: no entitlements */
     if (csblob_get_entitlements(csb, &xml, &lx) || csblob_get_der_entitlements(csb, &der, &ld)) return 1;
     for (int n = 0; n < 2; n++) {
         const char *b = n ? (const char *)der : (const char *)xml;
         size_t l = n ? ld : lx;
-        for (size_t i = 0; b && i + k <= l; i++)
-            if (b[i] == 'c' && !memcmp(b + i, anx_ent_prof, k)) return 1;
+        if (anx_has_text(b, l, anx_ent_prof, sizeof anx_ent_prof - 1) || anx_has_text(b, l, anx_ent_seatbelt, sizeof anx_ent_seatbelt - 1)) return 1;
     }
     return 0;
 }
@@ -961,10 +966,11 @@ static int anx_blind_lost;
  * below); every other exec does not, as before */
 static int anx_c_check_execve(kauth_cred_t old, struct vnode *vp, off_t off, struct vnode *svp, void *vl, void *sl, void *el,
                               struct proc *p, void *attr, size_t attrlen) {
-    if (attr && attrlen && anx_eval_on) return 1;
-    /* Started without the attribute, a program whose signature names a profile gets none from us. Whether a Mac would apply
+    /* A program whose signature names a profile does not get that one from us: none without the attribute, and with it only a
+     * built-in's name is recorded (the hook below does not look at :embedded or seatbelt-profiles). Whether a Mac would apply
      * it is not known here, so its rules count as not known, for it and its children. Only the signal question looks at that. */
     if (anx_eval_on && p && anx_names_profile(vp, off) && anx_sbx_blind(p)) anx_blind_lost = 1;
+    if (attr && attrlen && anx_eval_on) return 1;
     return anx_h_cred_check_label_update_execve((uint64_t)old, (uint64_t)vp, (uint64_t)off, (uint64_t)svp, (uint64_t)vl, (uint64_t)sl);
 }
 

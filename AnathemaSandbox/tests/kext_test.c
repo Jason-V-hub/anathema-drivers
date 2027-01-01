@@ -1375,6 +1375,7 @@ static void test_signal_exec_meanwhile(void) {
 
 /* a program whose signature names a profile, started without the spawn attribute: nothing is recorded for it on that way */
 static int exec_plain(struct proc *p, struct vnode *v) { int e = anx_c_check_execve(0, v, 0, 0, 0, 0, 0, p, 0, 0); assert(!locked); return e; }
+static int exec_attr(struct proc *p, struct vnode *v) { static uint8_t a[ANX_SA_LEN]; int e = anx_c_check_execve(0, v, 0, 0, 0, 0, 0, p, a, sizeof a); assert(!locked); return e; }
 static void test_signal_named_profile(void) {
 #define ENTS(k, v) "\xfa\xde\x71\x71\0\0\0\0<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>" k "</key>" v "</dict></plist>"
     static const struct { const char *x; size_t n; int err, yes; const char *d; size_t dn; int de; } B[] = {
@@ -1382,21 +1383,27 @@ static void test_signal_named_profile(void) {
         { ENTS("com.apple.private.sandbox.profile:macos", "<string>x</string>"), sizeof ENTS("com.apple.private.sandbox.profile:macos", "<string>x</string>") - 1, 0, 0 },
         { ENTS("com.apple.private.sandbox.profile:embedded", "<true/>"), sizeof ENTS("com.apple.private.sandbox.profile:embedded", "<true/>") - 1, 0, 0 },
         { ENTS("com.apple.private.sandbox.profile", "<array><string>x</string></array>"), sizeof ENTS("com.apple.private.sandbox.profile", "<array><string>x</string></array>") - 1, 0, 0 },
+#define NAMED(k, v) ENTS(k, v), sizeof ENTS(k, v) - 1
+        { NAMED("seatbelt-profiles", "<array><string>temporary-sandbox</string></array>"), 0, 0 }, /* the older key, a list */
+        { NAMED("seatbelt-profiles", "<array/>"), 0, 0 },
+        { NAMED("seatbelt-profiles", "<string>no-such-profile</string>"), 0, 0 },
+        { NAMED("seatbelt-profile", "<array><string>x</string></array>"), 0, 1 },
         { ENTS("com.apple.private.sandbox.profil", "<string>x</string>"), sizeof ENTS("com.apple.private.sandbox.profil", "<string>x</string>") - 1, 0, 1 },
         { ENTS("com.apple.security.network.client", "<true/>"), sizeof ENTS("com.apple.security.network.client", "<true/>") - 1, 0, 1 },
         { 0, 0, 0, 1 }, /* signed, no entitlements */
         { 0, 0, 80, 0 }, /* they can't be read */
 #define DER(k) "p\x40\x02\x01\x01\xb0\x3b\x30\x39\x0c\x21" k "\x0c\x01x"
         { 0, 0, 0, 0, DER("com.apple.private.sandbox.profile"), sizeof DER("com.apple.private.sandbox.profile") - 1, 0 }, /* only in the DER copy */
+        { 0, 0, 0, 0, DER("seatbelt-profiles"), sizeof DER("seatbelt-profiles") - 1, 0 },
+        { 0, 0, 0, 1, DER("seatbelt-profile"), sizeof DER("seatbelt-profile") - 1, 0 },
         { 0, 0, 0, 1, DER("com.apple.private.sandbox.profil"), sizeof DER("com.apple.private.sandbox.profil") - 1, 0 },
         { 0, 0, 0, 0, 0, 0, 80 }, /* only the DER copy can't be read */
     };
-    struct vnode *sh = mkfile("/bin/sh", VREG);
+    struct vnode *sh = mkfile("/bin/sh", VREG), *v = mkfile("/opt/named", VREG); /* one file for all of them */
     struct proc *own = mkproc("sh", 501);
     own->exe = sh;
     for (size_t i = 0; i < sizeof B / sizeof *B; i++) {
         struct cs_blob c = { .xml = B[i].x, .len = B[i].n, .err = B[i].err, .der = B[i].d, .dlen = B[i].dn, .derr = B[i].de };
-        struct vnode *v = mkfile("/opt/named", VREG);
         v->csb = &c;
         struct proc *p = mkproc("named", 501), *q = mkproc("named", 501), *kid = mkproc("launchctl", 501);
         /* it was running before this kext saw an exec */
@@ -1407,18 +1414,35 @@ static void test_signal_named_profile(void) {
         q->exe = sh; exec_plain(q, sh); assert(may(q, own, 15) == B[i].yes);
         sigprof(0x34, 99, 0, 0); assert(!apply(q, 0) && may(q, own, 15) == B[i].yes); /* nor with a readable profile on top */
         assert(!anx_sbx_is_sandboxed(q) || B[i].yes || anx_proc_get(&anx_P, q->uniq)->prof); /* for nobody else it counts as sandboxed by that */
-        exits(kid), exits(q), exits(p), v->csb = 0;
+        exits(kid), exits(q), exits(p);
+        /* the same start with the spawn attribute, which names nothing or only a container (xpcproxy, for a job that has one): the
+         * kernel is told that the label changes, and the program, what it starts and what it execs next stay unknown all the same */
+        struct proc *a = mkproc("named", 501), *akid = mkproc("launchctl", 501);
+        a->exe = v;
+        assert(exec_attr(a, v) == 1);
+        int e = exec_(a, &c, "", "com.x.y"), killed = B[i].err || i < 2 || i == 3; /* unreadable, or :macos and the plain key with no built-in's name */
+        assert(e == (killed ? EINVAL : 0));
+        if (!killed) {
+            assert(may(a, own, 15) == B[i].yes);
+            assert(!forks(a, akid)), akid->exe = sh; exec_plain(akid, sh); assert(may(akid, own, 15) == B[i].yes);
+            a->exe = sh; exec_plain(a, sh); assert(may(a, own, 15) == B[i].yes);
+            sigprof(0x34, 99, 0, 0); assert(!apply(a, 0) && may(a, own, 15) == B[i].yes);
+        }
+        exits(akid), exits(a), v->csb = 0;
     }
     /* the requester's program is not known */
     struct proc *lost = mkproc("launchctl", 501);
     asker_ = 0; assert(!may(lost, own, 15)); asker_ = V; assert(may(lost, own, 15));
     /* no memory to remember it: then nobody without a held profile gets a yes */
     struct cs_blob c = { B[0].x, B[0].n, 0 };
-    struct vnode *v = mkfile("/opt/named", VREG);
     v->csb = &c;
     struct proc *p = mkproc("named", 501);
     assert(may(own, own, 15));
     fail_at = 0; exec_plain(p, v); fail_at = -1;
+    assert(anx_blind_lost && !may(own, own, 15));
+    anx_blind_lost = 0;
+    struct proc *pa = mkproc("named", 501);
+    fail_at = 0; assert(exec_attr(pa, v) == 1); fail_at = -1;
     assert(anx_blind_lost && !may(own, own, 15));
     anx_blind_lost = 0, v->csb = 0; assert(may(own, own, 15));
     /* a rule that hangs on a state flag: on a Mac it could be set, so neither an allow nor a deny by it gives a yes */

@@ -117,6 +117,10 @@ are Apple's bytes: they are never put in git, and phase 1 needs neither:
   "?" as the path means that the file has none, or that there was no memory for it.
   `ansb_spawnattr=0` refuses nothing (only logs). Not done: the entitlement alone (no attribute) does not apply a
   built-in at exec yet; "uuid:" runtime profiles (call 59) are not kept; a built-in's container id is not kept.
+- may a process stop a launchd job (`signal_target`): a requester whose signature names a profile is a no, also when the
+  name stands under `:embedded` or under the older key `seatbelt-profiles` (a list of names, which 27.3's own runningboardd,
+  secd and pkd carry), and whether or not it was started with the spawn attribute. No profile is looked up or applied for
+  these keys. Its children and what it execs next count the same.
 - call 75 (spec/17 §2.3) registers a protected app container (directory fd; needs
   com.apple.private.security.appcontainer-authority, else EPERM; not a directory ENOTSUP; EEXIST when registered).
   The index is in memory only (not written to /private/var/db/Sandbox/containers) and nothing reads it yet.
