@@ -40,13 +40,16 @@ struct Amd {
 	bool slept;                                     // the PC slept, and nothing has been lit since
 	uint32_t before[kSpots], last[kSpots];          // the firmware's screen in a few places: before the sleep, and at the last look
 	// The processor may need a second for a whole screen. So that is done in steps while nobody waits, and what is black is remembered
+	uint32_t known;                                 // so many of `before` were read: the rest says nothing
+	uint64_t endNS;                                 // the PC's sleep paints until then. 0: no sleep under way
 	uint64_t homeDone;                              // so much of the firmware's screen is black, from its start
 	uint32_t black, blackNext;                      // a screen of ours that is black, and one that is being painted, blackDone of it. 0: none
 	uint64_t blackDone;
 };
 static const uint64_t kDueNS = 500000000;        // the lamp is tried again this much later
 static const uint64_t kFirstFrameNS = 2000000000;  // a wake without a new frame is lit all the same after this long: never dark for good
-static const uint64_t kSleepPaintNS = 200000000;   // the PC's sleep waits no longer than this for a black screen
+static const uint64_t kSleepPaintNS = 2000000000;  // the PC's sleep waits no longer than this for a black screen, reading included. Nobody sees it: the lamp is off
+static const uint64_t kMonitorPaintNS = 6000000000;   // a monitor has no lamp of ours: 4K in slow memory, or the old picture stays lit
 static const uint64_t kStepNS = 1000000;         // painting in steps: so long with the lock held, every 10 ms
 static const uint64_t kLastPaintNS = 900000000;   // so much longer than kFirstFrameNS at most: 3 s with the last look and the lamp
 static const uint64_t kOldHomeNS = 800000000;   // a display asked for so long ago without a new picture: what is left of the old one is painted over. Where
@@ -92,6 +95,7 @@ bool amdProbe(FBHW *h)
 	if (!(h->amd = IONewZero(Amd, 1))) return false;
 	Amd *a = A(h);
 	ADisp &d = a->p.d;
+	a->known = kSpots;
 	if (!(a->lock = IOLockAlloc()) || !(a->line = (uint32_t *)IOMalloc(kLine))) return false;
 	d.io = {h, rd, wr, wait};
 	d.base = kDcnSeg2;
@@ -233,14 +237,17 @@ static bool waitForSpare(FBHW *h, uint32_t *to)
 	}
 }
 
+#ifndef AMD_SPOT                                        // the test makes this slow too
+#define AMD_SPOT(p) (*(const volatile uint32_t *)(p))
+#endif
 static uint32_t spot(FBHW *h, const uint8_t *screen, uint32_t i)
 {
 	const uint32_t y = (2 * i + 1) * h->native.srcH / (2 * kSpots), x = i * 997 % h->native.srcW;
-	return *(const volatile uint32_t *)(screen + (uint64_t)y * h->stride + x * 4);
+	return AMD_SPOT(screen + (uint64_t)y * h->stride + x * 4);
 }
-static bool spotsBlack(FBHW *h, const uint8_t *screen, uint64_t bytes)       // the first so many
+static bool spotsBlack(FBHW *h, const uint8_t *screen, uint64_t bytes, uint64_t end = ~0ull)       // the first so many; not known by `end`: no
 {
-	for (uint32_t i = 0; i < kSpots && ((2 * i + 1) * h->native.srcH / (2 * kSpots) + 1) * (uint64_t)h->stride <= bytes; i++) if (spot(h, screen, i) & 0xffffff) return false;
+	for (uint32_t i = 0; i < kSpots && ((2 * i + 1) * h->native.srcH / (2 * kSpots) + 1) * (uint64_t)h->stride <= bytes; i++) if (nowNS() >= end || (spot(h, screen, i) & 0xffffff)) return false;
 	return true;
 }
 
@@ -251,11 +258,12 @@ static bool homeThere(FBHW *h)   // lock held
 	return a->homeMap;
 }
 
-static void remember(FBHW *h)    // lock held. Before any of it is made black: what was there stays the old one, whoever brings it back
+static void remember(FBHW *h, uint64_t end = ~0ull)    // lock held, no longer than until `end`. Before any of it is made black: what was there stays the old one, whoever brings it back
 {
 	Amd *a = A(h);
 	if (a->homeDone) return;
-	for (uint32_t i = 0; i < kSpots && homeThere(h); i++) a->before[i] = a->last[i] = spot(h, at(h, a->p.home), i);
+	a->known = 0;
+	for (uint32_t i = 0; i < kSpots && homeThere(h) && nowNS() < end; i++, a->known = i) a->before[i] = a->last[i] = spot(h, at(h, a->p.home), i);
 }
 
 // Lock held. Software says nothing when it has drawn: is there something in the firmware's screen that is neither the picture from before
@@ -265,7 +273,7 @@ static bool changed(FBHW *h, bool *still = nullptr)
 	Amd *a = A(h);
 	bool other = false, same = true;
 	if (!homeThere(h)) return false;
-	for (uint32_t i = 0; i < kSpots; i++) {
+	for (uint32_t i = 0; i < a->known; i++) {
 		const uint32_t v = spot(h, at(h, a->p.home), i);
 		other = other || (v != a->before[i] && (v & 0xffffff));
 		same = same && v == a->last[i];
@@ -289,23 +297,37 @@ static void paintOn(FBHW *h, uint32_t screen, uint64_t *done, uint64_t limit)
 	}
 }
 
+// Lock held. All of it until `end`, and no longer than the chip answers. false: it is gone
+static bool paintUntil(FBHW *h, uint32_t screen, uint64_t *done, uint64_t end)
+{
+	while (*done < h->surfMax && nowNS() < end) {
+		if (adGone(&A(h)->p.d)) return false;
+		for (int i = 0; i < 16 && *done < h->surfMax && nowNS() < end; i++) paintOn(h, screen, done, 0);      // 4 KB
+	}
+	return true;
+}
+
+static uint64_t paintEnd(Amd *a) { return nowNS() + (a->p.d.fwLamp != ~0u ? kSleepPaintNS : kMonitorPaintNS); }
+
 // Lock held. Is the firmware's screen black? It may have been drawn in since
-static bool homeBlack(FBHW *h)
+static bool homeBlack(FBHW *h, uint64_t end = ~0ull)
 {
 	Amd *a = A(h);
 	if (!homeThere(h)) return false;
-	if (a->homeDone && !spotsBlack(h, at(h, a->p.home), a->homeDone)) a->homeDone = 0;
+	if (a->homeDone && !spotsBlack(h, at(h, a->p.home), a->homeDone, end)) a->homeDone = 0;
 	return a->homeDone >= h->surfMax;
 }
 
-// Lock held, the lamp off. The chip's firmware lights its own screen on waking, before any of macOS runs: what it shows then is what is left there now
-static void blackHome(FBHW *h)
+// Lock held, the lamp off. The chip's firmware lights its own screen on waking, before any of macOS runs: what it shows then is what is left there now.
+// Until `end`, and no longer than the chip answers: the PC goes to sleep in any case
+static void blackHome(FBHW *h, uint64_t end)
 {
 	Amd *a = A(h);
-	if (homeBlack(h) || !homeThere(h)) return;
+	if (homeBlack(h, end) || !homeThere(h)) return;
 	const uint64_t t0 = nowNS(), was = a->homeDone;
-	paintOn(h, a->p.home, &a->homeDone, kSleepPaintNS);
-	FB_LOG("radeon: %llu of %llu KB of the firmware's screen black, %llu before, in %llu us", a->homeDone >> 10, h->surfMax >> 10, was >> 10, (nowNS() - t0) / 1000);
+	const bool gone = !paintUntil(h, a->p.home, &a->homeDone, end);
+	FB_LOG("radeon: %llu of %llu KB of the firmware's screen black, %llu before, in %llu us%s", a->homeDone >> 10, h->surfMax >> 10, was >> 10, (nowNS() - t0) / 1000,
+	       gone ? ": the chip is gone" : a->homeDone < h->surfMax ? ": out of time, asleep all the same" : "");
 }
 
 // Lock held: this screen is going to be drawn in
@@ -494,16 +516,18 @@ static bool goDark(FBHW *h)      // lock held; then wait for the black picture
 	a->twinsOff = a->engine;
 	screens(h);
 	if (!apDark(&a->p, &to)) return false;
+	const uint64_t end = a->endNS ? a->endNS : paintEnd(a);
 	if (apBlack(&a->p, to)) {
 		ADState s;
-		if (a->black && a->black != a->p.newest && spotsBlack(h, at(h, a->black), h->surfMax)) to = a->black;
-		else if (a->slept && adState(&a->p.d, &s) == kADOk && s.inUse == a->p.vram + a->p.home && (a->p.d.fwLamp != ~0u || homeBlack(h)))
-			to = a->p.home;                         // black, or dark by its lamp: enough for now, blackSteps does the rest
+		if (a->black && a->black != a->p.newest && spotsBlack(h, at(h, a->black), h->surfMax, end)) to = a->black;
+		else if ((a->slept || (a->endNS && a->p.d.fwLamp != ~0u)) && adState(&a->p.d, &s) == kADOk && s.inUse == a->p.vram + a->p.home && (a->p.d.fwLamp != ~0u || homeBlack(h, end)))
+			to = a->p.home;                         // black, or dark by its lamp: enough for now, blackSteps does the rest, before the PC's sleep leaveBlack
 		else {
 			a->blackNext = a->black = 0;
 			adLamp(&a->p.d, false);                 // not only after the painting
-			memset(at(h, to), 0, h->surfMax);
-			a->black = to;
+			uint64_t done = 0;
+			paintUntil(h, to, &done, end);          // the rest is dark by the lamp, and not lit again: a wake starts from the firmware's screen
+			if (done >= h->surfMax) a->black = to;
 		}
 	}
 	__asm__ volatile("sfence" ::: "memory");
@@ -656,10 +680,11 @@ bool amdPower(FBHW *h, bool on)
 static void leaveBlack(FBHW *h)  // lock held, the lamp off, before the PC's sleep
 {
 	Amd *a = A(h);
-	if (a->stopped || a->p.d.dead) return;
-	if (!a->slept) remember(h);                     // after a wake nobody saw it is black, or what IOFramebuffer put back
+	const uint64_t end = a->endNS ? a->endNS : nowNS() + kSleepPaintNS;
+	if (a->stopped || adGone(&a->p.d)) return;      // a chip that is gone may take long for every answer
+	if (!a->slept) remember(h, end);                // after a wake nobody saw it is black, or what IOFramebuffer put back
 	a->slept = true;
-	if (!h->textOnly) blackHome(h);
+	if (!h->textOnly) blackHome(h, end);
 }
 
 bool amdSleep(FBHW *h, bool dark)
@@ -743,10 +768,14 @@ bool amdShows(FBHW *h)
 bool amdRest(FBHW *h)
 {
 	Amd *a = A(h);
+	IOLockLock(a->lock);
+	a->endNS = paintEnd(a);                         // for both screens together
+	IOLockUnlock(a->lock);
 	amdPower(h, false);
 	IOLockLock(a->lock);
 	const bool dark = a->p.off && !a->p.d.dead && !a->due;
 	leaveBlack(h);
+	a->endNS = 0;
 	a->stopped = true;
 	IOLockUnlock(a->lock);
 	return dark;

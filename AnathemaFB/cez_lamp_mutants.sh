@@ -10,7 +10,7 @@ m() {	# NAME FROM TO
 	[ -n "$last" ] && [ $rc != 0 ] && echo "$1: noticed: $last" || { echo "$1: NOT NOTICED (rc $rc) $last"; return 1; }
 }
 pids=()
-m nopaint 'if (!h->textOnly) blackHome(h);' '' & pids+=($!)
+m nopaint 'if (!h->textOnly) blackHome(h, end);' '' & pids+=($!)
 m nosteps 'paintOn(h, p.home, &a->homeDone, kStepNS);' '' & pids+=($!)
 m nohold 'a->holdNS = nowNS() + kFirstFrameNS;' 'a->holdNS = nowNS();' & pids+=($!)
 m nolimit 'if (now < a->holdNS) return;' 'return;' & pids+=($!)
@@ -20,11 +20,17 @@ wait "${pids[@]}"
 m putbackshown '!changed(h) && !homeBlack(h)) {
 				if' 'false) {
 				if' & pids+=($!)
-m wakepaint 'else if (a->slept && adState' 'else if (false && adState' & pids+=($!)
+m wakepaint 'else if ((a->slept || (a->endNS && a->p.d.fwLamp != ~0u)) && adState' 'else if (false && adState' & pids+=($!)
 m firmwarelight 'adLamp(&a->p.d, false);
 		a->p.off = false;' 'a->p.off = true;' & pids+=($!)
 m lidforgot 'if (!on) a->hold = false;' '' & pids+=($!)
 m deaf 'a->fresh = true;' '' & pids+=($!)
 m early 'if (a->p.going && !a->p.stuck) return;          // the chip' '// the chip' & pids+=($!)
+m shortsleep 'kSleepPaintNS = 2000000000;' 'kSleepPaintNS = 200000000;' & pids+=($!)
+m sleepforever 'while (*done < h->surfMax && nowNS() < end) {' 'while (*done < h->surfMax) { end = ~0ull;' & pids+=($!)
+m longanswers 'homeThere(h) && nowNS() < end; i++, a->known = i)' 'homeThere(h); i++, a->known = i)' & pids+=($!)
+m goneunseen 'if (adGone(&A(h)->p.d)) return false;' '' & pids+=($!)
+m goneasked 'if (a->stopped || adGone(&a->p.d)) return;' 'if (a->stopped) return;' & pids+=($!)
+m guessed 'i < a->known; i++' 'i < kSpots; i++' & pids+=($!)
 for p in "${pids[@]}"; do wait "$p" || bad=1; done
 exit $bad

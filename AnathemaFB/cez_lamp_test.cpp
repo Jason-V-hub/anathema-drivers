@@ -9,6 +9,8 @@
 #include <vector>
 static void (*onSet)(const void *, size_t);
 static void *slowSet(void *p, int c, size_t n) { memset(p, c, n); if (onSet) onSet(p, n); return p; }
+static uint32_t slowGet(const void *);
+#define AMD_SPOT(p) slowGet(p)
 #define main panelMain
 #define memset slowSet
 #include "cez_panel_test.cpp"
@@ -22,11 +24,13 @@ static void slow(const void *p, size_t n)
 	ns += n * perKB / 1024;
 	if (onStep) onStep();
 }
+static uint64_t perRead;                                  // ns
+static uint32_t slowGet(const void *p) { ns += perRead; if (perRead && onStep) onStep(); return *(const volatile uint32_t *)p; }
 enum Look { kDark, kBlack, kOld, kNew };
 static uint64_t last, span[3][4], asked, litAt;
 static int part;
 static const uint64_t kFirstWrite = 100000;               // the firmware's light until the driver's first write
-static int parts, longest, slowest;                                // ms from the new picture to the light
+static int parts, tooSlow, longest, slowest;                                // ms from the new picture to the light
 static uint32_t newest;                                   // the new picture's colour, once there is one
 static bool shows(const struct cez_panel &p, uint32_t c)
 {
@@ -112,10 +116,10 @@ static int run(const Case &k, int *blacks)
 	const bool old = span[0][kOld] || span[1][kOld] || (span[2][kOld] && !(k.displayOnly && k.software && k.frame < 0 && late >= 2000));
 	const bool early = k.frame < 0 ? late < 2000 && !external : late >= 0 && late < k.frame, darkWake = span[1][kBlack] + span[1][kNew] > kFirstWrite;
 	const bool black2 = span[2][kBlack] > kFirstWrite && !external && k.frame >= 0;
-	// slow memory, and software draws where the firmware looks (or the pipe began only just now): 200 ms before the sleep are not enough, what the firmware
+	// slow memory, and software draws where the firmware looks (or the pipe began only just now): painted before the sleep, 2 s at most: where that is not enough, what the firmware
 	// lights before any driver runs is old in part. Counted for itself, as long as it is only that
 	const bool part0 = perKB && (k.software || k.soon || k.again) && span[0][kOld] && (external || span[1][kOld] + span[2][kOld] < kFirstWrite);      // a monitor has no lamp: until the driver has a black picture
-	if (part0) parts++;
+	if (part0) parts++, tooSlow += !k.soon;              // just after the first picture both screens are still to be painted: 2 s may not do
 	const bool red = (old && !part0) || darkWake || !end || early || black2 || late > limit || (late < 0 && !(external && k.frame < 0)) || bad != was;
 	const bool blk = !red && !part0 && (span[0][kBlack] || (k.frame < 0 && span[2][kBlack]));
 	*blacks += blk;
@@ -123,6 +127,39 @@ static int run(const Case &k, int *blacks)
 	       span[0][kOld] / 1e6, span[0][kBlack] / 1e6, span[1][kOld] / 1e6, (span[1][kBlack] + span[1][kNew]) / 1e6, span[2][kOld] / 1e6, span[2][kBlack] / 1e6, late);
 	down(); external = false;
 	return red;
+}
+// The PC goes to sleep whatever the picture memory and the chip do: 2 s, and what one step takes that had begun
+static int lost, painted;                                 // gone after so many 4 KB more
+static void losing(const void *p, size_t n) { slow(p, n); painted++; if (lost && !--lost) sw("gone=1"); }
+static int always()
+{
+	static const struct { const char *name; uint64_t kb, read; int gone, limit; } how[] = {
+		{"memory that would take 45 s", 5000000, 0, 0, 2030}, {"every 4 KB takes 0.4 s", 100000000, 0, 0, 2410}, {"every answer takes 50 ms", 0, 50000000, 0, 2060}, {"both", 5000000, 50000000, 0, 2080},
+		{"the chip gone before", 118000, 50000000, -1, 20}, {"gone at once", 118000, 0, 1, 40}, {"gone after half", 118000, 0, 1000, 530},
+	};
+	const uint64_t was = perKB; int red = 0;
+	for (const auto &w : how) for (int i = 0; i < 8; i++) {
+		static char name[120]; snprintf(name, sizeof name, "asleep all the same: %s%s%s%s", w.name, i & 4 ? ", the chip draws" : "", i & 1 ? ", power goes" : ", power stays", i & 2 ? ", display slept before" : "");
+		const int b = bad;
+		perKB = 0; OK(up(name)); software(77); amdFlipServer(&h, i & 4); if (i & 4) OK(show(1)); live(300);
+		if (i & 2) OK(amdPower(&h, false));
+		if (!(i & 4)) software(77);
+		perKB = w.kb; perRead = w.read; painted = 0; lost = w.gone > 0 ? w.gone : 0; onSet = losing; if (w.gone < 0) sw("gone=1");
+		const uint64_t t0 = ns; if (i & 1) amdSleep(&h, true); else amdRest(&h);
+		const int took = (int)((ns - t0) / 1000000), steps = painted;
+		OK(took <= w.limit); if (w.gone < 0) OK(!steps); if (w.gone > 0) OK(steps < w.gone + 17);
+		// well again after the sleep: dark or lit, a new picture comes and the lamp with it
+		perKB = perRead = 0; lost = 0; onSet = slow; if (w.gone) sw("gone=0");
+		cez_reset(chip, 1); for (int k = 0; k < 300; k++) pass(1000);
+		memset(span, 0, sizeof span); part = 2; newest = 0; last = ns; asked = 0; onStep = watch;
+		i & 1 ? amdWake(&h, true) : amdRise(&h, true); live(400); if (i & 4) show(9); else software(9);
+		newest = 9; live(4000); onStep = nullptr;
+		OK(span[2][kOld] <= kFirstWrite);
+		const bool end = seen(9) && panel().lamp, r = !end || bad != b; red += r;
+		printf("%-5s %-100s asleep after %d ms, %d KB painted; a new picture afterwards: %s, lamp %u, old lit %.1f ms\n", r ? "RED" : "ok", name, took, steps * 4, end ? "lit" : "NO", panel().lamp, span[2][kOld] / 1e6);
+		down();
+	}
+	perKB = was; return red;
 }
 int main()
 {
@@ -150,6 +187,7 @@ int main()
 	}
 	for (int i = 0; i < 4; i++) { Case k = {}; k.name = "asleep just after the first picture"; k.goes = i & 1; k.lit = i & 2; k.firmware = k.soon = true; k.frame = 400; go(k); }
 	for (int i = 0; i < 4; i++) go({i & 1 ? "only the display slept" : "only the display slept, no new picture", false, false, true, false, bool(i & 2), false, i & 1 ? 150 : -1, 0, 0, false, true, false});
+	const int stuck = always();
 	// two screens lit: this driver takes none of them over, and writes nothing. Lit both by the firmware on waking: it doesn't know which is its own and leaves
 	// them as they are; what they show is black at least
 	twin = true; scene = "two screens from the start"; light(""); probing = true; { const bool took = amdProbe(&h); probing = false; OK(!took && !writes); }
@@ -165,5 +203,6 @@ int main()
 		live(1500); down();
 	}
 	printf("%d wakes: %d red, %d old in part before the driver runs, %d lit black with nothing to show, %d good; %d other faults; lit at most %d ms after the new picture, %d ms after \"on\" without one\n", n, red, parts, blacks, n - red - parts - blacks, bad, slowest, longest);
-	return red || bad;
+	printf("asleep in any case: %d red\n", stuck);
+	return red || stuck || bad || (tooSlow && perKB <= 160000);
 }
