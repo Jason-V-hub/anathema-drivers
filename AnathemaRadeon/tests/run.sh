@@ -55,11 +55,6 @@ python3 -I "$R/build.py" --present-test "$out/chip"
 echo "== amdgpu on the pretend Cezanne"
 python3 -I "$R/build.py" --chip-test "$out/chip"
 
-echo "== PSP 13.0.0 boot staging and KM failure cleanup in RAM"
-for stage in kdb spl sys sos pre km alloc; do
-  "$out/chip/psp-test" "$stage"
-done
-
 echo "== the same programs in a Mac without the chip"
 bash "$T/cez/run_nochip.sh" "$DRMKMOD" "$out/nochip"
 
@@ -85,6 +80,11 @@ cez() {
 }
 ulimit -c 0
 rm -f "$out"/*.failed
+echo "== PSP 13.0.0 boot staging and KM failure cleanup in RAM"
+for stage in kdb spl sys sos pre km alloc; do
+  "$out/chip/psp-test" "$stage"
+done
+
 P=$out/chip/cez
 runs=()
 start() {
