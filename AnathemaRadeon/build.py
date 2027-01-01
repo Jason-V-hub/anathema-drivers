@@ -458,7 +458,14 @@ def link_discovery(out, hdir, hbase, cjobs, ren, hobjs):
     obj = os.path.join(hdir, 'discovery_amd.o')
     subprocess.run(hbase + extra + ['-I' + os.path.dirname(src), os.path.join(tests, 'discovery_amd.c'),
                                     '-o', obj], check=True)
-    check_licences([amd_obj, obj])
+    # Compare the host client packet with the linked SDMA emitter.
+    packet = os.path.join(hdir, 'discovery_packet.o')
+    subprocess.run(['clang++', '-std=c++17', '-O1', '-g', '-fno-pic', '-fno-exceptions', '-fno-rtti',
+                    '-MMD', '-c', os.path.join(HERE, 'user', 'xtx', 'packet.cpp'), '-o', packet], check=True)
+    check_licences([amd_obj, obj, packet])
+    hobjs = [packet, os.path.join(HERE, '..', 'shared', 'fw_check.c')] + hobjs + [
+        '-Wl,--wrap=amdgpu_device_wreg,--wrap=amdgpu_mm_wdoorbell64,--wrap=xb_firmware_release',
+        '-Wl,--wrap=amdgpu_bo_create_kernel,--wrap=amdgpu_bo_free_kernel']
     subprocess.run(['llvm-objcopy', '--redefine-syms=' + ren, obj], check=True)
     subprocess.run(['clang', '-O1', '-g', '-fno-pic', '-no-pie', '-I' + HERE, '-o', os.path.join(out, 'discovery'),
                     os.path.join(HERE, 'xb', 'xb_host.c'), os.path.join(HERE, 'probe', 'radeon_probe.c'),

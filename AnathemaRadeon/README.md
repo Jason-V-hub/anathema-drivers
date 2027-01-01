@@ -241,6 +241,39 @@ no file. Missing-image messages are expected. The integrated SMU requests nothin
 The list of candidates does not give the request order. These trials do not identify every
 file a full startup needs, test PCI matching or initialize hardware.
 
+### CPU-only test of both SDMA 6 engines
+
+In the continuous integration run, `CHIP_OUT/discovery sdma-order` uses
+synthetic registers to catch high-bit truncation, writes arriving after ring
+enable and a premature halt. This check requires no firmware.
+
+The optional host fixture uses synthetic discovery records and the linked
+SDMA callbacks. Give it an absolute path to a local directory containing all
+eleven uncompressed files listed in [the C8 manifest](probe/xtx_c8_pins.h).
+The host checks every file and its digest before supplying the driver with
+a private copy of the SDMA image. The test never uploads firmware.
+
+    bash tests/run_xtx_sdma_model.sh "$PWD/CHIP_OUT/discovery" "$XTX_C8_DIR"
+
+One process runs per case. The host intercepts register reads, writes and
+doorbells. Invented addresses refer only to test buffers. The normal case
+runs both self-tests and follows each with a 57,344-byte modeled copy.
+It compares the command with the client encoder, checks both guarded
+buffers and requires one fence per copy. One 4 MiB synthetic aperture
+covers both rings, both IBs, shared writeback and the four data buffers.
+The model maps 63 pages, leaves the guard pages unmapped and checks
+read and write permissions independently. Six cases substitute valid
+mappings or addresses from the other engine. Each engine rejects 53
+faults and a duplicate completion. Two timeout cases and four late
+register writes each require zero copies, even if the first engine is ready.
+All cases check that both queues on each engine are disabled before halt.
+
+These are CPU results. The fixture assumes a firmware load mode, synthesizes
+address translations and supplies completions. It cannot establish firmware
+readiness, display ownership, DMA reachability or hardware acceleration.
+
+Set `XTX_C8_DIR` to include the seven cases in `tests/run.sh`.
+
 The [full CI suite](../.github/workflows/radeon.yml) also needs firmware for the simulated Cezanne.
 Use the default fetch to add it to the same source directory.
 
