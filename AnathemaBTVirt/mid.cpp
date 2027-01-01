@@ -76,10 +76,6 @@ static void note(void *c, int code, uint32_t value)
 {
 	auto *m = (Middle *)c;
 	LOG("note %d: %x", code, value);
-	if (code == BTV_N_READY && m->dev && m->wanted() != m->look) {
-		m->relook = true;
-		thread_call_enter(m->shower);
-	}
 }
 /* numbers only. "up": what macOS was handed, "down": what it gave; a pause is the longest time without a packet */
 static void over(void *, const struct btv_voice *o)
@@ -232,8 +228,9 @@ void Middle::ready(AnathemaBTVReal *r, uint16_t vendor, uint16_t product)
 	IOLockLock(lock);
 	if (on && real == r) {
 		there = true;
-		wideSetting = r->wide(&said);           /* first: the look goes by it */
+		wideSetting = r->wide(&said);
 		btv_piece(v, said);
+		btv_no_wide(v, !wideSetting);
 		btv_chip_ready(v, vendor, product, virtMs());
 		said = 0xff;
 		if (!dev && btv_known(v))
@@ -322,9 +319,7 @@ static struct : VirtBack {
 bool Middle::hide()
 {
 	IOLockLock(lock);
-	bool other = relook;
-	relook = false;
-	AnathemaBTVDevice *d = on && (other || !btgone_left(&gone, virtMs())) ? dev : nullptr;
+	AnathemaBTVDevice *d = on && !btgone_left(&gone, virtMs()) ? dev : nullptr;
 	if (d) {
 		dev = nullptr;
 		d->back = &gNobody;             /* its last close may come when there is a new one */
@@ -336,19 +331,13 @@ bool Middle::hide()
 	IOLockUnlock(lock);
 	if (!d)
 		return false;
-	if (other)
-		LOG("this adapter needs another look: ours goes and comes back with it");
-	else
-		LOG("no adapter for %u s: ours goes too", BTGONE_MS / 1000);
+	LOG("no adapter for %u s: ours goes too", BTGONE_MS / 1000);
 	d->unplug();
 	d->terminate(kIOServiceRequired);
 	boardStays(false);
 	d->release();
-	if (other)
-		thread_call_enter(shower);
 	return true;
 }
-uint8_t Middle::wanted() { return btv_look(v, virtMaker(), wideSetting); }
 /* from then on the adapter stays for macOS, whatever the real one does, until that is gone for good. Not under our lock: IOKit takes its own */
 void Middle::show()
 {
@@ -358,12 +347,6 @@ void Middle::show()
 	IOLockLock(lock);
 	bool go = on && !dev && there && btv_known(v), again = on && dev && named;
 	uint64_t seen = openedAt;
-	if (go && look != wanted()) {
-		look = wanted();
-		LOG("%s", look ? "the look that advertises" : "the plain look: this adapter can't carry calls in 16 kHz");
-		btv_maker(v, look);             /* nobody has us open: there is no device */
-		gLook = &btvLooks[!!look];
-	}
 	IOLockUnlock(lock);
 	if (again)
 		nameBack(seen ? virtMs() - seen : 0);

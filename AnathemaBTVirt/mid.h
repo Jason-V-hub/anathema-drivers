@@ -31,7 +31,6 @@ struct Middle : VirtBack {
 	void speak();                           /* under lock */
 	void arm();                             /* under lock */
 	void show();
-	uint8_t wanted();                       /* under lock: the look for the adapter that is there, see btv_look() */
 	bool hide();                            /* on `shower`: true: our device is on its way out */
 	void nameBack(uint64_t ms);
 	IOLock *lock;
@@ -40,7 +39,6 @@ struct Middle : VirtBack {
 	IOService *owner;
 	AnathemaBTVDevice *dev;
 	AnathemaBTVReal *real;
-	bool relook;                            /* under lock: another adapter, and our device's look does not fit it */
 	uint8_t look;                           /* of our device, as virtMaker() */
 	bool on, there, named;                  /* named: our device carries another name for now */
 	uint64_t openedAt;                      /* by the service, the first time */

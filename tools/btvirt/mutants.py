@@ -16,10 +16,6 @@ M = [
 	("another device's confirmation held back", "v->said[i].event == event && !memcmp(v->said[i].addr, addr, 6)", "v->said[i].event == event"),
 	("a refused confirmation counts", "	if (n && !ret[0])\n		took(v, c, mine);", "	took(v, c, mine);"),
 	("a reset does not forget what was confirmed", "	memset(v->pend, 0, sizeof v->pend);\n	memset(v->said, 0, sizeof v->said);", "	memset(v->pend, 0, sizeof v->pend);"),
-	("an adapter met in the maker look loses it", "	if (wanted && was_met(v))\n		return wanted;\n", ""),
-	("kept although the look is switched off", "	if (wanted && was_met(v))\n		return wanted;\n", "	if (was_met(v))\n		return wanted ? wanted : 1;\n"),
-	("the first one forgotten", "	memcpy(v->met[v->met_n ? 1 : 0], a, 6);", "	memcpy(v->met[0], a, 6);"),
-	("remembered out of the plain look", "	if (!v->maker || !a || was_met(v))", "	if (!a || was_met(v))"),
 	("no address of ours", "	v->own = 1;\n	return own_next(v);", "	return false;"),
 	("no address for sets", "			send_address(v, 0x2035, *h);\n			return true;", "			continue;"),
 	("the public address", "	v->ops->random(v->ctx, a, 6);\n	a[5] &= 0x3f;", "	{ uint32_t i = st_find(&v->told_c, 0x1009, NULL, 0, 0); memcpy(a, v->told_c.b + i + 5, 6); }"),
@@ -177,13 +173,17 @@ M += [
 	("the maker's word for 16 kHz not known", "	case 0xfc7e: break; ", "	"),
 ]
 M += [
-	("any adapter gets the maker look", "return f[2] & 0x08 && f[3] & 0x80 && f[5] & 0x20 ? wanted : 0;", "return wanted;"),
 	("transparent sound not asked for", "f[2] & 0x08 && ", ""),
 	("EV3 not asked for", "f[3] & 0x80 && ", ""),
 	("2-EV3 not asked for", " && f[5] & 0x20", ""),
-	("no features is a yes", "if (!wanted || !setting || i == NONE || !supported", "if (i == NONE)\n\t\treturn wanted;\n\tif (!wanted || !setting || !supported"),
+	("nobody's offer is changed", "v->narrow = v->maker && !carries(v);", "v->narrow = 0;"),
+	("everybody's offer is changed", "v->narrow = v->maker && !carries(v);", "v->narrow = v->maker;"),
+	("an offer changed in the plain look", "v->narrow = v->maker && !carries(v);", "v->narrow = !carries(v);"),
+	("the adapter before decides", "v->narrow = v->maker && !carries(v);", "v->narrow |= v->maker && !carries(v);"),
 	("the command for a voice link not asked for", " || !supported(v, find(0x0428)->bit))", ")"),
-	("no sound setting is a yes", "if (!wanted || !setting || ", "if (!wanted || "),
+	("no USB setting is a yes", "if (v->no_wide || ", "if ("),
+	("only one way is listened to", "		uint32_t taken = bac_acl(&k->bac, up, b, n);", "		uint32_t taken = up ? bac_acl(&k->bac, up, b, n) : 0;"),
+	("LE read as if it were the other kind", "if (v->narrow && k->type == T_ACL)", "if (v->narrow && k->type != T_SCO)"),
 	("the service's end looks like the other end's", "		voice_asked(v, le16(b + 3), b[5]);", "		;"),
 	("the end of what carried the call is not the service's", "(k == c || !memcmp(k->addr, c->addr, 6))", "(k == c)"),
 	("an end by a lost chip is not told", "			voice_over(v, k, BTV_BY_LOST, 0x08);\n", ""),
@@ -200,8 +200,43 @@ SOUND = [      # in btsound.h, against test_sound.c
 	("lost packets not counted", "	s->dropped += !took;", ""),
 	("the longest gap is the last", "		if (s->run > s->longest) {", "		{"),
 ]
-SRC = { "btsound.h": (open(here + "/btsound.h").read(), "test_sound.c"), "btgone.h": (open(here + "/btgone.h").read(), "test_gone.c"), "msbc.c": (open(here + "/msbc.c").read(), "test_msbc.c"), "btv.c": (src, "test_btv.c"), "btv_up.c": (open(here + "/btv_up.c").read(), "test_up.c") }
-M = [m + ("btv.c",) for m in M] + [m + ("btgone.h",) for m in GONE] + [m + ("btsound.h",) for m in SOUND] + [m + ("btv_up.c",) for m in UP] + [m + ("msbc.c",) for m in CALL]
+BAC = [        # in bac.h, against test_bac.c
+	("any serial line is changed", "if (c != '1' && hfp)", "if (c != '1')"),
+	("only the first codec counts", "		if (c == ',')\n			s = BAC_NUMBER;", "		if (c == ',')\n			s = BAC_SKIP;"),
+	("digits after the first changed too", "			s = BAC_REST;\n", "			;\n"),
+	("a zero in front becomes a codec", " && c != '0') {", ") {"),
+	("small letters not known", "		if (c >= 'a' && c <= 'z')\n			c -= 32;\n", ""),
+	("spaces end a command", "	else if (c == ' ')\n		;  ", "	else if (c == 1)\n		;  "),
+	("a line doesn't end", "	if (c == '\\r' || c == '\\n')\n		s = 0;\n	else if", "	if"),
+	("codecs after nonsense", "		else if (c < '0' || c > '9')\n			s = BAC_SKIP;\n", ""),
+	("any channel is RFCOMM", "		if (x != 3)\n			return;\n", ""),
+	("a channel whose end isn't seen", "b->ch[i].end[up] == y)\n				b->ch[i].use = BAC_FREE;\n}", "b->ch[i].end[up] == y)\n				;\n}"),
+	("any end is its end", "b->ch[i].use == BAC_OPEN && b->ch[i].end[!up] == x && b->ch[i].end[up] == y", "b->ch[i].use == BAC_OPEN"),
+	("a refused channel is open", "				if (result == 0) {", "				if (1) {"),
+	("'wait' is a no", "else if (result != 1)", "else"),
+	("a refused one stays asked for", "				} else if (result != 1)\n					b->ch[i].use = BAC_FREE;", "				}"),
+	("a number of the channel before is known already", "		b->ch[free].end[!up] = 0;\n", ""),
+	("a number given to another channel", "			} else if (b->ch[i].use == BAC_OPEN && !result && b->ch[i].end[up] == x)", "			} else if (0)"),
+	("a channel not asked for anew", "			if (b->ch[i].use && b->ch[i].end[up] == y)", "			if (0)"),
+	("lines of the old channel go on", "						b->line[k] = 0;", "						;"),
+	("the Mac's own words changed", "w->live |= up && ", "w->live |= "),
+	("the other side's number taken for the Mac's", "b->ch[i].end[0] == w->cid", "b->ch[i].end[1] == w->cid"),
+	("a frame for the line itself is text", " || !(h[0] >> 2))", ")"),
+	("a frame that isn't data is text", "(h[1] & 0xef) != 0xef || !(h[0] & 1)", "!(h[0] & 1)"),
+	("a line that began anew goes on", "		b->line[h[0] >> 2] = 0;  ", "		;  "),
+	("the length isn't checked", "	if (w->len == i + 1 + n + 1)", "	if (w->len != i + 1 + 1 + n + 1)"),
+	("the credit is text", "		w->data = (uint8_t)(i + 2);", "		w->data = (uint8_t)(i + 1);"),
+	("a credit in any frame", "i + 1 + 1 + n + 1 && h[1] == 0xff)", "i + 1 + 1 + n + 1)"),
+	("a length of two bytes not known", "if (i != (h[2] & 1 ? 2 : 3) ||", "if (i != 2 ||"),
+	("the checksum is text", "i >= w->data && i + 1 < w->len", "i >= w->data"),
+	("a second piece isn't looked at", "	if ((p[1] >> 4 & 3) != 1) {", "	if (1) {"),
+	("a broadcast is part of it", "n < 4 || p[1] >> 6", "n < 4"),
+	("only the first command of a packet", "				w->sig = 0;", "				w->live = 0;"),
+	("lines share their state", "&b->line[w->head[0] >> 2]", "&b->line[1]"),
+	("steps over the end of the head", "			if (w->sig < sizeof w->head)\n", ""),
+]
+SRC = { "bac.h": (open(here + "/bac.h").read(), "test_bac.c"), "btsound.h": (open(here + "/btsound.h").read(), "test_sound.c"), "btgone.h": (open(here + "/btgone.h").read(), "test_gone.c"), "msbc.c": (open(here + "/msbc.c").read(), "test_msbc.c"), "btv.c": (src, "test_btv.c"), "btv_up.c": (open(here + "/btv_up.c").read(), "test_up.c") }
+M = [m + ("btv.c",) for m in M] + [m + ("btgone.h",) for m in GONE] + [m + ("btsound.h",) for m in SOUND] + [m + ("bac.h",) for m in BAC] + [m + ("btv_up.c",) for m in UP] + [m + ("msbc.c",) for m in CALL]
 import atexit, glob, shutil
 CODER = tempfile.mkdtemp(); atexit.register(shutil.rmtree, CODER)
 INC = ["-isystem", here + "/sbc/encoder/include", "-isystem", here + "/sbc/decoder/include"]

@@ -14,6 +14,7 @@ void btv_init(struct btv *v, const struct btv_ops *ops, void *ctx)
 	puts_(&v->dn_acl, v->da_b, sizeof v->da_b);
 }
 void btv_piece(struct btv *v, uint8_t bytes) { }
+void btv_no_wide(struct btv *v, bool none) { }
 bool btv_wide(const struct btv *v) { return false; }
 uint8_t btv_voice_setting(const uint8_t *config, uint32_t len, uint8_t *bytes) { *bytes = 24; return 0; }
 void btv_host_open(struct btv *v, uint64_t now) { v->open = 1; }

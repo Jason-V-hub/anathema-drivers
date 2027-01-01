@@ -1500,40 +1500,45 @@ static void t_voice(void)
 	ends(0x47); run(5); CHECK(last.got == 9 && last.bad == 6 && last.up.packets == 9 && !last.down.packets);
 	call_up(0x47, 0, 2); run(50); ends(0x47); run(5); CHECK(!last.got && !last.bad && !last.up.packets && last.ms >= 50 && last.ms < 80 && last.by == BTV_BY_AIR);
 }
-/* an adapter that can't carry a call in 16 kHz gets the plain look */
-static void t_look(void)
+/* A headset's offer of 16 kHz with an adapter that can't carry it: bac.h, tested by itself in test_bac.c; here that it is asked at the right time. Whole packets as the
+   controller gives them: the channel for RFCOMM is opened by the headset, its first line, its offer. Returns the codec named second as the service saw it */
+static char offered(uint16_t h)
 {
-	static const uint8_t lacks[] = { 0, 1, 20, 32, 46 };
+	uint8_t ask[] = { 8, 0, 1, 0, 2, 1, 4, 0, 3, 0, 0x99, 0 }, yes[] = { 12, 0, 1, 0, 3, 1, 8, 0, 0x41, 0, 0x99, 0, 0, 0, 0, 0 };
+	uint8_t first[] = "\x0f\0\x41\0\x2b\xef\x17" "AT+BRSF=63\r" "\x77", offer[] = "\x0f\0\x41\0\x2b\xef\x17" "AT+BAC=1,2\r" "\x77";
+	struct { bool down; uint8_t *b; uint32_t n; } m[] = { { false, ask, sizeof ask }, { true, yes, sizeof yes }, { false, first, sizeof first - 1 }, { false, offer, sizeof offer - 1 } };
+	first[0] = (uint8_t)(sizeof first - 1 - 4); offer[0] = (uint8_t)(sizeof offer - 1 - 4);
+	first[6] = (uint8_t)((first[0] - 4) << 1 | 1); offer[6] = (uint8_t)((offer[0] - 4) << 1 | 1);
+	for (int i = 0; i < 4; i++) {
+		uint8_t b[64] = { (uint8_t)h, (uint8_t)(h >> 8 | 0x20), (uint8_t)m[i].n, 0 }; memcpy(b + 4, m[i].b, m[i].n);
+		if (m[i].down) BTV(btv_host(&v, BTV_ACL, b, m[i].n + 4, now)); else put(2, BTV_ACL, b, m[i].n + 4, 1);
+		run(5);
+		if (!m[i].down) { CHECK(svc.nacl == m[i].n + 4); uint8_t d[64]; memcpy(d, svc.data, svc.nacl); if (i == 3) d[20] = b[20]; CHECK(!memcmp(d, b, svc.nacl)); }
+	}
+	return (char)svc.data[20];
+}
+static void t_narrow(void)
+{
+	static const uint8_t lacks[] = { 0, 1, 20, 32, 46 }, phone[6] = { 1, 2, 3, 4, 5, 6 };
+	#define UP() do { open_up(); if (v.maker) maker_start(); else service_start(); link_up(&chip, 0, false, phone); run(5); } while (0)
 	for (unsigned i = 0; i < sizeof lacks; i++) {
-		maker_begin("which look"); chip.lacks = lacks[i];
-		CHECK(!btv_look(&v, revision, 6));                              /* nothing known yet: no */
-		plug(); run(500); CHECK(btv_known(&v));
-		CHECK(btv_look(&v, revision, 6) == (i ? 0 : revision) && !btv_look(&v, revision, 0) && !btv_look(&v, 0, 6));
-		if (!i) continue;
-		btv_maker(&v, btv_look(&v, revision, 6)); watch = NULL;         /* as the kext does it, before our device is there */
-		BTV(btv_host_open(&v, now)); service_start();
-		call_up(0x47, 0, 2); CHECK(!btv_wide(&v) && !svc.dead);
+		maker_begin("who can't carry 16 kHz"); chip.lacks = lacks[i]; UP();
+		CHECK(offered(0x40) == (i ? '1' : '2') && notes[BTV_N_NARROW] == !!i && !svc.dead);
+		ends(0x40); run(5); link_up(&chip, 0, false, phone); run(5);            /* the same number, a new connection: nothing is left of the old one */
+		uint8_t o[] = "\x40\x20\x13\0\x0f\0\x41\0\x2b\xef\x17" "AT+BAC=1,2\r" "\x77"; o[4] = 15; o[10] = 23; put(2, BTV_ACL, o, 23, 1); run(5); CHECK(svc.data[20] == '2');
+		CHECK(offered(0x40) == (i ? '1' : '2'));
+		begin("who can't carry 16 kHz, plain look", true); chip.lacks = lacks[i]; UP(); CHECK(offered(0x40) == '2' && !notes[BTV_N_NARROW]);
 	}
-	/* another adapter in its place: asked again once it is ready */
-	maker_begin("which look, the next one"); plug(); run(500); CHECK(btv_look(&v, revision, 6) == revision);
-	pull(); chip_new(&chip, true, 0x77); chip.lacks = 20; plug(); run(500); CHECK(!btv_look(&v, revision, 6));
-	/* an adapter the service met in the maker look keeps it, also when it answers differently from then on (other firmware): the same address in the plain look ends Bluetooth until the next start */
-	for (int opened = 0; opened < 2; opened++) {
-		maker_begin("which look, the same one again"); plug(); run(500); CHECK(btv_look(&v, revision, 6) == revision);
-		if (opened) BTV(btv_host_open(&v, now));
-		BTV(btv_host_close(&v, now)); pull(); chip_new(&chip, true, 0x10); chip.lacks = 1; plug(); run(500);
-		CHECK(btv_look(&v, revision, 6) == (opened ? revision : 0) && btv_look(&v, revision, 0) == (opened ? revision : 0) && !btv_look(&v, 0, 6));
-		for (uint8_t id = 0x50; opened && id < 0x80; id += 0x10) {      /* others are asked as ever, and the first isn't forgotten over them */
-			pull(); chip_new(&chip, true, id); chip.lacks = 1; plug(); run(500); CHECK(!btv_look(&v, revision, 6));
-			pull(); chip_new(&chip, true, id); plug(); run(500); CHECK(btv_look(&v, revision, 6) == revision);
-			BTV(btv_host_open(&v, now)); BTV(btv_host_close(&v, now));
-			pull(); chip_new(&chip, true, id); chip.lacks = 1; plug(); run(500); CHECK(btv_look(&v, revision, 6) == revision);
-			pull(); chip_new(&chip, true, 0x10); chip.lacks = 1; plug(); run(500); CHECK(btv_look(&v, revision, 6) == revision);
-		}
-		btv_maker(&v, 0); pull(); chip_new(&chip, true, 0x30); plug(); run(500); BTV(btv_host_open(&v, now)); BTV(btv_host_close(&v, now));      /* met in the plain look: nothing to keep */
-		pull(); chip_new(&chip, true, 0x30); chip.lacks = 1; plug(); run(500); CHECK(!btv_look(&v, revision, 6));
+	maker_begin("no USB setting for 16 kHz"); BTV(btv_no_wide(&v, true)); UP(); CHECK(offered(0x40) == '1');
+	/* another adapter in its place: what counts is the one that is there */
+	for (int first = 0; first < 2; first++) {
+		maker_begin("16 kHz, another adapter"); chip.lacks = first ? 20 : 0; UP(); CHECK(offered(0x40) == (first ? '1' : '2'));
+		pull(); run(500); chip_new(&chip, true, 0x77); chip.lacks = first ? 0 : 20; plug(); run(3000); CHECK(!svc.dead);
+		link_up(&chip, 0, false, phone); run(5); CHECK(offered(0x40) == (first ? '2' : '1'));
 	}
-	begin("which look, no features", true); chip.sick_op = 0x1003; chip.sick = UNKNOWN; plug(); run(500); CHECK(!btv_look(&v, revision, 6));
+	/* a link of Bluetooth LE is none of this */
+	maker_begin("16 kHz, LE"); chip.lacks = 20; UP(); CHECK(cmd(0x200d, "60003000000109080706050400180028000000480000000000") == 0); link_up(&chip, 1, true, (const uint8_t[6]){ 9, 8, 7, 6, 5, 4 }); run(5); CHECK(offered(0x41) == '2' && offered(0x40) == '1');
+	#undef UP
 }
 
 int main(int argc, char **argv)
@@ -1555,7 +1560,7 @@ int main(int argc, char **argv)
 	t_ends(); t_sleeps(); t_spared(); t_rules();
 	t_mad();
 	t_reopen();
-	t_call(); t_voice(); t_look(); t_maker(); t_kind24(); t_maker_random(rounds);
+	t_call(); t_voice(); t_narrow(); t_maker(); t_kind24(); t_maker_random(rounds);
 	t_random(rounds);
 	forget(0); forget(1); forget(2);
 	printf("btv: %lu checks\n", checks);

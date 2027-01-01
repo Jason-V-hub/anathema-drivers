@@ -12,6 +12,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "bac.h"
 #include "msbc.h"
 
 #ifdef __cplusplus
@@ -35,6 +36,7 @@ enum btv_note {
 	BTV_N_FULL,             /* a setting or command more than we can keep; value: opcode */
 	BTV_N_TOLD,             /* the service was sent a Hardware Error; value: its code */
 	BTV_N_RESTART,          /* restart() was asked for; value: ms until the next try */
+	BTV_N_NARROW,           /* a headset's offer of 16 kHz kept from the service; value: codecs taken out */
 };
 
 /* A voice connection, counted at the service's side: what it got and gave, and who ended it. ms since the start; `_pause` is the longest time without a
@@ -86,7 +88,7 @@ struct btv {
 	uint8_t fetch;                  /* the constant answers have to be asked for */
 	uint8_t addr_set, own;          /* the chip was given a random address of ours; the next step of doing so, or 0 */
 	uint8_t known;
-	uint8_t met[2][6], met_n;    /* adapters the service met in the maker look: the first and the latest. Only a new start of macOS forgets them */
+	uint8_t no_wide, narrow;        /* no USB setting for a call in 16 kHz; the chip can't carry one, and headsets don't offer it */
 	uint16_t silent, mute[BTV_MUTE]; uint8_t mute_at;       /* the command it fell silent over last; those that are not sent any more */
 	uint64_t clean_at;              /* its last reset, when it was told nothing since that a reset would undo (0: it was) */
 	uint64_t doubt;                 /* it left a command without an answer and showed no life since: when to ask it (0: no doubt) */
@@ -96,7 +98,7 @@ struct btv {
 	struct { uint8_t cmd[BTV_CMD]; uint16_t n; uint8_t mine, ended, again; uint64_t until; } fl;   /* sent, not answered */
 	struct { uint8_t cmd[BTV_CMD]; uint16_t n; uint64_t at; } q[BTV_QUEUE];
 	uint8_t qat, qn;
-	struct btv_conn { uint16_t handle; uint8_t type, addr[6]; uint16_t out; uint8_t wide; struct btv_voice voice; } conn[BTV_CONNS];  /* wide: a call in 16 kHz: 1 coded here, 2 the coder is taken */
+	struct btv_conn { uint16_t handle; uint8_t type, addr[6]; uint16_t out; uint8_t wide; struct btv_voice voice; struct bac bac; } conn[BTV_CONNS];  /* wide: a call in 16 kHz: 1 coded here, 2 the coder is taken */
 	struct btv_pend { uint16_t op; uint8_t addr[6], type, real; uint64_t at, until; } pend[BTV_PENDS];
 	uint8_t le_create[BTV_CMD];     /* the LE connection asked for, to ask a chip that comes back again */
 	uint16_t le_create_n;
@@ -131,16 +133,12 @@ bool btv_wide(const struct btv *v);
 /* which setting of a chip's sound interface (number 1) such a call goes over, from its configuration descriptor, and the bytes for btv_piece().
  * 0: none is of use */
 uint8_t btv_voice_setting(const uint8_t *config, uint32_t len, uint8_t *bytes);
-/* The revision for btv_maker() with the adapter that is there: `wanted`, or 0, the plain look, if it can't carry calls in 16 kHz. In the maker look macOS
- * asks for these only and never falls back (12-31), so a call would fail; in the plain look it offers the headset telephone quality, which every
- * adapter carries. Ask once btv_known(), and again after BTV_N_READY. `setting`: from btv_voice_setting().
+/* Can the adapter carry calls in 16 kHz? In the maker look macOS asks for nothing else once a headset offers them, and never falls back (12-31). With an adapter that
+ * can't, no headset offers them, see bac.h: then macOS makes an ordinary call in telephone quality, which every adapter carries. None of this outside the maker look.
  * It can if it says so itself, all of: the command Setup Synchronous Connection, and the features transparent synchronous data (19), EV3 packets (31) and
- * eSCO at 2 Mb/s (45: macOS allows 2-EV3 only), and a USB setting that carries it. No answer, a refused one or one bit missing: it can't. An adapter
- * that says yes and then refuses such a call is not noticed here.
- * An adapter the service has met in the maker look keeps it, whatever is known of it now. The service notes the address of the first one as the one built in,
- * and never changes that; in the plain look the same address is an error to it ("same address as the internal module"), and from then on it takes no adapter
- * in the plain look at all, until the next start (seen in 26C62, 12-31) */
-uint8_t btv_look(const struct btv *v, uint8_t wanted, uint8_t setting);
+ * eSCO at 2 Mb/s (45: macOS allows 2-EV3 only), and a USB setting that carries it, which only the caller knows: `none`, before btv_chip_ready(), if
+ * btv_voice_setting() found none. An adapter that says yes and then refuses such a call is not noticed here */
+void btv_no_wide(struct btv *v, bool none);
 /* the service took our device, or let it go. After close nothing goes to_host, and nothing from before shows after open */
 void btv_host_open(struct btv *v, uint64_t now);
 void btv_host_close(struct btv *v, uint64_t now);

@@ -1327,6 +1327,15 @@ DEEP static void done(struct btv *v, bool status, uint8_t *ret, uint32_t n)
 		fail(v);
 }
 
+/* can the adapter carry a call in 16 kHz? See btv_no_wide() */
+static bool carries(const struct btv *v)
+{
+	uint32_t i = st_find(&v->told_c, 0x1003, NULL, 0, 0);
+	if (v->no_wide || i == NONE || !supported(v, find(0x0428)->bit))
+		return false;
+	const uint8_t *f = v->told_c.b + i + 5;
+	return f[2] & 0x08 && f[3] & 0x80 && f[5] & 0x20;
+}
 /* gives the chip its next command, if it wants one. True: one was sent */
 static bool pump(struct btv *v)
 {
@@ -1339,6 +1348,7 @@ static bool pump(struct btv *v)
 			if (step(v))
 				return true;
 			v->state = READY;
+			v->narrow = v->maker && !carries(v);
 			v->ours = 0;
 			v->advert_at = 0;
 			if (v->up_at)
@@ -1491,6 +1501,7 @@ static void call(struct btv *v, uint16_t h)
 	msbc_start(&v->call, v->piece ? v->piece : 24, v->now, coded, v);
 }
 void btv_piece(struct btv *v, uint8_t bytes) { v->piece = bytes; }
+void btv_no_wide(struct btv *v, bool none) { v->no_wide = none; }
 bool btv_wide(const struct btv *v)
 {
 	for (int i = 0; i < BTV_CONNS; i++)
@@ -1763,6 +1774,11 @@ static void whole(struct btv *v, int kind, bool up, uint8_t *b, uint32_t n)
 	struct btv_conn *k = conn(v, le16(b));
 	if (!k || (k->type == T_SCO) != (kind == BTV_SCO) || v->state != READY)
 		return;                                 /* the connection ended while it was on its way */
+	if (v->narrow && k->type == T_ACL) {
+		uint32_t taken = bac_acl(&k->bac, up, b, n);
+		if (taken)
+			note(v, BTV_N_NARROW, taken);
+	}
 	if (up) {
 		v->doubt = 0;
 		if (kind == BTV_SCO) {
@@ -1839,41 +1855,6 @@ void btv_init(struct btv *v, const struct btv_ops *ops, void *ctx)
 
 void btv_maker(struct btv *v, uint8_t revision) { v->maker = revision; }
 
-/* the adapter's own address as it gave it, or NULL */
-static const uint8_t *address(const struct btv *v)
-{
-	uint32_t i = st_find(&v->told_c, 0x1009, NULL, 0, 0);
-	return i == NONE ? NULL : v->told_c.b + i + 5;
-}
-static bool was_met(const struct btv *v)
-{
-	const uint8_t *a = address(v);
-	for (int i = 0; a && i < v->met_n; i++)
-		if (!memcmp(v->met[i], a, 6))
-			return true;
-	return false;
-}
-static void meet(struct btv *v)
-{
-	const uint8_t *a = address(v);
-	if (!v->maker || !a || was_met(v))
-		return;
-	memcpy(v->met[v->met_n ? 1 : 0], a, 6);
-	if (v->met_n < 2)
-		v->met_n++;
-}
-
-uint8_t btv_look(const struct btv *v, uint8_t wanted, uint8_t setting)
-{
-	if (wanted && was_met(v))
-		return wanted;
-	uint32_t i = st_find(&v->told_c, 0x1003, NULL, 0, 0);
-	if (!wanted || !setting || i == NONE || !supported(v, find(0x0428)->bit))
-		return 0;
-	const uint8_t *f = v->told_c.b + i + 5;
-	return f[2] & 0x08 && f[3] & 0x80 && f[5] & 0x20 ? wanted : 0;
-}
-
 void btv_host_close(struct btv *v, uint64_t now)
 {
 	v->now = now;
@@ -1903,7 +1884,6 @@ void btv_host_open(struct btv *v, uint64_t now)
 	v->now = now;
 	v->open = 1;
 	v->changed = 0;                                 /* this one was told nothing yet */
-	meet(v);
 }
 
 void btv_host(struct btv *v, int kind, const uint8_t *b, size_t len, uint64_t now)
