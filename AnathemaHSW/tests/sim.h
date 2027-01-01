@@ -34,6 +34,7 @@ struct Sim {
 	bool mute = false;                              // the chip's word on its directory at a change of client is lost
 	bool inBatch = false, dead = false, verbose = false, resetWorks = true, wakes = true, resetting = false;
 	// reads of the ring's registers that say something else than the register does: one in wildIn, until wildUntil; the chip itself is well
+	uint32_t napIn = 0; uint64_t napNs = 0, napSeed = 1;     // one register read in napIn takes that long: the host lets the VM stand, or macOS the thread
 	uint32_t wildIn = 0, wildKind = 0; uint64_t wildFrom = 0, wildUntil = ~0ull, wilds = 0, wildSeed = 1;       // kind 0: any number, 1: 0, 2: all ones, 3: the answer before, 4: what it says is right, but what is written is lost
 	uint32_t wildLast = 0; bool wildAll = false, duped = false;             // wildAll: every register, not only the ring's, and what is written is lost. duped: it may believe the engine awake until it wakes it itself
 	uint32_t wild(uint32_t r, uint32_t v)
@@ -261,7 +262,7 @@ struct Sim {
 	{
 		HgtOps o;
 		o.ctx = this;
-		o.rd = [](void *c, uint32_t r) { Sim *s = (Sim *)c; const bool deaf = s->wildIn && s->wildAll && s->t >= s->wildFrom && s->t <= s->wildUntil; s->duped |= deaf; return s->wild(r, deaf && s->wildKind != 4 ? 0 : s->rd(r)); };
+		o.rd = [](void *c, uint32_t r) { Sim *s = (Sim *)c; if (s->napIn && ((s->napSeed = s->napSeed * 6364136223846793005ull + 1442695040888963407ull) >> 33) % s->napIn == 0) s->t += s->napNs; const bool deaf = s->wildIn && s->wildAll && s->t >= s->wildFrom && s->t <= s->wildUntil; s->duped |= deaf; return s->wild(r, deaf && s->wildKind != 4 ? 0 : s->rd(r)); };
 		o.wr = [](void *c, uint32_t r, uint32_t v) { Sim *s = (Sim *)c; if (!s->wildIn || !s->wildAll || s->t < s->wildFrom || s->t > s->wildUntil) s->wr(r, v); };
 		o.now = [](void *c) { Sim *s = (Sim *)c; s->step(); return s->t += 200; };     // the chip works on, looked at or not
 		o.delay = [](void *c, uint32_t us) { Sim *s = (Sim *)c; s->t += us * 1000ull; for (int i = 0; i < 32; i++) s->step(); };

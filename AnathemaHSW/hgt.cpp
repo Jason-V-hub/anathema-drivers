@@ -86,10 +86,11 @@ void barrier() { __asm__ volatile("mfence" ::: "memory"); }
 bool until(Hgt *h, uint32_t r, uint32_t mask, uint32_t want, uint32_t us)      // it has to say so twice in a row, see steady()
 {
 	uint64_t end = h->ops.now(h->ops.ctx) + us * 1000ull;
+	int more = 16;                                          // looks after the time is up. A single one isn't enough: the time may have gone by in a few looks (the VM or the thread stood), and that one may be odd
 	for (bool once = false;;) {
-		bool late = h->ops.now(h->ops.ctx) > end;           // read once more after the time is up
+		bool late = h->ops.now(h->ops.ctx) > end;
 		if ((rd(h, r) & mask) == want) { if (once) return true; once = true; continue; }
-		if (late) return false;
+		if (late && !more--) return false;
 		once = false;
 		h->ops.delay(h->ops.ctx, 1);
 	}

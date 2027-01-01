@@ -15,6 +15,7 @@
 
 #define NVC_DOUBT_MS 1000u          /* so long is the card asked before it is given up */
 #define NVC_DOUBT_STEP_MS 50u       /* the longest wait between two questions; they begin at 1 ms */
+#define NVC_DOUBT_MORE 6u           /* questions after that time, 63 ms: it may have gone by between two of them (the VM or the thread stood) */
 #define NVC_DOUBT_SLOW_NS 20000u    /* an answer takes about 1 us; the shortest PCIe time limit is 50 us */
 #define NVC_DOUBT_MANY 30u          /* so many lost reads within a minute: the card is no use either */
 #define NVC_DOUBT_ALL_MS 3000u      /* or so long without an answer within a minute, all together: the desktop stands still in that time */
@@ -105,7 +106,7 @@ static inline uint32_t nvc_doubt_ones(struct nvc_doubt *d, uint32_t reg, uint32_
 {
     const uint64_t t = d->now(d->ctx);
     const uint32_t id = d->ask(d->ctx);
-    uint32_t v = ones, tries = 1, wait = 1, ms, limit;
+    uint32_t v = ones, tries = 1, wait = 1, more = NVC_DOUBT_MORE, ms, limit;
     uint64_t t0 = t - took_ns, asked;
     int what = NVC_SAY_ANSWERS;
     if (id == d->id && took_ns < NVC_DOUBT_SLOW_NS) return ones;            /* by far the most: a register that holds all ones */
@@ -132,14 +133,18 @@ static inline uint32_t nvc_doubt_ones(struct nvc_doubt *d, uint32_t reg, uint32_
             tries++;
             if (d->ask(d->ctx) == d->id && nvc_doubt_again(d, reg, ones, again, arg, &v)) break;
             v = ones;
-            if (nvc_doubt_ms(t0, d->now(d->ctx)) >= limit) { what = NVC_SAY_GONE; break; }
+            if (nvc_doubt_ms(t0, d->now(d->ctx)) >= limit) {
+                if (!more) { what = NVC_SAY_GONE; break; }
+                if (more-- == NVC_DOUBT_MORE) wait = 1;
+            }
             d->sleep(d->ctx, wait);
             wait = wait * 2 > NVC_DOUBT_STEP_MS ? NVC_DOUBT_STEP_MS : wait * 2;
         }
     }
     ms = nvc_doubt_ms(t0, d->now(d->ctx));
     if (ms > d->longest_ms) d->longest_ms = ms;
-    if (nvc_doubt_count(d, d->now(d->ctx), ms) && what != NVC_SAY_GONE) { what = NVC_SAY_TOO_MANY; v = ones; }
+    /* never more than it is asked for: the rest the VM or the thread stood, which says nothing about the card */
+    if (nvc_doubt_count(d, d->now(d->ctx), ms > NVC_DOUBT_MS ? NVC_DOUBT_MS : ms) && what != NVC_SAY_GONE) { what = NVC_SAY_TOO_MANY; v = ones; }
     __atomic_store_n(&d->state, what == NVC_SAY_GONE || what == NVC_SAY_TOO_MANY ? NVC_CARD_GONE : NVC_CARD_WELL, __ATOMIC_RELEASE);
     d->unlock(d->ctx);
     d->say(d->ctx, what, reg, v, ms, tries);

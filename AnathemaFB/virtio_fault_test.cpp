@@ -14,7 +14,7 @@
 
 namespace kit {
 uint64_t now = 1000000000; int failAt, allocs, live, bad, spin; bool keep; unsigned lines;
-std::map<std::string, uint32_t> args; void (*idle)(); void (*freed)(void *, size_t);
+std::map<std::string, uint32_t> args; int standAt; uint64_t standNs; bool standClock; void (*stood)(); void (*idle)(); void (*freed)(void *, size_t);
 void broke(const char *what) { printf("FAIL: the driver %s\n", what); bad++; }
 bool may(const char *what)
 {
@@ -1141,13 +1141,122 @@ static void strayAnswers()
 	blobs = false;
 }
 
+// The VM is paused for longer than a wait's whole limit while the host has something to do for us, or only the thread stands still: nobody
+// may take that for a host that says nothing. The host needs 12 ms after the pause (QEMU asks its 3D side every 10 ms), the work itself 9 ms.
+static uint64_t backAt;
+static void serveBack() { if (kit::now >= backAt) serve(); }
+enum { W_ANSWER, W_BRIEF, W_ROOM, W_ROOM3D, W_PAGE, W_FENCE, W_PARK, W_KINDS };
+static const char *const waitName[] = {"an answer", "an answer after a silence", "room on the queue", "room for 3D", "a request page", "a fence", "rest before sleep"};
+static const double waitLimit[] = {2, 0.25, 2, 60, 2, 5, 5};
+static VReq *work(VGPU *g, uint32_t type, int kind)
+{
+	VReq *r = vgReqGet(g);
+	if (!r) return nullptr;
+	*(Hdr *)r->va = vgHdr(type);
+	r->reqLen = r->respLen = sizeof(Hdr); r->kind = kind;
+	if (vgPost(g, r)) return r;
+	vgReqPut(g, r);
+	return nullptr;
+}
+static bool waits(int what, FBHW &h, double *took)             // true: it got what it waited for
+{
+	VGPU *g = dev;
+	static volatile bool closing;
+	bool ok = false;
+	if (what == W_PARK) {
+		work(g, SUBMIT_3D, K_FENCE);
+		const uint64_t t = kit::now;
+		virtioSleep(&h);
+		ok = g->parked; *took = secs(t);
+		return ok;
+	}
+	IOLockLock(g->lock);
+	vgReap(g);
+	if (what == W_ROOM || what == W_ROOM3D) while (g->numFree >= (g->indirect ? 1 : 2)) if (!work(g, SUBMIT_3D, K_FENCE)) break;
+	std::vector<VReq *> mine;
+	if (what == W_PAGE) {
+		work(g, SUBMIT_3D, K_FENCE);
+		kit::keep = true; kit::failAt = -1;
+		while (VReq *r = g->freeReqs) { g->freeReqs = r->nextFree; mine.push_back(r); }
+	}
+	if (what == W_FENCE) { fencesDone = 0; work(g, SUBMIT_3D, K_FENCE); }
+	g->silent = what == W_BRIEF;
+	uint64_t t = kit::now;
+	if (what == W_ANSWER || what == W_BRIEF) {
+		VReq *r = work(g, SUBMIT_3D, K_SYNC);
+		t = kit::now;
+		ok = r && vgWait(g, r, 2000);
+		if (ok) vgReqPut(g, r);
+	} else if (what == W_FENCE) {
+		ok = waitUntil(g, 5000000000ull, &closing, [] { return fencesDone == 1; }) == kIOReturnSuccess;
+	} else if (what == W_PAGE) {
+		VReq *r = vgReqGet(g);
+		ok = r;
+		if (r) vgReqPut(g, r);
+	} else {
+		VReq *r = vgReqGet(g);
+		*(Hdr *)r->va = vgHdr(SUBMIT_3D);
+		r->reqLen = r->respLen = sizeof(Hdr); r->kind = what == W_ROOM ? K_ASYNC : K_FENCE;
+		t = kit::now;
+		ok = vgPost(g, r);
+		if (!ok) vgReqPut(g, r);
+	}
+	*took = secs(t);
+	for (VReq *r : mine) vgReqPut(g, r);
+	kit::failAt = 0; kit::keep = false;
+	IOLockUnlock(g->lock);
+	return ok;
+}
+static void paused()
+{
+	for (int what = 0; what < W_KINDS; what++) for (int how = 0; how < 4; how++) {         // 0: the VM stands, 1: the thread, 2: nothing stands, the host is silent for good, 3: the VM, and soon after once more
+		int lost = 0, tried = 0; double longest = 0;
+		for (int at = 1; at <= (how == 2 ? 1 : 8); at++) {
+			blobs = false; plug();
+			if (what == W_PARK) { pci.cfg[0xa1] = 0xc0; pci.cfg[0xc0] = 1; pci.cfg[0xc4] = PARK_NO_SOFT_RESET; }
+			FBHW h;
+			CHECK(beginServed(h) && virtioStart(&h), "start");
+			VGPU *g = dev;
+			kit::pass(20000000);
+			if (what == W_PARK) { g->cqOK = false; reg<uint64_t>(C_QDESC, g->qpa); }
+			backAt = 0; kit::idle = serveBack;
+			static bool again; again = how == 3;
+			kit::stood = [] { backAt = kit::now + 12000000; if (again) { again = false; kit::standAt = 3; } };
+			lateType = SUBMIT_3D; lateTimes = 1; lateNs = 9000000; lateSince = 0;
+			if (how == 2) answers = false; else { kit::standClock = how == 1; kit::standNs = 61000000000ull; kit::standAt = at; }
+			double took = 0;
+			const bool ok = waits(what, h, &took);
+			tried++; lost += !ok;
+			if (took > longest) longest = took;
+			if (how == 2) CHECK(!ok && took >= waitLimit[what] && took < waitLimit[what] + 0.1, "%s: a silent host, %s after %.3f s", waitName[what], ok ? "not noticed" : "given up", took);
+			kit::standAt = 0; kit::idle = serve; lateTimes = 0; answers = true;
+			end(h);
+		}
+		if (how == 2) printf("  %-28s a silent host is given up after %.3f s\n", waitName[what], longest);
+		else CHECK(!lost, "%s: %s stood still for a minute: given up in %d of %d", waitName[what], how == 1 ? "the thread" : how ? "the VM twice" : "the VM", lost, tried);
+	}
+	// a program's own short limit ends on time, and 0 is one look without a sleep
+	blobs = false; plug();
+	FBHW h;
+	CHECK(beginServed(h) && virtioStart(&h), "start");
+	static volatile bool closing;
+	for (uint64_t ns : {0ull, 1000000ull, 500000000ull}) {
+		IOLockLock(dev->lock);
+		const uint64_t t = kit::now;
+		const IOReturn rc = waitUntil(dev, ns, &closing, [] { return false; });
+		IOLockUnlock(dev->lock);
+		CHECK(rc == kIOReturnTimeout && kit::now - t >= ns && kit::now - t < ns + 10000, "a limit of %llu us took %llu us", (unsigned long long)ns / 1000, (unsigned long long)(kit::now - t) / 1000);
+	}
+	end(h);
+}
+
 int main(int argc, char **argv)
 {
 	const char *only = argc > 1 ? argv[1] : "";
 	struct { const char *n; std::function<void()> f; } t[] = {
 		{"works", [] { works(false); works(true); }}, {"gone", goneAfterWake}, {"doorbell", oddDoorbell}, {"region", oddRegion}, {"unfinished", unfinishedWork},
 		{"failedstart", failedStart}, {"silent", [] { silent(false); silent(true); }}, {"lostone", lostOne}, {"flip", flipOutlivesOutput},
-		{"stray", strayAnswers},
+		{"stray", strayAnswers}, {"paused", paused},
 		{"refused", [] { refusedMode(false); refusedMode(true); }}, {"cleared", [] { cleared(false); cleared(true); }}, {"late", late}, {"lateflip", [] { lateFlip(false); lateFlip(true); }}, {"latefull", [] { lateFull(false); lateFull(true); }},
 		{"hostgone", [] { for (int b = 0; b < 2; b++) { hostGone(b, false); hostGone(b, true); } }}, {"rates", rates}, {"monitors", monitors}, {"oddmonitors", oddMonitors}, {"asleep", asleep}, {"keeps", [] { keeps(true); keeps(false); }}, {"latewake", lateAfterWake}, {"lostawake", [] { lostAwake(1, true); lostAwake(5, false); lostAwake(40, false); lostAwake(5, false, 0); }}, {"nomem", noMemory}};
 	setvbuf(stdout, nullptr, _IOLBF, 0);

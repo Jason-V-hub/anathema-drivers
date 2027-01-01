@@ -225,6 +225,15 @@ int main(int argc, char **)
 		if (v || !fine) printf("  odd answers, kind %u%s, 1 in %u, seed %u: %s in turn %u after %lu ms, dead %d %d %d, hangs %llu, resets %llu\n", kind, all ? " everywhere" : "", in, seed, r.h->lost ? "given up" : fine ? "goes on" : "a program is out", turns, (r.s.t - t0) / 1000000, a->dead, b->dead, c->dead, (unsigned long long)r.h->st.hangs, (unsigned long long)r.h->st.resets);
 		CHECK(fine && !r.s.violations);
 	}
+	// One answer in 50 is odd and now and then a look takes 5 ms (the host lets the VM stand): a wait whose time is up after a single look must not take that look's word (HD 4600, 2027-01-01, fault
+	// "ring": a drawing program was ended for "left something running" while the engine stood at its end, idle)
+	for (uint32_t nap : {0u, 300u, 30u}) { uint32_t out = 0, turns = 0; for (uint32_t seed = 1; seed <= 24; seed++) {
+		Rig r(v); HgtSpace *a = open(r), *b = open(r); uint64_t q; Buf ca(r, a, 0x10000, 1), cb(r, b, 0x10000, 1);
+		ca.store(0x10800, 1); ca.go(&q); r.run(); cb.store(0x10800, 1); cb.go(&q); r.run();
+		r.s.wildKind = 0; r.s.wildSeed = seed * 104729; r.s.wildIn = 50; r.s.wildUntil = r.s.t + 6000000000ull; r.s.napIn = nap; r.s.napNs = 5000000; r.s.napSeed = seed * 7919;
+		bool failed = false; for (uint32_t i = 2; i < 300 && !failed; i++, turns++) { ca.store(0x10800, i); cb.store(0x10800, i); failed |= ca.go(&q) != 0; failed |= cb.go(&q) != 0; r.run(); failed |= ca.p()[512] != i || cb.p()[512] != i; r.s.t += 2000000; }
+		out += failed || r.h->lost || a->dead || b->dead; CHECK(!r.s.violations);
+	} if (v || out) printf("  one odd answer in 50, one look in %u of 5 ms: a program ended in %u of 24 rounds, %u turns\n", nap, out, turns); CHECK(!out); }
 	for (uint32_t kind : {1u, 2u}) for (uint32_t ms : {0u, 2000u, 8000u}) {       // a job that never ends is stopped all the same, the silence doesn't count, and whoever waited goes on
 		Rig r(v); HgtSpace *a = open(r), *b = open(r); uint64_t q; Buf ca(r, a, 0x10000, 1), cb(r, b, 0x10000, 1);
 		ca.put({MI(OP_BATCH_START, 0) | MI_BATCH_PPGTT, 0x10000}); ca.go(&q); const uint64_t t0 = r.s.t; hgtPump(r.h.get()); cb.store(0x10800, 2); cb.go(&q);

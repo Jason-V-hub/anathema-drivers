@@ -20,6 +20,7 @@
 // from a task that made its own reference to them (vm_remap, a memory entry), so a range of the host-visible region
 // goes to another blob only after the kernel has seen that no such reference exists ("what a client may keep", below).
 #include "virtio_gpu.h"
+#include "virtio_wait.h"
 #include "AnathemaVirtGPU.h"
 #include "../shared/screen_rights.h"
 #include "guest_account.h"
@@ -1453,31 +1454,6 @@ void vgMarksUnpublish(VGPU *g)
 	g->marks = nullptr;
 	s->terminate(kIOServiceSynchronous);
 	s->release();
-}
-
-// sleeps on the device's completion event until done() holds, the deadline passes, the client closes or the thread
-// is aborted. Under g->lock. Polls the queue as well (a lost interrupt costs 2 ms, not a hang).
-template <typename F> static IOReturn waitUntil(VGPU *g, uint64_t timeoutNs, volatile bool *closing, F done)
-{
-	uint64_t end = ~0ull;
-	if (timeoutNs != ~0ull) {
-		uint64_t abs;
-		nanoseconds_to_absolutetime(timeoutNs, &abs);
-		end = mach_absolute_time() + abs;
-		if (end < abs) end = ~0ull;
-	}
-	for (;;) {
-		vgReap(g);
-		if (done()) return kIOReturnSuccess;
-		if (*closing) return kIOReturnAborted;
-		uint64_t now = mach_absolute_time();
-		if (now >= end) return kIOReturnTimeout;
-		uint64_t step;
-		clock_interval_to_deadline(g->irqMode == VGPU_IRQ_POLL ? 200 : 2000, kMicrosecondScale, &step);
-		if (step > end) step = end;
-		if (IOLockSleepDeadline(g->lock, &g->event, step, THREAD_ABORTSAFE) == THREAD_INTERRUPTED)
-			return kIOReturnAborted;
-	}
 }
 
 // ---- the user client ----------------------------------------------------------------------------------------------

@@ -16,6 +16,7 @@ enum { WELL, UNTIL /* silent for some ms from the first read on */, FIRST_N /* t
 static struct fake {
     int kind; uint32_t n; uint32_t cost_us;     /* what a lost read takes */
     uint64_t now, first; uint32_t reads, port_reads; uint32_t value; int cannot_sleep;
+    uint32_t clocks, stand_at, nap_at, naps; uint64_t stand_ns, stood;    /* the VM or the thread stands for so long at that look at the clock, or in that sleep */
     uint32_t slept, locks; int locked, slept_locked, said, last; uint32_t say_ms, say_v;
 } f;
 static int lost(void)
@@ -23,7 +24,7 @@ static int lost(void)
     f.reads++;
     if (!f.first) f.first = f.now;
     switch (f.kind) {
-    case UNTIL: return f.now - f.first < f.n * 1000000ull;
+    case UNTIL: return f.now - f.first < f.n * 1000000ull + f.stood;
     case FIRST_N: return f.reads <= f.n;
     case EVERY_OTHER: return f.reads & 1;
     case ALWAYS: case RESET: return 1;
@@ -33,8 +34,8 @@ static int lost(void)
 static uint32_t get(uint32_t v) { if (lost()) { f.now += f.cost_us * 1000ull; return ONES; } f.now += 1000; return v; }
 static uint32_t ask(void *c) { (void)c; if (f.kind == RESET && f.reads > 5) { f.now += 1000; return 0x0badf00d; } return get(ID); }
 static uint32_t reg_read(void *a) { (void)a; f.port_reads++; return get(f.value); }
-static uint64_t now(void *c) { (void)c; return f.now; }
-static void nap(void *c, uint32_t ms) { (void)c; f.now += ms * 1000000ull; f.slept += ms; if (f.cannot_sleep) { puts("doubtcheck: FAILED, slept where it can't"); exit(1); } }
+static uint64_t now(void *c) { (void)c; if (++f.clocks == f.stand_at) f.now += f.stood = f.stand_ns; return f.now; }
+static void nap(void *c, uint32_t ms) { (void)c; f.now += ms * 1000000ull; f.slept += ms; if (++f.naps == f.nap_at) f.now += f.stood = f.stand_ns; if (f.cannot_sleep) { puts("doubtcheck: FAILED, slept where it can't"); exit(1); } }
 static int may(void *c) { (void)c; return !f.cannot_sleep; }
 static void lk(void *c) { (void)c; f.locked++; f.locks++; }
 static void ul(void *c) { (void)c; f.locked--; }
@@ -118,10 +119,29 @@ int main(void)
     /* one lost read goes on with all ones by the old rule: a value that isn't there */
     fresh(FIRST_N, 1, 48000); CHECK(reg_read(0) == ONES, "the fake"); 
 
+    /* the VM or the thread stands for 10 s in the middle of it, at any point: the card had no more time to answer than
+     * before, or nobody looked. That time doesn't shorten the fake's silence */
+    { uint32_t at, kind, n, gone = 0, all = 0;
+      for (kind = 0; kind < 2; kind++) for (n = 1; n <= 50; n += 7) for (at = 1; at <= 12; at++) {
+          fresh(UNTIL, n, 20);
+          if (kind) f.nap_at = at; else f.stand_at = at;
+          f.stand_ns = 10000000000ull;
+          v = rd(0x1000); all++;
+          if (v != 0x1234 || d.state != NVC_CARD_WELL) gone++;
+          CHECK(nvc_doubt_spent(&d, f.now) <= NVC_DOUBT_MS, "the time it stood counts against the card: %u ms", nvc_doubt_spent(&d, f.now));
+      }
+      CHECK(!gone, "a card that answers again was given up in %u of %u cases, because the VM stood for 10 s", gone, all);
+      printf("  %-34s given up in %u of %u cases\n", "the VM stands for 10 s", gone, all); }
+    /* and one that is gone is noticed all the same, however often it stands */
+    fresh(ALWAYS, 0, 20); f.stand_at = 4; f.stand_ns = 10000000000ull; rd(0x1000);
+    CHECK(d.state == NVC_CARD_GONE && f.reads <= 20 && f.slept <= 100, "gone, and the VM stood: state %d, %u reads, %u ms asleep", d.state, f.reads, f.slept);
+    fresh(ALWAYS, 0, 20); rd(0x1000);
+    CHECK(d.state == NVC_CARD_GONE && f.now - f.first >= 1000000000ull && f.now - f.first < 1150000000ull, "gone, all ones at once: %llu ms", (unsigned long long)(f.now - f.first) / 1000000);
+
     /* never again: given up once, after the limit, and nothing touches the bus from then on */
     fresh(ALWAYS, 0, 48000); v = rd(0x1000);
     CHECK(v == ONES && d.state == NVC_CARD_GONE && f.last == NVC_SAY_GONE, "never: 0x%x state %d", v, d.state);
-    CHECK(f.now - f.first >= 1000000000ull && f.now - f.first < 1200000000ull, "never: %llu ms", (unsigned long long)(f.now - f.first) / 1000000);
+    CHECK(f.now - f.first >= 1000000000ull && f.now - f.first < 1450000000ull, "never: %llu ms", (unsigned long long)(f.now - f.first) / 1000000);
     printf("  %-34s given up after %u ms, %u reads\n", "never again", f.say_ms, f.reads);
     i = f.reads; f.kind = WELL; for (v = 0; v < 100; v++) if (rd(0x2000 + v * 4) != ONES || nvc_doubt_gate(&d)) break;
     CHECK(v == 100 && f.reads == i && f.said == 1, "after giving up: %u reads, %d lines", f.reads - i, f.said);
@@ -152,7 +172,7 @@ int main(void)
     fresh(FIRST_N, 0, 48000);
     for (i = 0; i < 100 && d.state == NVC_CARD_WELL; i++) { f.kind = UNTIL; f.first = 0; f.n = 800; rd(0x1000); f.now += 1000000000; }
     CHECK(i == 4, "given up at doubt %u of 0.8 s", i);
-    { uint32_t sum = 0, k; for (k = 0; k < NVC_DOUBT_MANY; k++) sum += d.cost[k]; CHECK(sum <= 3300, "%u ms without an answer in a minute", sum); printf("  doubts of 0.8 s, one a second: given up at number %u, %u ms in all\n", i, sum); }
+    { uint32_t sum = 0, k; for (k = 0; k < NVC_DOUBT_MANY; k++) sum += d.cost[k]; CHECK(sum <= 3400, "%u ms without an answer in a minute", sum); printf("  doubts of 0.8 s, one a second: given up at number %u, %u ms in all\n", i, sum); }
     fresh(FIRST_N, 0, 48000);
     for (i = 0; i < 200 && d.state == NVC_CARD_WELL; i++) { f.kind = UNTIL; f.first = 0; f.n = 800; rd(0x1000); f.now += 61000000000ull; }
     CHECK(i == 200 && d.doubts == 200, "one a minute: %u", i);
