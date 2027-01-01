@@ -78,4 +78,63 @@ xtx_blank_recheck(const struct xtx_blank_snapshot *before, const struct xtx_blan
 	return before != latest && xtx_blank_compare(before, after, 1) == XTX_BLANK_OBSERVED &&
 	    xtx_blank_compare(after, latest, 0) == XTX_BLANK_OBSERVED;
 }
+
+/* An offline join. Tags must be recorded at capture, never supplied from
+ * the other stream during comparison. Session identifies a boot and an
+ * uninterrupted observation interval. Device distinguishes PCI functions,
+ * including two boards of one model. Sequence starts at one. */
+struct xtx_blank_record {
+	uint64_t session, device, sequence;
+	struct xtx_blank_snapshot display;
+};
+
+struct xtx_memory_record {
+	uint64_t session, device, sequence;
+	uint64_t owner, epoch, desktop_owner;
+	struct xtx_offscreen_sample sample;
+};
+
+static inline int
+xtx_blank_matches(const struct xtx_blank_record *r, const struct xtx_memory_record *m)
+{
+	if (!r || !m) return 0;
+	const struct xtx_blank_snapshot *d = &r->display;
+	const struct xtx_offscreen_sample *s = &m->sample;
+	struct xtx_guard_plan plan;
+	if (r->session != m->session || r->device != m->device || r->sequence != m->sequence ||
+	    d->owner != m->owner || d->epoch != m->epoch || d->desktop_owner != m->desktop_owner ||
+	    s->valid != 1 || !s->memory.boot_fb_bytes || s->memory.bar0_bytes < s->memory.vram_bytes ||
+	    (s->state.fb_base | s->state.fb_top | s->state.fb_offset) > 0xffffffu)
+		return 0;
+	/* Recheck the decoded fields against the original raw pipe words.
+	 * An old valid bit, even on two identical records, is insufficient. */
+	for (unsigned n = 0; n < XTX_PIPES; ++n) {
+		const struct xtx_guard_pipe *p = &s->state.pipe[n];
+		if (d->controls.hubp[n] != s->controls.hubp[n] || d->controls.otg[n] != s->controls.otg[n] ||
+		    p->blank != 1 || p->running || p->timing != ((s->controls.hubp[n] >> 4) & 15u))
+			return 0;
+	}
+	return !xtx_control_issue(&s->controls) &&
+	    xtx_guard_make_plan(&s->state, &s->memory, &plan) == XTX_GUARD_OK &&
+	    !plan.boot_fb_here && !plan.lit && !plan.keep_bytes && !plan.training_overlap;
+}
+
+/* The initial missing request is an offscreen refusal. Match the two
+ * later records only, with no gaps, duplicates or counter rollover.
+ * This checks consistency, not origin or elapsed time. No permission. */
+static inline int
+xtx_blank_correlated(const struct xtx_blank_record *a, const struct xtx_blank_record *b,
+    const struct xtx_blank_record *c, const struct xtx_memory_record *second,
+    const struct xtx_memory_record *third)
+{
+	if (!a || !b || !c || !second || !third || !a->session || !a->device ||
+	    a->session != b->session || a->session != c->session ||
+	    a->device != b->device || a->device != c->device ||
+	    !a->sequence || a->sequence > UINT64_MAX - 2 ||
+	    b->sequence != a->sequence + 1 || c->sequence != a->sequence + 2)
+		return 0;
+	return xtx_blank_recheck(&a->display, &b->display, &c->display) &&
+	    xtx_blank_matches(b, second) && xtx_blank_matches(c, third) &&
+	    xtx_offscreen_stable(&second->sample, &third->sample);
+}
 #endif

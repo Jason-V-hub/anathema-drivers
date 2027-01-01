@@ -1025,6 +1025,129 @@ blank_recheck_changes(struct xtx_blank_snapshot b)
 	assert(!xtx_blank_recheck(&a, &b, &c));
 }
 
+/* Two independent successful offscreen captures must match the two
+ * post-transition display records. Never infer a match from validity. */
+static void
+paired_records(struct xtx_blank_snapshot after)
+{
+	struct xtx_blank_record a, b, c, r;
+	struct xtx_memory_record second, third, x, y;
+	card(HIGH_BAR);
+	memory.bar0_bytes = 32768 * MIB;
+	memory.boot_fb = LOW_BAR;
+	b.session = 4; b.device = 5; b.sequence = 6; b.display = after;
+	a = b; --a.sequence;
+	a.display.controls.hubp[1] &= ~1u;
+	c = b; ++c.sequence;
+	for (unsigned i = 0; i < XTX_PIPES; ++i) {
+		*hubp(i, XTX_HUBP_CNTL) = after.controls.hubp[i];
+		*otg(i) = after.controls.otg[i];
+	}
+	memset(&second, 0, sizeof second);
+	second.session = 4; second.device = 5; second.sequence = 6;
+	second.owner = after.owner; second.epoch = after.epoch; second.desktop_owner = after.desktop_owner;
+	third = second; ++third.sequence;
+	assert(xtx_offscreen_capture(&second.sample, &io, &memory));
+	assert(xtx_offscreen_capture(&third.sample, &io, &memory));
+	assert(xtx_blank_correlated(&a, &b, &c, &second, &third));
+	assert(!xtx_blank_correlated(&a, &b, &c, &third, &second));
+	assert(!xtx_blank_correlated(&a, &b, &c, &second, &second));
+	x = second;
+	assert(!xtx_blank_correlated(&a, &b, &c, &second, &x));
+	assert(!xtx_blank_correlated(NULL, &b, &c, &second, &third));
+	assert(!xtx_blank_correlated(&a, NULL, &c, &second, &third));
+	assert(!xtx_blank_correlated(&a, &b, NULL, &second, &third));
+	assert(!xtx_blank_correlated(&a, &b, &c, NULL, &third));
+	assert(!xtx_blank_correlated(&a, &b, &c, &second, NULL));
+
+#define OTHER(field) do { \
+	x = second; y = third; ++x.field; ++y.field; \
+	assert(!xtx_blank_correlated(&a, &b, &c, &x, &third)); \
+	assert(!xtx_blank_correlated(&a, &b, &c, &second, &y)); \
+	assert(!xtx_blank_correlated(&a, &b, &c, &x, &y)); \
+} while (0)
+	OTHER(session); OTHER(device); OTHER(sequence);
+	OTHER(owner); OTHER(epoch); OTHER(desktop_owner);
+	OTHER(sample.valid);
+	for (unsigned n = 0; n < XTX_PIPES; ++n) {
+		OTHER(sample.controls.hubp[n]); OTHER(sample.controls.otg[n]);
+		OTHER(sample.state.pipe[n].blank); OTHER(sample.state.pipe[n].timing);
+		OTHER(sample.state.pipe[n].running);
+		/* Changes ignored by the individual offscreen predicate still
+		 * contradict the display record taken at that instant. */
+		x = second; y = third;
+		x.sample.controls.hubp[n] ^= 0x100u;
+		y.sample.controls.hubp[n] ^= 0x100u;
+		assert(!xtx_control_issue(&x.sample.controls) && !xtx_control_issue(&y.sample.controls));
+		assert(!xtx_blank_correlated(&a, &b, &c, &x, &y));
+		x = second; y = third;
+		x.sample.controls.otg[n] ^= 2u;
+		y.sample.controls.otg[n] ^= 2u;
+		assert(!xtx_control_issue(&x.sample.controls) && !xtx_control_issue(&y.sample.controls));
+		assert(!xtx_blank_correlated(&a, &b, &c, &x, &y));
+	}
+#undef OTHER
+	/* Both streams agree on the changed tags. The first display record
+	 * still belongs to a different device, boot or sequence. */
+	r = a; r.display = b.display;
+	assert(!xtx_blank_correlated(&r, &b, &c, &second, &third));
+	r = b; ++r.device; x = second; ++x.device;
+	assert(!xtx_blank_correlated(&a, &r, &c, &x, &third));
+	r = b; ++r.session; x = second; ++x.session;
+	assert(!xtx_blank_correlated(&a, &r, &c, &x, &third));
+	r = b; ++r.sequence; x = second; ++x.sequence;
+	assert(!xtx_blank_correlated(&a, &r, &c, &x, &third));
+	r = a; ++r.device;
+	assert(!xtx_blank_correlated(&r, &b, &c, &second, &third));
+	r = a; ++r.session;
+	assert(!xtx_blank_correlated(&r, &b, &c, &second, &third));
+	r = a; --r.sequence;
+	assert(!xtx_blank_correlated(&r, &b, &c, &second, &third));
+	r = c; ++r.sequence; y = third; ++y.sequence;
+	assert(!xtx_blank_correlated(&a, &b, &r, &second, &y));
+	r = c; ++r.device; y = third; ++y.device;
+	assert(!xtx_blank_correlated(&a, &b, &r, &second, &y));
+	r = c; ++r.session; y = third; ++y.session;
+	assert(!xtx_blank_correlated(&a, &b, &r, &second, &y));
+	/* Equal invalid memory views must not survive by agreeing. */
+#define UNSAFE(field, value) do { \
+	x = second; y = third; x.sample.field = y.sample.field = (value); \
+	assert(!xtx_blank_correlated(&a, &b, &c, &x, &y)); \
+} while (0)
+	x = second; y = third;
+	x.sample.memory.boot_fb = y.sample.memory.boot_fb = 0;
+	x.sample.memory.boot_fb_bytes = y.sample.memory.boot_fb_bytes = 0;
+	assert(!xtx_blank_correlated(&a, &b, &c, &x, &y));
+	UNSAFE(memory.boot_fb, HIGH_BAR);
+	UNSAFE(memory.bar0_bytes, 256 * MIB);
+	UNSAFE(memory.boot_fb_bytes, 0);
+	UNSAFE(memory.vram_bytes, 0);
+	UNSAFE(state.fb_base, 0x8600);
+	UNSAFE(state.fb_top, 0xfffffffeu);
+	UNSAFE(state.fb_offset, UINT32_MAX);
+#undef UNSAFE
+	x = second; x.sample.memory.boot_fb += 4096;
+	assert(xtx_blank_matches(&b, &x));
+	assert(!xtx_blank_correlated(&a, &b, &c, &x, &third));
+	x = second; x.sample.state.fb_offset++;
+	assert(xtx_blank_matches(&b, &x));
+	assert(!xtx_blank_correlated(&a, &b, &c, &x, &third));
+	a.sequence = UINT64_MAX - 2; b.sequence = second.sequence = UINT64_MAX - 1;
+	c.sequence = third.sequence = UINT64_MAX;
+	assert(xtx_blank_correlated(&a, &b, &c, &second, &third));
+	++a.sequence; ++b.sequence; ++second.sequence;
+	c.sequence = third.sequence = 0;
+	assert(!xtx_blank_correlated(&a, &b, &c, &second, &third));
+	a.sequence = 0; b.sequence = second.sequence = 1; c.sequence = third.sequence = 2;
+	assert(!xtx_blank_correlated(&a, &b, &c, &second, &third));
+	a.sequence = 5; b.sequence = second.sequence = 6; c.sequence = third.sequence = 7;
+	a.session = b.session = c.session = second.session = third.session = 0;
+	assert(!xtx_blank_correlated(&a, &b, &c, &second, &third));
+	a.session = b.session = c.session = second.session = third.session = 4;
+	a.device = b.device = c.device = second.device = third.device = 0;
+	assert(!xtx_blank_correlated(&a, &b, &c, &second, &third));
+}
+
 static void
 blank_contract(void)
 {
@@ -1085,6 +1208,7 @@ blank_contract(void)
 		}
 	}
 	blank_recheck_changes(b);
+	paired_records(b);
 	for (unsigned bit = 1; bit < 32; ++bit) {
 		a.clocks[0] ^= 1u << bit;
 		b = a;
