@@ -410,7 +410,7 @@ IOReturn amdFlipShow(FBHW *h, AnaScanoutFrame *f)
 	const bool wired = format && !f->addressFormat && !f->compression && f->md && f->md->prepare(kIODirectionOut) == kIOReturnSuccess;
 	IOReturn r = kIOReturnUnsupported;
 	IOLockLock(a->lock);
-	if (a->twinsOff && !a->dark && !a->p.off) a->twinsOff = !twinCall(a, 'lit ', 0);
+	if (a->twinsOff && !a->dark && (!a->p.off || a->hold)) a->twinsOff = !twinCall(a, 'lit ', 0);
 	if (wired && f->mdOffset < f->md->getLength() && screens(h)) {
 		Surface src = {f->md, f->mdOffset};
 		const FlipSource from = {&src, readSurface, f->md->getLength() - f->mdOffset};
