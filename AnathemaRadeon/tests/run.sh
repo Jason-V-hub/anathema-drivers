@@ -112,6 +112,7 @@ for t in prog spaces compute register stray again reggfx regcomp straygfx strayc
 done
 start killfine CEZ_FINE=1 "$P" sdma killnext
 for k in 0 1 2 3 4 5; do start nonsense$k CEZ_K=$k "$P" sdma nonsense; done
+start holderwake "$P" sdma holderwake
 for t in wipeonce wipehang; do start $t "$P" sdma $t; done
 start wipeshut CEZ_WIPESTUCK=1 "$P" sdma wipeshut
 start wipecover CEZ_COVER=1 "$P" sdma wipeshut

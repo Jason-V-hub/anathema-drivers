@@ -2776,6 +2776,14 @@ guest_run(void *v)
 	return (NULL);
 }
 
+extern int xkpi_test_holders(void);
+
+static void
+t_holder_wake(void)
+{
+	CHECK(xkpi_test_holders() == 0);
+}
+
 static void
 t_wait(void)
 {
@@ -3470,6 +3478,7 @@ static const struct { const char *name; void (*fn)(void); } tests[] = {
 	{ "wipeshut", t_wipeshut },
 	{ "died", t_died },
 	{ "price", t_price },
+	{ "holderwake", t_holder_wake },
 	{ "wait", t_wait },
 #else
 	{ "holds", t_holds },
