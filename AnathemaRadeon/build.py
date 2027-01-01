@@ -406,7 +406,8 @@ def link_ih6(out, hdir, hbase, cjobs, ren, hobjs):
     linked[linked.index(old[:-2] + '.r.o')] = obj
     subprocess.run(['clang', '-O1', '-g', '-fno-pic', '-no-pie', '-o', os.path.join(out, 'ih6'),
                     os.path.join(HERE, 'xb', 'xb_host.c')] + linked +
-                   ['-lpthread', '-Wl,--wrap=amdgpu_device_rreg,--wrap=amdgpu_device_wreg'], check=True)
+                   ['-lpthread', '-Wl,--wrap=amdgpu_device_rreg,--wrap=amdgpu_device_wreg,--wrap=amdgpu_mm_wdoorbell,--wrap=amdgpu_mm_wdoorbell64'],
+                   check=True)
 
 
 def host_test(out, chip=False):
