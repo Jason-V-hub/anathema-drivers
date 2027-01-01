@@ -81,6 +81,8 @@ private:
 		nid_t adc;		// while it records
 		SInt32 gain;
 		bool muted;
+		bool comes;		// a microphone's jack beside a built-in one: a device while something is plugged in
+		UInt64 gone;		// when its device went
 	};
 
 	struct Screen {
@@ -143,6 +145,8 @@ private:
 	bool sounds(AnaHDAWay way) const;
 	void jacksChanged(bool first);
 	void showLine();
+	void showMicrophones();
+	bool micsCome();
 	bool publish(AnaHDAKind kind, int jack);
 	bool setUpInterrupt();
 	void tearDownInterrupt();

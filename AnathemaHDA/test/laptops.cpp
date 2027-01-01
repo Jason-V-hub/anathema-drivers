@@ -282,6 +282,8 @@ static void machine(uint32_t sub)
 	{ UInt16 n = dev->rirbEntries, r = dev->rirbRead; UInt8 keep[0x100]; memcpy(keep, regs, 0x100); memset(regs, 0xff, 0x100); dev->rirbEntries = 16; dev->rirbRead = 0; alarm(5); dev->pollRing(nullptr); alarm(0); dev->rirbEntries = n; dev->rirbRead = r; memcpy(regs, keep, 0x100); }
 	said.clear();
 	for (int p : inmics) records(p, "internal microphone", true);
+	for (int p : exmics) chip.n[p].plugged = true;	// beside a built-in one it is a device only then
+	AnathemaHDADevice::jackTimer(dev, nullptr);
 	for (int p : exmics) records(p, "microphone jack", false);
 	for (int i = 0; i < dev->nInputs; i++) for (int k = 0; k < i; k++) ok(dev->inputs[i].pin != dev->inputs[k].pin, "pin %02x is offered twice", dev->inputs[i].pin);
 	if (inmics.size() && dev->nInputs) ok(dev->inputs[0].code == kIOAudioSelectorControlSelectionValueInternalMicrophone, "the internal microphone is not the first input");
@@ -294,6 +296,7 @@ static void machine(uint32_t sub)
 #include "lineout.h"
 #include "late.h"
 #include "dirty.h"
+#include "micjack.h"
 int main(int argc, char **argv)
 {
 	FILE *f = fopen(argv[1], "r"); if (argc > 2) { only = argv[2]; quiet = false; }
@@ -303,7 +306,7 @@ int main(int argc, char **argv)
 		if (sscanf(l, "codec %x", &a) == 1) { now = {}; now.vid = a; }
 		else if (sscanf(l, "node %x %x %x %x %x %x %n", &a, &b, &c, &d, &e, &g, &u) == 6) { Node &w = now.n[a]; w.w = b; w.pin = c; w.ai = d; w.ao = e; w.pcm = g; for (char *q = strtok(l + u, ",\n"); q && *q != '-'; q = strtok(nullptr, ",\n")) w.c.push_back(strtoul(q, nullptr, 16)); }
 		else if (sscanf(l, "machine %x %63s %n", &a, o, &u) == 2) {
-			char s[16]; snprintf(s, sizeof s, "%08x", a); if (only && strcmp(only, s) && strcmp(only, "faults") && strcmp(only, "pch") && strcmp(only, "lineout") && strcmp(only, "late") && strcmp(only, "dirty") && a != 0x102806bb) continue;
+			char s[16]; snprintf(s, sizeof s, "%08x", a); if (only && strcmp(only, s) && strcmp(only, "faults") && strcmp(only, "pch") && strcmp(only, "lineout") && strcmp(only, "late") && strcmp(only, "dirty") && strcmp(only, "micjack") && a != 0x102806bb) continue;
 			chip = now; for (char *q = strtok(l + u, " \n"); q; q = strtok(nullptr, " \n")) if (sscanf(q, "%x=%x", &b, &c) == 2) chip.n[b].cfg = c;
 			if (a == 0x102806bb) desktop = chip;
 			everyChip.push_back(chip); everyName.push_back(s);
@@ -317,6 +320,14 @@ int main(int argc, char **argv)
 	if (!only || !strcmp(only, "lineout")) { int before = bad; run++; allLineOuts(); failed += bad != before; }
 	if (!only || !strcmp(only, "late")) { int before = bad; run++; allLate(); failed += bad != before; }
 	if (!only || !strcmp(only, "dirty")) { int before = bad; run++; allDirty(); failed += bad != before; }
+	if (!only || !strcmp(only, "micjack")) {
+		int before = bad, tried = 0; run++;
+		for (size_t i = 0; i < everyChip.size(); i++) {
+			std::vector<int> in, out; for (auto &[nid, w] : everyChip[i].n) if ((w.w >> 20 & 15) == 4 && w.cfg >> 30 != 1 && (w.cfg >> 20 & 15) == 10) (w.cfg >> 30 == 2 ? in : out).push_back(nid);
+			tried += allMicJacks(everyChip[i], in, out);
+		}
+		ok(tried > 20, "only %d microphone jacks beside a built-in one", tried); printf("%d microphone jacks beside a built-in one\n", tried); failed += bad != before;
+	}
 	if (!only || !strcmp(only, "pch")) { int before = bad; run++; allPch((std::string(argv[1]).substr(0, std::string(argv[1]).rfind('/')) + "/../Info.plist").c_str()); failed += bad != before; }
 	printf("%d machines, %d with faults, %d faults\n", run, failed, bad);
 	return bad || !run;

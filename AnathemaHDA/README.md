@@ -26,6 +26,8 @@ What macOS gets:
 - **Microphone (rear)**, **Microphone (front)**, **Microphone** (a jack at the side), **Line In**: a device for every
   input jack, in the sizes and rates that the ADCs have, as many at a time as there are ADCs (two on the ALC1220). Input
   volume is the ADC's amplifier; microphone jacks have a fixed boost on top (two of the pin's steps, 20 dB on Realtek's).
+  Beside a built-in microphone, a microphone jack is a device only while something is plugged in: macOS takes an external
+  microphone first and would record an empty jack. A jack that cannot tell is always a device.
 - **S/PDIF Output** where the codec has one: PCM only.
 
 Graphics cards' own controllers are left alone (NVIDIA's unless `anahda_gpu=1`, AMD's 1002 always). 1002:4383 is taken: it is the

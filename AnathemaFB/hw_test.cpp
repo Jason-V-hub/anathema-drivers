@@ -240,11 +240,13 @@ bool idFindMonitor(IDisp *d, uint32_t at)
 	return false;
 }
 void idTake(IDisp *d, const IDisp *f) { CHECK(!d->on); d->ddi = f->ddi; d->link = f->link; d->sink = f->sink; d->cold = true; }
+static uint32_t panelMM;           // the width the monitor's EDID gives
 bool idReadSink(IDisp *d)
 {
 	if (!monitorIn[d->ddi]) return false;
 	d->sink.edidLen = 128;
 	d->sink.edid[0] = monitorIn[d->ddi];
+	d->sink.edid[54] = panelMM != 0; d->sink.edid[66] = (uint8_t)panelMM; d->sink.edid[68] = (uint8_t)(panelMM >> 8 << 4);
 	return true;
 }
 uint32_t idEdidModes(const uint8_t *, uint32_t len, FBMode *m, uint32_t, IDEdidWork *) { memcpy((void *)m, offered, sizeof offered); return len ? offeredN : 0; }
@@ -1347,13 +1349,17 @@ static void testManyModes()
 // "looks like" sizes for a large monitor: entries of their own behind the monitor's, which all stay as they are
 static void testSharp()
 {
-	struct { uint32_t w, h, n; uint32_t src[4]; } T[] = {
-		{3840, 2160, 3, {3840, 3360, 3200, 0}}, {2880, 1800, 1, {2880, 0, 0, 0}}, {2560, 1440, 0, {}}, {3440, 1440, 0, {}}, {1920, 1080, 0, {}}};
+	struct { uint32_t w, h, n; uint32_t src[4]; uint32_t mm; } T[] = {
+		{3840, 2160, 3, {3840, 3360, 3200, 0}, 0}, {2880, 1800, 1, {2880, 0, 0, 0}, 0}, {2560, 1440, 0, {}, 0}, {3440, 1440, 0, {}, 0}, {1920, 1080, 0, {}, 0},
+		// with the panel's width: dense ones have theirs from 1280 lines on, a desk monitor of the same pixels has none
+		{2560, 1440, 1, {2560}, 310}, {2560, 1440, 0, {}, 597}, {2560, 1600, 3, {2560, 2240, 2136}, 344}, {2560, 1600, 0, {}, 641}, {2880, 1800, 3, {2880, 2520, 2400}, 331},
+		{3440, 1440, 0, {}, 800}, {1920, 1080, 0, {}, 310}, {1920, 1200, 0, {}, 286}, {2560, 1440, 0, {}, 160}};
 	for (auto &t : T) {
 		FBHW h;
 		sockets(2, 1, 0, 0);
 		pipeAtStart = true;
 		firmware(&h, t.w, t.h, t.w * 4);
+		panelMM = t.mm;
 		offered[0] = rate(t.w, t.h, 30000);
 		offered[1] = rate(t.w, t.h, 60000);
 		offered[2] = rate(1280, 720, 60000);
@@ -1365,12 +1371,31 @@ static void testSharp()
 		for (uint32_t i = 0; i < 4; i++) CHECK(!h.modes[i].sharp && !h.modes[i].scaled && h.modes[i].srcW == offered[i].srcW);
 		for (uint32_t i = 0; i < t.n; i++) {
 			const FBMode &m = h.modes[4 + i];
-			CHECK(m.sharp && !m.preferred && m.srcW == t.src[i] && m.srcH == (t.src[i] * t.h + t.w / 2) / t.w && m.hActive == t.w && m.vActive == t.h);
+			CHECK(m.sharp && !m.preferred && m.srcW == t.src[i] && m.srcH + 1 >= t.src[i] * t.h / t.w && m.srcH <= t.src[i] * t.h / t.w + 1 && m.hActive == t.w && m.vActive == t.h);
 			CHECK(m.scaled == (i > 0) && m.refreshMilliHz() / 10 == 6000 && !(m.srcW & 7) && !(m.srcH & 1));
 			CHECK(intelSetMode(&h, 4 + i) && h.stride >= m.srcW * 4);
 		}
 		intelStop(&h);
 		intelFree(&h);
+	}
+	panelMM = 0;
+	// the sharp twin of the one mode a driver without mode sets has, and that going there is no mode set
+	struct { uint32_t w, h, mm; bool yes; } P[] = {{2560, 1440, 310, true}, {2560, 1440, 597, false}, {2560, 1600, 344, true}, {2880, 1800, 331, true}, {3840, 2160, 344, false},
+	                                               {3840, 2400, 344, false}, {1920, 1080, 310, false}, {1920, 1200, 286, false}, {2560, 1440, 0, false}};
+	for (auto &p : P) {
+		uint8_t e[128] = {};
+		e[54] = 1; e[66] = (uint8_t)p.mm; e[68] = (uint8_t)(p.mm >> 8 << 4);
+		FBMode m[3] = {mode(p.w, p.h), mode(1280, 720)};
+		m[0].preferred = 1;
+		const uint32_t n = sharpTwin(m, 2, 3, e, 128);
+		CHECK(n == (p.yes ? 3u : 2u) && !m[0].sharp && m[0].preferred);
+		if (p.yes) CHECK(m[2].sharp && !m[2].preferred && sharpPair(m[0], m[2]) && sharpPair(m[2], m[0]) && !sharpPair(m[0], m[0]) && !sharpPair(m[1], m[2]));
+		CHECK(sharpTwin(m, 2, 2, e, 128) == 2);            // no room
+		memset(e + 54, 0, 18);                             // no timing, so the cm
+		e[21] = (uint8_t)(p.mm / 10); e[22] = (uint8_t)(p.mm / 16);
+		CHECK(sharpTwin(m, 2, 3, e, 128) == n);
+		e[21] = 16; e[22] = 9;
+		CHECK(sharpTwin(m, 2, 3, e, 128) == 2 && sharpTwin(m, 2, 3, e, 0) == 2);
 	}
 }
 
