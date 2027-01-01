@@ -68,6 +68,7 @@ jobs:
           bash probe/host-tests/run.sh
           bash probe/host-tests/run_xtx_fw_intake.sh
           bash probe/host-tests/run_xtx_p0.sh
+          SANITIZE=1 bash tests/run_xtx_gc_layout.sh
           bash probe/host-tests/run_xtx_manifest.sh
           bash tests/run_xtx_guard.sh
           bash tests/run_xtx_fw_files.sh
