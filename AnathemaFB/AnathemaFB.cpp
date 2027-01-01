@@ -266,6 +266,8 @@ class AnathemaFB : public IOFramebuffer {
 	void hardwareSleep();
 	void hardwareWake(bool lit = true);                        // lit: not for a wake that leaves the display asleep
 	void displayPower(bool on);
+	bool oldPicture;               // the display went off: what the memory holds is from before
+	void dropPicture(const char *when);
 	void darkWakeOver(const char *how);
 	static void darkWakeLook(OSObject *owner, IOTimerEventSource *t);
 	bool initHead(AnathemaFB *primary, uint32_t index);
@@ -1419,6 +1421,7 @@ void AnathemaFB::hardwareSleep()
 {
 	if (poweredOff) return;
 	darkWakeOver("asleep again");
+	dropPicture("system sleep");       // IOFramebuffer has saved it by now
 	if (colours) colours->setAwake(false);
 	if (hw.kind == kFBVirtio) virtioSleep(&hw);
 	if (hw.kind == kFBSvga) svgaSleep(&hw);
@@ -1457,11 +1460,27 @@ void AnathemaFB::hardwareWake(bool lit)
 	if (lit && !ok && darkTimer && intelDark(&hw)) darkTimer->setTimeoutMS(2000);      // without a WindowServer nobody else asks for it again
 }
 
+// What macOS drew stays in the memory while the display is off, and the wake shows it until WindowServer has drawn again. It
+// does so in one go, whether the screen locks or not, so nothing counts on the old rows. Through the family's mapping: with a
+// colour table in use macOS draws into other memory than the card shows.
+void AnathemaFB::dropPicture(const char *when)
+{
+	if (!fFrameBuffer || poweredOff || !cardAnswers()) return;
+	const uint64_t bytes = (uint64_t)hw.stride * hw.modes[hw.curMode].srcH, t0 = uptimeNS();
+	const uint64_t done = paintBlack((volatile uint8_t *)fFrameBuffer, bytes, uptimeNS);
+	FB_LOG("output %u: %s, %u of %u KB black in %u us", hw.head, when, (uint32_t)(done >> 10), (uint32_t)(bytes >> 10), (uint32_t)((uptimeNS() - t0) / 1000));
+	if (hw.kind == kFBVirtio) virtioPipeRelease(&hw);      // a buffer flipped to is not that memory: this one is on the screen again
+}
+
 // The display alone goes to sleep or wakes, the machine is awake: power state 1 or 2 of the family, or the end of a dark wake
 void AnathemaFB::displayPower(bool on)
 {
 	const bool first = on && darkWake;
 	if (on) darkWakeOver("the display wakes");
+	// before the output goes off, and again before it is lit: WindowServer may have drawn one more frame on the way. Not at the
+	// first start, where nothing was off and the boot screen stands
+	if (!on || oldPicture) dropPicture(on ? "display on" : "display asleep");
+	oldPicture = !on;
 	if (hw.intel && (intelSetsModes(&hw) || intelSwitches(&hw))) {
 		// the output goes off so the monitor sleeps too
 		if (on) displayOn = true;

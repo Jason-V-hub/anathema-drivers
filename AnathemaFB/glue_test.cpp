@@ -34,6 +34,8 @@ enum { kIDEvVblank = 1, kIDEvHotplug = 2, kIDEvStorm = 8, kIDEvGTStorm = 16, kAN
 // idisp.h
 static uint32_t idEvVblank(uint32_t num) { return num ? 32u << (num - 1) : 1u; }
 enum FBKind { kFBNone, kFBBochs, kFBIntelHSW, kFBIntelGen9, kFBVirtio, kFBSvga, kFBAmd, kFBIntelGen12 };
+#include "paint_limit.h"
+static uint64_t uptimeNS() { static uint64_t t; return t += 1000; }
 #define FB_LOG(...) do { char b[256]; snprintf(b, sizeof b, __VA_ARGS__); } while (0)
 
 static thread_local bool spinLock;       // IOFramebuffer holds one around the cursor calls
@@ -78,7 +80,7 @@ struct FBHW {
 	bool hwCursor, powerStays, powerGoes;
 	uint8_t edid[256];
 	struct { uint32_t srcW, srcH; } modes[1];
-	uint32_t curMode;
+	uint32_t curMode, stride;
 };
 static bool radeonMay, radeonOff;
 static int stops, replugs, replugSays = 3, shown;
@@ -90,6 +92,8 @@ static bool virtioStart(FBHW *) { return true; }
 static uint32_t scanouts = 1;
 static uint32_t virtioScanouts(FBHW *) { return scanouts; }
 static void virtioCursorHide(FBHW *) {}
+static bool flipped;                   // a flipped buffer is on the screen
+static void virtioPipeRelease(FBHW *) { flipped = false; }
 static const uint8_t *virtioEdidBlock(FBHW *, uint32_t) { return nullptr; }
 // a laptop panel's light (panel_light.h): let go of before the chip is
 struct PanelIO {};
@@ -116,7 +120,15 @@ static bool intelNoMonitor(FBHW *) { return empty; }
 static bool virtioNoMonitor(FBHW *) { return empty; }
 static bool setsModes = true;
 static bool chipUp, chipIrq, chipDark = true;
-static bool intelPower(FBHW *, bool on) { return !(chipDark = !(on && chipUp)); }
+static uint8_t shownRows[64 * 256];     // what the screen shows while it is lit
+static uint32_t oldRows()
+{
+	uint32_t n = 0;
+	for (uint8_t b : shownRows) n += b != 0;
+	return n;
+}
+static uint32_t litOld;                 // old bytes in the memory when the output was lit or put out
+static bool intelPower(FBHW *, bool on) { litOld = oldRows(); return !(chipDark = !(on && chipUp)); }
 static bool intelDark(FBHW *) { return chipDark; }
 static bool intelShows(FBHW *) { return !chipDark; }
 static bool switches;
@@ -198,6 +210,8 @@ struct AnathemaFB : IOFramebuffer {
 	void hardwareSleep();
 	void hardwareWake(bool lit = true);
 	void displayPower(bool on);
+	bool oldPicture = false;
+	void dropPicture(const char *when);
 	void darkWakeOver(const char *how);
 	static void darkWakeLook(OSObject *owner, IOTimerEventSource *t);
 	uint32_t gtStormsSaid = 0, irqBack = 0, drySeen = 0, drySaid = 0;
@@ -870,8 +884,55 @@ static void testDarkWake()
 	CHECK(amdLitAt == 1 && !amd.darkWake);
 }
 
+// the memory the screen shows is empty before the output goes off and before it is lit again, and only then
+static void testPicture()
+{
+	static const int kinds[] = { kFBBochs, kFBVirtio, kFBSvga, kFBIntelHSW };
+	for (int kind : kinds) {
+		AnathemaFB fb;
+		int chip = 0;
+		fb.hw = FBHW{};
+		fb.hw.kind = (FBKind)kind;
+		if (kind == kFBIntelHSW) fb.hw.intel = &chip;
+		fb.hw.stride = 256; fb.hw.modes[0].srcW = 64; fb.hw.modes[0].srcH = 63;         // the row below belongs to somebody else
+		fb.fFrameBuffer = shownRows;
+		chipUp = true;
+		memset(shownRows, 7, sizeof shownRows);
+		fb.displayPower(true);                       // the first start: the boot screen stands
+		CHECK(oldRows() == sizeof shownRows);
+		for (int i = 0; i < 3; i++) {
+			memset(shownRows, 7, sizeof shownRows);
+			flipped = kind == kFBVirtio;
+			fb.displayPower(false);
+			CHECK(!flipped);
+			flipped = kind == kFBVirtio;
+			CHECK(oldRows() == 256 && (!fb.hw.intel || litOld == 256));
+			memset(shownRows, 9, 512);           // one more frame on the way
+			fb.displayPower(true);
+			CHECK(!flipped);
+			CHECK(oldRows() == 256 && (!fb.hw.intel || litOld == 256));
+			memset(shownRows, 7, sizeof shownRows);
+			fb.displayPower(true);               // lit already: the picture is a new one
+			CHECK(oldRows() == sizeof shownRows);
+		}
+		fb.there = false;                            // a card that doesn't answer isn't written to
+		fb.displayPower(false); fb.displayPower(true);
+		CHECK(oldRows() == sizeof shownRows);
+		fb.there = true;
+		fb.displayPower(true);
+		memset(shownRows, 7, sizeof shownRows);
+		fb.hardwareSleep();                          // the lid: no display sleep before it
+		CHECK(oldRows() == 256);
+		fb.hardwareWake();
+		fb.fFrameBuffer = nullptr;  // not open yet
+		fb.displayPower(false); fb.displayPower(true);
+	}
+	chipUp = false; chipDark = true;
+}
+
 int main()
 {
+	testPicture();
 	testDarkWake();
 	testSleep();
 	testShown();
