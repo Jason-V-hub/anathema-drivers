@@ -421,7 +421,10 @@ state are off on all four pipes. Every HUBP reports in-blank, no outstanding
 requests and all four XRQ empty bits, but at least one blank request is clear.
 This is a snapshot, not proof that the device will remain idle. The guard
 still requires an explicit blank request on every plane. Either a current or
-a requested running timing generator prevents a pass.
+a requested running timing generator prevents a pass. Even when both
+samples independently appear idle, a change in any of the four HUBP or
+OTG control words reports `changed`. An old surface address on a blanked
+pipe may vary without invalidating the observation.
 An absent APU may mean it has not yet published. Refusals do not establish
 which GPU is active. The probe compares the IOKit addresses against PCI
 configuration for XTX BAR0 and BAR5 and the selected console BAR0. It checks memory

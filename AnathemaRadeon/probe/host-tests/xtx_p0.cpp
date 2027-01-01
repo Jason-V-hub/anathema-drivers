@@ -756,6 +756,18 @@ int main() {
     console.v_baseAddr=0x80000001;
     dark("apu-absent");
     vga("idle-samples-only"); assert(sleeps==20);
+    // Change the second sample without starting timing or clearing blank.
+    auto drift=[&](uint32_t &word,uint32_t mask) {
+        consoleAt=3;
+        afterConsole=[&] { word ^= mask; };
+        vga("changed");
+        assert(!consoleAt && sleeps==20 && !zero.dbCalls);
+        afterConsole={}; word ^= mask;
+    };
+    for (unsigned n=0;n<XTX_PIPES;++n) {
+        drift(regs[xtxDcn+XTX_HUBP_CNTL+n*XTX_HUBP_STRIDE],XTX_HUBP_TTU_DISABLE);
+        drift(regs[xtxDcn+XTX_OTG_CONTROL+n*XTX_OTG_STRIDE],0x300);
+    }
     regs[xtxDcn+XTX_OTG_CONTROL]=1; vga("display-active");
     regs[xtxDcn+XTX_OTG_CONTROL]=0;
     regs[xtxDcn+XTX_HUBP_CNTL]=0; vga("display-active");
