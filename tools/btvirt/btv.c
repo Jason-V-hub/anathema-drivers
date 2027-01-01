@@ -1839,8 +1839,34 @@ void btv_init(struct btv *v, const struct btv_ops *ops, void *ctx)
 
 void btv_maker(struct btv *v, uint8_t revision) { v->maker = revision; }
 
+/* the adapter's own address as it gave it, or NULL */
+static const uint8_t *address(const struct btv *v)
+{
+	uint32_t i = st_find(&v->told_c, 0x1009, NULL, 0, 0);
+	return i == NONE ? NULL : v->told_c.b + i + 5;
+}
+static bool was_met(const struct btv *v)
+{
+	const uint8_t *a = address(v);
+	for (int i = 0; a && i < v->met_n; i++)
+		if (!memcmp(v->met[i], a, 6))
+			return true;
+	return false;
+}
+static void meet(struct btv *v)
+{
+	const uint8_t *a = address(v);
+	if (!v->maker || !a || was_met(v))
+		return;
+	memcpy(v->met[v->met_n ? 1 : 0], a, 6);
+	if (v->met_n < 2)
+		v->met_n++;
+}
+
 uint8_t btv_look(const struct btv *v, uint8_t wanted, uint8_t setting)
 {
+	if (wanted && was_met(v))
+		return wanted;
 	uint32_t i = st_find(&v->told_c, 0x1003, NULL, 0, 0);
 	if (!wanted || !setting || i == NONE || !supported(v, find(0x0428)->bit))
 		return 0;
@@ -1877,6 +1903,7 @@ void btv_host_open(struct btv *v, uint64_t now)
 	v->now = now;
 	v->open = 1;
 	v->changed = 0;                                 /* this one was told nothing yet */
+	meet(v);
 }
 
 void btv_host(struct btv *v, int kind, const uint8_t *b, size_t len, uint64_t now)

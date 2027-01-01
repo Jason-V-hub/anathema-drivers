@@ -86,6 +86,7 @@ struct btv {
 	uint8_t fetch;                  /* the constant answers have to be asked for */
 	uint8_t addr_set, own;          /* the chip was given a random address of ours; the next step of doing so, or 0 */
 	uint8_t known;
+	uint8_t met[2][6], met_n;    /* adapters the service met in the maker look: the first and the latest. Only a new start of macOS forgets them */
 	uint16_t silent, mute[BTV_MUTE]; uint8_t mute_at;       /* the command it fell silent over last; those that are not sent any more */
 	uint64_t clean_at;              /* its last reset, when it was told nothing since that a reset would undo (0: it was) */
 	uint64_t doubt;                 /* it left a command without an answer and showed no life since: when to ask it (0: no doubt) */
@@ -135,7 +136,10 @@ uint8_t btv_voice_setting(const uint8_t *config, uint32_t len, uint8_t *bytes);
  * adapter carries. Ask once btv_known(), and again after BTV_N_READY. `setting`: from btv_voice_setting().
  * It can if it says so itself, all of: the command Setup Synchronous Connection, and the features transparent synchronous data (19), EV3 packets (31) and
  * eSCO at 2 Mb/s (45: macOS allows 2-EV3 only), and a USB setting that carries it. No answer, a refused one or one bit missing: it can't. An adapter
- * that says yes and then refuses such a call is not noticed here */
+ * that says yes and then refuses such a call is not noticed here.
+ * An adapter the service has met in the maker look keeps it, whatever is known of it now. The service notes the address of the first one as the one built in,
+ * and never changes that; in the plain look the same address is an error to it ("same address as the internal module"), and from then on it takes no adapter
+ * in the plain look at all, until the next start (seen in 26C62, 12-31) */
 uint8_t btv_look(const struct btv *v, uint8_t wanted, uint8_t setting);
 /* the service took our device, or let it go. After close nothing goes to_host, and nothing from before shows after open */
 void btv_host_open(struct btv *v, uint64_t now);

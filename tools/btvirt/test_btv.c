@@ -1517,6 +1517,22 @@ static void t_look(void)
 	/* another adapter in its place: asked again once it is ready */
 	maker_begin("which look, the next one"); plug(); run(500); CHECK(btv_look(&v, revision, 6) == revision);
 	pull(); chip_new(&chip, true, 0x77); chip.lacks = 20; plug(); run(500); CHECK(!btv_look(&v, revision, 6));
+	/* an adapter the service met in the maker look keeps it, also when it answers differently from then on (other firmware): the same address in the plain look ends Bluetooth until the next start */
+	for (int opened = 0; opened < 2; opened++) {
+		maker_begin("which look, the same one again"); plug(); run(500); CHECK(btv_look(&v, revision, 6) == revision);
+		if (opened) BTV(btv_host_open(&v, now));
+		BTV(btv_host_close(&v, now)); pull(); chip_new(&chip, true, 0x10); chip.lacks = 1; plug(); run(500);
+		CHECK(btv_look(&v, revision, 6) == (opened ? revision : 0) && btv_look(&v, revision, 0) == (opened ? revision : 0) && !btv_look(&v, 0, 6));
+		for (uint8_t id = 0x50; opened && id < 0x80; id += 0x10) {      /* others are asked as ever, and the first isn't forgotten over them */
+			pull(); chip_new(&chip, true, id); chip.lacks = 1; plug(); run(500); CHECK(!btv_look(&v, revision, 6));
+			pull(); chip_new(&chip, true, id); plug(); run(500); CHECK(btv_look(&v, revision, 6) == revision);
+			BTV(btv_host_open(&v, now)); BTV(btv_host_close(&v, now));
+			pull(); chip_new(&chip, true, id); chip.lacks = 1; plug(); run(500); CHECK(btv_look(&v, revision, 6) == revision);
+			pull(); chip_new(&chip, true, 0x10); chip.lacks = 1; plug(); run(500); CHECK(btv_look(&v, revision, 6) == revision);
+		}
+		btv_maker(&v, 0); pull(); chip_new(&chip, true, 0x30); plug(); run(500); BTV(btv_host_open(&v, now)); BTV(btv_host_close(&v, now));      /* met in the plain look: nothing to keep */
+		pull(); chip_new(&chip, true, 0x30); chip.lacks = 1; plug(); run(500); CHECK(!btv_look(&v, revision, 6));
+	}
 	begin("which look, no features", true); chip.sick_op = 0x1003; chip.sick = UNKNOWN; plug(); run(500); CHECK(!btv_look(&v, revision, 6));
 }
 
