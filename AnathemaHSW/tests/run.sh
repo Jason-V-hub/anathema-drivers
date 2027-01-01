@@ -5,6 +5,8 @@ cd "$(dirname "$0")"; B=${OUT:-.}
 F="-std=gnu++17 -g -O1 -Wall -fsanitize=address,undefined"
 # without the sanitizers: since the engine is polled through its silences this one took 40 minutes with them; cut_test and accel_test run the same hgt.cpp with them
 ${CXX:-c++} -std=gnu++17 -g -O2 -Wall hgt_test.cpp ../hgt.cpp ../hgt_eu.cpp ../hgt_parse.cpp -o "$B/hgt_test"
+${CXX:-c++} -std=gnu++17 -g -O2 -Wall table_test.cpp ../hgt.cpp ../hgt_eu.cpp ../hgt_parse.cpp -o "$B/table_test"
+"$B/table_test"
 ${CXX:-c++} $F accel_test.cpp ../accel_hsw.cpp ../hgt.cpp ../hgt_eu.cpp ../hgt_parse.cpp -o "$B/accel_test"
 ${CXX:-c++} $F cut_test.cpp ../hgt.cpp ../hgt_eu.cpp ../hgt_parse.cpp -o "$B/cut_test"
 ${CXX:-c++} $F parse_test.cpp ../hgt_parse.cpp -o "$B/parse_test"

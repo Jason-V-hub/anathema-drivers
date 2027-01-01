@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <unistd.h>
 
 enum { BORDER = 65536 };
 
@@ -57,7 +58,26 @@ struct Sim {
 
 	std::map<void *, uint64_t *> live;              // what a driver that gave the chip up keeps for good
 	Sim() { reg[LCPLL_CTL] = 0x44000037; }
-	~Sim() { for (auto &m : live) { ::free(m.first); delete[] m.second; } }
+	// The manuals don't say where an engine goes that meets an entry which isn't there, so there must be none. In every test each entry that the engine could use is looked at, not only those
+	// a job does use, and the test ends as failed if one is missing, whatever else it checks
+	int absent = 0;
+	uint64_t audits = 0;
+	void gone(const char *w, uint32_t at) { if (absent++ < 3) printf("  violation: no entry, %s (%x)\n", w, at); violations++; }
+	bool mayRun() { return reg[RING_CTL] & 1 || inBatch || resetting; }      // with the ring off a job's threads go on until a reset is answered
+	bool leads(uint32_t d)                          // a directory entry: to a table without a hole
+	{
+		auto i = mem.find((d & 0xfffff000u) | (uint64_t)(d & 0x7f0) << 28);
+		if (!(d & 1) || i == mem.end()) return false;
+		uint32_t all = 1; for (int k = 0; k < 1024; k++) all &= ((const volatile uint32_t *)i->second)[k];
+		return all;
+	}
+	void audit(const char *w)                       // the directory the engine has: as it was loaded, and as it is in memory by now
+	{
+		audits++;
+		for (const uint32_t *d : {(const uint32_t *)pde, (const uint32_t *)&gtt[reg[PP_DIR_BASE] >> 12]})
+			for (uint32_t k = 0, last = 0; k < 512; k++) if (!k || d[k] != last) { last = d[k]; if (!leads(last)) { gone(w, k << 22); break; } }
+	}
+	~Sim() { if (absent) { printf("FAIL: an engine could meet an entry that isn't there, %d times\n", absent); fflush(stdout); _exit(1); } for (auto &m : live) { ::free(m.first); delete[] m.second; } }
 	void bad(const char *w) { violations++; printf("  violation: %s\n", w); }
 	uint32_t *phys(uint32_t e, uint32_t off)
 	{
@@ -71,13 +91,14 @@ struct Sim {
 	{
 		uint32_t p = a >> 12;
 		if (a >> 31) { bad("address over 2 GB"); p = 0; }
-		if (!tlb.count(p)) { uint32_t d = pde[p >> 10]; tlb[p] = *phys((d & 0xfffff000u) | (d & 0x7f0) | 1, (p & 1023) * 4); }
+		if (!tlb.count(p)) { uint32_t d = pde[p >> 10]; if (!(d & 1)) gone("a table", a); tlb[p] = *phys(d, (p & 1023) * 4); if (!(tlb[p] & 1)) gone("a page", a); }
 		return phys(tlb[p], a);
 	}
 	void loadDir(uint32_t v)
 	{
 		reg[PP_DIR_BASE] = v;
 		for (int i = 0; i < 512; i++) pde[i] = gtt[(v >> 10) / 4 + i];
+		audit("directory loaded");
 	}
 	bool idle() { return dead || t < tailUntil ? false : (!(reg[RING_CTL] & 1) || (!inBatch && reg[RING_HEAD] == reg[RING_TAIL])); }
 	void image(uint32_t page, bool save)
@@ -165,7 +186,7 @@ struct Sim {
 		case 0x21: next(); next(); if (user) privileged++; else bad("store by index"); break;
 		case 7: if (user) privileged++; break;
 		case OP_USER_INTERRUPT: reg[GTIIR] |= 1; break;
-		case OP_BATCH_END: if (!user) bad("batch end in the ring"); inBatch = false;
+		case OP_BATCH_END: if (!user) bad("batch end in the ring"); else audit("job ends"); inBatch = false;
 			if (reg[PP_DIR_BASE] == kernelDir && cleared == 2) { left = 0; clears++; }
 			cleared = 0; break;
 		case OP_BATCH_START: bb = next(); bbGG = !(c & MI_BATCH_PPGTT); if (!user && !(c & MI_BATCH_NON_SECURE)) bad("privileged batch");
@@ -175,6 +196,7 @@ struct Sim {
 				left = reg[PP_DIR_BASE] & ~1u;
 			}
 			if ((!(reg[SCRATCH1] & SCRATCH1_L3_ATOMICS_DISABLE) || !(reg[ROW_CHICKEN3] & ROW3_L3_ATOMICS_DISABLE)) && !(reg[L3CNTLREG2] >> 21 & 0x3f)) bad("atomics in a level 3 cache without a part for data");
+			if (!user) audit("job starts");
 			inBatch = true; break;
 		case OP_LRI: for (uint32_t n = ((c & 0xff) + 1) / 2; n--;) { r = next(); v = next(); if (user) privileged++; else if (r >= 0x2600 && r < 0x2640) gpr[(r - 0x2600) / 4] = v; else reg[r] = v; } break;
 		case OP_STORE_DW: next(); a = next(); v = next(); if (c & MI_GLOBAL_GTT) { if (user) { privileged++; break; } *gg(a) = v; } else *pp(a) = v; break;
@@ -206,7 +228,11 @@ struct Sim {
 	}
 	void wr(uint32_t r, uint32_t v)
 	{
-		if (r >= GSM) { if ((r - GSM) / 4 < BORDER + HGT_GUARD) bad("wrote a GGTT entry of the display"); else if (!v && reg[RING_CTL] & 1 && (r - GSM) / 4 == reg[RING_START] >> 12) bad("the addresses of a running engine taken away"); else gtt[(r - GSM) / 4] = v; return; }
+		if (r >= GSM) { if ((r - GSM) / 4 < BORDER + HGT_GUARD) bad("wrote a GGTT entry of the display"); else if (!v && reg[RING_CTL] & 1 && (r - GSM) / 4 == reg[RING_START] >> 12) bad("the addresses of a running engine taken away"); else {
+			const uint32_t n = (r - GSM) / 4, d = reg[PP_DIR_BASE] >> 12;
+			gtt[n] = v;
+			if (mayRun() && (!(v & 1) || (n >= d && n < d + 512 && !leads(v)))) gone(n >= d && n < d + 512 ? "taken out of the directory the engine has" : "taken out of the global table", n);
+		} return; }
 		if (r == FORCEWAKE_MT && !wakes) return;
 		if (!duped && r != FORCEWAKE_MT && r < GT_DOMAIN_END && (!(reg[FORCEWAKE_ACK] & 1) || resetting)) bad("register of a sleeping engine written");
 		if (r == FORCEWAKE_MT && v == mDis(1) && reg[FORCEWAKE_ACK] & 1) {
@@ -226,6 +252,7 @@ struct Sim {
 		if (r == RING_INSTPM && v & SYNC_FLUSH) { if (!idle() && !(reg[RING_MI_MODE] & STOP_RING)) bad("sync flush on a busy ring"); tlb.clear(); v &= ~(SYNC_FLUSH | TLB_INVALIDATE); }
 		if (r == PP_DIR_BASE) { if (reg[RING_CTL] & 1) bad("directory loaded with the ring on"); if (ctx && ctx != (BORDER + 1024)) bad("directory loaded while a client's registers are live"); loadDir(v); return; }
 		if (r == RING_START && reg[RING_CTL] & 1) bad("ring moved while on");
+		if (r == RING_CTL && v & 1 && !(reg[r] & 1)) for (uint32_t k = BORDER + HGT_GUARD; k < HGT_GGTT_END; k++) if (!(gtt[k] & 1)) { gone("in the global table when the ring starts", k); break; }
 		reg[r] = v;
 	}
 	static void log(void *c, const char *f, ...) { if (!((Sim *)c)->verbose) return; va_list a; va_start(a, f); printf("  hgt: "); vprintf(f, a); puts(""); va_end(a); }
