@@ -46,6 +46,10 @@ $CC -Wall -Werror $SAN -I"$R/user" -pthread -o "$out/andrm_test" andrm_test.c "$
 echo "== the shaders that wipe the units, on a model of one unit"
 if python3 -c "import numpy" 2>/dev/null && command -v llvm-mc >/dev/null; then python3 -I "$T/wipe_code.py"; else echo "NOT RUN: needs numpy and llvm-mc"; fi
 
+echo "== host bridge waits and nested locks"
+"$CC" -std=gnu17 -pthread -UNDEBUG "$T/xb_host_wait.c" "$R/xb/xb_host.c" -o "$out/xb_host_wait"
+"$out/xb_host_wait"
+
 echo "== the layer's self-tests"
 python3 -I "$R/build.py" --host-test "$out/layer"
 

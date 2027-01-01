@@ -1,8 +1,15 @@
 /* SPDX-License-Identifier: MIT */
-/* xb on a Linux host, for tests of the layer: pthreads stand in for XNU threads, one global mutex plus a condition
+/* xb on a Linux or Darwin host, for tests of the layer: pthreads stand in for XNU threads, one global mutex plus a condition
  * variable per thread stands in for XNU's wait queues (assert_wait/thread_block/thread_wakeup). Interrupt and
  * preemption control are counted, not real. PCI is a fake device with a config space array and one BAR of RAM. */
+#ifdef __APPLE__
+#ifndef _DARWIN_C_SOURCE
+#define _DARWIN_C_SOURCE
+#endif
+#include <errno.h>
+#else
 #define _GNU_SOURCE
+#endif
 #define XB_STDINT
 #include <pthread.h>
 #include <sched.h>
@@ -12,6 +19,9 @@
 #include <time.h>
 #include <unistd.h>
 #include <sys/mman.h>
+#ifdef __APPLE__
+#include <sys/sysctl.h>
+#endif
 #include "xb.h"
 
 struct waiter {
@@ -39,7 +49,23 @@ xb_thread_id(void)
 	return my_id;
 }
 
+#ifdef __APPLE__
+int
+xb_cpu(void)
+{
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 110000
+	if (__builtin_available(macOS 11.0, *)) {
+		size_t c;
+
+		if (pthread_cpu_number_np(&c) == 0)
+			return c % 64;
+	}
+#endif
+	return 0;
+}
+#else
 int xb_cpu(void) { int c = sched_getcpu(); return c < 0 ? 0 : c % 64; }
+#endif
 int xb_ncpus(void) { long n = sysconf(_SC_NPROCESSORS_ONLN); return n > 64 ? 64 : (int)n; }
 
 struct start { void (*fn)(void *); void *arg; };
@@ -148,11 +174,16 @@ static struct waiter *
 self(void)
 {
 	if (!me_init) {
+#ifdef __APPLE__
+		if (pthread_cond_init(&me.cv, NULL)) abort();
+#else
 		pthread_condattr_t a;
 
 		pthread_condattr_init(&a);
 		pthread_condattr_setclock(&a, CLOCK_MONOTONIC);
 		pthread_cond_init(&me.cv, &a);
+		pthread_condattr_destroy(&a);
+#endif
 		me.id = xb_thread_id();
 		me_init = 1;
 	}
@@ -189,6 +220,29 @@ xb_wait_prepare(const void *chan, uint64_t deadline_ns)
 	pthread_mutex_unlock(&wq_lock);
 }
 
+static int
+wait_deadline(struct waiter *w)
+{
+	uint64_t ns = w->deadline;
+#ifdef __APPLE__
+	/* Recompute the relative interval after each spurious wakeup. */
+	uint64_t now = xb_uptime_ns();
+
+	if (ns <= now)
+		return ETIMEDOUT;
+	ns -= now;
+#endif
+	struct timespec ts = { ns / 1000000000ULL, ns % 1000000000ULL };
+
+#ifdef __APPLE__
+	int rc = pthread_cond_timedwait_relative_np(&w->cv, &wq_lock, &ts);
+	if (rc && rc != ETIMEDOUT) abort();
+	return rc;
+#else
+	return pthread_cond_timedwait(&w->cv, &wq_lock, &ts);
+#endif
+}
+
 int
 xb_wait_block(void)
 {
@@ -202,9 +256,7 @@ xb_wait_block(void)
 	pthread_mutex_lock(&wq_lock);
 	while (w->state == 1) {
 		if (w->deadline) {
-			struct timespec ts = { w->deadline / 1000000000ULL, w->deadline % 1000000000ULL };
-
-			if (pthread_cond_timedwait(&w->cv, &wq_lock, &ts) != 0 && w->state == 1) {
+			if (wait_deadline(w) != 0 && w->state == 1) {
 				unlink_waiter(w);
 				r = XB_TIMEDOUT;
 				break;
@@ -254,10 +306,24 @@ wake(const void *chan, int one, uint64_t id)
 int xb_wakeup(const void *chan, int one) { return wake(chan, one, 0); }
 int xb_wakeup_thread(const void *chan, uint64_t id) { return wake(chan, 1, id); }
 
+#ifdef __APPLE__
 void *
 xb_spin_new(void)
 {
-	pthread_spinlock_t *s = malloc(sizeof(*s));
+	pthread_mutex_t *s = malloc(sizeof(*s));
+
+	if (!s || pthread_mutex_init(s, NULL)) abort();
+	return s;
+}
+
+void xb_spin_free(void *s) { if (pthread_mutex_destroy(s)) abort(); free(s); }
+unsigned long xb_spin_lock(void *s) { unsigned long st = xb_intr_disable(); if (pthread_mutex_lock(s)) abort(); return st; }
+void xb_spin_unlock(void *s, unsigned long st) { if (pthread_mutex_unlock(s)) abort(); xb_intr_restore(st); }
+#else
+void *
+xb_spin_new(void)
+{
+	void *s = malloc(sizeof(pthread_spinlock_t));
 
 	pthread_spin_init(s, 0);
 	return s;
@@ -266,6 +332,7 @@ xb_spin_new(void)
 void xb_spin_free(void *s) { pthread_spin_destroy(s); free(s); }
 unsigned long xb_spin_lock(void *s) { unsigned long st = xb_intr_disable(); pthread_spin_lock(s); return st; }
 void xb_spin_unlock(void *s, unsigned long st) { pthread_spin_unlock(s); xb_intr_restore(st); }
+#endif
 
 /* natural alignment for power-of-two sizes up to a page, like XNU's kalloc */
 void *
@@ -338,7 +405,24 @@ int xb_copyin(const void *u, void *k, size_t len) { memcpy(k, u, len); return 0;
 int xb_copyout(const void *k, void *u, size_t len) { memcpy(u, k, len); return 0; }
 void *xb_user_map(void *task, void *handle, size_t size, uint64_t fixed, uint64_t *addr) { return NULL; }
 void xb_user_unmap(void *handle) { }
-uint64_t xb_mem_bytes(void) { return (uint64_t)sysconf(_SC_PHYS_PAGES) * sysconf(_SC_PAGESIZE); }
+uint64_t
+xb_mem_bytes(void)
+{
+#if defined(_SC_PHYS_PAGES)
+	long pages = sysconf(_SC_PHYS_PAGES), size = sysconf(_SC_PAGESIZE);
+
+	if (pages > 0 && size > 0)
+		return (uint64_t)pages * size;
+#endif
+#ifdef __APPLE__
+	uint64_t bytes;
+	size_t len = sizeof(bytes);
+
+	if (sysctlbyname("hw.memsize", &bytes, &len, NULL, 0) == 0)
+		return bytes;
+#endif
+	return 0;
+}
 void xb_on_all_cpus(void (*fn)(void *), void *arg) { fn(arg); }
 
 void *
@@ -467,6 +551,7 @@ void xb_irq_enable(void *irq) { }
 void xb_irq_disable(void *irq) { }
 void xb_irq_free(void *irq) { }
 
+#ifndef __APPLE__
 /* glibc before 2.38 has no strlcpy and strlcat; the layer's imports expect them, as XNU has them */
 __attribute__((weak)) size_t
 strlcpy(char *dst, const char *src, size_t size)
@@ -489,3 +574,4 @@ strlcat(char *dst, const char *src, size_t size)
 
 	return d == size ? size + strlen(src) : d + strlcpy(dst + d, src, size - d);
 }
+#endif
