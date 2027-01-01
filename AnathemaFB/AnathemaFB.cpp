@@ -236,7 +236,7 @@ class AnathemaFB : public IOFramebuffer {
 	IOFilterInterruptEventSource *irqSource;
 	IOTimerEventSource *plugTimer;
 	AnathemaPanelPWM *light;       // Intel: a laptop panel's PWM, where ACPI has none
-	IOTimerEventSource *wakeLook;  // Intel: looks at the chip all through a dark wake, in which no output may be lit
+	IOTimerEventSource *wakeLook;  // Intel, Radeon: looks at the chip all through a dark wake, in which no output may be lit
 	bool darkWake;                 // awake, and macOS hasn't asked for the display since
 	uint64_t darkWakeAt;
 	uint32_t darkLooks, darkLit;
@@ -622,7 +622,7 @@ bool AnathemaFB::start(IOService *provider)
 	if (hw.kind == kFBVirtio && hw.head == 0) vg3dPublish(this, (VGPU *)hw.virt);
 	if (hw.kind == kFBVirtio && hw.head == 0) vgMarksPublish(this, (VGPU *)hw.virt);
 	if (hw.kind == kFBSvga) { s3dPublish(this, &hw); svgaMarksPublish(this, &hw); }             // VMware's 3D, with ansvga3d=1 only
-	if (hw.intel && getWorkLoop() && (wakeLook = IOTimerEventSource::timerEventSource(this, darkWakeLook)) &&
+	if ((hw.intel || hw.kind == kFBAmd) && getWorkLoop() && (wakeLook = IOTimerEventSource::timerEventSource(this, darkWakeLook)) &&
 	    getWorkLoop()->addEventSource(wakeLook) != kIOReturnSuccess) OSSafeReleaseNULL(wakeLook);
 	if (hw.intel && intelSwitches(&hw) && getWorkLoop() && (darkTimer = IOTimerEventSource::timerEventSource(this, stillDark)) &&
 	    getWorkLoop()->addEventSource(darkTimer) != kIOReturnSuccess) OSSafeReleaseNULL(darkTimer);
@@ -1398,7 +1398,7 @@ void AnathemaFB::darkWakeLook(OSObject *owner, IOTimerEventSource *t)
 	AnathemaFB *fb = (AnathemaFB *)owner;
 	if (!fb->darkWake || fb->poweredOff) return;
 	fb->darkLooks++;
-	if (intelShows(&fb->hw) && !fb->darkLit++) FB_LOG("dark wake: output %u is LIT after %llu ms", fb->hw.head, (unsigned long long)(fb->uptimeMS() - fb->darkWakeAt));
+	if ((fb->hw.intel ? intelShows(&fb->hw) : amdShows(&fb->hw)) && !fb->darkLit++) FB_LOG("dark wake: output %u is LIT after %llu ms", fb->hw.head, (unsigned long long)(fb->uptimeMS() - fb->darkWakeAt));
 	t->setTimeoutMS(250);
 }
 
@@ -1406,7 +1406,7 @@ void AnathemaFB::darkWakeOver(const char *how)
 {
 	if (!darkWake) return;
 	darkWake = false;
-	if (!hw.intel) return;
+	if (!hw.intel && hw.kind != kFBAmd) return;
 	if (wakeLook) wakeLook->cancelTimeout();
 	const uint64_t ms = uptimeMS() - darkWakeAt;
 	setProperty("AnathemaFBDarkWakeMS", ms, 32);
@@ -1438,7 +1438,7 @@ void AnathemaFB::hardwareWake(bool lit)
 	if (!poweredOff) return;
 	// Intel: the firmware does not light the display on an S3 resume, and this driver only takes over a running pipe
 	// unless it sets modes itself (idisp); otherwise the picture does not come back
-	bool ok = hw.kind == kFBBochs ? bochsWake(&hw) : hw.kind == kFBVirtio ? virtioWake(&hw) : hw.kind == kFBSvga ? svgaWake(&hw) : hw.powerStays ? amdRise(&hw, lit) : hw.kind == kFBAmd ? amdWake(&hw) :
+	bool ok = hw.kind == kFBBochs ? bochsWake(&hw) : hw.kind == kFBVirtio ? virtioWake(&hw) : hw.kind == kFBSvga ? svgaWake(&hw) : hw.powerStays ? amdRise(&hw, lit) : hw.kind == kFBAmd ? amdWake(&hw, lit) :
 	          intelSetsModes(&hw) || intelSwitches(&hw) ? intelWake(&hw, lit) :     // Gen9: if its clocks are still there
 	          intelFenceBack(&hw) && false;                                    // the firmware's picture, should it come back by itself
 	if (hw.intel && (ok || intelSetsModes(&hw))) intelIrqEnable(&hw, true);       // the firmware's output: only with its power there
@@ -1451,7 +1451,7 @@ void AnathemaFB::hardwareWake(bool lit)
 	if (colours) colours->setAwake(true);
 	if (colours && !lit) colours->setLit(false);
 	FB_LOG("wake: output %u, %ux%u %s", hw.head, hw.modes[hw.curMode].srcW, hw.modes[hw.curMode].srcH,
-	       !ok ? "NOT restored" : lit || !hw.intel ? "set again" : "ready, the display stays asleep");
+	       !ok ? "NOT restored" : lit || (!hw.intel && hw.kind != kFBAmd) ? "set again" : "ready, the display stays asleep");
 	if (!lit && wakeLook) wakeLook->setTimeoutMS(1);
 	if (!lit && darkTimer) darkTimer->cancelTimeout();
 	if (lit && !ok && darkTimer && intelDark(&hw)) darkTimer->setTimeoutMS(2000);      // without a WindowServer nobody else asks for it again

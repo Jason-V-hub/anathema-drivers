@@ -459,13 +459,13 @@ bool amdSleep(FBHW *h, bool dark)
 }
 
 // The picture is back only if the firmware lit the same one again
-bool amdWake(FBHW *h)
+bool amdWake(FBHW *h, bool lit)
 {
 	Amd *a = A(h);
 	IOLockLock(a->lock);
 	// the PC's sleep was called off and the chip never lost its power: nobody else lights the lamp, whatever becomes of the picture
 	const bool left = adLampLeft(&a->p.d);
-	if (left) adLamp(&a->p.d, true);
+	if (left && lit) adLamp(&a->p.d, true);
 	ADisp d = {};
 	d.io = a->p.d.io;
 	d.base = a->p.d.base;
@@ -474,7 +474,7 @@ bool amdWake(FBHW *h)
 		d.mode = a->p.d.mode;
 		if (left) d.fwLamp = a->p.d.fwLamp;
 		a->p.d = d;
-		a->due = left && !adLamp(&a->p.d, true);
+		a->due = left && lit && !adLamp(&a->p.d, true);
 		a->dueNS = nowNS();
 		a->p.front = -1;
 		a->p.stuck = a->p.homeNext = false;
@@ -484,9 +484,21 @@ bool amdWake(FBHW *h)
 		a->p.pauseNS = kAPRetryNS;
 		a->p.newest = a->p.home;
 	}
+	else if (left && !lit) adLamp(&a->p.d, true);   // nobody would light it later: better lit now than dark for good
 	a->stopped = !ok;
 	IOLockUnlock(a->lock);
+	if (ok && !lit) amdPower(h, false);             // the firmware has lit it. What can't be done at once amdLook does
 	return ok;
+}
+
+bool amdShows(FBHW *h)
+{
+	Amd *a = A(h);
+	if (!a || !a->lock) return false;
+	IOLockLock(a->lock);
+	const bool on = !a->stopped && adShows(&a->p.d) && !(a->p.d.fwLamp == ~0u && a->p.off);       // no backlight known: a black picture is dark
+	IOLockUnlock(a->lock);
+	return on;
 }
 
 // The PC sleeps, but the chip keeps its power and its mode, and nobody turns the picture off for us: dark as for display sleep, then

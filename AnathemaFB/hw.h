@@ -185,7 +185,8 @@ bool amdStart(FBHW *h);
 void amdStop(FBHW *h);
 void amdFree(FBHW *h);
 bool amdSleep(FBHW *h, bool dark = false);     // dark: the PC sleeps and the chip's power goes. The answer: the lamp is off
-bool amdWake(FBHW *h);
+bool amdWake(FBHW *h, bool lit = true);   // after amdSleep; not lit: awake in the background, the panel stays dark until amdPower
+bool amdShows(FBHW *h);                   // the chip sends a picture to a lit panel, whatever this driver believes. Only reads
 bool amdPower(FBHW *h, bool on);          // display sleep and back
 bool amdRest(FBHW *h);                    // sleep with the chip's power on (powerStays)
 bool amdRise(FBHW *h, bool lit);          // and back; lit: the display is to be on, too

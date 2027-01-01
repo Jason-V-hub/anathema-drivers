@@ -131,7 +131,7 @@ static void svgaSleep(FBHW *) {} static bool svgaWake(FBHW *) { return true; }
 static void bochsSleep(FBHW *) {} static bool bochsWake(FBHW *) { return true; }
 static int amdLitAt = -1;
 static bool amdRest(FBHW *) { amdLitAt = 0; return true; } static bool amdRise(FBHW *, bool lit) { amdLitAt = lit; return true; }
-static bool amdSleep(FBHW *, bool) { return true; } static bool amdWake(FBHW *) { return true; }
+static bool amdSleep(FBHW *, bool) { return true; } static bool amdWake(FBHW *, bool lit = true) { amdLitAt = lit; return true; } static bool amdShows(FBHW *) { return amdLitAt > 0; }
 static bool amdPower(FBHW *, bool on) { amdLitAt = on; return true; }
 static void intelIrqEnable(FBHW *, bool on) { chipIrq = on; }
 static bool intelSetsModes(FBHW *) { return setsModes; }
@@ -854,6 +854,19 @@ static void testDarkWake()
 	amd.hardwareSleep(); amd.hardwareWake(false);
 	CHECK(amdLitAt == 0 && amd.darkWake);
 	amd.displayPower(true);
+	CHECK(amdLitAt == 1 && !amd.darkWake);
+	amd.hw.powerStays = false; amd.hw.powerGoes = true;        // the chip's power goes: the firmware lights the panel, and amdWake has to know
+	IOTimerEventSource look;
+	amd.wakeLook = &look;
+	for (int n = 0; n < 3; n++) {
+		amd.hardwareSleep(); amd.hardwareWake(false);
+		CHECK(amdLitAt == 0 && amd.darkWake && look.ms);
+		AnathemaFB::darkWakeLook(&amd, &look);
+		if (n == 1) continue;                                  // asleep again at once
+		amd.displayPower(true);
+		CHECK(amdLitAt == 1 && !amd.darkWake && amd.saidLooks == 1 && amd.saidLit == 0 && !look.ms);
+	}
+	amd.hardwareSleep(); amd.hardwareWake();
 	CHECK(amdLitAt == 1 && !amd.darkWake);
 }
 
