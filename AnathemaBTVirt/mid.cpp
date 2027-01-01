@@ -72,9 +72,8 @@ static void restart(void *c)
 		m->real->restart();
 }
 static void randomBytes(void *, uint8_t *b, size_t len) { read_random(b, (u_int)len); }
-static void note(void *c, int code, uint32_t value)
+static void note(void *, int code, uint32_t value)
 {
-	auto *m = (Middle *)c;
 	LOG("note %d: %x", code, value);
 }
 /* numbers only. "up": what macOS was handed, "down": what it gave; a pause is the longest time without a packet */
