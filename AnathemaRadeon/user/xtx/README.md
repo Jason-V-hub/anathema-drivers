@@ -50,6 +50,37 @@ submission-copy function, gate rules and andrm library with test doubles.
   check that the client attempts every unmap and closes once. If a
   simulated close error follows the timeout, both diagnostics must appear.
 
+## Read-only inventory
+
+To collect a report without opening a render service, run this from the
+repository root on Linux or Anathema. The script is also self-contained
+if copied to another machine. No elevated privileges are needed.
+
+```sh
+sh AnathemaRadeon/user/xtx/xtx-inventory.sh
+```
+
+On Linux, compare the PCI function, driver and display connector state.
+The report lists BAR sizes and selected versions for die 0, instance 0.
+An absent driver link can indicate an unbound function.
+A device bound to vfio-pci may have no amdgpu discovery files. A missing
+field or IP record gives no evidence about availability of that block.
+
+On Anathema, the script uses ioreg. It numbers PCI displays in this
+report only. A service gets a display number only for a direct PCI
+display parent. Repeated names and device IDs cannot identify which
+card produced a report. Keep the parent numbers with the rest of the
+capture. Do not use them to select a device or across boots.
+
+P0 properties can be cached at startup. An early refusal and a later
+result describe different checks. A queue read marked unknown remains
+inconclusive even if all four words are zero. The presence of P0 alone
+does not establish a render service, a blank request or a working ring.
+
+Run the synthetic inventory tests with
+`python3 -IB AnathemaRadeon/tests/test_xtx_inventory.py`. They use
+invented registry and sysfs trees, including two identical cards.
+
 ## Optional client
 
 ```sh
