@@ -1,12 +1,13 @@
 #!/bin/bash
 # mutants_7000.sh: one rule of the 7000 family (7260, 3160, 7265, 7265D) taken away at a time; test/host/test_7260 must notice each,
 # or test_pmf_drv with its 7260; group 8: test_8265. From run.sh: OBJS
+# PART=1/2 does half of the faults (the checks of the unchanged driver run in every share)
 cd "$(dirname "$0")/.." || exit 1
 . test/judge.sh
 d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; t=$d/AnathemaWiFi
 mkdir -p "$t/test"; cp -r include src "$t/"; cp -r test/host "$t/test/"; cp -r ../shared "$d/"
 sh "$t/test/host/forward.sh" "$d/inc"; INC=$d/inc      # the headers of the copy, not of the tree beside it
-bad=0; n=0
+bad=0; n=0; i_=0; part=${PART:-1/1}
 build() {
 	clang -fsanitize=address,undefined -w -O1 -I"$t/src/iwl" -c "$t/src/iwl/iwl_devices.c" -o "$t/dev.o" &&
 	clang++ -std=gnu++17 -O1 -w -fsanitize=address,undefined -fno-access-control -I"$INC" -I"$t/src/crypto" -I"$t/src/iwl" "$t/test/host/$PROG.cpp" \
@@ -18,6 +19,7 @@ try() {         # FILE, the text, what it becomes, [which occurrence]
 	local k=${4:-1}
 	F=$2 T=$3 K=$k perl -0pe 'BEGIN { $f = $ENV{F}; $t = $ENV{T}; $k = $ENV{K} } $i = -1; while ($k--) { $i = index($_, $f, $i + 1); last if $i < 0 } $i >= 0 or die "not there\n"; substr($_, $i, length $f) = $t' "$1" > "$t/$1" ||
 	    { echo "mutants_7000: '$2' ($k) is not in $1"; bad=1; cp "$1" "$t/$1"; return; }
+	i_=$((i_ + 1)); [ $((i_ % ${part#*/})) = $((${part%/*} - 1)) ] || { cp "$1" "$t/$1"; return; }
 	n=$((n + 1))
 	if ! build; then echo "does not build: '$2' ($k)"; bad=1
 	else ASAN_OPTIONS=detect_leaks=0 judge "'$2' ($k)" "$t/out" 120 "$t/m" $RUN || bad=1
@@ -142,5 +144,5 @@ try $I '			interrupt(nullptr, 0);
 		} else {
 			rxHandle();' '		} else {'
 fi
-echo "mutants_7000: $n, $([ $bad = 0 ] && echo all caught || echo NOT ALL CAUGHT)"
+echo "mutants_7000 (${PART:-all}): $n, $([ $bad = 0 ] && echo all caught || echo NOT ALL CAUGHT)"
 exit $bad
