@@ -436,3 +436,48 @@ xkpi_apps_use(uint64_t *v)
 	v[7] = READ_ONCE(xkpi_block_resets);
 	return (XKPI_USE);
 }
+
+/* ---- what the chip did ---- */
+
+static uint64_t work[4];
+
+void
+xkpi_app_ran(u32 pasid, int compute, uint64_t ns)
+{
+	struct xkpi_app *a;
+	unsigned long f;
+
+	spin_lock_irqsave(&xkpi_apps_lock, f);
+	work[compute ? 2 : 0]++;
+	work[compute ? 3 : 1] += ns;
+	list_for_each_entry(a, &xkpi_apps, link)
+		if (a->fpriv != NULL && a->fpriv->vm.pasid == pasid) {
+			a->jobs++;
+			a->ran += ns;
+			break;
+		}
+	spin_unlock_irqrestore(&xkpi_apps_lock, f);
+}
+
+int
+xkpi_apps_work(uint64_t *v, struct xkpi_work *w, int max)
+{
+	struct xkpi_app *a;
+	unsigned long f;
+	int i, n = 0;
+
+	spin_lock_irqsave(&xkpi_apps_lock, f);
+	memcpy(v, work, sizeof(work));
+	list_for_each_entry(a, &xkpi_apps, link) {
+		for (i = 0; i < n && w[i].pid != a->pid; i++)
+			;
+		if (i == max)
+			continue;
+		if (i == n)
+			w[n++] = (struct xkpi_work){ .pid = a->pid, .system = a->system };
+		w[i].jobs += a->jobs;
+		w[i].ran += a->ran;
+	}
+	spin_unlock_irqrestore(&xkpi_apps_lock, f);
+	return (n);
+}

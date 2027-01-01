@@ -605,6 +605,28 @@ run_job(struct drm_sched_job *s_job)
 	return (f);
 }
 
+/* A finished job goes back: what a program's work cost the queue. Every scheduler gives its jobs back one after the other, in their order */
+static void
+free_job(struct drm_sched_job *s_job)
+{
+	static u64 until[AMDGPU_MAX_RINGS];	/* the queue's job before it ended then */
+	struct drm_sched_fence *s = s_job->s_fence;
+	struct amdgpu_job *job = to_amdgpu_job(s_job);
+	struct amdgpu_ring *ring;
+	u64 t0, t1;
+
+	if (s != NULL && s_job->sched != NULL && job->pasid != 0 && dma_fence_is_signaled(&s->finished) && s->finished.error == 0) {
+		ring = to_amdgpu_ring(s_job->sched);
+		if (xkpi_shares_units(ring)) {
+			t1 = ktime_to_ns(dma_fence_timestamp(&s->finished));
+			t0 = max_t(u64, ktime_to_ns(dma_fence_timestamp(&s->scheduled)), until[ring->idx]);
+			until[ring->idx] = t1;
+			xkpi_app_ran(job->pasid, ring->funcs->type == AMDGPU_RING_TYPE_COMPUTE, t1 > t0 ? t1 - t0 : 0);
+		}
+	}
+	amdgpu_sched_ops.free_job(s_job);
+}
+
 int xkpi_ended_left, xkpi_ended_hung;
 
 static enum drm_gpu_sched_stat
@@ -783,6 +805,7 @@ xkpi_sched_ops_setup(void)
 	xkpi_sched_ops.timedout_job = job_timedout;
 	xkpi_sched_ops.prepare_job = xkpi_wipe_prepare;
 	xkpi_sched_ops.run_job = run_job;
+	xkpi_sched_ops.free_job = free_job;
 }
 
 extern int xkpi_keep_pages;	/* lkpi/lx_page.c */

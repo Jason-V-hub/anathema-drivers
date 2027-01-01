@@ -23,6 +23,7 @@ invalidation, a ring entry read before it was written, a write pointer inside a 
 | `alias`, `closed`, `length` | a buffer given back is nobody else's while the program or the GPU can still reach it; a wrong length or address is refused |
 | `endless`, `stubborn`, `stuck`, `double`, `queue` | a job that never ends: ended by its waves, by a reset of the ring; two in a row; what others have on the same queue behind it runs after the reset |
 | `lost` | nothing helps: programs are told, nobody claims a reset |
+| `counts` | the driver's count of finished jobs and of the time they took, in all and for each program |
 | `exit`, `hog` | a program dies with work under way; one program's share of the memory |
 | `vmid`, `reach`, `regread` | what one program's commands can name of another's: its address space, addresses nobody mapped for it, registers |
 | `nonsense` | commands that are none, too long, not there, call themselves, or are the kernel's (`CEZ_K` 0 to 5) |

@@ -65,6 +65,8 @@ enum { K_ECANCELED = 85, K_ENODEV = 19, K_ENODATA = 61 };
 
 int xkpi_gpu_is_lost(void);
 int xkpi_apps_use(uint64_t *v);	/* xkpi_apps.c */
+struct xkpi_work { int pid, system; uint64_t jobs, ran; };
+int xkpi_apps_work(uint64_t *v, struct xkpi_work *w, int max);
 static int bad;
 #define COUNTED(x) (cez_host_chip() == NULL || (x))	/* the chip's own counts exist only on the host */
 
@@ -939,6 +941,79 @@ t_exit(void)
 	xkpi_apps_use(use);
 	CHECK(memcmp(use, none, 5 * sizeof(*use)) == 0);
 }
+
+#ifndef __APPLE__	/* there every program of a test is this one process; ioreg shows the numbers */
+/* what the chip has done by now, and for the program pid; a finished job is counted a moment after its program knows of it */
+static struct xkpi_work
+worked(int pid, uint64_t *v, uint64_t jobs)
+{
+	struct xkpi_work w[64], none = { .pid = -1 };
+	uint64_t end = ms() + 2000;
+	int i, n;
+
+	for (;;) {
+		n = xkpi_apps_work(v, w, 64);
+		if (v[0] + v[2] >= jobs || ms() >= end)
+			break;
+		usleep(1000);
+	}
+	for (i = 0; i < n; i++)
+		if (w[i].pid == pid)
+			return (w[i]);
+	return (none);
+}
+
+/* The numbers that show whether the chip works, and for whom: each finished job once, for its own program, in time that really passed; one that was
+ * cut off not at all; and a program that has gone stays in the totals */
+static void
+t_counts(void)
+{
+	struct prog a, a2, b;
+	struct buf ia, da, ia2, da2, ib, db, ic, cc;
+	struct xkpi_work w;
+	uint64_t v0[4], v[4], seq, t0 = ms(), all;
+	int i, pa = next_pid, pb = next_pid + 1, r;
+
+	w = worked(0, v0, 0);
+	all = v0[0] + v0[2];
+	CHECK(prog_open(&a) == 0 && buf_all(&a, &ia, 4096, GTT, VA(1)) == 0 && buf_all(&a, &da, 4096, GTT, VA(2)) == 0);
+	CHECK(prog_open(&b) == 0 && buf_all(&b, &ib, 4096, GTT, VA(1)) == 0 && buf_all(&b, &db, 4096, GTT, VA(2)) == 0);
+	w = worked(pa, v, 0);
+	CHECK(w.pid == pa && w.jobs == 0 && w.ran == 0);
+	for (i = 0; i < 5; i++)
+		CHECK(job(&a, &ia, &da, GFX, 0, 0, i) == 0);
+	for (i = 0; i < 3; i++)
+		CHECK(job(&a, &ia, &da, COMP, i, 0, i) == 0);
+	for (i = 0; i < 2; i++)
+		CHECK(job(&b, &ib, &db, GFX, 0, 0, i) == 0);
+	w = worked(pa, v, all + 10);
+	printf("counts: graphics %llu jobs %llu ns, compute %llu jobs %llu ns; the first program %llu jobs %llu ns\n", (unsigned long long)(v[0] - v0[0]),
+	    (unsigned long long)(v[1] - v0[1]), (unsigned long long)(v[2] - v0[2]), (unsigned long long)(v[3] - v0[3]), (unsigned long long)w.jobs, (unsigned long long)w.ran);
+	CHECK(v[0] - v0[0] == 7 && v[2] - v0[2] == 3 && w.jobs == 8 && w.ran > 0);
+	CHECK(v[1] > v0[1] && v[3] > v0[3] && v[1] - v0[1] + v[3] - v0[3] <= (ms() - t0 + 1) * 1000000);
+	w = worked(pb, v, 0);
+	CHECK(w.pid == pb && w.jobs == 2);
+	/* a second connection of the first program is the same program */
+	next_pid = pa;
+	r = prog_open(&a2);
+	next_pid = pb + 1;
+	CHECK(r == 0 && buf_all(&a2, &ia2, 4096, GTT, VA(1)) == 0 && buf_all(&a2, &da2, 4096, GTT, VA(2)) == 0);
+	CHECK(job(&a2, &ia2, &da2, GFX, 0, 0, 1) == 0);
+	w = worked(pa, v, all + 11);
+	CHECK(w.jobs == 9);
+	/* an endless job is cut off: no work done */
+	CHECK(buf_all(&b, &ic, 4096, GTT, VA(3)) == 0 && buf_all(&b, &cc, 4096, GTT, VA(4)) == 0);
+	CHECK(endless(&b, &ic, &cc, COMP, 0, &seq) == 0);
+	r = wait_for(&b, COMP, 0, seq, 12000);
+	CHECK(r != 0 && r != ETIME);
+	usleep(100000);
+	w = worked(pb, v, 0);
+	CHECK(w.jobs == 2 && v[0] - v0[0] == 8 && v[2] - v0[2] == 3);
+	xkpi_gate_close(a.cl), xkpi_gate_close(a2.cl), xkpi_gate_close(b.cl);
+	w = worked(pa, v, 0);
+	CHECK(w.pid == -1 && v[0] - v0[0] == 8 && v[2] - v0[2] == 3);
+}
+#endif
 
 /* R3: how much one program gets, and that another still gets something. A quarter of the memory is the limit */
 static void
@@ -3480,6 +3555,7 @@ static const struct { const char *name; void (*fn)(void); } tests[] = {
 	{ "price", t_price },
 	{ "holderwake", t_holder_wake },
 	{ "wait", t_wait },
+	{ "counts", t_counts },
 #else
 	{ "holds", t_holds },
 	{ "desk", t_desk },

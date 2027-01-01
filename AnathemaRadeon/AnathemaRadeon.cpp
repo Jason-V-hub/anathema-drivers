@@ -31,6 +31,8 @@ int xb_copyin(const void *uaddr, void *kaddr, size_t len);
 int xb_copyout(const void *kaddr, void *uaddr, size_t len);
 // xkpi_gate.c: 0 or a positive errno
 int xkpi_apps_use(uint64_t *v);	// xkpi_apps.c: eight numbers
+struct xkpi_work { int pid, system; uint64_t jobs, ran; };	// xkpi_apps.h
+int xkpi_apps_work(uint64_t *v, struct xkpi_work *w, int max);	// xkpi_apps.c: four numbers and a line for each program
 int xkpi_gate_open(int pid, int system, void **out);
 void xkpi_gate_close(void *cookie);
 int xkpi_gate_ioctl(void *cookie, unsigned int cmd, void *data);
@@ -178,6 +180,26 @@ AnathemaRadeon::serializeProperties(OSSerialize *s) const
 	snprintf(t, sizeof(t), "programs %llu, %llu KB; system %llu, %llu KB; closed with memory left %llu; jobs ended: left behind %llu, "
 	    "hung %llu; resets %llu", v[0], v[1] >> 10, v[2], v[3] >> 10, v[4], v[5], v[6], v[7]);
 	const_cast<AnathemaRadeon *>(this)->setProperty("AnathemaRadeonUse", t);
+	// what the chip has done, and for whom: the proof that a program draws on it. Apple's GPU drivers show the same of each program
+	enum { kPrograms = 64 };
+	xkpi_work *w = IONewZero(xkpi_work, kPrograms);
+	if (w != NULL) {
+		const int n = xkpi_apps_work(v, w, kPrograms);
+		snprintf(t, sizeof(t), "graphics %llu jobs, %llu us; compute %llu jobs, %llu us", v[0], v[1] / 1000, v[2], v[3] / 1000);
+		const_cast<AnathemaRadeon *>(this)->setProperty("AnathemaRadeonWork", t);
+		OSArray *a = OSArray::withCapacity(n + 1);
+		for (int i = 0; a != NULL && i < n; i++) {
+			snprintf(t, sizeof(t), "pid %d%s: %llu jobs, %llu us", w[i].pid, w[i].system ? " (system)" : "", w[i].jobs, w[i].ran / 1000);
+			OSString *o = OSString::withCString(t);
+			if (o != NULL)
+				a->setObject(o);
+			OSSafeReleaseNULL(o);
+		}
+		if (a != NULL)
+			const_cast<AnathemaRadeon *>(this)->setProperty("AnathemaRadeonPrograms", a);
+		OSSafeReleaseNULL(a);
+		IODelete(w, xkpi_work, kPrograms);
+	}
 	return IOService::serializeProperties(s);
 }
 
