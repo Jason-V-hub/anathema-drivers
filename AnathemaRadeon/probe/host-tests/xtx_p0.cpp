@@ -324,7 +324,7 @@ int main() {
                 if (withTable) {
                     assert(!strcmp(p.primary,(marked&1)?"6.0.0 bases 4 harvest 1":"6.0.0 bases 4 harvest 0"));
                     assert(!strcmp(p.secondary,(marked&2)?"6.0.0 bases 4 harvest 1":"6.0.0 bases 4 harvest 0"));
-                    printf("REPORT %u | %s | %s | %s\n",marked,p.primary,p.secondary,p.result);
+                    if (!strcmp(arg,"xtx")) printf("REPORT %u | %s | %s | %s\n",marked,p.primary,p.secondary,p.result);
                 }
             } else assert(!p.version && !p.dies && !p.harvestTable[0]);
             if (!strcmp(want,"profile-match-only")) {
@@ -436,7 +436,13 @@ int main() {
         guard="";
     };
     dark("unexpected-dcn");
-    boardFixture(0,true);
+    auto displayFixture=[&](bool harvest,unsigned mpBases=5) {
+        boardFixture(0,true,mpBases);
+        withTable=harvest;
+        marked=0;
+        if (harvest) exclusions(0,0);
+    };
+    displayFixture(false);
     regs[xtxDcn+XTX_IP_REQUEST]=1;
     regs[xtxDcn+XTX_PIPE_DIS]=0x10000;
     for (unsigned n=0;n<XTX_PIPES;++n) {
@@ -447,6 +453,10 @@ int main() {
     regs[xtxHub+XTX_FB_BASE]=0x8000;
     regs[xtxHub+XTX_FB_TOP]=0x85ff;
     for(unsigned n=0;n<4;++n) regs[xtxDcn+XTX_HUBP_CNTL+n*XTX_HUBP_STRIDE]=0xf000b;
+    // Same display and valid segment bases. Only the separate v3
+    // harvest table distinguishes the two discovery results.
+    dark("missing-harvest"); assert(!sleeps && !zero.dbCalls);
+    displayFixture(true);
     pci.revision++; check("xtx-bar-stale","xtx-dark"); assert(!five.calls); pci.revision--;
     pci.subsystem++; check("xtx-bar-stale","xtx-dark"); assert(!five.calls); pci.subsystem--;
     pci.command=0; check("xtx-bar-stale","xtx-dark"); assert(!five.calls && !zero.calls); pci.command=2;
@@ -475,7 +485,7 @@ int main() {
     };
     auto runtimeDBTests=[&]() {
         // Only the WideLab blank-status-only case gets this synthetic MP0 and DB.
-        boardFixture(0,true);
+        displayFixture(false);
         auto mp=table+180+3*24; // Three four-base entries precede MP0.
         assert(mp[0]==255 && !mp[1] && mp[3]==5);
         auto put32=[](uint8_t *p,uint32_t x) { put(p,x); put(p+2,x>>16); };
@@ -514,9 +524,15 @@ int main() {
             start(p,result,"xtx-vga-db");
             guard="";
             assert(zero.dbCalls==attempts && p.sawScpm==success);
+            if (!strcmp(expected,"missing-harvest")) assert(!strcmp(p.runtimeDB,"guard-not-matched"));
             if (success) assert(!strcmp(p.runtimeDB,"scpm=40000000 boot=absent issue=unknown"));
             if (!strcmp(result,"profile-mismatch")) assert(p.failedId==255);
         };
+        check("profile-match-only");
+        vga("missing-harvest"); assert(!sleeps && !zero.dbCalls);
+        db(0,false,"missing-harvest");
+        exclusions(0,0);
+        withTable=true;
         // Even with the complete fixture, only the exact opt-in may map the DB.
         check(nullptr,"xtx-vga-db-x");
         check("profile-match-only"); dark("apu-absent"); vga("blank-status-only");
@@ -569,19 +585,18 @@ int main() {
         for (unsigned at:{0u,2u,4u,5u,6u}) { // ID, instance and version
             mp[at]^=1; checksum(); db(0,false,"","profile-mismatch"); mp[at]^=1;
         }
-        exclusions(0,0);
         auto harvest=table+table[28]+256*table[29];
         put(harvest+8,255); put(table+30,sum(harvest,8+32*4)); checksum();
         db(0,false,"","profile-mismatch");
         for (unsigned bases:{4u,6u}) {
-            boardFixture(0,true,bases); put32(mp+8,0x16000); checksum(); db(0);
+            displayFixture(true,bases); put32(mp+8,0x16000); checksum(); db(0);
         }
 
         zero.dbMaps[0]=zero.dbMaps[1]=nullptr;
         for (unsigned n=0;n<XTX_PIPES;n++) domain(n)=oldDomains[n];
         pipe=oldPipe; request=oldRequest;
         loader=oldLoader; counter=oldCounter;
-        boardFixture(0,true);
+        displayFixture(true);
     };
     vga("vga-absent");
     desktop.props[0].v=0x1234; desktop.props[1].v=0x1111;

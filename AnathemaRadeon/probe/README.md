@@ -295,6 +295,11 @@ build declines all dedicated arguments. Never load both probes together.
 
 * `radeonprobe=xtx` reports discovery only. A profile mismatch records
   ProfileIssue and the failing ProfileHWID when applicable.
+  Discovery can still report versions with `HarvestTable=none`. The
+  three display modes below require a parsed v3 harvest table before
+  sampling display registers. With valid segments but no table, they
+  report `OffscreenGuard=missing-harvest` and skip runtime DB mapping.
+  A valid empty table records no exclusions.
 * `radeonprobe=xtx-dark` additionally checks DCN 3.2 segment 2 and MMHUB
   3.0 segment 0 against the board observations before reading display
   registers via a bounded read-only BAR5 mapping. Each of two observations
