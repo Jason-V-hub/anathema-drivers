@@ -211,6 +211,7 @@ struct Hgt {
 	bool slept;                         // between hgtSleep and hgtWake: the chip isn't touched, jobs wait
 	bool stuck;                         // it didn't even answer the reset: it may still use its memory, so none is given back
 	uint32_t border;                    // first GGTT entry above the CPU's aperture. Below it is the display's (AnathemaFB)
+	HgtMem empty;                       // a page table of nothing but `scratch`: where the directory of a place without a client leads
 	HgtMem ring, hws, scratch, golden, eu, euBatch;     // eu, euBatch: the job that clears what a client left in the execution units; its commands
 	uint32_t euPde, euVa;                   // where it is now in the kernel's own space: at another place each time
 	uint32_t tail;                      // bytes, where we write next

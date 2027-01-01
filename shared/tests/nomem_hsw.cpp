@@ -22,8 +22,7 @@ static void simDelay(uint64_t us) { chipOps.delay(chip, (uint32_t)us); }
 typedef void *thread_t; typedef int wait_result_t, kern_return_t, boolean_t, proc_t, kauth_cred_t, task_t; typedef uint64_t AbsoluteTime; typedef uint32_t ppnum_t, u_int;
 typedef uint64_t IOByteCount; typedef int32_t SInt32; typedef int64_t SInt64; typedef void *thread_call_param_t; typedef void (*thread_call_func_t)(void *, void *);
 typedef long clock_sec_t; typedef int clock_usec_t;
-typedef void kmod_info_t;
-enum { KERN_SUCCESS = 0, KERN_FAILURE = 5, THREAD_UNINT = 0, kMillisecondScale = 1000000, kMicrosecondScale = 1000, kIOPMAckImplied = 0, IOPMPowerOn = 2, kIOPCIConfigDeviceID = 2, kIOPCIConfigBaseAddress2 = 0x18,
+enum { KERN_SUCCESS = 0, KERN_FAILURE = 5, THREAD_UNINT = 0, kMillisecondScale = 1000000, kMicrosecondScale = 1000, kIOPMAckImplied = 0, IOPMPowerOn = 2, kIOPCIConfigDeviceID = 2, kIOPCIConfigCommand = 4, kIOPCICommandMemorySpace = 2, kIOPCIConfigBaseAddress2 = 0x18,
        kIOMemoryMapperNone = 0x800, kernel_task = 0, kIOReturnNoResources = 90, kIOReturnNotPrivileged };
 static std::vector<std::function<void()>> threads;
 static int kernel_thread_start(void (*f)(void *, wait_result_t), void *a, thread_t *t) { if (refused()) return 5; *t = nullptr; threads.push_back([=] { f(a, 0); }); return KERN_SUCCESS; }
@@ -77,6 +76,14 @@ void hswDeskOffered() { offered++; }
 void hswDeskEnd() { ended++; }
 uint32_t hswDeskScreens(IOService **) { return 0; }
 
+// the two numbers for measuring by hand: nobody reads them here, but what is registered has to go again
+struct sysctl_oid { int on; }; struct sysctl_req { uint64_t newptr; };
+#define SYSCTL_HANDLER_ARGS (sysctl_oid *oidp, void *arg1, int arg2, sysctl_req *req)
+#define SYSCTL_PROC(parent, nr, name, ...) static sysctl_oid sysctl_##parent##_##name
+#define SYSCTL_OUT(req, p, n) 0
+static int sysctl_handle_int(sysctl_oid *, void *, int, sysctl_req *) { return 0; }
+static void sysctl_register_oid(sysctl_oid *o) { objects++; o->on++; } static void sysctl_unregister_oid(sysctl_oid *o) { objects--; o->on--; }
+static int current_proc() { return 1; } static int proc_suser(int) { return 0; }
 static bool anxOff(const char *) { return false; }
 #define private public
 struct kmod_info_t;
@@ -90,7 +97,7 @@ static const char *const kWait = kIntelDeskWait;
 struct Bar : IOMemoryMap { size_t getLength() override { return 0x400000; } };
 struct Card : IOPCIDevice {
 	IODeviceMemory screen; bool memory, master;
-	uint16_t configRead16(int) override { return 0x412; }
+	uint16_t configRead16(int at) override { return at == kIOPCIConfigDeviceID ? 0x412 : 0; }
 	IODeviceMemory *getDeviceMemoryWithRegister(int) override { return &screen; }
 	IOMemoryMap *mapDeviceMemoryWithRegister(int, int = 0) override { return refused() ? nullptr : new Bar; }
 };

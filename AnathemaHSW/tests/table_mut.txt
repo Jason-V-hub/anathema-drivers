@@ -1,0 +1,21 @@
+# WHAT IS THERE|THE MISTAKE (@@ is a |). The empty page's table of a client, its last entry, its directory
+k <= PT_MASK; k++) ((HgtPte *)s->scratchPT.cpu)[k] = pteOf(s->scratch.bus[0]);|k < PT_MASK; k++) ((HgtPte *)s->scratchPT.cpu)[k] = pteOf(s->scratch.bus[0]);
+((HgtPte *)s->scratchPT.cpu)[k] = pteOf(s->scratch.bus[0]);|((HgtPte *)s->scratchPT.cpu)[k] = 0;
+pdeOf(s->pt[k].cpu ? s->pt[k].bus[0] : s->scratchPT.bus[0]));|s->pt[k].cpu ? pdeOf(s->pt[k].bus[0]) : 0);
+for (uint32_t k = 0; k < 512; k++) ggtt(h, s->pdPage + k, pdeOf(s->pt[k].cpu|ggtt(h, s->pdPage + 511, 0); for (uint32_t k = 0; k < 511; k++) ggtt(h, s->pdPage + k, pdeOf(s->pt[k].cpu
+# mapping and unmapping
+		copy(s->pt[d].cpu, s->scratchPT.cpu, 4096);|
+	HgtPte e = pteOf(s->scratch.bus[0]);|	HgtPte e = 0;
+if (fresh) { ggttFlush(h); if (h->cur == s) s->stale = true; } return HGT_ENOMEM; }|ggtt(h, s->pdPage + d, 0); if (fresh) { ggttFlush(h); if (h->cur == s) s->stale = true; } return HGT_ENOMEM; }
+# the clearing's table moves
+			dirEntry(h, k, h->euPde, k->scratchPT.bus[0]);|			ggtt(h, k->pdPage + h->euPde, 0);
+# a client goes: as it was, and worse; the driver goes while the engine may still run
+	unbindSpace(h, s->idx);|	for (uint32_t k = 0; k < 512; k++) ggtt(h, s->pdPage + k, pteOf(h->scratch.bus[0]));
+	unbindSpace(h, s->idx);|	for (uint32_t k = 0; k < 512; k++) ggtt(h, s->pdPage + k, 0);
+	if (p - h->border - P_PD < HGT_SPACES * 512) return pdeOf(h->empty.bus[0]);|
+k <= PT_MASK; k++) ((HgtPte *)h->empty.cpu)[k]|k < PT_MASK; k++) ((HgtPte *)h->empty.cpu)[k]
+		if (!h->stuck) {                                        // an engine that still runs|		if (true) {                                        // an engine that still runs
+# the start and the way out of a sleep
+ggtt(h, p, nowhere(h, p));     // an empty entry is a fault behind VT-d|if (p != HGT_GGTT_END - 5) ggtt(h, p, nowhere(h, p));
+		if (s.ctx.cpu && s.scratchPT.cpu) { bindSpace(h, &s); continue; }|		if (s.ctx.cpu && s.scratchPT.cpu) { bindSpace(h, &s); if (i) ggtt(h, s.pdPage + 300, 0); continue; }
+	if (!h->residue) h->residue = HGT_NOBODY;               // what the units|	ggtt(h, HGT_GGTT_END - 5, 0);if (!h->residue) h->residue = HGT_NOBODY;               // what the units

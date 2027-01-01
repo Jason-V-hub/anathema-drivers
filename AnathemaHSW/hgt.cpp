@@ -1160,6 +1160,23 @@ void dropSpace(Hgt *h, HgtSpace *s)
 	__builtin_memset((void *)s, 0, sizeof *s);              // 16 KB: a temporary would be the whole of a kernel stack
 }
 
+// What entry p of ours holds while it leads nowhere. In the directories that is a table, `empty`: an engine that never answered its reset may still have the directory of a client that is gone.
+// The scratch page in the place of a table wouldn't do: what lies in it aren't entries
+HgtPte nowhere(const Hgt *h, uint32_t p)
+{
+#if HGT_GEN != 8
+	if (p - h->border - P_PD < HGT_SPACES * 512) return pdeOf(h->empty.bus[0]);
+#endif
+	(void)p;
+	return pteOf(h->scratch.bus[0]);
+}
+
+void unbindSpace(Hgt *h, uint32_t i)
+{
+	for (uint32_t k = h->border + P_PD + i * 512, n = 512; HGT_GEN != 8 && n--; k++) ggtt(h, k, nowhere(h, k));
+	for (uint32_t k = h->border + P_CTX + i * 32, n = HGT_CTX_PAGES; n--; k++) ggtt(h, k, nowhere(h, k));
+}
+
 void bindSpace(Hgt *h, HgtSpace *s)                         // its register image and directory
 {
 	bind(h, s->ctxGGTT, &s->ctx);
@@ -1173,12 +1190,10 @@ void rebind(Hgt *h)                                         // all that changes 
 #if HGT_GEN != 8                                            // the copies aren't in the global table there
 	for (uint32_t i = 0; i < HGT_COPY_PAGES / 256; i++) if (h->chunk[i].cpu) bind(h, h->border + P_COPY + i * 256, &h->chunk[i]);
 #endif
-	const HgtPte none = pteOf(h->scratch.bus[0]);
 	for (uint32_t i = 0; i < HGT_SPACES; i++) {
 		HgtSpace &s = h->space[i];
 		if (s.ctx.cpu && s.scratchPT.cpu) { bindSpace(h, &s); continue; }       // also one that is just being opened
-		for (uint32_t k = 0; k < 512; k++) ggtt(h, h->border + P_PD + i * 512 + k, none);
-		for (uint32_t k = 0; k < HGT_CTX_PAGES; k++) ggtt(h, h->border + P_CTX + i * 32 + k, none);
+		unbindSpace(h, i);
 	}
 	h->unbound = false;
 	ggttFlush(h);
@@ -1276,7 +1291,7 @@ int hgtStart(Hgt *h, const HgtOps *ops, uint64_t aperture)
 	h->rest = 8;
 	h->sliceUs = 2000;
 	for (uint32_t i = 0; i < HGT_JOBS; i++) h->order[i] = (uint8_t)i;
-	if (!alloc(h, HGT_RING_PAGES, &h->ring) || !alloc(h, 1, &h->hws) || !alloc(h, 1, &h->scratch) || !alloc(h, HGT_CTX_PAGES, &h->golden) || !alloc(h, EU_PAGES, &h->eu) || !alloc(h, 1, &h->euBatch)) { hgtStop(h); return HGT_ENOMEM; }
+	if (!alloc(h, HGT_RING_PAGES, &h->ring) || !alloc(h, 1, &h->hws) || !alloc(h, 1, &h->scratch) || (HGT_GEN != 8 && !alloc(h, 1, &h->empty)) || !alloc(h, HGT_CTX_PAGES, &h->golden) || !alloc(h, EU_PAGES, &h->eu) || !alloc(h, 1, &h->euBatch)) { hgtStop(h); return HGT_ENOMEM; }
 	uint32_t clk = rd(h, LCPLL_CTL);
 	if (clk == ~0u || clk & LCPLL_OFF || !(clk & LCPLL_LOCK)) { LOG(h, "the chip's main clock is off (%x): nothing touched", clk); hgtStop(h); return HGT_ELOST; }
 #if HGT_GEN == 8
@@ -1293,7 +1308,9 @@ int hgtStart(Hgt *h, const HgtOps *ops, uint64_t aperture)
 	if (h->ops.step) LOG(h, "fuses %x %x %x, memory types %llx, ring as found: ctl %x head %x tail %x mode %x, reset %x", f2, d0, d1, (unsigned long long)h->patWas, rd(h, RING_CTL), rd(h, RING_HEAD), rd(h, RING_TAIL), rd(h, RING_MI_MODE), rd(h, RESET_CTL));
 	if (!go(h, 3, "our part of the global table")) return leaveStage(h, false);
 #endif
-	for (uint32_t p = h->border + HGT_GUARD; p < HGT_GGTT_END; p++) ggtt(h, p, pteOf(h->scratch.bus[0]));     // an empty entry is a fault behind VT-d
+	for (uint32_t k = 0; h->empty.cpu && k <= PT_MASK; k++) ((HgtPte *)h->empty.cpu)[k] = pteOf(h->scratch.bus[0]);
+	barrier();
+	for (uint32_t p = h->border + HGT_GUARD; p < HGT_GGTT_END; p++) ggtt(h, p, nowhere(h, p));     // an empty entry is a fault behind VT-d
 #if HGT_GEN == 8
 	if (h->ops.step) {
 		ggttFlush(h);
@@ -1363,8 +1380,7 @@ int hgtStart(Hgt *h, const HgtOps *ops, uint64_t aperture)
 		}
 	}
 	if (!h->stuck) {                                        // or place 1 leads to memory given back until its first client
-		for (uint32_t k = 0; HGT_GEN != 8 && k < 512; k++) ggtt(h, h->border + P_PD + 512 + k, pteOf(h->scratch.bus[0]));
-		for (uint32_t k = 0; k < HGT_CTX_PAGES; k++) ggtt(h, h->border + P_CTX + 32 + k, pteOf(h->scratch.bus[0]));
+		unbindSpace(h, 1);
 		ggttFlush(h);
 	}
 	dropSpace(h, g);
@@ -1403,6 +1419,7 @@ void hgtStop(Hgt *h)
 	drop(h, &h->ring);
 	drop(h, &h->hws);
 	drop(h, &h->scratch);
+	drop(h, &h->empty);
 	drop(h, &h->golden);
 	drop(h, &h->eu);
 	drop(h, &h->euBatch);
@@ -1441,7 +1458,7 @@ int hgtWake(Hgt *h)
 	ok = ok && forcewake(h, true);
 	h->up = true;
 	if (!ok) { LOG(h, "after the sleep: no answer (clock %x)", clk); h->lost = true; hgtPump(h); return HGT_ELOST; }
-	for (uint32_t p = h->border + HGT_GUARD; p < HGT_GGTT_END; p++) ggtt(h, p, pteOf(h->scratch.bus[0]));
+	for (uint32_t p = h->border + HGT_GUARD; p < HGT_GGTT_END; p++) ggtt(h, p, nowhere(h, p));
 	rebind(h);
 	swizzleOff(h);
 	if (!h->residue) h->residue = HGT_NOBODY;               // what the units hold after it is anybody's guess
@@ -1760,7 +1777,7 @@ uint32_t hgtLeftovers(Hgt *h)
 	for (uint32_t i = 1; i < HGT_SPACES; i++) {
 		if (h->space[i].open) continue;
 		for (uint32_t k = 0; k < HGT_CTX_PAGES; k++) n += ggttIs(h, h->border + P_CTX + i * 32 + k) != e;
-		for (uint32_t k = 0; k < 512; k++) n += ggttIs(h, h->border + P_PD + i * 512 + k) != e;
+		for (uint32_t k = 0; k < 512; k++) n += ggttIs(h, h->border + P_PD + i * 512 + k) != nowhere(h, h->border + P_PD + i * 512 + k);
 	}
 	for (uint32_t i = 0; h->done == h->put && i < HGT_COPY_PAGES; i++) n += h->copyUsed[i];
 #if HGT_GEN == 8
@@ -1774,9 +1791,7 @@ bool hgtClose(Hgt *h, HgtSpace *s)
 {
 	hgtLeave(h, s);
 	hgtQuiesce(h, s);
-	HgtPte e = pteOf(h->scratch.bus[0]);
-	for (uint32_t k = 0; HGT_GEN != 8 && k < 512; k++) ggtt(h, s->pdPage + k, e);
-	for (uint32_t k = 0; k < HGT_CTX_PAGES; k++) ggtt(h, s->ctxGGTT + k, e);
+	unbindSpace(h, s->idx);
 	ggttFlush(h);
 	if (h->residue == s) h->residue = HGT_NOBODY;           // the next client may get the same place
 	dropSpace(h, s);
