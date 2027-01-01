@@ -53,12 +53,6 @@ static int errorSeen(nvc_accel_chan *c) { const int e = nvc_accel_chan_error(c);
 #define nvc_accel_ready deviceReady
 #define gsync_bind bindSync
 #include GPUCLIENT
-static bool starvable(bool poller)          // pollLock
-{
-    if (!poller) return holdFrom && !looked;
-    if (holdFrom && !holdSure) for (Chan *c = liveChans; c; c = c->nextLive) if (!c->lost && nvc_accel_chan_completed(c->nv) != c->jobDone) return true;
-    return false;
-}
 #undef nvc_accel_keep_pages
 #undef nvc_accel_chan_completed
 #undef nvc_accel_chan_error
@@ -183,11 +177,10 @@ IOLock *IOLockAlloc(void)
 void IOLockFree(IOLock *l) { CHECK(!pthread_mutex_destroy(&l->m)); free(l); }
 // STARVED="P MS [WHO]": the kernel gives one of the driver's own threads no processor for 1 to MS ms, P times in a thousand, while the card works on: before it gets a
 // lock and after each sleep. On a flooded computer that happens by chance, and only if the threads around it do get one. SEED: other places. WHO: 1 only the
-// poller, 2 only the thread that asks who is on the card, 3 both, but only where a wrong answer could come of it: the one that asks before its first
-// question about a wait, the poller while an end is there that it hasn't read
+// poller, 2 only the thread that asks who is on the card, 3 both, each time and only where a wrong answer could come of it: the one that
+// asks gets to its first question about a wait when the job has just ended, and the poller reads that end 80 ms late. P and MS mean nothing then
 static int starveOften, starveMs, starveWho;
 static void pollThread(void *), shareThread(void *);
-static bool starvable(bool poller);
 static thread_local bool pollerThread;
 static std::atomic<unsigned> starvations{0};
 static thread_local bool driverThread;
@@ -203,7 +196,20 @@ static void starve(void)
 void IOLockLock(IOLock *l) { if (starveWho != 3) starve(); if (pthread_mutex_lock(&l->m)) { fail("a lock taken twice", __LINE__); _exit(3); } held++; taken(l); }
 void IOLockUnlock(IOLock *l) { leaving(l); CHECK(!pthread_mutex_unlock(&l->m)); held--; }
 void IOLockWakeup(IOLock *l, void *, bool) { pthread_cond_broadcast(&l->c); }
-static void lateBack(IOLock *l) { if (starveOften && driverThread && (starveWho != 3 || starvable(pollerThread))) { pthread_mutex_unlock(&l->m); starve(); pthread_mutex_lock(&l->m); } }
+static bool endUnread(void)         // pollLock
+{
+    for (Chan *c = liveChans; c; c = c->nextLive) if (!c->lost && nvc_accel_chan_completed(c->nv) != c->jobDone) return true;
+    return false;
+}
+static void lateBoth(IOLock *l)
+{
+    if (l != pollLock) return;
+    auto away = [l](int us) { pthread_mutex_unlock(&l->m); usleep((useconds_t)us); pthread_mutex_lock(&l->m); };
+    const uint64_t t0 = now();
+    if (!pollerThread) while (holdFrom && !looked && !endUnread() && now() < t0 + 600 * 1000000ull) away(200);
+    else if (holdFrom && !holdSure && endUnread()) { starvations++; while (now() < t0 + 80 * 1000000ull) away(1000); }
+}
+static void lateBack(IOLock *l) { if (starveWho == 3 && driverThread) lateBoth(l); else if (starveOften && driverThread) { pthread_mutex_unlock(&l->m); starve(); pthread_mutex_lock(&l->m); } }
 static std::atomic<pthread_t> signalled{};       // this thread has a signal: a sleep that can be interrupted ends at once
 int IOLockSleep(IOLock *l, void *, int how)
 {
@@ -2645,8 +2651,11 @@ static void solidHide(int arg)
 // long one behind another's. 10, 11: as 0 and 1, but it comes back as another program each time
 // Way 9, arg / 100: how long the harmless program's jobs are. Under NVC_SHARE_MS it must not even be told to take turns. From there on it may be: a job
 // of exactly that length is on either side of the mark by chance. But it must never pay for the long jobs of the other, nor sit out the other's pause
+// From 100000 on: and the driver's own threads come late, as on a flooded computer (STARVED, 3). Then everything takes longer, but nobody else pays
 static void solidAway(int arg)
 {
+    const bool lateHost = arg >= 100000;
+    if (lateHost) { arg -= 100000; starveWho = 3; }
     const int way = arg % 10, calmMs = arg / 100;
     const bool other = arg > 9 && !calmMs;
     ruleArg(); model_solid = 1; model_fair = 1; model_start_short = 1;
@@ -2726,8 +2735,9 @@ static void solidAway(int arg)
     if (k.ran) pthread_join(k.th, nullptr);
     if (reason) printf("clientcheck: way %d, first check that flagged the harmless program at %d ms: %s\n", arg, blameAt, reason);
     // half of the other's pause, which is ten times its 400 ms
-    if (calmMs) CHECK(most < 2000 && did > 100 && !unspared);
-    CHECK(blameAt < 0 && did && pics); SPEED(pics > 600); SPEED(mostWs < 1300);
+    if (calmMs && !lateHost) CHECK(most < 2000 && did > 100 && !unspared);
+    if (lateHost) CHECK(starvations > 5);
+    CHECK(blameAt < 0 && did && pics); if (!lateHost) SPEED(pics > 600); SPEED(mostWs < 1300);
     CHECK(!IOServiceClose(ws.c) && !IOServiceClose(calm.c));
     for (int i = 0; i < chans4; i++) CHECK(!IOServiceClose(many[i].c));
     if (front.c) CHECK(!IOServiceClose(front.c) && !IOServiceClose(slow.c));
@@ -3795,7 +3805,7 @@ int main(int argc, char **argv)
         { "whose turn", levels, 0 }, { "a draw that never ends", endlessDraw, 0 }, { "what a program is told", toldEach, 0 }, { "what it is told through a transfer", toldEach, 1 }, { "what it is told of a job that ends just before the loss", toldEach, 2 }, { "odd questions about a job", toldOdd, 0 }, { "two programs beside one that is cut off", toldBeside, 0 }, { "one job cut off in calm", cutOnce, 0 }, { "a long job beside jobs of 60 ms", longBesideMid, 60 }, { "a long job beside jobs of 90 ms", longBesideMid, 90 }, { "a program that is out", strikesOut, 0 }, { "one job, one charge", oneCharge, 0 }, { "long jobs are no offence", longNoOffence, 0 }, { "one job, one charge, and it closes", oneCharge, 1 }, { "one job, one charge, after a paid one", oneCharge, 2 }, { "a program that ends with its job on the card", quits, 0 }, { "the same in a pause", quitsInPause, 0 }, { "the same in a pause, by a program known for long jobs", quitsKnown, 0 }, { "the same beside many that wait", quitsCrowd, 0 }, { "the same, and the card is lost", quitsCrowd, 1 }, { "a program that does so again and again gets the short limit", quitsShort, 0 }, { "what is left for WindowServer", reserve, 0 }, { "a program that ends", closing, 0 }, { "what is known of WindowServer's work", serverWork, 0 }, { "WindowServer behind other programs", serverBehind, 0 }, { "a long job", longJob, 0 }, { "a long job without the boot argument", longJobAsIs, 0 }, { "the chip's name", chipName, 0 }, { "a long job without video memory", longJobPoor, 0 }, { "a long job without memory", longJobPoor, 1 },
         { "its other jobs, nobody hangs", toldSiblings, 0 }, { "its other jobs when one is cut off", toldSiblings, 1 }, { "its other jobs when all its channels go", toldSiblings, 2 }, { "its other jobs at its third loss", toldSiblings, 3 },
         { "endless jobs queued by a program that is out", outQueued, 0 }, { "endless jobs and a look at the monitors", offLast, 0 }, { "endless jobs without buffers", offLast, 1 }, { "a turn that was passed over", passedOver, 0 }, { "who pays at 1 s", whoPays, 1000 }, { "who pays at 2 s", whoPays, 2000 }, { "who pays beside a still desktop at 1 s", whoPays, -1000 }, { "who pays beside a still desktop at 2 s", whoPays, -2000 }, { "a long job and ever new ones", newcomers, 0 }, { "long jobs one by one", oneByOne, 0 }, { "long jobs told 100 ms late", oneByOne, 100 }, { "long jobs told 500 ms late", oneByOne, 500 }, { "three programs that draw long pictures", drawers, 3 }, { "four programs that draw long pictures", drawers, 4 }, { "an endless job behind one of several pieces", endlessBehindPieces, 0 }, { "honest jobs of short pieces", honestPieces, 30005 }, { "honest jobs of long pieces", honestPieces, 400060 }, { "honest jobs of long pieces, no desktop", honestPieces, 400000 }, { "jobs of many long pieces", manyPieces, 5000 }, { "jobs of many long pieces beside a fast desktop", manyPieces, 500 }, { "jobs of many long pieces beside a slow desktop", manyPieces, 16000 },
-        { "a long job's channel ends", longJobEnds, 0 }, { "a program's first long job", longJobFirst, 0 }, { "a long job with little video memory", longJobFull, 0 }, { "a long job beside thirty programs", longJobMany, 0 }, { "jobs that can't be interrupted", solidJobs, 1 }, { "four such programs each get their turn", solidFair, 0 }, { "four such programs come at once", solidNew, 4 }, { "sixteen such programs come at once", solidNew, 16 }, { "such programs come back as others", solidBack, 0 }, { "such programs with a short job first", solidTrick, 12 }, { "another program is opened beside such a one", solidGuest, 0 }, { "eight programs are opened beside such a one", solidGuests, 0 }, { "a harmless program and whose long job it is", solidBlame, 0 }, { "a harmless job in front of each long one", solidHide, 0 }, { "another program's harmless job in front of each long one", solidHide, 1 }, { "another program's harmless job in front, once it is let off", solidHide, 2 }, { "another program's harmless job behind each long one", solidHide, 3 }, { "two programs of one user take turns with the long job", solidHide, 4 }, { "long jobs and nothing else", solidHide, 5 }, { "another program's harmless job in front of each long one, beside others", solidHide, 21 }, { "another program's harmless job in front, once it is let off, beside others", solidHide, 22 }, { "another program's harmless job behind each long one, beside others", solidHide, 23 }, { "two programs of one user take turns with the long job, beside others", solidHide, 24 }, { "long jobs and nothing else, beside others", solidHide, 25 }, { "one long job and never again, beside others", solidHide, 26 }, { "one long job of WindowServer's own, beside others", solidHide, 27 }, { "a program closes behind its long job and comes back", solidAway, 1 }, { "a program closes behind its long job and comes back as another", solidAway, 11 }, { "a program closes behind a job over the limit and comes back", solidAway, 10 }, { "the same, and it is back before the card looks again", solidAwaySoon, 10 }, { "many channels opened before, short jobs in front", solidAway, 4 }, { "many programs opened before, short jobs in front", solidAway, 5 }, { "long jobs beside a program with shorter ones", solidAway, 2509 }, { "long jobs beside a program with middling ones", solidAway, 3009 }, { "long jobs beside a program with jobs of 60 ms", solidAway, 6009 }, { "a channel that does not come back on the runlist", solidRefused, 0 }, { "the trouble is over", solidOver, 0 }, { "one long job counts once", solidOnce, 0 }, { "one program with many channels and a short job first in each", solidTrick, -6 }, { "buffers from the start while others have the card", solidEarly, 0 }, { "a program is opened beside jobs near the limit", solidGuest, 1800 }, { "such jobs again and again", solidOften, 0 }, { "three programs with such jobs", solidJobs, 3 }, { "such jobs are all done", solidDone, 0 }, { "such a channel ends", solidEnds, 0 }, 
+        { "a long job's channel ends", longJobEnds, 0 }, { "a program's first long job", longJobFirst, 0 }, { "a long job with little video memory", longJobFull, 0 }, { "a long job beside thirty programs", longJobMany, 0 }, { "jobs that can't be interrupted", solidJobs, 1 }, { "four such programs each get their turn", solidFair, 0 }, { "four such programs come at once", solidNew, 4 }, { "sixteen such programs come at once", solidNew, 16 }, { "such programs come back as others", solidBack, 0 }, { "such programs with a short job first", solidTrick, 12 }, { "another program is opened beside such a one", solidGuest, 0 }, { "eight programs are opened beside such a one", solidGuests, 0 }, { "a harmless program and whose long job it is", solidBlame, 0 }, { "a harmless job in front of each long one", solidHide, 0 }, { "another program's harmless job in front of each long one", solidHide, 1 }, { "another program's harmless job in front, once it is let off", solidHide, 2 }, { "another program's harmless job behind each long one", solidHide, 3 }, { "two programs of one user take turns with the long job", solidHide, 4 }, { "long jobs and nothing else", solidHide, 5 }, { "another program's harmless job in front of each long one, beside others", solidHide, 21 }, { "another program's harmless job in front, once it is let off, beside others", solidHide, 22 }, { "another program's harmless job behind each long one, beside others", solidHide, 23 }, { "two programs of one user take turns with the long job, beside others", solidHide, 24 }, { "long jobs and nothing else, beside others", solidHide, 25 }, { "one long job and never again, beside others", solidHide, 26 }, { "one long job of WindowServer's own, beside others", solidHide, 27 }, { "a program closes behind its long job and comes back", solidAway, 1 }, { "a program closes behind its long job and comes back as another", solidAway, 11 }, { "a program closes behind a job over the limit and comes back", solidAway, 10 }, { "the same, and it is back before the card looks again", solidAwaySoon, 10 }, { "many channels opened before, short jobs in front", solidAway, 4 }, { "many programs opened before, short jobs in front", solidAway, 5 }, { "long jobs beside a program with shorter ones", solidAway, 2509 }, { "long jobs beside a program with middling ones", solidAway, 3009 }, { "the same on a flooded computer", solidAway, 103009 }, { "long jobs beside a program with jobs of 60 ms", solidAway, 6009 }, { "a channel that does not come back on the runlist", solidRefused, 0 }, { "the trouble is over", solidOver, 0 }, { "one long job counts once", solidOnce, 0 }, { "one program with many channels and a short job first in each", solidTrick, -6 }, { "buffers from the start while others have the card", solidEarly, 0 }, { "a program is opened beside jobs near the limit", solidGuest, 1800 }, { "such jobs again and again", solidOften, 0 }, { "three programs with such jobs", solidJobs, 3 }, { "such jobs are all done", solidDone, 0 }, { "such a channel ends", solidEnds, 0 }, 
         { "several first programs at once", firstOpens, 0 }, { "one that ends while it frees a channel", endsInFree, 0 }, { "one that waits while the culprit ends", waits, 0 }, { "one that waits and ends", waits, 1 }, { "one that waits beside long jobs", waits, 2 }, { "the account of lost time", account, 0 },
 #if LIMITS
         { "whose job ended a hold", heldJobEnds, 0 },

@@ -140,6 +140,7 @@ struct Chan {
     uint64_t turnAt;            // its place in the queue: when it came, or when the pause after its last turn was over; on its turn: since when
     bool hadTurn;               // and hasn't queued up again yet
     uint64_t cameAt;            // its place before that turn
+    bool turnOwed;              // when its turn began the end of a job from before was still to be told
     bool passed;                // another process's long job had the card on its turn
     uint32_t asks;              // EXECs that want to queue something behind the job it has out
     uint64_t atWork;            // seen at work then, when it was to go off the runlist
@@ -743,11 +744,12 @@ static void shareThread(void *)
                 // most one turn of each that was there, however many come
                 if (nvc_accel_rule(NVC_RULE_NEW)) for (Chan *c = liveChans; c; c = c->nextLive) if (c->hadTurn && !rests(c)) {
                     // One that was passed over keeps its place, or it would wait a whole round more for a turn it never had
-                    c->hadTurn = false; c->turnAt = c->passed && c->jobDone == c->turnDone ? c->cameAt : now;
+                    // Nor did it have it when all it got was the word of its job before: one waited 21 s, passed over twice
+                    c->hadTurn = false; c->turnAt = c->passed && c->jobDone - c->turnDone <= (c->turnOwed ? 1 : 0) ? c->cameAt : now;
                 }
                 for (Chan *c = liveChans; c; c = c->nextLive)
                     if (c->blocks && !rests(c) && !c->out && !c->leaving && workOut(c) && !(overLocked(c, now) && (shortChan || limitIs || now < shortRest)) && (!onTurn || c->turnAt < onTurn->turnAt)) onTurn = c;
-                if (onTurn) { onTurn->cameAt = onTurn->turnAt; onTurn->passed = false; onTurn->turnAt = now; onTurn->hadTurn = true; onTurn->turnDone = onTurn->jobDone; }
+                if (onTurn) { onTurn->cameAt = onTurn->turnAt; onTurn->passed = false; onTurn->turnAt = now; onTurn->hadTurn = true; onTurn->turnDone = onTurn->jobDone; onTurn->turnOwed = onTurn->owes != 0; }
                 if (onTurn && overLocked(onTurn, now)) { shortChan = onTurn; shortFrom = now; shortAlone = false; }
             }
         }
