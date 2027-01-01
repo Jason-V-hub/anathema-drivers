@@ -972,6 +972,120 @@ t_exitlate(void)
 	}
 	xkpi_gate_close(b.cl);
 }
+/* Another program's job that still runs is ahead of the hung one: nothing is to be ended yet. As soon as it is through, the hung one is */
+static void *
+ends_later(void *p)
+{
+	usleep(400000);
+	*(volatile uint32_t *)p = 1;
+	return (NULL);
+}
+
+static void
+t_exitlive(void)
+{
+	struct prog a, b;
+	struct buf ia, ca, ib, db;
+	const struct buf *use[1] = { &db };
+	pthread_t t;
+	uint64_t seq, mine, t0, t1;
+	int r;
+
+	/* the graphics ring: for computing two programs get a queue each */
+	CHECK(prog_open(&b) == 0 && buf_all(&b, &ib, 4096, GTT, VA(1)) == 0 && buf_seen(&b, &db, 4096, VA(2)) == 0);
+	CHECK(prog_open(&a) == 0 && buf_all(&a, &ia, 4096, GTT, VA(1)) == 0 && buf_all(&a, &ca, 4096, GTT, VA(20)) == 0);
+	{
+		uint32_t w[] = { 0xc0053c00, 0x13, (uint32_t)db.va, (uint32_t)(db.va >> 32), 1, ~0u, 4 };
+
+		*db.p = 0;
+		memcpy(ib.p, w, sizeof(w));
+		CHECK(submit(&b, &ib, 7, GFX, 0, use, 1, &mine) == 0);
+	}
+	usleep(20000);
+	CHECK(endless(&a, &ia, &ca, GFX, 0, &seq) == 0);
+	usleep(20000);
+	CHECK(pthread_create(&t, NULL, ends_later, db.p) == 0);
+	t0 = ms();
+	xkpi_gate_close(a.cl);
+	t1 = ms();
+	pthread_join(t, NULL);
+	r = wait_for(&b, GFX, 0, mine, 3000);
+	printf("exitlive: closing took %llu ms, the other program's running job: %d\n", (unsigned long long)(t1 - t0), r);
+	CHECK(r == 0);			/* it did nothing wrong */
+	CHECK(t1 - t0 >= 300);		/* or the two were not on one ring */
+	CHECK(t1 - t0 < 1000);
+	xkpi_gate_close(b.cl);
+}
+
+/* Two programs close at the same moment, each with two hung jobs on both kinds of ring, and the ended ones are freed late */
+static void *closes(void *p) { xkpi_gate_close(((struct prog *)p)->cl); return (NULL); }
+
+static void
+t_exitpair(void)
+{
+	static struct prog a[2];
+	static struct buf ia[2][4], ca[2];
+	struct prog b;
+	struct buf ib, db;
+	pthread_t t[2];
+	uint64_t seq, t0, t1;
+	int i, k;
+
+	CHECK(prog_open(&b) == 0 && buf_all(&b, &ib, 4096, GTT, VA(1)) == 0 && buf_all(&b, &db, 4096, GTT, VA(2)) == 0);
+	for (k = 0; k < 2; k++) {
+		CHECK(prog_open(&a[k]) == 0 && buf_all(&a[k], &ca[k], 4096, GTT, VA(20)) == 0);
+		for (i = 0; i < 4; i++)
+			CHECK(buf_all(&a[k], &ia[k][i], 4096, GTT, VA(1 + i)) == 0 && endless(&a[k], &ia[k][i], &ca[k], i & 1, 0, &seq) == 0);
+	}
+	usleep(50000);
+	cez_host_late_frees = 0;
+	cez_host_late_free = 50;
+	cez_lull = 1000000;
+	t0 = ms();
+	for (k = 0; k < 2; k++)
+		CHECK(pthread_create(&t[k], NULL, closes, &a[k]) == 0);
+	for (k = 0; k < 2; k++)
+		pthread_join(t[k], NULL);
+	t1 = ms();
+	cez_host_late_free = cez_lull = 0;
+	CHECK(job(&b, &ib, &db, GFX, 0, 0, 3) == 0 && job(&b, &ib, &db, COMP, 0, 0, 3) == 0);
+	printf("exitpair: closing both took %llu ms, the third program's jobs %llu ms more, %d jobs freed late\n",
+	    (unsigned long long)(t1 - t0), (unsigned long long)(ms() - t1), cez_host_late_frees);
+	CHECK(cez_host_late_frees >= 2 && t1 - t0 < 2000 && ms() - t1 < 1000);
+	xkpi_gate_close(b.cl);
+}
+
+/* As exitlate, but the program doesn't close: it is out because others waited for it, and keeps its connection. The others get the ring */
+static void
+t_outlate(void)
+{
+	struct prog a, b;
+	struct buf ia[2], ca, ib, db;
+	uint64_t seq, t0;
+	int ip, i, r;
+
+	CHECK(prog_open(&b) == 0 && buf_all(&b, &ib, 4096, GTT, VA(1)) == 0 && buf_all(&b, &db, 4096, GTT, VA(2)) == 0);
+	for (ip = 0; ip < 2 && !bad; ip++) {
+		if (ip)
+			usleep(11000000);	/* as in hang() */
+		CHECK(prog_open(&a) == 0 && buf_all(&a, &ca, 4096, GTT, VA(20)) == 0);
+		for (i = 0; i < 2; i++)
+			CHECK(buf_all(&a, &ia[i], 4096, GTT, VA(1 + i)) == 0 && endless(&a, &ia[i], &ca, ip, 0, &seq) == 0);
+		usleep(50000);
+		cez_host_late_frees = 0;
+		cez_host_late_free = 50;
+		cez_lull = 1000000;
+		t0 = ms();
+		r = job(&b, &ib, &db, ip, 0, 0, 3);
+		cez_host_late_free = cez_lull = 0;
+		printf("outlate: %s: the other program's job came back after %llu ms with %d, %d jobs freed late\n", ip ? "compute" : "graphics",
+		    (unsigned long long)(ms() - t0), r, cez_host_late_frees);
+		CHECK(r == 0 && cez_host_late_frees >= 1);
+		CHECK(ms() - t0 < 3000);
+		xkpi_gate_close(a.cl);
+	}
+	xkpi_gate_close(b.cl);
+}
 #endif
 
 /* R3: how much one program gets, and that another still gets something. A quarter of the memory is the limit */
@@ -3721,6 +3835,9 @@ static const struct { const char *name; void (*fn)(void); } tests[] = {
 	{ "exit", t_exit },
 #ifndef __APPLE__
 	{ "exitlate", t_exitlate },
+	{ "exitlive", t_exitlive },
+	{ "outlate", t_outlate },
+	{ "exitpair", t_exitpair },
 #endif
 	{ "hog", t_hog },
 	{ "fuzz", t_fuzz },

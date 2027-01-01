@@ -27,6 +27,9 @@ invalidation, a ring entry read before it was written, a write pointer inside a 
 | `lost` | nothing helps: programs are told, nobody claims a reset |
 | `exit`, `hog` | a program dies with work under way; one program's share of the memory |
 | `exitlate` | the same with two endless jobs on one ring, the first freed 50 ms late (a busy PC): closing stays under a second. Without the look behind an ended job (`kill_heads`) it takes three, and the others wait five |
+| `exitlive` | another program's running job is ahead of the hung one when its program closes: that one is not put out, the hung one goes as soon as it is through. Without asking again while closing (`xkpi_app_close`) it takes three seconds |
+| `exitpair` | two programs with hung jobs on both kinds of ring close at the same moment, freed late: both are through in two seconds, a third one draws |
+| `outlate` | as `exitlate`, but the program is out and keeps its connection: nobody is closing who could ask again |
 | `vmid`, `reach`, `regread` | what one program's commands can name of another's: its address space, addresses nobody mapped for it, registers |
 | `nonsense` | commands that are none, too long, not there, call themselves, or are the kernel's (`CEZ_K` 0 to 5) |
 | `leftover`, `wiped` | what a program finds of the one before it: in the shader units (the model plays the two shaders for this, only a real chip runs them), in memory |

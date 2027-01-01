@@ -26,6 +26,7 @@ struct xkpi_app { struct priv *fpriv; int pid, closing, out; };
 
 #define list_first_entry_or_null(p, type, member) (*(p))
 #define list_for_each_entry(j, p, member) for ((j) = *(p); (j); (j) = (j)->next)
+#define list_for_each_entry_continue(j, p, member) for ((j) = (j)->next; (j); (j) = (j)->next)
 #define to_amdgpu_job(j) (j)
 #define dma_fence_is_signaled(p) (*(p))
 #define spin_lock(p) ((void)0)
