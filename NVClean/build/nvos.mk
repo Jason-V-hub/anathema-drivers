@@ -38,6 +38,11 @@ $(OUT)/accelcheck: $(HERE)/../tools/accelcheck.c $(HERE)/../tools/rmmodel.h $(HE
 	@mkdir -p $(OUT)
 	@$(CLANG) $(HOSTFLAGS) $< -o $@
 
+# the system memory of nv.c after a sleep, with no two free pages side by side. Only that part is linked, the rest of nv.c has no callers here
+$(OUT)/pagescheck: $(HERE)/../tools/pagescheck.c $(SRC)/nv.c $(SRC)/nvos.h $(SRC)/../mk.h
+	@mkdir -p $(OUT)
+	@$(CLANG) $(HOSTFLAGS) -g -ffunction-sections -fdata-sections -Wl,--gc-sections $< -o $@
+
 # kms.c with monitors that come and go at bad moments
 $(OUT)/plugsim: $(HERE)/../tools/plugsim.c $(HERE)/../tools/plugsim-mk.h $(SRC)/kms.c $(SRC)/plug.h $(SRC)/olut.h $(SRC)/mocklut.h $(SRC)/nvos.h $(SRC)/../mk.h $(SRC)/../modes.h
 	@mkdir -p $(OUT)

@@ -1532,13 +1532,18 @@ struct SleepIo {
     bool again(bool there) { return card->gpu->goOn(there); }
     void hold() { mk_screen_hold_asleep(); }
     void release() { mk_screen_release(); }
-    void displayOff() { nvc_display_stop(); }
+    void displayOff() { nvc_pages_keep(1); nvc_display_stop(); }
     void cardStop() { card->gpu->rest(); }
     bool looks() { if (nvc_mock_injected("pm_answer")) return false; const uint32_t v = keeps() ? nvc_card_peek(&card->desc) : nvc_card_look(&card->desc); return v != 0xffffffff && v == boot0; }
     // macOS gives a card up that was away when it wanted to write the addresses back, at this wake and all later ones
     bool answers() { return looks() || (anaPCIBack(&card->back, card->pci, kIOPCIConfigBaseAddress0, false) && looks()); }
     bool cardStart() { return card->gpu->startAgain(); }
-    bool displayOn() { return nvc_display_start(&d) == 0; }
+    bool displayOn()
+    {
+        if (nvc_display_start(&d)) return false;
+        nvc_pages_keep(0);
+        return true;
+    }
     bool mayRetry() { return !nvc_start_late(); }
     void redraw()
     {
@@ -1562,6 +1567,16 @@ struct SleepIo {
     {
         mk_log("wake: the card does not answer; the screen stays dark until it does");
         persist_result("away after a sleep");
+        lookAgain();
+    }
+    void failed()
+    {
+        mk_log("wake: the card did not start; the screen is dark, and it is tried again (so far %u times since the wake)", card->sleep.tried);
+        persist_result("not started after a sleep");
+        lookAgain();
+    }
+    void lookAgain()
+    {
         if (card->looking) return;
         card->looking = true;
         fb->retain();
@@ -1571,7 +1586,8 @@ struct SleepIo {
     void ms(unsigned n) { IOSleep(n); }
 };
 
-// A card that was away at the wake is asked once a second, with the controller's gate held: no sleep begins in between.
+// A card that was away at the wake is asked once a second, one that did not start is tried again after a while (CardSleep::later), with the
+// controller's gate held: no sleep begins in between.
 void NVCleanFB::comeBack(void *ctx)
 {
     NVCleanFB *fb = (NVCleanFB *)ctx;
@@ -1581,13 +1597,16 @@ void NVCleanFB::comeBack(void *ctx)
     SleepIo *io = gate ? (SleepIo *)IOMallocZero(sizeof(SleepIo)) : nullptr;
     if (!io) { card->looking = false; fb->release(); return; }
     io->fb = fb; io->card = card; io->s = s; io->boot0 = card->sleepBoot0;
-    do IOSleep(1000);
-    while (gate->runAction([](OSObject *, void *a, void *, void *, void *) -> IOReturn {
+    do {
+        const unsigned ms = card->sleep.pause();
+        IOSleep(ms ? ms : 1000);
+    } while (gate->runAction([](OSObject *, void *a, void *, void *, void *) -> IOReturn {
         SleepIo *io = (SleepIo *)a;
         Card *card = io->card;
-        if (!card->stopped && !card->powerOff && card->sleep.state == kCardAway && io->answers() && card->sleep.up(*io))
-            mk_log("the card answers again: it is started and lit");
-        if (!card->stopped && card->sleep.state == kCardAway) return kIOReturnNotReady;
+        const bool dark = card->sleep.state != kCardAwake;
+        if (!card->stopped && card->sleep.later(*io, card->powerOff)) return kIOReturnNotReady;
+        if (dark && card->sleep.state == kCardAwake) mk_log("wake: the card is started and lit after all");
+        if (!card->stopped && card->sleep.state == kCardFailed) mk_log("wake: the card does not start: tried again after the next sleep");
         card->looking = false;     // with the gate held: the next wake that misses the card starts a new one
         return kIOReturnSuccess;
     }, fb, io) == kIOReturnNotReady);
