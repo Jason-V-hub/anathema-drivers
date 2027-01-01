@@ -109,7 +109,7 @@ static void restWatch(void *)
 		IOSleep(1000);
 		IntelDesk now = {};
 		uint64_t handed = 0;
-		if (ask(&now, &handed) <= 0 || !hswDeskRested(&seen, &from, now, mk_now_ns())) continue;
+		if (ask(&now, &handed) <= 0 || !accelRestedFor(&seen, &from, now.serverAt, mk_now_ns())) continue;
 		char next[160];
 		const bool counted = persist_accel_rested(restWhy);
 		persist_accel_next(next, sizeof next);

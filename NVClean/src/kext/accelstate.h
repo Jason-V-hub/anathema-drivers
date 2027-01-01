@@ -17,7 +17,7 @@
 //   the card itself did not finish starting, twice in a row             -> it is not even started any more: nobody waits at every start
 //   a good one, without a failure after it                              -> all forgotten at the next start
 //
-// A driver that asks for it (retry; AnathemaHSW) is not switched off for good by failures that macOS outlived, only for a while:
+// A driver that asks for it (retry; all three do) is not switched off for good by failures that macOS outlived, only for a while:
 //
 //   the first one                                                       -> the next start tries again
 //   that one finds the chip as dead as it was left, before anybody had
@@ -25,6 +25,8 @@
 //   any other                                                           -> software, and tried again after 3 good starts in software, then 6, 12, 24
 //   a start that hung or was reset, with any failure since the last
 //   good start or a second such one                                     -> off as above: every further try could cost a dead start
+//   the card was lost, and had failed in an earlier start or for the
+//   second time by then                                                 -> off until the user turns it on, as above: a further try could cost a restart
 //
 // Counted in starts and not in days, so that no clock matters.
 //
@@ -90,7 +92,7 @@ static inline AccelCard accelCardAtStart(AccelRecord &r, bool same, bool force, 
     const bool late = r.late;
     r.late = false;
     if (died && !late && r.hung < kAccelHungMax) r.hung++;      // a late start that was then reset is one, not two
-    if (r.hung >= kAccelHungMax) { r.state = kAccelOff; return kCardLeave; }
+    if (r.hung >= kAccelHungMax) { r.state = kAccelOff; r.again = 0; return kCardLeave; }
     return late ? kCardShort : kCardStart;
 }
 // True when the record has changed.
@@ -156,7 +158,10 @@ static inline void accelLost(AccelRecord &r, uint32_t now, bool shown)
 {
     if (!now) now = 1;
     const bool again = r.lostAt && (now < r.lostAt || now - r.lostAt < kAccelLostAgainS);
-    if (r.state != kAccelFailed && r.state != kAccelOff) r.bad++;       // else accelFailed has counted this start already
+    const bool counted = r.state == kAccelFailed || r.state == kAccelOff;       // accelFailed has counted this start already
+    if (!counted) r.bad++;
+    if (r.step > counted) r.bad = kAccelBadMax;         // retry: the failures it has counted apart
+    r.again = 0;
     r.lostAt = now;
     r.lostOff = !shown || again || r.bad >= kAccelBadMax;
     if (r.lostOff) r.bad = kAccelBadMax;
@@ -242,6 +247,13 @@ static inline AccelWait accelNoPicture(uint64_t waited, uint64_t least, uint64_t
 // From its first picture, which is the login screen's: long enough to say something when WindowServer then ends in order, and
 // long enough to say it while it still runs.
 static const uint64_t kAccelSomeNs = 180000000000ULL;
+// A start in software is a good one when one and the same WindowServer has had the screen for as long. serverAt: since when, 0: none has it.
+// *seen, *from: 0 at the start
+static inline bool accelRestedFor(uint64_t *seen, uint64_t *from, uint64_t serverAt, uint64_t t)
+{
+    if (!serverAt || serverAt != *seen) { *seen = serverAt, *from = t; return false; }
+    return t - *from >= kAccelSomeNs;
+}
 // While WindowServer has a pipe and no picture came through it: does it draw into the lit surface itself? Then the desktop is there, by the
 // processor, and nothing is wrong. It opens a pipe in any case, also where the shared cache or com.apple.CoreDisplay.plist make it
 // draw that way. A quarter of the points looked at must have changed, for the

@@ -1,5 +1,5 @@
 // host test of the record from start to start: accelkeep.cpp as it is in the kext, on a drive that outlives every start. Each start is a process
-// of its own, so that nothing but the file gets from one to the next. -DACCEL_RETRY: AnathemaHSW and AnathemaBDW; without it: NVClean
+// of its own, so that nothing but the file gets from one to the next. -DACCEL_RETRY: as all three drivers are built
 // SPDX-License-Identifier: MIT
 #include "record_kern.h"
 #include <sys/mman.h>
@@ -136,11 +136,19 @@ int main()
 		}
 	}
 	{ AccelRecord r; r.state = kAccelOff; r.step = 3; r.again = 1; CHECK(!accelRested(r) && r.again == 1); r.again = 0; CHECK(!accelRested(r) && !r.again); }         // counted once too often: still tried at the next start
+	// the card is lost under the desktop (NVClean), which costs a restart: with any failure before it off for good, as without a pause
+	{ AccelRecord r; accelAtStart(r, true, false); accelFailed(r, true); accelLost(r, 1000, true); CHECK(r.state == kAccelLost && !accelAtStart(r, true, false) && accelAtStart(r, true, false)); }       // failed and lost in one start: one
+	for (int k = 0; k < 4; k++) {
+		AccelRecord r; const int n = k < 2 ? 1 : 2; for (int i = 0; i < n; i++) { CHECK(accelAtStart(r, true, false)); accelFailed(r, true, k != 2); }        // 2: the same fault over a restart
+		if (!(k & 1) || k == 3) accelAtStart(r, true, false); else { CHECK(accelAtStart(r, true, false)); accelGood(r); }
+		accelLost(r, 1000, true); CHECK(r.state == kAccelOff && r.lostOff && !r.again); for (int i = 0; i < 60; i++) { CHECK(!accelAtStart(r, true, false)); accelRested(r); }
+	}
+	{ AccelRecord r; r.state = kAccelOff; r.step = 3; r.again = 4; r.hung = 1; CHECK(accelCardAtStart(r, true, false, true) == kCardLeave && !r.again); }              // left alone: nothing promises a try
 	{	// what a good start in software is: one WindowServer for three minutes
 		uint64_t seen = 0, from = 0; IntelDesk n = {}; const uint64_t s = 1000000000ull;
-		for (uint64_t t = 1; t < 900; t++) CHECK(!hswDeskRested(&seen, &from, n, t * s));
-		for (uint64_t t = 900; t < 2000; t++) { n.serverAt = (900 + (t - 900) / 100 * 100) * s; CHECK(!hswDeskRested(&seen, &from, n, t * s)); }        // one that dies every 100 s
-		n.serverAt = 2000 * s; for (uint64_t t = 2000; t < 2180; t++) CHECK(!hswDeskRested(&seen, &from, n, t * s)); CHECK(hswDeskRested(&seen, &from, n, 2180 * s));
+		for (uint64_t t = 1; t < 900; t++) CHECK(!accelRestedFor(&seen, &from, n.serverAt, t * s));
+		for (uint64_t t = 900; t < 2000; t++) { n.serverAt = (900 + (t - 900) / 100 * 100) * s; CHECK(!accelRestedFor(&seen, &from, n.serverAt, t * s)); }        // one that dies every 100 s
+		n.serverAt = 2000 * s; for (uint64_t t = 2000; t < 2180; t++) CHECK(!accelRestedFor(&seen, &from, n.serverAt, t * s)); CHECK(accelRestedFor(&seen, &from, n.serverAt, 2180 * s));
 	}
 	puts("record: ok"); return 0;
 }

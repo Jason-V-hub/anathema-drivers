@@ -135,9 +135,3 @@ static inline HswDeskSays hswDeskLook(HswDesk *d, const IntelDesk &now, uint64_t
 	return kDeskPlain;
 }
 
-// A start in software is a good one when one and the same WindowServer has had the screen for some minutes. *seen, *from: 0 at the start
-static inline bool hswDeskRested(uint64_t *seen, uint64_t *from, const IntelDesk &now, uint64_t t)
-{
-	if (!now.serverAt || now.serverAt != *seen) { *seen = now.serverAt, *from = t; return false; }
-	return t - *from >= kAccelSomeNs;
-}

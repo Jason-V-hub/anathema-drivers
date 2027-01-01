@@ -118,7 +118,7 @@ cmp -s "$HERE/../AnathemaAccel/AnaScanout.h" "$HERE/../AnathemaFB/AnaScanout.h" 
 	{ echo "AnathemaFB/AnaScanout.h differs from AnathemaAccel/AnaScanout.h: copy it over" >&2; exit 1; }
 # the build's identity in the record: unfinished starts are counted per build (a hash of the sources)
 BID=$(cd "$HERE" && find src build build.sh ../AnathemaAccel/AnaScanout.h -type f | LC_ALL=C sort | xargs cat | sha256sum | cut -c1-12)
-F+=("-DNVC_BUILD_ID=\"$BID\"")
+F+=("-DNVC_BUILD_ID=\"$BID\"" -DACCEL_RETRY)          # accelkeep.h
 # the kernel stack is 16 KiB and RM's calls nest deeply under the GPU user client's
 for f in mk keep persist accelkeep panic bootpic gpu fb gpusync gpulimit surffence scanpipe cardcopy gpuclient; do
 	case $f in gpusync | gpulimit | surffence | gpuclient) FL=384 ;; *) FL=1024 ;; esac

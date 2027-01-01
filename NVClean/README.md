@@ -192,7 +192,9 @@ that in the lit surface, leaves it alone, and nothing counts against the card.
 
 What happened is kept in `/private/var/db/nvclean.accel` (`src/kext/accelstate.h`), and the companion app says it once:
 
-- one start that failed: the next one tries again; the second in a row: off until another build of the driver;
+- one start that failed and that macOS outlived: the next one tries again. After the second one the desktop is drawn by the processor for 3 good starts (one WindowServer had the screen for three minutes), then the card is tried again;
+  after further failures it rests for 6, 12 and 24. One good start on the card and all is forgotten. A card that hangs the start may so be tried once more after the pause: that one dead start, and it is off until another build of the driver;
+- a WindowServer that is gone within 90 s, twice in a row, is such a failure. A log out is not, however quick and however often: WindowServer gives up the display pipe itself before it goes ("from accelerated"), one that crashes does not;
 - a start that stopped without WindowServer ending in order (a hang, a panic, a power cut) before the desktop had been there for half an hour: the next start is plain,
   the one after tries once more, and a second such end means off, as above. So a machine that hangs some minutes after each login does it twice and no more. One that hangs only after more than half an hour is
   not noticed: a hang looks the same as a power cut;
@@ -204,7 +206,6 @@ With `nvc_accel=1` the card is tried at every start and nothing is counted, with
 is lost each time then costs one restart per try and never a loop.
 
 "Off" ends with another build of the driver, another card, `nvc_accel=1`, or "Try again" in the companion app, which removes the file.
-A driver built with `ACCEL_RETRY` (AnathemaHSW) also tries again by itself after some good starts in software, if macOS had outlived the failures: see its README.
 
 What the system drive needs besides macOS 27.3, for WindowServer to draw through Metal, Vulkan and this driver:
 

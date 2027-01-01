@@ -184,6 +184,7 @@ class NVCleanFB : public IOFramebuffer {
     void nameAccelerator();
     static bool recordRead(void *ctx, bool mayStart);
     void accelOff(const char *why, bool failed, bool slow = false);
+    static void restWatch(void *);
     void cardLost(const char *why);
     uint32_t pipeOpens();
     void serverOpens();
@@ -861,7 +862,12 @@ void NVCleanFB::accelOff(const char *why, bool failed, bool slow)
                                                                : "The graphics card didn't start. Continuing without it.", true);
     else if (slow) picture_line("The desktop took too long to start. Continuing without the graphics card.", true);
     if (!card->forced) {
-        if (failed) persist_accel_result(false, why);
+        if (failed) {
+            char next[160];
+            persist_accel_result(false, why, card->startOver);      // before that nobody could use the card
+            persist_accel_next(next, sizeof(next));
+            mk_log("desktop on the card: %s", next);
+        }
         else if (slow) persist_accel_slow(why);
         else persist_accel_server(false, false);    // not tried after all: a start that is cut off from here on says nothing about the card
     }
@@ -908,12 +914,30 @@ void NVCleanFB::ranLate()
     }, nullptr);
 }
 
+// Counts this start, in software, towards the next try, if it is a good one. One card has the record.
+static char restWhy[128];
+void NVCleanFB::restWatch(void *ctx)
+{
+    NVCleanFB *fb = (NVCleanFB *)ctx;
+    uint64_t seen = 0, from = 0;
+    while (!fb->card->stopped) {
+        IOSleep(1000);
+        if (!accelRestedFor(&seen, &from, fb->card->serverHere, mk_now_ns())) continue;
+        char next[160];
+        const bool counted = persist_accel_rested(restWhy);
+        persist_accel_next(next, sizeof(next));
+        mk_log("desktop on the card: a good start in software%s: %s", counted ? "" : ", NOT written down", next);
+        break;
+    }
+    fb->release();
+}
+
 // On NVCleanGPU's start-up thread, before the card is touched. WindowServer waits for the end of the start (newUserClient).
 bool NVCleanFB::recordRead(void *ctx, bool mayStart)
 {
     NVCleanFB *fb = (NVCleanFB *)ctx;
     Card *card = fb->card;
-    char why[128] = {}, text[200], id[32];
+    char why[128] = {}, text[300], id[32];
     int start = kCardStart;
     snprintf(id, sizeof(id), "%04x:%04x/%04x:%04x", card->desc.vendor, card->desc.device, card->desc.subvendor, card->desc.subdevice);
     // before anything else is looked at: a card that hangs in its start is the machine's trouble whoever draws the desktop.
@@ -941,8 +965,19 @@ bool NVCleanFB::recordRead(void *ctx, bool mayStart)
         fb->accelOff("no record of it can be kept on the disk", false);
         return true;
     }
-    snprintf(text, sizeof(text), use == kAccelRests ? "%s; the next start tries once more" : "%s; it stays off", why);
+    if (use == kAccelPauses) {
+        char next[160];
+        persist_accel_next(next, sizeof(next));
+        snprintf(text, sizeof(text), "%s; %s", why, next);
+        strlcpy(restWhy, why, sizeof(restWhy));
+    } else {
+        snprintf(text, sizeof(text), use == kAccelRests ? "%s; the next start tries once more" : "%s; it stays off", why);
+    }
     fb->accelOff(text, false);
+    if (use == kAccelPauses) {
+        fb->retain();
+        if (mk_thread_start(restWatch, fb)) fb->release();          // this start isn't counted then
+    }
     cardLeft = cardLeft || mk_boot_died();              // it hung in the card's own start: not even that
     return !mk_boot_died();
 }

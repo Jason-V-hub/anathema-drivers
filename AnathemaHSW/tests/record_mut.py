@@ -4,7 +4,7 @@
 import os, shutil, subprocess, sys, tempfile
 from pathlib import Path
 K = Path(__file__).resolve().parent.parent.parent
-S, F, W = "NVClean/src/kext/accelstate.h", "NVClean/src/kext/accelkeep.cpp", "AnathemaHSW/desk_watch.h"
+S, F = "NVClean/src/kext/accelstate.h", "NVClean/src/kext/accelkeep.cpp"
 M = [
     (S, "if (r.step == 1 && r.after && !offered) r.step = 2;\n    else if", "if"),                # one failure over a restart counts twice
     (S, "r.step == 1 && r.after && !offered", "r.step == 1 && !offered"),                     # one after the chip had worked is taken for the same
@@ -25,15 +25,18 @@ M = [
     (S, "r.again < 2 || r.bad", "r.bad"),
     (S, "    if (loggedOut) return false;\n", ""),                                            # log outs are failures
     (S, "return left && (drew || !piped);", "return true;"),                                   # no crash is one
+    (S, "if (r.step > counted) r.bad = kAccelBadMax;", ""),                                   # a lost card is tried although it had failed
+    (S, "r.step > counted", "r.step"),
+    (S, "r.state = kAccelOff; r.again = 0; return kCardLeave;", "r.state = kAccelOff; return kCardLeave;"),
     (F, "accelFailed(accel, kAccelRetry, offered)", "accelFailed(accel, kAccelRetry)"),
-    (F, "accelFailed(accel, kAccelRetry, offered)", "accelFailed(accel, true, offered)"),     # NVClean changed as well
+    (F, "accelFailed(accel, kAccelRetry, offered)", "accelFailed(accel, true, offered)"),     # no build without it any more
     (F, "accelRested(accel) && accelKeep(why)", "accelRested(accel)"),                        # not written down
     (F, "accelRested(accel) && accelKeep(why)", "accelRested(accel) && accelKeep(\"\")"),
     (F, "accelNumber(step, kAccelStepMax)", "accelNumber(step, ~0u)"),
     (F, "accelNumber(again, kAccelAgainMax)", "accelNumber(again, ~0u)"),
     (F, "accel.again ? kAccelPauses : kAccelStaysOff", "kAccelStaysOff"),
-    (W, "!now.serverAt || now.serverAt != *seen", "!now.serverAt"),
-    (W, "t - *from >= kAccelSomeNs", "true"),
+    (S, "!serverAt || serverAt != *seen", "!serverAt"),
+    (S, "t - *from >= kAccelSomeNs", "true"),
 ]
 missed = 0
 if len(sys.argv) > 1: M = [m for i, m in enumerate(M, 1) if str(i) in sys.argv[1:]]
