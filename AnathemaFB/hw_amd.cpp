@@ -528,8 +528,12 @@ bool amdRise(FBHW *h, bool lit)
 	const bool there = apBack(&a->p, a->backNS);
 	a->away = !there;
 	if (!there) a->due = true;
+	else if (!lit) {                                // a firmware that lights its picture on waking did so behind our back: what was off before the sleep proves nothing
+		adLamp(&a->p.d, false);
+		a->p.off = false;
+	}
 	IOLockUnlock(a->lock);
-	if (lit) amdPower(h, true);                     // also without the chip: apBack goes on from there
+	if (lit || there) amdPower(h, lit);             // lit also without the chip: apBack goes on from there
 	IOLockLock(a->lock);
 	const bool ok = there && !a->p.d.dead && !a->due;
 	IOLockUnlock(a->lock);

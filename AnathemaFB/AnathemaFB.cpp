@@ -236,6 +236,7 @@ class AnathemaFB : public IOFramebuffer {
 	IOFilterInterruptEventSource *irqSource;
 	IOTimerEventSource *plugTimer;
 	AnathemaPanelPWM *light;       // Intel: a laptop panel's PWM, where ACPI has none
+	IOWorkLoop *wakeLoop;          // the one wakeLook is on, not retained
 	IOTimerEventSource *wakeLook;  // Intel, Radeon: looks at the chip all through a dark wake, in which no output may be lit
 	bool darkWake;                 // awake, and macOS hasn't asked for the display since
 	uint64_t darkWakeAt;
@@ -624,8 +625,10 @@ bool AnathemaFB::start(IOService *provider)
 	if (hw.kind == kFBVirtio && hw.head == 0) vg3dPublish(this, (VGPU *)hw.virt);
 	if (hw.kind == kFBVirtio && hw.head == 0) vgMarksPublish(this, (VGPU *)hw.virt);
 	if (hw.kind == kFBSvga) { s3dPublish(this, &hw); svgaMarksPublish(this, &hw); }             // VMware's 3D, with ansvga3d=1 only
-	if ((hw.intel || hw.kind == kFBAmd) && getWorkLoop() && (wakeLook = IOTimerEventSource::timerEventSource(this, darkWakeLook)) &&
-	    getWorkLoop()->addEventSource(wakeLook) != kIOReturnSuccess) OSSafeReleaseNULL(wakeLook);
+	// Radeon: on its own loop. On the family's the timer never came during a dark wake (seen in a VM on a quiet host, 2027-01-01: 0 looks in 4.9 s)
+	wakeLoop = hw.kind == kFBAmd ? refreshLoop : hw.intel ? getWorkLoop() : nullptr;
+	if (wakeLoop && (wakeLook = IOTimerEventSource::timerEventSource(this, darkWakeLook)) &&
+	    wakeLoop->addEventSource(wakeLook) != kIOReturnSuccess) OSSafeReleaseNULL(wakeLook);
 	if (hw.intel && intelSwitches(&hw) && getWorkLoop() && (darkTimer = IOTimerEventSource::timerEventSource(this, stillDark)) &&
 	    getWorkLoop()->addEventSource(darkTimer) != kIOReturnSuccess) OSSafeReleaseNULL(darkTimer);
 	if ((hw.kind == kFBIntelHSW || hasVblank()) && (flipLoop = IOWorkLoop::workLoop())) {
@@ -720,7 +723,7 @@ void AnathemaFB::stop(IOService *provider)
 	stopInterrupts();
 	if (wakeLook) {
 		wakeLook->cancelTimeout();
-		getWorkLoop()->removeEventSource(wakeLook);
+		wakeLoop->removeEventSource(wakeLook);
 		OSSafeReleaseNULL(wakeLook);
 	}
 	if (darkTimer) {
