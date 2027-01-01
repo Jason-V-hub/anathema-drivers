@@ -271,6 +271,14 @@ file a full startup needs, test PCI matching or initialize hardware.
 
 ### CPU-only test of both SDMA 6 engines
 
+`CHIP_OUT/discovery sdma-idle` runs the linked SDMA 6 idle query and
+bounded wait on synthetic status words. The query can stop at the first
+busy engine. The wait reads both words per pass. One engine idle on
+each of two different passes cannot satisfy the wait. An all-ones read
+can satisfy the linked bit test. The fixture records the raw return and
+separately refuses a sample containing zero or all ones. This is a host
+test policy. It establishes no physical idle or halt acknowledgement.
+
 In the continuous integration run, `CHIP_OUT/discovery sdma-order` uses
 synthetic registers to catch high-bit truncation, writes arriving after ring
 enable and a premature halt. The same job runs `CHIP_OUT/discovery tt-pairs`.
