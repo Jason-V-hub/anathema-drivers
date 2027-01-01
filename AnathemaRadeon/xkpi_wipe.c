@@ -380,34 +380,55 @@ static int holder_fail_at;
 #define HOLDER_ALLOC(n, call) (call)
 #endif
 
-/* When both ordinary places are taken, either scheduled job can free
- * one. The first can itself wait out several pauses while the second
- * changes hands. Take the references under lock and build the wait after
+/* A job can start waiting for a pause after taking the extra place.
+ * If every eligible place is taken, ask again when any of those jobs
+ * is scheduled. Take the references under lock and build the wait after
  * dropping it. On allocation failure keep the old one-place wait. */
 static struct dma_fence *
-either_holder(struct dma_fence *first, struct dma_fence *second)
+any_holder(struct dma_fence *first, struct dma_fence *second, struct dma_fence *third)
 {
 	struct dma_fence_array *any;
-	struct dma_fence **pair;
+	struct dma_fence **list;
+	const int n = third != NULL ? 3 : 2;
 
 	/* The imported create helper uses M_WAITOK, which panics on
-	 * failure here. Use fallible storage for both two-element lists. */
-	pair = HOLDER_ALLOC(1, kmalloc(2 * sizeof(*pair), GFP_ATOMIC));
-	if (pair != NULL) {
-		pair[0] = first;
-		pair[1] = second;
-		any = HOLDER_ALLOC(2, kzalloc(sizeof(*any) + 2 * sizeof(any->callbacks[0]), GFP_ATOMIC));
+	 * failure here. Use fallible storage for both lists. */
+	list = HOLDER_ALLOC(1, kmalloc(n * sizeof(*list), GFP_ATOMIC));
+	if (list != NULL) {
+		list[0] = first;
+		list[1] = second;
+		if (third != NULL)
+			list[2] = third;
+		any = HOLDER_ALLOC(2, kzalloc(sizeof(*any) + n * sizeof(any->callbacks[0]), GFP_ATOMIC));
 		if (any != NULL) {
-			dma_fence_array_init(any, 2, pair, dma_fence_context_alloc(1), 1, true);
+			dma_fence_array_init(any, n, list, dma_fence_context_alloc(1), 1, true);
 			return (&any->base);
 		}
-		kfree(pair);
+		kfree(list);
 	}
 	dma_fence_put(second);
+	dma_fence_put(third);
 	return (first);
 }
 
 #undef HOLDER_ALLOC
+
+/* A job that has to stand back on a later pass may already hold
+ * the extra place. Never count it twice or make it wait for a new
+ * place. Only consider free places that it may take on this pass. */
+static int
+holder_place(struct dma_fence *mine, int places)
+{
+	int i, free_at = -1;
+
+	for (i = 0; i <= HOLDERS; i++) {
+		if (holds[i] == mine)
+			return (-2);
+		if (i < places && !open_yet(holds[i]))
+			free_at = i;
+	}
+	return (free_at);
+}
 
 static struct dma_fence *
 before_vmid(struct drm_sched_job *sj, struct amdgpu_ring *ring)
@@ -415,9 +436,9 @@ before_vmid(struct drm_sched_job *sj, struct amdgpu_ring *ring)
 	struct amdgpu_job *job = to_amdgpu_job(sj);
 	struct dma_fence *mine = &sj->s_fence->scheduled, *dep = NULL;
 	const u32 pasid = job->vm->pasid;
-	struct dma_fence *other = NULL;
+	struct dma_fence *other = NULL, *third = NULL;
 	unsigned long f;
-	int back, starved, i, k = -1, places;
+	int back, starved, k, places;
 
 	if (!xkpi_wipe_holders || xkpi_is_system(pasid))
 		return (NULL);
@@ -431,21 +452,20 @@ before_vmid(struct drm_sched_job *sj, struct amdgpu_ring *ring)
 			dep = dma_fence_get(turn);
 	}
 	if (dep == NULL && job->gang_submit == NULL) {
-		for (i = 0; i < places && k != -2; i++)
-			if (holds[i] == mine)
-				k = -2;
-			else if (!open_yet(holds[i]))
-				k = i;
+		k = holder_place(mine, places);
 		if (k >= 0)
 			keep(&holds[k], mine);
 		else if (k == -1 && places == HOLDERS) {
 			dep = dma_fence_get(holds[0]);
 			other = dma_fence_get(holds[1]);
-		} else if (k == -1)
+		} else if (k == -1) {
 			dep = dma_fence_get(holds[HOLDERS]);
+			other = dma_fence_get(holds[0]);
+			third = dma_fence_get(holds[1]);
+		}
 	}
 	spin_unlock_irqrestore(&lock, f);
-	return (other != NULL ? either_holder(dep, other) : dep);
+	return (other != NULL ? any_holder(dep, other, third) : dep);
 }
 
 #ifdef XKPI_WIPE_TRIAL

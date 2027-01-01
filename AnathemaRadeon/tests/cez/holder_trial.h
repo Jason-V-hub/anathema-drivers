@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: MIT */
 
-/* No other jobs run in this host process. Fill both ordinary places
- * before asking the scheduler for the third job's actual dependency.
+/* No other jobs run in this host process. Fill every eligible place
+ * before asking the scheduler for another job's actual dependency.
  * With pauses off, before_vmid never consults the ring. */
 static struct dma_fence *
-holder_before(struct dma_fence **input)
+holder_before(struct dma_fence **input, int n)
 {
 	struct amdgpu_job job = {0};
 	struct drm_sched_fence *sf;
@@ -26,21 +26,28 @@ holder_before(struct dma_fence **input)
 	job.vm->pasid = job.pasid = 123;
 	job.base.s_fence = sf;
 	spin_lock_irqsave(&lock, flags);
-	if (holds[0] != NULL || holds[1] != NULL || open_yet(turn)) {
+	if (holds[0] != NULL || holds[1] != NULL || holds[2] != NULL || open_yet(turn)) {
 		spin_unlock_irqrestore(&lock, flags);
 		goto out;
 	}
-	keep(&holds[0], input[0]);
-	keep(&holds[1], input[1]);
+	for (int i = 0; i < n; i++)
+		keep(&holds[i], input[i]);
+	/* A returning holder keeps just one place after a change of
+	 * eligibility. A newcomer still cannot claim the extra one. */
+	if (holder_place(&sf->scheduled, HOLDERS) != -1 ||
+	    (n == 3 && holder_place(input[2], HOLDERS) != -2))
+		goto clear;
 	spin_unlock_irqrestore(&lock, flags);
 
-	xkpi_wipe_pauses = xkpi_wipe_third = 0;
+	xkpi_wipe_pauses = 0;
+	xkpi_wipe_third = n == 3;
 	dep = before_vmid(&job.base, NULL);
 	xkpi_wipe_third = third;
 	xkpi_wipe_pauses = pauses;
 	spin_lock_irqsave(&lock, flags);
-	keep(&holds[0], NULL);
-	keep(&holds[1], NULL);
+clear:
+	for (int i = 0; i < n; i++)
+		keep(&holds[i], NULL);
 	spin_unlock_irqrestore(&lock, flags);
 out:
 	dma_fence_signal(&sf->scheduled);
@@ -52,12 +59,12 @@ out:
 enum holder_path { DIRECT, VIA_VMID, NO_PAIR, NO_ARRAY };
 
 static int
-holder_trial(int winner, int ready, enum holder_path path)
+holder_trial(int n, int winner, int ready, enum holder_path path)
 {
-	struct dma_fence *input[2], *dep = NULL;
+	struct dma_fence *input[3] = {0}, *dep = NULL;
 	int i, r = -ENOMEM;
 
-	for (i = 0; i < 2; i++) {
+	for (i = 0; i < n; i++) {
 		input[i] = kzalloc(sizeof(*input[i]), GFP_ATOMIC);
 		if (input[i] == NULL)
 			goto out;
@@ -65,24 +72,26 @@ holder_trial(int winner, int ready, enum holder_path path)
 	}
 	if (ready == 1)
 		dma_fence_signal(input[winner]);
-	/* either_holder takes both references, even on its one-place fallback. */
 	r = -EIO;
-	if (path == VIA_VMID)
-		dep = holder_before(input);
+	if (path == DIRECT)
+		dep = any_holder(dma_fence_get(input[0]), dma_fence_get(input[1]), NULL);
 	else {
 		holder_fail_at = path == NO_PAIR ? 1 : path == NO_ARRAY ? 2 : 0;
-		dep = either_holder(dma_fence_get(input[0]), dma_fence_get(input[1]));
-		if (path != DIRECT) {
-			/* The caller still owns one reference to each input.
-			 * Exactly one extra reference survives, on the fallback. */
-			if (!holder_fail_at && dep == input[0] &&
-			    kref_read(&input[0]->refcount) == 2 && kref_read(&input[1]->refcount) == 1)
-				r = 0;
+		dep = holder_before(input, n);
+		if (path != VIA_VMID) {
+			/* Keep exactly one extra reference to the original
+			 * fallback, even when it was the third place. */
+			int k = n == 3 ? 2 : 0;
+			int ok = !holder_fail_at && dep == input[k];
+
+			for (int j = 0; j < n; j++)
+				ok &= kref_read(&input[j]->refcount) == (j == k ? 2u : 1u);
 			holder_fail_at = 0;
+			r = ok ? 0 : -EIO;
 			goto out;
 		}
 	}
-	if (dep == NULL || dep == input[0] || dep == input[1])
+	if (dep == NULL || dep == input[0] || dep == input[1] || dep == input[2])
 		goto out;
 	/* Exercise the callback route used by a waiting entity, too. */
 	if (ready == 2)
@@ -92,9 +101,12 @@ holder_trial(int winner, int ready, enum holder_path path)
 			goto out;
 		dma_fence_signal(input[winner]);
 	}
-	if (dma_fence_wait_timeout(dep, false, HZ) > 0 && dma_fence_is_signaled(input[winner]) &&
-	    !dma_fence_is_signaled(input[1 - winner]))
-		r = 0;
+	if (dma_fence_wait_timeout(dep, false, HZ) <= 0)
+		goto out;
+	for (int j = 0; j < n; j++)
+		if (!!dma_fence_is_signaled(input[j]) != (j == winner))
+			goto out;
+	r = 0;
 out:
 	while (i > 0) {
 		struct dma_fence *f = input[--i];
@@ -113,13 +125,16 @@ xkpi_test_holders(void)
 {
 	int r;
 
-	if ((r = holder_trial(0, 0, NO_PAIR)) != 0 || (r = holder_trial(0, 0, NO_ARRAY)) != 0)
-		return (r);
-	if ((r = holder_trial(1, 2, VIA_VMID)) != 0 || (r = holder_trial(0, 2, VIA_VMID)) != 0)
-		return (r);
-	if ((r = holder_trial(1, 0, DIRECT)) != 0 || (r = holder_trial(0, 0, DIRECT)) != 0)
-		return (r);
-	if ((r = holder_trial(1, 1, DIRECT)) != 0 || (r = holder_trial(1, 2, DIRECT)) != 0)
-		return (r);
-	return (holder_trial(0, 2, DIRECT));
+	for (int n = 2; n <= 3; n++) {
+		if ((r = holder_trial(n, 0, 0, NO_PAIR)) != 0 || (r = holder_trial(n, 0, 0, NO_ARRAY)) != 0)
+			return (r);
+		for (int j = 0; j < n; j++)
+			if ((r = holder_trial(n, j, 2, VIA_VMID)) != 0)
+				return (r);
+	}
+	for (int ready = 0; ready <= 2; ready++)
+		for (int j = 0; j < 2; j++)
+			if ((r = holder_trial(2, j, ready, DIRECT)) != 0)
+				return (r);
+	return (0);
 }
