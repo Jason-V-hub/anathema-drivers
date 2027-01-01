@@ -21,7 +21,7 @@ void virtBoard(IOUSBHostDevice *d)
 
 Middle gMid;
 
-static const char kLater[] = "AnathemaBTLater", kLooks[] = "AnathemaBTLooks", kAside[] = "AnathemaBTAside";
+static const char kLater[] = "AnathemaBTLater", kLooks[] = "AnathemaBTLooks", kAside[] = BTWAY_ASIDE;
 static void numberOf(IOUSBHostDevice *d, uint32_t to)
 {
 	d->setProperty("idVendor", to >> 16, 16);
@@ -33,13 +33,14 @@ static uint32_t number(IOUSBHostDevice *d, const char *name)
 	return n ? n->unsigned32BitValue() : 0;
 }
 /* the best of the Bluetooth adapters that aren't ours (btway.h). *aside: one was put aside just now: it answers nobody, and with a
- * number nobody drives the service can't choose it instead of ours */
-static enum btway_see plain(bool *aside)
+ * number nobody drives the service can't choose it instead of ours. `leads`: ours comes first (btway.h), so that goes for one that works, too.
+ * Not while AnathemaBTFirmware has it, which lends numbers of its own; after a sleep that may have put the old one back */
+static enum btway_see plain(bool *aside, bool leads)
 {
 	enum btway_see best = BTWAY_NONE;
 	OSDictionary *m = IOService::serviceMatching("IOUSBHostDevice");
 	OSIterator *it = m ? IOService::getMatchingServices(m) : nullptr;
-	while (OSObject *o = it && best != BTWAY_READY ? it->getNextObject() : nullptr) {
+	while (OSObject *o = it && (leads || best != BTWAY_READY) ? it->getNextObject() : nullptr) {
 		auto *d = OSDynamicCast(IOUSBHostDevice, o);
 		const StandardUSB::DeviceDescriptor *dd = d && !d->isInactive() && !OSDynamicCast(AnathemaBTVDevice, d) ? d->getDeviceDescriptor() : nullptr;
 		if (!dd || d->getProperty(kLater) || OSSwapLittleToHostInt16(dd->idVendor) == 0x8087)
@@ -54,21 +55,42 @@ static enum btway_see plain(bool *aside)
 		bool answers = d->getProperty("AnathemaBTAnswers");
 		if (ours || (!busy && !answers && !bluetoothFirst(d)))
 			continue;
+		bool put = d->getProperty(kAside), hidden = number(d, "idVendor") == 0xffff;
+		*aside = *aside || put;
+		if (leads && put && !busy && hidden)
+			continue;
 		uint32_t looks = busy || answers ? 0 : number(d, kLooks);
 		enum btway_see is = btway_judge(busy, answers, d->getProperty("AnathemaBTSilent"), looks);
 		if (is == BTWAY_COMING && !busy)
 			d->setProperty(kLooks, looks + 1, 32);
-		if (is == BTWAY_DEAD && !d->getProperty(kAside)) {
-			d->setProperty(kAside, number(d, "idVendor") << 16 | (number(d, "idProduct") & 0xffff), 32);
+		enum btway_number to = btway_number(leads, put, hidden, is);
+		if (to == BTWAY_TAKE) {
+			if (!put)
+				d->setProperty(kAside, number(d, "idVendor") << 16 | (number(d, "idProduct") & 0xffff), 32);
 			numberOf(d, 0xffffffff);
-			LOG("%04x:%04x answers nobody: put aside", OSSwapLittleToHostInt16(dd->idVendor), OSSwapLittleToHostInt16(dd->idProduct));
+			LOG("%04x:%04x %s: put aside", OSSwapLittleToHostInt16(dd->idVendor), OSSwapLittleToHostInt16(dd->idProduct),
+			    is == BTWAY_DEAD ? "answers nobody" : "works, but the built-in one leads (anbtstick=1 changes that)");
 			*aside = true;
+		} else if (to == BTWAY_RETURN) {        /* put aside by AnathemaBTFirmware just when ours stopped leading */
+			numberOf(d, number(d, kAside));
+			d->removeProperty(kAside);
+			d->registerService();
 		}
 		best = is > best ? is : best;
 	}
 	OSSafeReleaseNULL(it);
 	OSSafeReleaseNULL(m);
 	return best;
+}
+/* AnathemaBTFirmware asks before it hands one over (btway.h): our looks are a second apart. May be called under our lock: only a property */
+static void tellLeads(bool leads)
+{
+	if (IOService *r = IOService::getResourceService(); r && !!r->getProperty(BTWAY_LEADS) != leads) {
+		if (leads)
+			r->setProperty(BTWAY_LEADS, kOSBooleanTrue);
+		else
+			r->removeProperty(BTWAY_LEADS);
+	}
 }
 /* ours is free: whoever was turned away or put aside may try again */
 static void offer(bool again)
@@ -176,6 +198,8 @@ bool Middle::up(IOService *o)
 	}
 	btv_init(v, &kOps, this);
 	mode = virtMode();
+	uint32_t first = 0;
+	stick = PE_parse_boot_argn("anbtstick", &first, sizeof first) && first == 1;
 	look = virtMaker();
 	btv_maker(v, look);
 	gLook = &btvLooks[!!look];
@@ -202,8 +226,10 @@ void Middle::down()
 	if (ticker) { thread_call_cancel_wait(ticker); thread_call_free(ticker); ticker = nullptr; }
 	if (shower) { thread_call_cancel_wait(shower); thread_call_free(shower); shower = nullptr; }
 	boardStays(true);
-	if (mode == BTWAY_AUTO)
+	if (mode == BTWAY_AUTO) {
+		tellLeads(false);
 		offer(false);
+	}
 	OSSafeReleaseNULL(dev);
 	if (v) { IOFree(v, sizeof *v); v = nullptr; }
 	/* the lock stays with a real adapter that is not gone yet; on is false, nobody goes further */
@@ -299,6 +325,7 @@ bool Middle::take(AnathemaBTVReal *r)
 		waits = true;
 	if (ok) {
 		real = r;
+		btway_new(&ways);
 		if (gone.away)
 			LOG("an adapter again after %llu ms", virtMs() - gone.since);
 		btgone_back(&gone);
@@ -385,6 +412,10 @@ void Middle::drop(AnathemaBTVReal *r)
 	if (real == r) {
 		real = nullptr;
 		btgone_lost(&gone, virtMs());
+		if (mode == BTWAY_AUTO) {
+			tellLeads(false);       /* under the lock, as in way(): nobody asks there any more */
+			waits = true;           /* one may have been put aside since our last look */
+		}
 		if (on)
 			arm();
 	}
@@ -435,19 +466,28 @@ bool Middle::hide(bool room)
 		offer(true);
 	return true;
 }
-/* `automatic`: macOS sees one adapter, and a plain one that works comes first (btway.h). Not under our lock */
+/* `automatic`: macOS sees one adapter, ours while its chip runs, else a plain one that works (btway.h). Not under our lock */
 enum btway_next Middle::way()
 {
 	if (mode != BTWAY_AUTO)
 		return BTWAY_SHOW;
 	bool aside = false;
-	enum btway_see see = plain(&aside);
+	IOLockLock(lock);
+	bool had = ways.begun && !ways.lost, leads = on && real && btway_leads(&ways, virtMs(), stick, there && btv_known(v), dev != nullptr), free = had && !leads && on && real;
+	waits = waits && !free;
+	tellLeads(leads);
+	IOLockUnlock(lock);
+	if (free) {
+		LOG("the built-in adapter doesn't run: a stick may come");
+		offer(true);
+	}
+	enum btway_see see = plain(&aside, leads);
 	IOLockLock(lock);
 	waits = waits || aside;
-	enum btway_next n = on && real ? btway_next(&ways, virtMs(), there && btv_known(v), dev != nullptr, held, see) : BTWAY_STAY;
+	enum btway_next n = on && real ? btway_next(&ways, virtMs(), leads, there && btv_known(v), dev != nullptr, held, see) : BTWAY_STAY;
 	IOLockUnlock(lock);
 	if (n == BTWAY_SHOW)
-		LOG("ours is shown: %s", see == BTWAY_COMING ? "the other adapter doesn't get ready" : "no other adapter that works without us");
+		LOG("ours is shown: %s", leads ? "the built-in one leads" : see == BTWAY_COMING ? "the other adapter doesn't get ready" : "no other adapter that works without us");
 	return n;
 }
 /* from then on the adapter stays for macOS, whatever the real one does, until that is gone for good. Not under our lock: IOKit takes its own */

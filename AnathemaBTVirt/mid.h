@@ -48,6 +48,7 @@ struct Middle : VirtBack {
 	struct btgone gone;
 	struct btway ways;                      /* `automatic`: ours or a plain one */
 	enum btway_mode mode;
+	bool stick;                             /* the boot argument anbtstick=1: one that works without us comes first */
 	uint64_t lookAt;                        /* not with every packet */
 	bool waits;                             /* an adapter that take() turned away, or a dead one put aside. `automatic` only */
 	IONotifier *power;

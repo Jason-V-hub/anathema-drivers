@@ -13,6 +13,8 @@ struct pc {
 	struct btgone gone;
 	uint64_t t;
 	bool intel, runs, shown;        // on the bus, its chip runs, macOS sees our device
+	bool stick;                     // anbtstick=1
+	bool aside;                     // the driver took its number away: macOS can't choose the plain one
 	enum btway_see plain;
 	bool stuck;                     // the service looked when a plain one was there, and ours was there already: it learns nothing until ours goes
 	unsigned since;                 // ms macOS sees ours
@@ -26,13 +28,15 @@ static void step(struct pc *p)          // one second, as Middle::arm() and show
 	p->since = p->shown ? p->since + 1000 : 0;
 	if (p->intel) {
 		bool taken = p->shown && !p->stuck && p->since > 12000; // launchd lets an ended service wait 10 s
-		enum btway_next n = btway_next(&p->w, p->t, p->runs, p->shown, taken, p->plain);
+		bool leads = btway_leads(&p->w, p->t, p->stick, p->runs, p->shown), was = p->aside && p->plain != BTWAY_NONE;
+		p->aside = leads && p->plain >= BTWAY_DEAD && p->plain != BTWAY_COMING; // plain() in mid.cpp
+		enum btway_next n = btway_next(&p->w, p->t, leads, p->runs, p->shown, taken, leads && was ? BTWAY_NONE : p->plain);
 		if (n == BTWAY_SHOW) { p->shown = true; p->shows++; }
 		if (n == BTWAY_HIDE) { p->shown = p->stuck = false; p->hides++; }
 	}
 	if (p->w.asleep)
 		return;
-	bool ours = p->shown && p->intel && p->runs, his = p->plain == BTWAY_READY;
+	bool ours = p->shown && p->intel && p->runs, his = p->plain == BTWAY_READY && !p->aside;
 	p->both = ours && his ? p->both + 1000 : 0;
 	p->none = !ours && !his && (p->intel && p->runs) ? p->none + 1000 : 0;
 	if (p->both > p->maxBoth) p->maxBoth = p->both;
@@ -43,9 +47,9 @@ static void nap(struct pc *p, bool down) { btway_sleep(&p->w, down, p->t); btgon
 static void intel(struct pc *p, bool in)
 {
 	p->intel = p->runs = in;
-	if (in) btgone_back(&p->gone); else btgone_lost(&p->gone, p->t);
+	if (in) { btgone_back(&p->gone); btway_new(&p->w); } else btgone_lost(&p->gone, p->t);
 }
-static struct pc start(bool ours, enum btway_see plain) { struct pc p = { .t = 5000, .plain = plain }; if (ours) intel(&p, true); return p; }
+static struct pc start(bool ours, enum btway_see plain) { struct pc p = { .t = 5000, .plain = plain, .stick = true }; if (ours) intel(&p, true); return p; }
 
 static int choice(void)
 {
@@ -279,9 +283,56 @@ static int late(void)
 	OK(!p.shown && p.hides == 1 && p.shows == 1);
 	return 0;
 }
+// the built-in one leads: whatever a stick does, macOS keeps the adapter its pairings belong to
+static int leads(void)
+{
+	static const enum btway_see all[] = { BTWAY_NONE, BTWAY_DEAD, BTWAY_COMING, BTWAY_READY };
+	for (unsigned a = 0; a < 4; a++) for (unsigned b = 0; b < 4; b++) {
+		struct pc p = { .t = 5000, .plain = all[a] }; intel(&p, true);
+		step(&p);
+		OK(p.shown && p.shows == 1);                            // at once, it waits for no stick
+		go(&p, 60);
+		for (int i = 0; i < 5; i++) { p.plain = all[b]; go(&p, 90); p.plain = all[a]; go(&p, 90); }
+		OK(p.shown && p.shows == 1 && !p.hides && !p.maxBoth && !p.maxNone);
+		nap(&p, true); go(&p, 5000); nap(&p, false); go(&p, 100);
+		OK(p.shown && p.shows == 1 && !p.hides);
+	}
+	struct pc p = { .t = 5000, .plain = BTWAY_READY }; intel(&p, true); p.runs = false;    // firmware still coming: no stick in between
+	go(&p, BTWAY_COMING_MS / 1000); OK(p.aside && !p.shown);
+	p.runs = true; step(&p); OK(p.shown && p.aside);
+	p.runs = false; go(&p, 20); p.runs = true; step(&p); OK(p.shown && p.shows == 1 && !p.hides);   // a chip that starts anew
+	p.runs = false; go(&p, BTWAY_COMING_MS / 1000 + 2);     // dead for good: the stick's turn
+	OK(!p.shown && !p.aside && p.hides == 1);
+	p.runs = true; go(&p, 600); OK(!p.shown && !p.aside);   // it runs again, but the stick is in use
+	p.plain = BTWAY_NONE; go(&p, BTWAY_GONE_MS / 1000 + 2); OK(p.shown);
+	p.plain = BTWAY_READY; go(&p, 600); OK(p.shown && p.aside && p.hides == 1);     // and leads from there
+	p.runs = false; go(&p, BTWAY_COMING_MS / 1000 + 2); OK(!p.aside);
+	intel(&p, false); go(&p, 20); intel(&p, true); step(&p); OK(p.aside);          // a new one leads again
+
+	p = (struct pc){ .t = 5000, .plain = BTWAY_NONE }; intel(&p, true); p.runs = false;    // no stick: ours is there whenever its chip is
+	go(&p, 100); p.runs = true; go(&p, 10); OK(p.shown);
+	p.runs = false; go(&p, 100); p.runs = true; go(&p, 1); OK(p.shown && !p.hides);
+	p.plain = BTWAY_READY; go(&p, 5); OK(p.shown && p.aside);
+	p.plain = BTWAY_NONE; p.runs = false; go(&p, 100); OK(p.shown);                         // macOS still has ours, its chip is dead: a stick may come, and stays
+	p.plain = BTWAY_READY; step(&p); OK(!p.shown && !p.aside); go(&p, 1); OK(!p.aside);
+	p.plain = BTWAY_NONE; p.runs = true; go(&p, 20); OK(p.shown); p.plain = BTWAY_READY; go(&p, 5); OK(p.shown && p.aside);
+	nap(&p, true); p.runs = false; go(&p, 5000); nap(&p, false); go(&p, 10); OK(p.aside);   // the sleep doesn't count
+	p = (struct pc){ .t = 5000, .plain = BTWAY_READY }; intel(&p, true); step(&p);          // the service had the stick a moment before: ours comes anew, once
+	p.stuck = true; go(&p, 600); OK(p.shown && !p.stuck && p.hides == 1 && p.shows == 2);
+	return 0;
+}
+static int numbers(void)
+{
+	for (int put = 0; put < 2; put++) for (int hid = 0; hid < 2; hid++) {
+		for (int l = 0; l < 2; l++) OK(btway_number(l, put, hid, BTWAY_COMING) == BTWAY_LEAVE && btway_number(l, put, hid, BTWAY_DEAD) == (hid ? BTWAY_LEAVE : BTWAY_TAKE));
+		OK(btway_number(true, put, hid, BTWAY_READY) == (hid ? BTWAY_LEAVE : BTWAY_TAKE));
+		OK(btway_number(false, put, hid, BTWAY_READY) == (put ? BTWAY_RETURN : BTWAY_LEAVE));
+	}
+	return 0;
+}
 int main(void)
 {
-	if (choice() || before() || judge() || pairs() || sleeps() || late())
+	if (choice() || before() || judge() || pairs() || sleeps() || late() || leads() || numbers())
 		return 1;
 	printf("way: %u checks\n", checks);
 	return 0;

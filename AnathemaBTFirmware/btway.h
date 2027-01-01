@@ -11,8 +11,8 @@
 enum btway_mode { BTWAY_OFF, BTWAY_ALL, BTWAY_AUTO };
 static inline enum btway_mode btway_mode(uint32_t arg) { return arg == 1 ? BTWAY_ALL : arg == 2 ? BTWAY_AUTO : BTWAY_OFF; }
 
-/* the boot argument anbtlook without a value: with the plain look the service takes ours for an adapter from outside and drops its pairings
- * at every change-over (2 of 2 settled ones, 2027-01-01); with this one they survived 5 of 5. Only `automatic` changes over by itself */
+/* the boot argument anbtlook without a value. Every run with a real adapter and every headset call was made with 0x98, none with the
+ * plain look, so `automatic` shows that one. It doesn't keep the pairings over a change of adapter: no look does (btway_leads()) */
 static inline uint32_t btway_look(enum btway_mode m) { return m == BTWAY_AUTO ? 0x98 : 0; }
 
 /* by the driver that loads its firmware, which is the chip's family; the same rows for both drivers (ids.py) */
@@ -39,9 +39,11 @@ static inline enum btway_family btway_family(uint32_t vendor, bool untested, boo
 /* true: AnathemaBTVirt's, false: AnathemaBTFirmware's. With `all` the untested rows belong to nobody, as ever */
 static inline bool btway_virtual(enum btway_mode m, enum btway_family f) { return m == BTWAY_ALL || (m == BTWAY_AUTO && btway_lines[f].virt); }
 
-/* One of each. macOS uses one adapter and pairs with that one only, so it gets to see one, and always the same: a plain one that
- * works comes first, whichever was there earlier. Otherwise a start of macOS would decide anew with which one the keyboard
- * is paired. Ours stays behind it, with its chip running, and comes when the plain one is gone for good */
+/* One of each. macOS uses one adapter and pairs with that one only, so it gets to see one, and always the same. At every start with
+ * another adapter than last time its service deletes all pairings, those of both (its log, 2027-01-01), so each change costs them.
+ * Ours leads while its chip runs (btway_leads()): a stick plugged in, pulled or dying then changes nothing. With the boot argument
+ * anbtstick=1, or when our chip doesn't run, a plain one that works comes first, whichever was there earlier; ours stays behind it,
+ * with its chip running, and comes when the plain one is gone for good */
 enum btway_see { BTWAY_NONE, BTWAY_DEAD, BTWAY_COMING, BTWAY_READY };    /* the best plain one: none, one that answers nobody, not decided yet, works */
 enum btway_next { BTWAY_STAY, BTWAY_SHOW, BTWAY_HIDE };
 enum {
@@ -51,7 +53,7 @@ enum {
 	BTWAY_LATE_MS = 20000,          /* launchd starts an ended service 10 s after its last start, and it opens what it finds within about 2 */
 	BTWAY_LOOKS = 5,                /* about a second apart: a new device that no driver has looked at yet */
 };
-struct btway { uint64_t seen, from; bool asked, had, asleep, late; };   /* late: the service may have looked when a plain one was there */
+struct btway { uint64_t seen, from, ran; bool asked, had, asleep, late, begun, lost; };   /* late: the service may have looked when a plain one was there */
 
 /* did its chip answer, all in all? `told`: it said what it is; `silent`: and then nothing to a reset, for seconds. The service may still
  * have that one, where it's the only one. Next to ours it doesn't count: ours made room for it, and there was no Bluetooth (2027-01-01) */
@@ -69,14 +71,47 @@ static inline void btway_ask(struct btway *w, uint64_t now) { w->seen = w->from 
 /* no USB while asleep, and after waking a plain one is given to macOS anew: both times count from there */
 static inline void btway_sleep(struct btway *w, bool down, uint64_t now) { w->asleep = down; w->seen = w->from = now; }
 
+/* how the two drivers tell each other. On IOResources: ours leads now. On an adapter: put aside, and its number until then */
+#define BTWAY_LEADS "AnathemaBTLeads"
+#define BTWAY_ASIDE "AnathemaBTAside"
+/* what to do with the number of a plain one. `leads`: ours does; `put`: put aside; `hidden`: it shows a number nobody drives, and when it isn't
+ * put aside that's AnathemaBTFirmware's doing for a moment, whose number must not be taken for its own */
+enum btway_number { BTWAY_LEAVE, BTWAY_TAKE, BTWAY_RETURN };
+static inline enum btway_number btway_number(bool leads, bool put, bool hidden, enum btway_see is)
+{
+	if (is == BTWAY_COMING || is == BTWAY_NONE)
+		return BTWAY_LEAVE;
+	if (leads || is == BTWAY_DEAD)
+		return hidden ? BTWAY_LEAVE : BTWAY_TAKE;
+	return put ? BTWAY_RETURN : BTWAY_LEAVE;
+}
+/* a new adapter of ours: it leads again, whatever the last one did */
+static inline void btway_new(struct btway *w) { w->begun = w->lost = false; }
+/* does ours lead? Until its chip hasn't run for BTWAY_COMING_MS. Then the plain ones may come, and when ours runs again it leads only
+ * once macOS sees it: a stick that is in use by then is not taken away. `stick`: the boot argument anbtstick=1 */
+static inline bool btway_leads(struct btway *w, uint64_t now, bool stick, bool able, bool shown)
+{
+	if (stick)
+		return false;
+	if (able || !w->begun || w->asleep)
+		w->ran = now;
+	w->begun = true;
+	if (w->lost ? able && shown : now - w->ran >= BTWAY_COMING_MS)
+		w->lost = !w->lost;
+	return !w->lost;
+}
+
 /* asked about once a second while the real adapter of ours is there. `able`: its chip runs; `shown`: macOS sees ours; `taken`: and the
  * service has it open. The service takes an adapter only while it starts. One that started just when a dying stick was back for a moment
  * has that one, and nothing tells it about ours: Bluetooth stayed off until the stick was pulled (2027-01-01). So ours leaves once and
- * comes again, which ends such a service. Once for each plain one that came or went, never with the built-in one alone */
-static inline enum btway_next btway_next(struct btway *w, uint64_t now, bool able, bool shown, bool taken, enum btway_see see)
+ * comes again, which ends such a service. Once for each plain one that came or went, never with the built-in one alone.
+ * `leads`: btway_leads() just now; then a plain one never makes ours leave, and ours waits for none */
+static inline enum btway_next btway_next(struct btway *w, uint64_t now, bool leads, bool able, bool shown, bool taken, enum btway_see see)
 {
 	if (w->asleep)
 		return BTWAY_STAY;
+	if (leads && see > BTWAY_COMING)
+		see = BTWAY_COMING;             /* put aside a moment ago: it was there for the service, no more than that */
 	if (shown) {
 		if (see == BTWAY_COMING) {
 			w->seen = now;
@@ -103,8 +138,8 @@ static inline enum btway_next btway_next(struct btway *w, uint64_t now, bool abl
 	}
 	if (see == BTWAY_READY)
 		w->from = now;
-	bool go = see == BTWAY_NONE ? now - w->seen >= (w->had ? BTWAY_GONE_MS : BTWAY_START_MS) : see == BTWAY_DEAD ? now - w->from >= BTWAY_START_MS :
-	    see == BTWAY_COMING && now - w->from >= BTWAY_COMING_MS;
+	bool go = leads || (see == BTWAY_NONE ? now - w->seen >= (w->had ? BTWAY_GONE_MS : BTWAY_START_MS) : see == BTWAY_DEAD ? now - w->from >= BTWAY_START_MS :
+	    see == BTWAY_COMING && now - w->from >= BTWAY_COMING_MS);
 	if (go && able) {
 		w->asked = false;
 		w->late = w->had;

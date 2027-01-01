@@ -491,6 +491,18 @@ static void numberOf(IOUSBHostDevice *d, uint32_t to)
 	d->setProperty("idProduct", to & 0xffff, 16);
 }
 
+/* the adapter goes over to macOS, unless AnathemaBTVirt's leads: then it is put aside before anybody can choose it (btway.h). Right after given() */
+static void behind(IOUSBHostDevice *d)
+{
+	IOService *r = IOService::getResourceService();
+	OSNumber *v = OSDynamicCast(OSNumber, d->getProperty("idVendor")), *p = OSDynamicCast(OSNumber, d->getProperty("idProduct"));
+	if (!r || !r->getProperty(BTWAY_LEADS) || !v || !p || v->unsigned16BitValue() == 0xffff)
+		return;
+	if (!d->getProperty(BTWAY_ASIDE))
+		d->setProperty(BTWAY_ASIDE, (uint32_t)v->unsigned16BitValue() << 16 | p->unsigned16BitValue(), 32);
+	numberOf(d, 0xffffffff);
+}
+
 /* the guard's thread only. A service that finds the adapter busy tries again and never comes to an end with it (26C62: opened once
  * a second, given up after 16), and one that finds a chip nobody brought to its beginning may mark the adapter as failed for good.
  * With a number nobody drives the launcher doesn't start the service, and waits for the adapter to be offered */
@@ -976,6 +988,7 @@ IOService *AnathemaBTFirmware::probe(IOService *provider, SInt32 *score)
 				return this;    /* start() asks whether it lives: a better one may be waiting behind it */
 			nameAs(d, false);
 			given(d, false);
+			behind(d);
 		}
 		return nullptr;
 	}
@@ -1456,6 +1469,7 @@ bool AnathemaBTFirmware::start(IOService *provider)
 		d->setProperty(kAsked, kOSBooleanTrue);
 		nameAs(d, false);               /* from here on as probe() does it without AnathemaBTVirt */
 		given(d, false);
+		behind(d);
 		giveBack();
 		super::stop(provider);
 		return false;
@@ -1519,6 +1533,7 @@ bool AnathemaBTFirmware::start(IOService *provider)
 			showAs();
 			nameAs(dev, btid_shown(ids) != ids && !anxOff("btid"));
 			given(dev, true);
+			behind(dev);
 		}
 		giveBack();
 		super::stop(provider);
@@ -1674,6 +1689,7 @@ again:
 		showAs();
 		nameAs(dev, btid_shown(ids) != ids && !anxOff("btid"));
 		given(dev, true);
+		behind(dev);
 		giveBack();
 		if (!endLoad() && terminate(kIOServiceSynchronous))
 			dev->registerService();
