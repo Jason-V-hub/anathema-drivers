@@ -20,6 +20,9 @@ static const uint32_t kIntelDeskWaitMs = 30000;
 // (kIntelDeskMark, false, task, uint32_t *surface, uint64_t *number, start or null): that task's command buffer `number` starts drawing
 // into the surface, or has ended (AnaBusyMarks.h). Only WindowServer's count
 #define kIntelDeskMark "AnathemaIntelMark"
+// On each AnathemaFB: the pid of the WindowServer that took its picture off the display pipe itself ("from accelerated"), as one does at a log out
+// and at a shutdown. One that crashes is gone without it
+#define kIntelDeskLeft "AnathemaServerLeft"
 struct IntelDesk {
 	uint64_t serverAt;      // when WindowServer opened the framebuffer (mach time in ns), 0: it doesn't have it
 	uint64_t frames;        // of the display pipe, shown since the start

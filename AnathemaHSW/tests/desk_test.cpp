@@ -1,5 +1,6 @@
 // host test of desk_watch.h with the record's own rules (accelstate.h): whole starts, and what the next one does
 #include <assert.h>
+#include <initializer_list>
 #include <stdio.h>
 #include "../desk_watch.h"
 static const uint64_t S = 1000000000ull;
@@ -22,7 +23,7 @@ struct Start {
 	}
 	void run(uint64_t sec, bool pictures) { for (uint64_t i = 0; i < sec * 5 && !off; i++) { t += S / 5; if (pictures) now.frames++; look(); } }
 	void open(bool pipe) { now.serverAt = t; now.pipe = pipe; look(); }
-	HswDeskSays other(int pid) { now.serverAt = t; now.pipe = true; now.pid = pid; return look(); }
+	HswDeskSays other(int pid, bool pipe = true) { now.serverAt = t; now.pipe = pipe; now.pid = pid; return look(); }
 	void close() { now.serverAt = 0; now.pipe = 0; look(); }
 };
 // up to three screens on one chip, and one WindowServer (pid 7 unless said) that has them all
@@ -67,6 +68,33 @@ static void loops()
 		s.other(2); s.run(5, true); s.close(); s.run(1, false);
 		s.other(3); s.run(5, true); s.close(); s.run(1, false);
 		assert(s.other(4) == kDeskLoops);
+	}
+	// log outs, however quick and however many, are not ends of that kind: each WindowServer gives up the display pipe itself (kIntelDeskLeft)
+	for (int first : {1, 5, 30, 60, 89, 200}) for (int then : {1, 5, 30, 60, 89, 200}) for (int seen = 0; seen < 2; seen++) for (int pipe = 0; pipe < 2; pipe++) {
+		AccelRecord r; Start s(r);
+		for (int pid = 1; pid < 21; pid++) {
+			assert(s.other(pid, pipe) != kDeskLoops); s.run(pid & 1 ? first : then, pipe); s.d.leftPid = pid;
+			if (seen) { s.close(); s.run(2, false); }                                                       // or the next one is there before anybody looked
+		}
+		assert(!s.off && !s.d.shortLives && !fails(r));
+	}
+	{	// the word of an earlier one doesn't cover those that crash after it, and a log out between two crashes hides neither
+		AccelRecord r; Start s(r);
+		s.other(1); s.run(5, true); s.d.leftPid = 1; s.close(); s.run(2, false);
+		s.other(2); s.run(5, true); s.close(); s.run(2, false);
+		s.other(3); s.run(5, true); s.d.leftPid = 3; s.close(); s.run(2, false);
+		assert(s.other(4) != kDeskLoops); s.run(5, true); s.close(); s.run(2, false);
+		assert(s.other(5) == kDeskLoops && s.off && fails(r) == 1);
+	}
+	{	// logged in from afar without a monitor: a pipe, and no picture on it
+		AccelRecord r; Start s(r); s.now.dark = 1;
+		for (int pid = 1; pid < 11; pid++) { assert(s.other(pid) != kDeskLoops); s.run(20, false); s.d.leftPid = pid; s.close(); s.run(2, false); }
+		assert(!s.off && !fails(r));
+	}
+	{	// one that gives up a pipe on which nothing ever came: the screen was black
+		AccelRecord r; Start s(r);
+		for (int pid = 1; pid < 3; pid++) { assert(s.other(pid) != kDeskLoops); s.run(5, false); s.d.leftPid = pid; s.close(); s.run(2, false); }
+		assert(s.other(3) == kDeskLoops);
 	}
 	puts("desk: a WindowServer that ends again and again gets a plain display");
 }

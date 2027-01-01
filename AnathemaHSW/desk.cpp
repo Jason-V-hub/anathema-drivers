@@ -195,6 +195,21 @@ static void tellSteps(const HswDesk &d, const IntelDesk &now, uint64_t t, const 
 	if (done) mk_log("desktop: %s", text);
 }
 
+// WindowServer `pid` gave up the display pipe itself before it was gone, on any of its screens
+static bool leftItself(int pid)
+{
+	IOService *fb[kHswScreens] = {};
+	bool is = false;
+	for (uint32_t i = 0, n = hswDeskScreens(fb); i < n; i++) {
+		OSObject *p = fb[i]->copyProperty(kIntelDeskLeft);
+		if (OSNumber *v = OSDynamicCast(OSNumber, p)) is |= v->unsigned32BitValue() == (UInt32)pid;
+		OSSafeReleaseNULL(p);
+		fb[i]->release();
+	}
+	mk_log("desktop: WindowServer %d is gone%s", pid, is ? ", it had given up the display pipe itself" : " without giving up the display pipe");
+	return is;
+}
+
 static void watch(void *)
 {
 	HswDesk d = {};
@@ -224,6 +239,8 @@ static void watch(void *)
 		hswDeskSame(&now, d, asked);
 		const uint64_t t = mk_now_ns(), first = d.first;
 		const AccelJobs jobs = accelJobsUnpack(nvc_server_jobs());
+		const int was = d.openPid;
+		if (HGT_GEN == 8 && was && now.serverAt && now.pid != was) d.leftPid = leftItself(was) ? was : 0;
 		const HswDeskSays s = hswDeskLook(&d, now, t, jobs, handed, HGT_JOB_ALONE_MS);     // no job may take longer, not even one that nobody waits for
 		if (HGT_GEN == 8) tellSteps(d, now, t, jobs);
 		if (!first && d.first) mk_log("desktop: first picture %llu ms after WindowServer's open", (d.first - d.seen) / 1000000);
