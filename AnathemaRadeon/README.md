@@ -250,18 +250,25 @@ Use the default fetch to add it to the same source directory.
 ### PSP startup observations on the host
 
 The chip test build also produces `psp-test`. Run it with one of `alloc`,
-`kdb`, `spl`, `sys`, `sos`, `pre` or `km` to stop at a selected failure
+`kdb`, `spl`, `sys`, `sos`, `pre`, `km`, `toc`, `tmr` or `status` to select a failure
 in the linked PSP 13.0.0 startup routine. Each invocation uses RAM, invented
 descriptors and scripted replies. It checks the full staging buffer before
 each command and accounts for the PSP kernel-mode ring allocation and
 cleanup. The firmware mutex and reset-domain state belong to the fixture.
 
-Two observations merit review if the linked revision changes. The SPL
+The last three cases observe the first table-of-contents command. The test
+compares the command and ring frame at the flush and again at publication.
+In `toc` the completion never arrives. In `tmr` a matching fence returns
+a size for the trusted memory region. In `status` the same fence and size
+arrive with a nonzero status. The linked implementation requests memory
+in both reply cases. The test refuses both allocations. A matching fence
+alone cannot establish acceptance.
+
+Two earlier observations merit review if the linked revision changes. The SPL
 command stages the key database a second time even with distinct SPL
 bytes available. The cleanup path requests ring destruction even when
-ring allocation failed. These are observations of the software, not
-instructions for a device. No firmware runs. No hardware, live memory
-mapping or SDMA initialization is involved.
+ring allocation failed. The test observes these paths in software. It runs
+without firmware, device access, DMA mappings or SDMA initialization.
 
 ## Firmware
 
