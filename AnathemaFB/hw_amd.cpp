@@ -99,6 +99,9 @@ bool amdProbe(FBHW *h)
 	h->edidLen = e.len;
 	apInit(&a->p, base);
 	FB_LOG("radeon: EDID %u bytes (%d), transmitter %d, %s %d", e.len, e.why, e.port, e.aux ? "aux" : "ddc", e.line);
+	const ADEdidTalk &l = e.talk;
+	if (e.aux) FB_LOG("radeon: EDID in %u us: %u requests, later %u+%u (%u in a row), no %u, garbled %u, silent %u, empty %u, short %u, bits %x; last failure: step %d at %u, reply %d, try %u",
+	                  e.us, l.asked, l.defers, l.i2cDefers, l.longest, l.nacks, l.garbled, l.silent, l.empty, l.cut, l.bits, l.step, l.at, l.reply, l.tries);
 	FB_LOG("radeon: pipe %d, %ux%u, %u kHz (counted: %u), row %u, picture at 0x%llx of the window", d.pipe, d.mode.srcW, d.mode.srcH, d.mode.pclkKHz, d.measuredKHz, h->stride, h->surfOffset);
 	return true;
 }
