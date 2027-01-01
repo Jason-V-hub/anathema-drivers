@@ -465,6 +465,8 @@ IOReturn AnathemaBTVInterface::selectAlternateSetting(uint8_t alt)
 	desc = b;
 	_interfaceDescriptor = (const StandardUSB::InterfaceDescriptor *)b;
 	if (number == 1) {
+		if (dev->alt)
+			dev->soundSum();
 		dev->alt = alt;
 		dev->sco.clear();
 	}
@@ -925,7 +927,10 @@ void AnathemaBTVDevice::toHost(uint8_t address, const uint8_t *p, uint32_t len)
 {
 	IOLockLock(lock);
 	VirtFifo *f = address == EP_EVT ? &evt : address == EP_AIN ? &acl : &sco;
-	if (!f->put(p, len) && f != &sco)
+	bool took = f->put(p, len);
+	if (f == &sco)
+		btsound_put(&got, took, f->n);
+	else if (!took)
 		LOG("no room for a packet of %u bytes to macOS (endpoint %02x)", len, address);
 	AnathemaBTVInterface *i = itf[0];
 	for (int k = 0; i && f != &sco && k < 3; k++)
@@ -934,6 +939,17 @@ void AnathemaBTVDevice::toHost(uint8_t address, const uint8_t *p, uint32_t len)
 	IOLockUnlock(lock);
 }
 
+/* Under lock */
+void AnathemaBTVDevice::soundSum()
+{
+	const struct btsound *s[] = { &got, &gave };
+	for (int i = 0; i < 2; i++)
+		if (s[i]->frames)
+			LOG("sound setting %u, macOS %s: %u frames, %u empty, %u bytes; %u gaps, longest %u ms at %u, nothing for the last %u; not asked for %u, at most %u; %u packets lost, %u bytes waiting at most",
+			    alt, i ? "gave" : "got", s[i]->frames, s[i]->empty, s[i]->bytes, s[i]->gaps, s[i]->longest, s[i]->at, s[i]->run, s[i]->unasked, s[i]->pause, s[i]->dropped, s[i]->peak);
+	bzero(&got, sizeof got);
+	bzero(&gave, sizeof gave);
+}
 /* a list of sound frames whose time is over. Under lock */
 static void frames(AnathemaBTVDevice *d, VirtIo *io)
 {
@@ -941,6 +957,8 @@ static void frames(AnathemaBTVDevice *d, VirtIo *io)
 	bool in = io->pipe->ep[2] == EP_SIN;
 	AbsoluteTime now;
 	clock_get_uptime(&now);
+	struct btsound *count = in ? &d->got : &d->gave;
+	uint64_t first = io->due - io->count;
 	for (uint32_t i = 0; i < io->count; i++) {
 		uint32_t want = io->frames ? io->frames[i].requestCount : io->trans[i].requestCount, n = 0;
 		uint8_t b[64];
@@ -953,6 +971,8 @@ static void frames(AnathemaBTVDevice *d, VirtIo *io)
 		}
 		if (!in)
 			n = want;
+		if (!d->pulled)
+			btsound_frame(count, first + i, n);
 		if (io->frames) {
 			io->frames[i].status = kIOReturnSuccess;
 			io->frames[i].completeCount = n;

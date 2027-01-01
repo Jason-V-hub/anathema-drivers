@@ -30,6 +30,7 @@ struct chip {
 	bool boast;             /* it can do everything there is or will be */
 	uint16_t sick_op; uint8_t sick;                 /* what it does wrong with this command, see t_insists() */
 	uint8_t fault;          /* to LE Set Random Address: 1 refuses it, 2 says nothing (until it is reset) */
+	uint8_t lacks;          /* 1: the command for a voice link; else the bit of its features less 1 that is missing */
 	uint16_t big;           /* the length of its buffers, 0: the usual */
 	uint32_t refusals, cmds, resets, own, rough, confirms;  /* rough: resets in the middle of a search */
 	uint8_t own_seen[6];
@@ -91,7 +92,7 @@ static void chip_reset(struct chip *c)
 {
 	struct chip k = *c;
 	memset(c, 0, sizeof *c);
-	c->strict = k.strict; c->mute = k.mute; c->no_credit = k.no_credit; c->twice = k.twice; c->there = k.there; c->boast = k.boast; c->single = k.single; c->longer = k.longer; c->sick_op = k.sick_op; c->sick = k.sick; c->pages = k.pages; c->big = k.big;
+	c->strict = k.strict; c->mute = k.mute; c->no_credit = k.no_credit; c->twice = k.twice; c->there = k.there; c->boast = k.boast; c->single = k.single; c->longer = k.longer; c->sick_op = k.sick_op; c->sick = k.sick; c->pages = k.pages; c->big = k.big; c->lacks = k.lacks;
 	memcpy(c->bd, k.bd, 6); memcpy(c->ver, k.ver, 8);
 	c->refusals = k.refusals; c->cmds = k.cmds; c->rough = k.rough; c->confirms = k.confirms; c->resets = k.resets; c->own = k.own; memcpy(c->own_seen, k.own_seen, 6);
 }
@@ -145,7 +146,7 @@ static void chip_cmd(struct chip *c, const uint8_t *b, uint32_t n)
 	if (c->boast && (op == 0x1002 || op == 0x2003)) { memset(r + 1, 0xff, 64); complete(c, op, r, op == 0x1002 ? 65 : 9); return; }
 	for (unsigned i = 0; i < sizeof consts / sizeof *consts; i++)
 		if (consts[i].op == op && c->big && (op == 0x1005 || op == 0x2002 || op == 0x2060)) { n = hex(consts[i].ret, r); r[1] = (uint8_t)c->big; r[2] = (uint8_t)(c->big >> 8); complete(c, op, r, n); return; }
-		else if (consts[i].op == op) { complete(c, op, r, hex(consts[i].ret, r)); return; }
+		else if (consts[i].op == op) { n = hex(consts[i].ret, r); if (op == 0x1002 && c->lacks == 1) r[17] &= (uint8_t)~8; if (op == 0x1003 && c->lacks > 1) r[1 + (c->lacks - 1) / 8] &= (uint8_t)~(1 << (c->lacks - 1) % 8); complete(c, op, r, n); return; }
 	switch (op) {
 	case 0x0c03: c->rough += c->scan; chip_reset(c); c->resets++; complete1(c, op, 0); return;
 	case 0x1001: memcpy(r + 1, c->ver, 8); complete(c, op, r, 9); return;
@@ -325,7 +326,9 @@ static void o_restart(void *x) { CHECK(x == &v && in_btv); restarts++; if (reviv
 static void o_random(void *x, uint8_t *b, size_t n) { CHECK(x == &v); while (n--) *b++ = (uint8_t)rnd(256); }
 static uint32_t last_setting;
 static void o_note(void *x, int code, uint32_t val) { if (code == BTV_N_SETTING) last_setting = val; CHECK(x == &v && code > 0 && code < 32); notes[code]++; }
-static const struct btv_ops ops = { o_host, o_chip, o_restart, o_random, o_note };
+static struct btv_voice last; static uint32_t overs;
+static void o_over(void *x, const struct btv_voice *o) { CHECK(x == &v && in_btv); last = *o; overs++; }
+static const struct btv_ops ops = { o_host, o_chip, o_restart, o_random, o_note, o_over };
 #define BTV(call) do { in_btv = true; call; in_btv = false; next_tick = now; } while (0)
 static uint64_t next_tick;
 static uint16_t vendor = 0x8087;
@@ -1469,6 +1472,54 @@ static void t_call(void)
 	CHECK(btv_wide(&v) && !svc.dead && svc.nacl == 99);
 }
 
+/* the numbers of a call have to tell who ended it and whose sound had holes */
+static void t_voice(void)
+{
+	for (int look = 0; look < 2; look++)
+		for (int how = 0; how < 5; how++) {
+			uint32_t n = overs, had;
+			call_begin(look, "the numbers of a call"); btv_piece(&v, 60); call_up(0x47, 0, look ? 3 : 2); loop = true;
+			CHECK(btv_wide(&v) == look); had = svc.sco;
+			speak(0x47, 100); run(200); speak(0x47, 100); run(20); loop = false;
+			CHECK(overs == n);
+			if (how == 0) ends(0x47);
+			if (how == 1) { uint8_t b[6] = { 6, 4, 3, 0x47, 0, 0x15 }; say(b, 6); run(2); ends(0x47); }
+			if (how == 2) { uint8_t b[6] = { 6, 4, 3, 0x40, 0, 0x15 }; say(b, 6); run(2); ends(0x47); }
+			if (how == 3) BTV(btv_chip_lost(&v, now));
+			if (how == 4) BTV(btv_host_close(&v, now));
+			run(how == 4 ? 0 : 20);
+			static const uint8_t by[] = { BTV_BY_AIR, BTV_BY_SERVICE, BTV_BY_SERVICE, BTV_BY_LOST, BTV_BY_CLOSE }, why[] = { 0x13, 0x15, 0x15, 0x08, 0 };
+			CHECK(overs == n + 1 && last.by == by[how] && last.reason == why[how] && last.coded == look);
+			CHECK(last.down.packets == 200 && last.down.bytes == 19200 && last.down.pause >= 200 && last.down.pause <= 210 && last.down.at > 490 && last.down.at < 520);
+			CHECK(last.up.packets == svc.sco - had && last.up.packets > 190 && last.up.bytes == 96 * last.up.packets && last.up.pause >= 190 && last.up.pause <= 215 && last.up.at > 480 && last.up.at < 530);
+			CHECK(last.ms >= last.up.last + 10 && last.ms < 860 && last.got == (look ? 80u : 200u) && !last.bad);
+		}
+	/* what the chip marks as wrong is counted, and the next call begins at nothing */
+	call_begin(false, "a call with marks"); call_up(0x47, 0, 2);
+	for (int i = 0; i < 9; i++) { uint8_t b[51] = { 0x47, (uint8_t)(i % 3 << 4), 48 }; BTV(btv_chip(&v, BTV_SCO, b, 51, now)); run(3); }
+	ends(0x47); run(5); CHECK(last.got == 9 && last.bad == 6 && last.up.packets == 9 && !last.down.packets);
+	call_up(0x47, 0, 2); run(50); ends(0x47); run(5); CHECK(!last.got && !last.bad && !last.up.packets && last.ms >= 50 && last.ms < 80 && last.by == BTV_BY_AIR);
+}
+/* an adapter that can't carry a call in 16 kHz gets the plain look */
+static void t_look(void)
+{
+	static const uint8_t lacks[] = { 0, 1, 20, 32, 46 };
+	for (unsigned i = 0; i < sizeof lacks; i++) {
+		maker_begin("which look"); chip.lacks = lacks[i];
+		CHECK(!btv_look(&v, revision, 6));                              /* nothing known yet: no */
+		plug(); run(500); CHECK(btv_known(&v));
+		CHECK(btv_look(&v, revision, 6) == (i ? 0 : revision) && !btv_look(&v, revision, 0) && !btv_look(&v, 0, 6));
+		if (!i) continue;
+		btv_maker(&v, btv_look(&v, revision, 6)); watch = NULL;         /* as the kext does it, before our device is there */
+		BTV(btv_host_open(&v, now)); service_start();
+		call_up(0x47, 0, 2); CHECK(!btv_wide(&v) && !svc.dead);
+	}
+	/* another adapter in its place: asked again once it is ready */
+	maker_begin("which look, the next one"); plug(); run(500); CHECK(btv_look(&v, revision, 6) == revision);
+	pull(); chip_new(&chip, true, 0x77); chip.lacks = 20; plug(); run(500); CHECK(!btv_look(&v, revision, 6));
+	begin("which look, no features", true); chip.sick_op = 0x1003; chip.sick = UNKNOWN; plug(); run(500); CHECK(!btv_look(&v, revision, 6));
+}
+
 int main(int argc, char **argv)
 {
 	int rounds = argc > 1 ? atoi(argv[1]) : 300;
@@ -1488,7 +1539,7 @@ int main(int argc, char **argv)
 	t_ends(); t_sleeps(); t_spared(); t_rules();
 	t_mad();
 	t_reopen();
-	t_call(); t_maker(); t_kind24(); t_maker_random(rounds);
+	t_call(); t_voice(); t_look(); t_maker(); t_kind24(); t_maker_random(rounds);
 	t_random(rounds);
 	forget(0); forget(1); forget(2);
 	printf("btv: %lu checks\n", checks);

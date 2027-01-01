@@ -18,6 +18,7 @@ typedef uint32_t IOPMDriverAssertionLevel;
 #include <IOKit/usb/IOUSBHostInterface.h>
 #include <IOKit/usb/IOUSBHostPipe.h>
 #include "usbtypes.h"
+#include "btsound.h"
 #define LOG(f, a...) IOLog("AnathemaBTVirt: " f "\n", ##a)
 extern const struct BtvLook *gLook;     /* what our device says it is */
 
@@ -217,6 +218,7 @@ public:
 	/* ours */
 	IOReturn answer(StandardUSB::DeviceRequest &r, IOMemoryDescriptor *md, void *raw, uint32_t *n);
 	void soundOut(VirtIo *io);
+	void soundSum();
 	void toHost(uint8_t ep, const uint8_t *p, uint32_t len);        /* a packet for macOS, any thread, never under lock */
 	void finish(VirtIo *io);                                        /* at the end of the thread's list */
 	void feed(AnathemaBTVPipe *p);                                  /* under lock: gives waiting packets to waiting reads */
@@ -228,6 +230,7 @@ public:
 	VirtBack *back;
 	IOLock *lock;                           /* pipes, fifos, lists. Nothing of macOS is called under it */
 	VirtFifo evt, acl, sco;
+	struct btsound got, gave;               /* under lock: what macOS got and gave in this sound setting */
 	VirtIo *ready, **readyTail;             /* over, the thread tells their owners */
 	bool ending, threadUp, pulled;
 	OSSet *sessions; IOService *owner;      /* under IOService's arbitration lock */

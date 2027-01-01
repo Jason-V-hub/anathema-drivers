@@ -252,6 +252,41 @@ static struct btv_conn *conn(struct btv *v, uint32_t handle)
 }
 static void no_conn(struct btv_conn *c) { memset(c, 0, sizeof *c); c->handle = 0xffff; }
 
+/* ---- what happened in a call ---- */
+static void voice_way(const struct btv *v, const struct btv_voice *o, struct btv_way *w, uint32_t n)
+{
+	uint32_t t = (uint32_t)(v->now - o->from);
+	if (t - w->last > w->pause) {                   /* the wait for the first one counts too */
+		w->pause = t - w->last;
+		w->at = t;
+	}
+	w->last = t;
+	w->packets++;
+	w->bytes += n;
+}
+static void voice_over(struct btv *v, struct btv_conn *k, uint8_t by, uint8_t reason)
+{
+	if (k->handle == 0xffff || k->type != T_SCO)
+		return;
+	struct btv_voice *o = &k->voice;
+	o->ms = (uint32_t)(v->now - o->from);
+	o->coded = k->wide == 1;
+	o->by = by == BTV_BY_AIR && o->asked ? BTV_BY_SERVICE : by;
+	o->reason = o->by == BTV_BY_SERVICE ? o->why : reason;
+	if (v->ops->over)
+		v->ops->over(v->ctx, o);
+}
+/* the service ends a connection: with one for data goes the sound it carried */
+static void voice_asked(struct btv *v, uint32_t handle, uint8_t why)
+{
+	const struct btv_conn *c = conn(v, handle);
+	for (int i = 0; c && i < BTV_CONNS; i++) {
+		struct btv_conn *k = &v->conn[i];
+		if (k->handle != 0xffff && k->type == T_SCO && (k == c || !memcmp(k->addr, c->addr, 6)))
+			k->voice.asked = 1, k->voice.why = why;
+	}
+}
+
 static struct btv_pend *pend(struct btv *v, uint16_t op, const uint8_t *addr)
 {
 	for (int i = 0; i < BTV_PENDS; i++)
@@ -327,8 +362,10 @@ static void wipe(struct btv *v)
 {
 	st_wipe(&v->set);
 	v->rp = 0;
-	for (int i = 0; i < BTV_CONNS; i++)
+	for (int i = 0; i < BTV_CONNS; i++) {
+		voice_over(v, &v->conn[i], BTV_BY_CLOSE, 0);
 		no_conn(&v->conn[i]);
+	}
 	memset(v->pend, 0, sizeof v->pend);
 	memset(v->said, 0, sizeof v->said);
 	v->le_create_n = 0;
@@ -1386,6 +1423,7 @@ static void drop(struct btv *v)
 			if (k->handle == 0xffff || (k->type < T_SCO) != pass)
 				continue;
 			uint8_t e[6] = { 0x05, 4, 0, (uint8_t)k->handle, (uint8_t)(k->handle >> 8), 0x08 };
+			voice_over(v, k, BTV_BY_LOST, 0x08);
 			no_conn(k);
 			ended++;
 			to_host(v, BTV_EVENT, e, 6);
@@ -1435,9 +1473,12 @@ static void coded(void *ctx, bool up, const uint8_t *b, uint32_t n)
 	put16(p, v->call_h);
 	p[2] = (uint8_t)n;
 	memcpy(p + 3, b, n);
-	if (up)
+	if (up) {
+		struct btv_conn *k = conn(v, v->call_h);
+		if (k)
+			voice_way(v, &k->voice, &k->voice.up, n);
 		to_host(v, BTV_SCO, p, 3 + n);
-	else
+	} else
 		v->ops->to_chip(v->ctx, BTV_SCO, p, 3 + n);
 }
 static void call(struct btv *v, uint16_t h)
@@ -1496,6 +1537,7 @@ static bool new_conn(struct btv *v, const uint8_t *h, uint8_t type, const uint8_
 	k->handle = (uint16_t)handle;
 	k->type = type;
 	k->out = 0;
+	k->voice.from = v->now;
 	if (addr)
 		memcpy(k->addr, addr, 6);
 	return true;
@@ -1583,8 +1625,10 @@ DEEP static bool sound_event(struct btv *v, uint8_t *e, uint32_t *len, bool *bro
 			return *broken = false;
 		return true;
 	case 0x0500:
-		if (!p[0])
+		if (!p[0]) {
+			voice_over(v, k, BTV_BY_AIR, p[3]);
 			no_conn(k);
+		}
 		return true;
 	case 0x0700:
 		*broken = false;
@@ -1721,12 +1765,20 @@ static void whole(struct btv *v, int kind, bool up, uint8_t *b, uint32_t n)
 		return;                                 /* the connection ended while it was on its way */
 	if (up) {
 		v->doubt = 0;
+		if (kind == BTV_SCO) {
+			k->voice.got++;
+			k->voice.bad += (b[1] >> 4 & 3) != 0;
+			if (!k->wide)
+				voice_way(v, &k->voice, &k->voice.up, n - 3);
+		}
 		if (k->wide == 1)
 			msbc_up(&v->call, b + 3, n - 3, b[1] >> 4 & 3, v->now);
 		else if (!k->wide)
 			to_host(v, kind, b, n);
 	} else {
 		k->out += k->out < 0xffff;
+		if (kind == BTV_SCO)
+			voice_way(v, &k->voice, &k->voice.down, n - 3);
 		if (k->wide == 1)
 			msbc_down(&v->call, b + 3, n - 3, v->now);
 		else if (!k->wide)
@@ -1787,6 +1839,15 @@ void btv_init(struct btv *v, const struct btv_ops *ops, void *ctx)
 
 void btv_maker(struct btv *v, uint8_t revision) { v->maker = revision; }
 
+uint8_t btv_look(const struct btv *v, uint8_t wanted, uint8_t setting)
+{
+	uint32_t i = st_find(&v->told_c, 0x1003, NULL, 0, 0);
+	if (!wanted || !setting || i == NONE || !supported(v, find(0x0428)->bit))
+		return 0;
+	const uint8_t *f = v->told_c.b + i + 5;
+	return f[2] & 0x08 && f[3] & 0x80 && f[5] & 0x20 ? wanted : 0;
+}
+
 void btv_host_close(struct btv *v, uint64_t now)
 {
 	v->now = now;
@@ -1839,6 +1900,8 @@ void btv_host(struct btv *v, int kind, const uint8_t *b, size_t len, uint64_t no
 		return;
 	}
 	v->told = 1;
+	if (le16(b) == 0x0406 && len == 6)
+		voice_asked(v, le16(b + 3), b[5]);
 	if (len != 3u + b[2])
 		answer1(v, b, 0x12);
 	else if (v->state == GONE || (v->state == UP && v->phase < P_FETCH))

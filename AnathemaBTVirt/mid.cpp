@@ -72,8 +72,24 @@ static void restart(void *c)
 		m->real->restart();
 }
 static void randomBytes(void *, uint8_t *b, size_t len) { read_random(b, (u_int)len); }
-static void note(void *, int code, uint32_t value) { LOG("note %d: %x", code, value); }
-static const struct btv_ops kOps = { toHost, toChip, restart, randomBytes, note };
+static void note(void *c, int code, uint32_t value)
+{
+	auto *m = (Middle *)c;
+	LOG("note %d: %x", code, value);
+	if (code == BTV_N_READY && m->dev && m->wanted() != m->look) {
+		m->relook = true;
+		thread_call_enter(m->shower);
+	}
+}
+/* numbers only. "up": what macOS was handed, "down": what it gave; a pause is the longest time without a packet */
+static void over(void *, const struct btv_voice *o)
+{
+	static const char *const by[] = { "?", "macOS", "the other end or the adapter", "the adapter's loss", "the service, which let us go" };
+	LOG("call over after %u ms, by %s, reason %02x%s%s", o->ms, by[o->by < 5 ? o->by : 0], o->reason, o->coded ? ", coded here" : "", o->asked && o->by != BTV_BY_SERVICE ? ", macOS had asked too" : "");
+	LOG("call up %u packets %u bytes, pause %u ms at %u, last at %u; down %u packets %u bytes, pause %u ms at %u, last at %u; from the adapter %u, %u marked wrong",
+	    o->up.packets, o->up.bytes, o->up.pause, o->up.at, o->up.last, o->down.packets, o->down.bytes, o->down.pause, o->down.at, o->down.last, o->got, o->bad);
+}
+static const struct btv_ops kOps = { toHost, toChip, restart, randomBytes, note, over };
 
 bool Middle::up(IOService *o)
 {
@@ -89,8 +105,9 @@ bool Middle::up(IOService *o)
 		return false;
 	}
 	btv_init(v, &kOps, this);
-	btv_maker(v, virtMaker());
-	gLook = &btvLooks[!!virtMaker()];
+	look = virtMaker();
+	btv_maker(v, look);
+	gLook = &btvLooks[!!look];
 	on = true;
 	/* with the priority clients: by then programs and the service had their turn, and the sleep can't be called off */
 	power = registerPrioritySleepWakeInterest([](void *m, void *, UInt32 type, IOService *, void *arg, vm_size_t) -> IOReturn {
@@ -215,9 +232,9 @@ void Middle::ready(AnathemaBTVReal *r, uint16_t vendor, uint16_t product)
 	IOLockLock(lock);
 	if (on && real == r) {
 		there = true;
-		btv_chip_ready(v, vendor, product, virtMs());
-		wideSetting = r->wide(&said);
+		wideSetting = r->wide(&said);           /* first: the look goes by it */
 		btv_piece(v, said);
+		btv_chip_ready(v, vendor, product, virtMs());
 		said = 0xff;
 		if (!dev && btv_known(v))
 			thread_call_enter(shower);
@@ -305,7 +322,9 @@ static struct : VirtBack {
 bool Middle::hide()
 {
 	IOLockLock(lock);
-	AnathemaBTVDevice *d = on && !btgone_left(&gone, virtMs()) ? dev : nullptr;
+	bool other = relook;
+	relook = false;
+	AnathemaBTVDevice *d = on && (other || !btgone_left(&gone, virtMs())) ? dev : nullptr;
 	if (d) {
 		dev = nullptr;
 		d->back = &gNobody;             /* its last close may come when there is a new one */
@@ -317,13 +336,19 @@ bool Middle::hide()
 	IOLockUnlock(lock);
 	if (!d)
 		return false;
-	LOG("no adapter for %u s: ours goes too", BTGONE_MS / 1000);
+	if (other)
+		LOG("this adapter needs another look: ours goes and comes back with it");
+	else
+		LOG("no adapter for %u s: ours goes too", BTGONE_MS / 1000);
 	d->unplug();
 	d->terminate(kIOServiceRequired);
 	boardStays(false);
 	d->release();
+	if (other)
+		thread_call_enter(shower);
 	return true;
 }
+uint8_t Middle::wanted() { return btv_look(v, virtMaker(), wideSetting); }
 /* from then on the adapter stays for macOS, whatever the real one does, until that is gone for good. Not under our lock: IOKit takes its own */
 void Middle::show()
 {
@@ -331,10 +356,16 @@ void Middle::show()
 	if (hide())
 		return;
 	IOLockLock(lock);
-	bool go = on && !dev && there, look = on && dev && named;
+	bool go = on && !dev && there && btv_known(v), again = on && dev && named;
 	uint64_t seen = openedAt;
+	if (go && look != wanted()) {
+		look = wanted();
+		LOG("%s", look ? "the look that advertises" : "the plain look: this adapter can't carry calls in 16 kHz");
+		btv_maker(v, look);             /* nobody has us open: there is no device */
+		gLook = &btvLooks[!!look];
+	}
 	IOLockUnlock(lock);
-	if (look)
+	if (again)
 		nameBack(seen ? virtMs() - seen : 0);
 	if (!go || !(d = AnathemaBTVDevice::make(this)))
 		return;
@@ -347,7 +378,7 @@ void Middle::show()
 		d->release();
 		return;
 	}
-	bool shown = !virtMaker() && btname_wanted(false, stored(0), stored(1));
+	bool shown = !look && btname_wanted(false, stored(0), stored(1));
 	for (unsigned i = 0; shown && i < 2; i++)
 		d->setProperty(kNames[i], BTNAME_SHOWN);
 	IOLockLock(lock);

@@ -37,12 +37,26 @@ enum btv_note {
 	BTV_N_RESTART,          /* restart() was asked for; value: ms until the next try */
 };
 
+/* A voice connection, counted at the service's side: what it got and gave, and who ended it. ms since the start; `_pause` is the longest time without a
+ * packet, `_at` when that was over, `_last` when the last one came */
+enum btv_by { BTV_BY_SERVICE = 1, BTV_BY_AIR, BTV_BY_LOST, BTV_BY_CLOSE };       /* it asked for the end; the other end or the chip by itself; no chip any more; the service let go */
+struct btv_way { uint32_t packets, bytes, pause, at, last; };
+struct btv_voice {
+	uint64_t from;
+	uint32_t ms;
+	struct btv_way up, down;
+	uint32_t got, bad;              /* packets from the chip, and those it marked as wrong or missing */
+	uint8_t coded, by, reason;      /* coded: here. reason: the service's own when it asked, else the event's */
+	uint8_t asked, why;             /* the service wanted the end, and why */
+};
+
 struct btv_ops {
 	void (*to_host)(void *ctx, int kind, const uint8_t *bytes, size_t len);  /* one whole event or packet */
 	void (*to_chip)(void *ctx, int kind, const uint8_t *bytes, size_t len);  /* one whole command or packet */
 	void (*restart)(void *ctx);     /* the chip is of no use as it is: USB reset, btv_bring_up(), btv_chip_ready() */
 	void (*random)(void *ctx, uint8_t *bytes, size_t len);
 	void (*note)(void *ctx, int code, uint32_t value);      /* may be NULL */
+	void (*over)(void *ctx, const struct btv_voice *voice);         /* may be NULL */
 };
 
 #define BTV_CMD         258     /* a command: opcode, length, up to 255 */
@@ -81,7 +95,7 @@ struct btv {
 	struct { uint8_t cmd[BTV_CMD]; uint16_t n; uint8_t mine, ended, again; uint64_t until; } fl;   /* sent, not answered */
 	struct { uint8_t cmd[BTV_CMD]; uint16_t n; uint64_t at; } q[BTV_QUEUE];
 	uint8_t qat, qn;
-	struct btv_conn { uint16_t handle; uint8_t type, addr[6]; uint16_t out; uint8_t wide; } conn[BTV_CONNS];  /* wide: a call in 16 kHz: 1 coded here, 2 the coder is taken */
+	struct btv_conn { uint16_t handle; uint8_t type, addr[6]; uint16_t out; uint8_t wide; struct btv_voice voice; } conn[BTV_CONNS];  /* wide: a call in 16 kHz: 1 coded here, 2 the coder is taken */
 	struct btv_pend { uint16_t op; uint8_t addr[6], type, real; uint64_t at, until; } pend[BTV_PENDS];
 	uint8_t le_create[BTV_CMD];     /* the LE connection asked for, to ask a chip that comes back again */
 	uint16_t le_create_n;
@@ -116,6 +130,13 @@ bool btv_wide(const struct btv *v);
 /* which setting of a chip's sound interface (number 1) such a call goes over, from its configuration descriptor, and the bytes for btv_piece().
  * 0: none is of use */
 uint8_t btv_voice_setting(const uint8_t *config, uint32_t len, uint8_t *bytes);
+/* The revision for btv_maker() with the adapter that is there: `wanted`, or 0, the plain look, if it can't carry calls in 16 kHz. In the maker look macOS
+ * asks for these only and never falls back (12-31), so a call would fail; in the plain look it offers the headset telephone quality, which every
+ * adapter carries. Ask once btv_known(), and again after BTV_N_READY. `setting`: from btv_voice_setting().
+ * It can if it says so itself, all of: the command Setup Synchronous Connection, and the features transparent synchronous data (19), EV3 packets (31) and
+ * eSCO at 2 Mb/s (45: macOS allows 2-EV3 only), and a USB setting that carries it. No answer, a refused one or one bit missing: it can't. An adapter
+ * that says yes and then refuses such a call is not noticed here */
+uint8_t btv_look(const struct btv *v, uint8_t wanted, uint8_t setting);
 /* the service took our device, or let it go. After close nothing goes to_host, and nothing from before shows after open */
 void btv_host_open(struct btv *v, uint64_t now);
 void btv_host_close(struct btv *v, uint64_t now);

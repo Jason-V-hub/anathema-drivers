@@ -172,8 +172,32 @@ M += [
 	("our packets counted as the service's", "				m = k->out;             /*", "				;             /*"),
 	("the maker's word for 16 kHz not known", "	case 0xfc7e: break; ", "	"),
 ]
-SRC = { "btgone.h": (open(here + "/btgone.h").read(), "test_gone.c"), "msbc.c": (open(here + "/msbc.c").read(), "test_msbc.c"), "btv.c": (src, "test_btv.c"), "btv_up.c": (open(here + "/btv_up.c").read(), "test_up.c") }
-M = [m + ("btv.c",) for m in M] + [m + ("btgone.h",) for m in GONE] + [m + ("btv_up.c",) for m in UP] + [m + ("msbc.c",) for m in CALL]
+M += [
+	("any adapter gets the maker look", "return f[2] & 0x08 && f[3] & 0x80 && f[5] & 0x20 ? wanted : 0;", "return wanted;"),
+	("transparent sound not asked for", "f[2] & 0x08 && ", ""),
+	("EV3 not asked for", "f[3] & 0x80 && ", ""),
+	("2-EV3 not asked for", " && f[5] & 0x20", ""),
+	("no features is a yes", "if (!wanted || !setting || i == NONE || !supported", "if (i == NONE)\n\t\treturn wanted;\n\tif (!wanted || !setting || !supported"),
+	("the command for a voice link not asked for", " || !supported(v, find(0x0428)->bit))", ")"),
+	("no sound setting is a yes", "if (!wanted || !setting || ", "if (!wanted || "),
+	("the service's end looks like the other end's", "		voice_asked(v, le16(b + 3), b[5]);", "		;"),
+	("the end of what carried the call is not the service's", "(k == c || !memcmp(k->addr, c->addr, 6))", "(k == c)"),
+	("an end by a lost chip is not told", "			voice_over(v, k, BTV_BY_LOST, 0x08);\n", ""),
+	("an end by a close is not told", "		voice_over(v, &v->conn[i], BTV_BY_CLOSE, 0);\n", ""),
+	("holes in what we hand up not seen", "	if (t - w->last > w->pause) {", "	if (0) {"),
+	("coded packets not counted", "		if (k)\n			voice_way(v, &k->voice, &k->voice.up, n);", ""),
+	("marked packets not counted", "k->voice.bad += (b[1] >> 4 & 3) != 0;", ""),
+]
+SOUND = [      # in btsound.h, against test_sound.c
+	("silence before the first sound is a gap", "s->run += s->heard;", "s->run++;"),
+	("a gap that is still open counts", "		s->empty++;", "		s->empty++; s->gaps++;"),
+	("frames nobody asked for not seen", "s->unasked += n;", ""),
+	("the longest pause is the last", "		if (n > s->pause)\n", ""),
+	("lost packets not counted", "	s->dropped += !took;", ""),
+	("the longest gap is the last", "		if (s->run > s->longest) {", "		{"),
+]
+SRC = { "btsound.h": (open(here + "/btsound.h").read(), "test_sound.c"), "btgone.h": (open(here + "/btgone.h").read(), "test_gone.c"), "msbc.c": (open(here + "/msbc.c").read(), "test_msbc.c"), "btv.c": (src, "test_btv.c"), "btv_up.c": (open(here + "/btv_up.c").read(), "test_up.c") }
+M = [m + ("btv.c",) for m in M] + [m + ("btgone.h",) for m in GONE] + [m + ("btsound.h",) for m in SOUND] + [m + ("btv_up.c",) for m in UP] + [m + ("msbc.c",) for m in CALL]
 import atexit, glob, shutil
 CODER = tempfile.mkdtemp(); atexit.register(shutil.rmtree, CODER)
 INC = ["-isystem", here + "/sbc/encoder/include", "-isystem", here + "/sbc/decoder/include"]
