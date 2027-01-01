@@ -411,8 +411,8 @@ int main(int argc, char **)
 		fresh(502, 1000000, &stop); CHECK(!stop); job(user2, 5000, ws); job(ws, 2000000, calm); CHECK(!user2->dead && !ws->dead);
 		// WindowServer has no account: stopped at the limit, but never sooner, and it may come back at once
 		for (int i = 0; i < 6; i++) { HgtSpace *w = hgtOpen(h, &e, {89, 88, {88}}); CHECK(w); ms = job(w, 0, calm); CHECK(w->dead && ms > most - 10 && ms < most + 100); hgtClose(h, w); }
-		for (int i = 0; i < 30; i++) fresh(501, 0, &stop);      // however many: it's over after a minute and a half
-		r.s.t += 95ull * 1000000000; ms = fresh(501, 1000000, &stop); CHECK(!stop);
+		for (int i = 0; i < 30; i++) fresh(501, 0, &stop);      // however many: it's over after three quarters of a minute
+		r.s.t += 46ull * 1000000000; ms = fresh(501, 1000000, &stop); CHECK(!stop);
 		// a browser whose helper is killed ten times in the middle of a frame of 30 ms, or of an endless one: nobody is held to anything for it
 		auto killed = [&](uint32_t us) { HgtSpace *a = hgtOpen(h, &e, {++pid, 501, {77}}); CHECK(a); { Buf c(r, a, 0x10000, 1), k(r, a, 0x20000, 1), w(r, ws, 0x30000, 1); spinPage(k.p(), us); c.at = (uint32_t)(copyGroups(c.p(), 0x20000, 0, 140) - c.p()); c.go(&q); w.store(0x30800, 1); w.go(&q);
 			for (int i = 0; i < 40; i++) { hgtPump(h); r.s.t += 500000; } hgtLeave(h, a); const uint64_t t0 = r.s.t; r.run(); CHECK(r.s.t - t0 < (us ? 60000000 : 3002000000)); /* 3 s, and what the last look at it takes */ } hgtClose(h, a); };

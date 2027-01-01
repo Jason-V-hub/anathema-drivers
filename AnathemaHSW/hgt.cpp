@@ -1076,9 +1076,9 @@ void blame(Hgt *h, HgtProgram *p, uint64_t ns)
 	HgtAccount *a = p->account;
 	const uint64_t t = h->ops.now(h->ops.ctx), had = lost(a, t);
 	const bool was = owes(p, t);
-	a->lost = had + ns < HGT_LOST_MOST ? had + ns : HGT_LOST_MOST;
+	a->lost = had + ns < HGT_LOST_FREE + HGT_LOST_OVER ? had + ns : HGT_LOST_FREE + HGT_LOST_OVER;
 	p->user->lost += a->lost - had;                         // what one program runs up in all never counts against the others
-	if (p->user->lost > 2 * HGT_LOST_MOST) p->user->lost = 2 * HGT_LOST_MOST;
+	if (p->user->lost > 2 * HGT_LOST_FREE + HGT_LOST_OVER) p->user->lost = 2 * HGT_LOST_FREE + HGT_LOST_OVER;
 	if (!was && owes(p, t)) LOG(h, "program %u of user %u: others lost %llu ms to its jobs, %llu to all of the user's: until some of it has worn off they are stopped sooner while others wait", p->who.pid, p->who.uid, (unsigned long long)(a->lost / 1000000), (unsigned long long)(p->user->lost / 1000000));
 }
 // The longest that a job of this program is expected to take
@@ -1104,7 +1104,7 @@ void putOut(Hgt *h, HgtSpace *s)
 	reset(h);
 }
 
-void hang(Hgt *h, const char *why)
+void hang(Hgt *h, const char *why, bool sooner = false)       // sooner: because of what it owes
 {
 	HgtSpace *s = h->cur;
 	const uint64_t t = h->ops.now(h->ops.ctx), waited = h->waitNs ? t - h->waitNs : 0;
@@ -1114,7 +1114,7 @@ void hang(Hgt *h, const char *why)
 	}
 	ranFor(h, s, t, t - h->startNs);
 	s->hangs++;
-	blame(h, s->prog, waited);
+	if (!sooner || (s->prog && lost(s->prog->account, t) <= HGT_LOST_FREE)) blame(h, s->prog, waited);      // or whoever takes a new program each time pays nothing
 	if (waited && s->prog && s->owner.uid != HGT_DESKTOP) { // whoever starts it anew at once waits until those with short jobs have had half a second
 		if (h->shortUntil < t + HGT_HOLD_NS) h->shortUntil = t + HGT_HOLD_NS;
 		h->strictUser = s->owner.uid; h->strictUntil = t + HGT_HOLD_NS;
@@ -1578,7 +1578,7 @@ static void retire(Hgt *h)
 		if (!othersWait(h)) h->waitNs = 0; else if (!h->waitNs) h->waitNs = t;
 		const bool gone = h->cur && h->cur->leaving;
 		auto waited = [&](uint64_t from) { return h->waitNs ? t - (from > h->waitNs ? from : h->waitNs) : 0; };
-		if (waited(h->startNs) > limit(h, t)) { if (!gone && limit(h, t) < h->jobMs * 1000000ull) h->st.reined++; hang(h, gone ? "its program is gone" : "it ran too long"); }
+		if (waited(h->startNs) > limit(h, t)) { const bool sooner = limit(h, t) < h->jobMs * 1000000ull; h->st.reined += sooner && !gone; hang(h, gone ? "its program is gone" : "it ran too long", sooner); }
 		else if (waited(h->issueNs) > h->jobMs * 1000000ull) hang(h, "what it had on the ring took too long");       // however many jobs that is: nobody waits for one after the other
 		else if (t - h->startNs > h->jobAloneMs * 1000000ull || (gone && t - (h->startNs > h->cur->leftNs ? h->startNs : h->cur->leftNs) > h->leaveMs * 1000000ull)) hang(h, gone ? "its program is gone" : "it ran too long");
 	} else h->waitNs = 0;

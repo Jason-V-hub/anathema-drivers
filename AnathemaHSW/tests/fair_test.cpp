@@ -62,9 +62,21 @@ static void innocent()
 	for (uint32_t c = 20; c < 250; c++) { Start b(m, 501, (uint8_t)c); CHECK(b.runs(1, false)); }
 	{ Start a(m, 501, 1); CHECK(!a.runs(600)); }                 // nor is it forgotten for more that came and went than there are places
 }
+// One or two hangs are held against nobody, after ten a minute is enough, however often the program tries meanwhile
+static void forgiven()
+{
+	{ Pc m; for (int i = 0; i < 2; i++) { hangs(m, 501, 1); Start a(m, 501, 1); const bool good = a.runs(600); printf("  after %d hangs a job of 600 ms of the same program: %s\n", i + 1, good ? "finished" : "STOPPED"); CHECK(good); } }
+	for (uint32_t every : {5u, 2u}) {
+		Pc m; for (int i = 0; i < 10; i++) hangs(m, 501, 1);
+		const uint64_t from = m.s.t; bool good = false; uint32_t n = 0;
+		while (!good && m.s.t - from < 300 * SEC) { m.pass(every * SEC); Start a(m, 501, 1); n++; good = a.runs(600); }
+		printf("  after ten hangs a job of 600 ms every %u s: %s after %llu s, %u were stopped\n", every, good ? "the first one finished" : "NONE finished", (ull)((m.s.t - from) / SEC), good ? n - 1 : n);
+		CHECK(good && m.s.t - from <= 65 * SEC);
+	}
+}
 int main(int argc, char **argv)
 {
-	const struct { const char *name; void (*f)(); } all[] = {{"innocent", innocent}};
+	const struct { const char *name; void (*f)(); } all[] = {{"innocent", innocent}, {"forgiven", forgiven}};
 	for (auto &c : all) if (argc < 2 || !strcmp(argv[1], c.name)) { const int was = fails; printf("== %s\n", c.name); c.f(); printf("%s %s\n", fails == was ? "ok  " : "FAIL", c.name); }
 	return fails != 0;
 }

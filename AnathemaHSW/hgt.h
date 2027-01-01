@@ -131,12 +131,12 @@ struct HgtSpace {
 // How long a job may take while others wait: HGT_JOB_MS. But each program of a user has an account of the time that others lost to its jobs that were stopped, or that
 // nobody could expect: longer than twice what its long jobs have taken lately, or than HGT_USUAL_NS if it had none. A second of it wears off in HGT_LOST_WEARS. With more than HGT_LOST_FREE
 // on it, its jobs are stopped when they take longer than that. Its user's other programs don't pay for it, unless several have run up twice as much between them: a program chooses its code
-// itself. Nobody is refused, and WindowServer has no such account
+// itself. A job that was stopped sooner because of its program's own account isn't counted, or a program that goes on trying would never be forgiven. Nobody is refused, and WindowServer has no such account
 static const uint64_t HGT_SLOW_NS = 50000000;                 // idle for so long: the lowest clock step
 static const uint64_t HGT_ASK_NS = 100000000;                 // nothing comes of what is on the ring for so long: does the chip answer at all?
-static const uint64_t HGT_USUAL_NS = 100000000, HGT_LOST_FREE = 6ull * 1000000000, HGT_LOST_MOST = 9ull * 1000000000;       // two jobs stopped at the limit; it never grows over the second
 enum { HGT_GONE = 16, HGT_LOST_WEARS = 30, HGT_JOB_MS = 3000, HGT_JOB_ALONE_MS = 10000, HGT_LEAVE_MS = 3000, HGT_RING_JOBS = 4,
 	HGT_BACK_MS = 20000, HGT_BACK_POWER_MS = 5000 };          // an engine that doesn't come back from a reset is asked for so long       // of a job alone; of one whose program is gone, alone; what is on the ring can't be taken back
+static const uint64_t HGT_USUAL_NS = 100000000, HGT_LOST_FREE = HGT_JOB_MS * 2250000ull, HGT_LOST_OVER = 1500000000;       // two jobs stopped at the limit and what else is unexpected; no account holds more than so much over what is free, and that is gone after 45 s
 
 // A job of several dispatches or many draws goes on the ring in parts, and between two of them other programs may have the engine: nothing can be stopped inside of a command. A part has as many
 // pieces (hgt_parse.h, HP_MARK) as took so long the last time, at most four times as many as the last one, and at first a single one
