@@ -1,6 +1,7 @@
 /*
  * pagescheck.c: the system memory of src/nvos/nv.c (build.sh runs it) over a made-up kernel in which, after a while, no two pages lie side by
- * side: the card is stopped before a sleep, started after it, and RM asks for its buffers as it does in kgspCreateRadix3.
+ * side: the card is stopped before a sleep, started after it, and RM asks for its buffers as it does in kgspCreateRadix3. It gives the largest
+ * one (pExternalBindata) back itself as soon as the card has started, so that one is never there to be kept; pageswake.cpp is the wake around it.
  * SPDX-License-Identifier: MIT
  */
 #include "../src/nvos/nv.c"
@@ -15,12 +16,13 @@ static const char *now = "";
 /* ---- the kernel ---- */
 struct mk_dma { NvU64 pages; int contig; NvU64 first; NvU8 *va; };
 static NvU64 taken, next_page = 0x100000;       /* pages */
-static int fragmented, empty, searches, aliases, dmas;
+static NvU64 room = ~0ull;                      /* pages free for single ones */
+static int fragmented, empty, searches, aliases, dmas, refused;
 static mk_dma *dma(NvU64 size, int contig, NvU64 align)
 {
     mk_dma *d;
     if (contig && size > 4096) { searches++; if (fragmented) return NULL; }
-    if (empty) return NULL;
+    if (empty || size / 4096 > room) { refused++; return NULL; }
     d = calloc(1, sizeof(*d));
     d->pages = size / 4096; d->contig = contig; d->va = calloc(1, size);
     next_page = (next_page + align / 4096 - 1) & ~(align / 4096 - 1);
@@ -35,8 +37,9 @@ void *mk_dma_va(mk_dma *d) { return d->va; }
 uint64_t mk_dma_page(mk_dma *d, uint64_t i) { CHECK(i < d->pages); return (d->first + (d->contig ? i : 2 * i)) * 4096; }
 void *mk_map_pages(const uint64_t *phys, uint64_t n, int cache) { aliases += (int)n; return calloc(n, 4096); }
 void mk_unmap(void *va) { free(va); }
-void *mk_alloc(size_t n) { return calloc(1, n); }
-void mk_free(void *p, size_t n) { free(p); }
+static int small;       /* nv.c's own notes of its buffers */
+void *mk_alloc(size_t n) { small++; return calloc(1, n); }
+void mk_free(void *p, size_t n) { if (p) small--; free(p); }
 void *mk_memset(void *d, int c, size_t n) { return __builtin_memset(d, c, n); }
 static int locked;
 mk_mutex *mk_mutex_alloc(void) { return (mk_mutex *)&locked; }
@@ -57,6 +60,8 @@ static const buf wanted[] = {
 };
 enum { N = sizeof(wanted) / sizeof(wanted[0]) };
 static buf has[N];
+enum { BINDATA = 1 };
+static int fell[N], late;     /* asked again with single pages; late: starts that fail after all memory was there */
 
 static void give_back(buf *b)
 {
@@ -75,6 +80,7 @@ static int get(buf *b, const buf *w)
     st = nv_alloc_pages(NULL, b->pages, b->page_size, b->contig, b->cache, NV_TRUE, NV_FALSE, -1, b->pte, &b->priv);
     if (st == NV_ERR_NO_MEMORY && b->page_size > 4096) {
         b->page_size = 4096;
+        if (w >= wanted && w < wanted + N) fell[w - wanted]++;
         st = nv_alloc_pages(NULL, b->pages, 4096, b->contig, b->cache, NV_TRUE, NV_FALSE, -1, b->pte, &b->priv);
     }
     if (st != NV_OK) { b->priv = NULL; return 0; }
@@ -88,8 +94,26 @@ static int get(buf *b, const buf *w)
     return 1;
 }
 static void stop(void) { int i; for (i = N - 1; i >= 0; i--) give_back(&has[i]); }
-static int start(void) { int i; for (i = 0; i < N; i++) if (!get(&has[i], &wanted[i])) { stop(); return 0; } return 1; }
-static void fresh(void) { stop(); nvc_pages_keep(0); CHECK(!taken && !dmas); fragmented = empty = searches = aliases = 0; }
+static int start(void)
+{
+    int i;
+    for (i = 0; i < N; i++) if (!get(&has[i], &wanted[i])) { stop(); return 0; }
+    if (late) { late--; stop(); return 0; }
+    give_back(&has[BINDATA]);
+    return 1;
+}
+static void fresh(void) { stop(); nvc_pages_keep(0); CHECK(!taken && !dmas && !small); fragmented = empty = searches = aliases = refused = late = 0; room = ~0ull; __builtin_memset(fell, 0, sizeof(fell)); }
+/* only the largest one had to be asked for again, n times */
+static int fell_back(int n) { int i; for (i = 0; i < N; i++) if (fell[i] != (i == BINDATA ? n : 0)) return 0; return 1; }
+
+/* ---- the wake (pageswake.cpp) ---- */
+int pc_start(void) { return start(); }
+void pc_stop(void) { stop(); }
+void pc_bad(const char *what) { printf("pagescheck: FAILED %s (pageswake.cpp, %s)\n", what, now); fails++; }
+int pc_wake(void (*pause)(unsigned tried), unsigned *ms, int *starts);
+static NvU64 before;
+static void still(unsigned tried) { CHECK(taken + 1 >= before && taken <= before); }      /* a failed start leaves nothing and loses nothing */
+static void third(unsigned tried) { still(tried); if (tried == 2) room = ~0ull; }
 
 int main(void)
 {
@@ -108,8 +132,8 @@ int main(void)
     CHECK(start());
     for (i = 0; i < 5; i++) {
         nvc_pages_keep(1); stop(); CHECK(taken <= full && taken + 1 >= full);
-        fragmented = 1; searches = 0;
-        CHECK(start() && !searches && !aliases && taken == full);
+        fragmented = 1; searches = 0; __builtin_memset(fell, 0, sizeof(fell));
+        CHECK(start() && fell_back(1) && searches == 2 && !aliases);    /* on a 2 MB boundary and on any: for the largest one alone */
         nvc_pages_keep(0); CHECK(taken == full);
     }
     fresh();
@@ -124,7 +148,29 @@ int main(void)
     now = "failed starts after a wake";
     CHECK(start()); nvc_pages_keep(1); stop(); fragmented = empty = 1;
     for (i = 0; i < 20; i++) { CHECK(!start()); CHECK(taken + 1 >= full && taken <= full); }        /* the single page is missing */
-    empty = 0; CHECK(start() && taken == full); nvc_pages_keep(0); CHECK(taken == full);
+    empty = 0; CHECK(start()); nvc_pages_keep(0); CHECK(taken == full);
+    fresh();
+
+    now = "a start fails late: the next one has the largest one too";
+    CHECK(start()); nvc_pages_keep(1); stop(); fragmented = 1; late = 1; CHECK(!start()); searches = 0; room = 0;
+    { const int n = refused; CHECK(taken + 1 >= full + wanted[BINDATA].pages); room = 1; CHECK(start() && !searches && refused == n); }
+    nvc_pages_keep(0); CHECK(taken == full);
+    fresh();
+
+    { unsigned ms; int n;
+      now = "wakes with single pages";
+      CHECK(start()); fragmented = 1;
+      for (i = 0; i < 5; i++) { __builtin_memset(fell, 0, sizeof(fell)); CHECK(pc_wake(NULL, &ms, &n) && n == 1 && !ms && fell_back(1) && taken == full && !aliases); }
+      now = "a wake without single pages, free again after a while";
+      before = full; room = wanted[BINDATA].pages - 1; refused = 0;
+      CHECK(pc_wake(third, &ms, &n) && n > 2 && refused == n - 1 && taken == full);
+      now = "a wake without single pages: given up";
+      room = wanted[BINDATA].pages - 1; refused = 0;
+      CHECK(!pc_wake(still, &ms, &n) && refused == n && n == 22 && ms > 300000 && ms < 600000); still(0);
+      printf("pagescheck: no single pages: given up after %d starts in %u s, %llu of %llu pages still kept for the next wake\n", n, ms / 1000, (unsigned long long)taken, (unsigned long long)full);
+      now = "the wake after that"; room = ~0ull;
+      CHECK(pc_wake(still, &ms, &n) && n == 1 && taken == full);
+    }
     fresh();
 
     now = "not asked for again";
