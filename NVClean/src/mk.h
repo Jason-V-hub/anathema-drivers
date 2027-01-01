@@ -310,6 +310,7 @@ unsigned nvc_display_scans(void);                   /* bit n: screen n sends a p
 int nvc_pm_on(void);                        /* nvc_sleep=2 */
 int nvc_pm_prepare(void);                   /* while everything still runs: memory for what is in the card's. Up to 20 s. 0: reserved */
 void nvc_pm_unprepare(void);                /* no sleep after all */
+void nvc_pm_keep(int on);                   /* 1: that memory stays over a wake in the background, for the sleep that follows unannounced */
 int nvc_pm_down(void);                      /* 0: at rest, nothing reaches the card any more; otherwise it is lost at the wake */
 int nvc_pm_up(int there);                   /* 0: programs, pictures and screens go on. Otherwise the card is lost, everybody is told */
 int nvc_pm_fits(void);                      /* 0: what is in the card's memory now is too much for a sleep */

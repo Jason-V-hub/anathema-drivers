@@ -1694,7 +1694,8 @@ IOReturn NVCleanFB::setAttribute(IOSelect attribute, uintptr_t value)
             if (word.wakes) handleEvent(kIOFBNotifyWillWake);
             if (word.lights) darkOver("the display wakes");
             // before the start, which then lights the screens or leaves them dark; after it, it lights them by itself
-            if (io->keeps() && nvc_display_dark(!word.lights)) mk_log("wake: not every screen could be lit again");
+            if (io->keeps()) nvc_pm_keep(!word.lights);
+            if (io->keeps() && nvc_display_dark(!word.lights) && word.lights) mk_log("wake: not every screen could be lit again");
             if (card->powerOff && startsCard(word, io->keeps())) {
                 card->powerOff = false;
                 if (card->sleep.up(*io)) mk_log("wake: the card is started %s after %llu ms", word.lights ? "and lit again" : "again, its screens stay dark,", (unsigned long long)((mk_now_ns() - t0) / 1000000));
