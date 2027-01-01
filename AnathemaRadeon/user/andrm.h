@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 /* What libdrm and RADV call on macOS where Linux has a /dev/dri node: file descriptors, ioctl, mmap and munmap, carried to
- * AnathemaRadeon.kext (AnathemaRadeonUser.h). A descriptor from andrm_open is a real one (/dev/null) that stands for a
+ * AnathemaRadeon.kext (AnathemaRadeonUser.h). A descriptor from andrm_open is a real one (of a pipe) that stands for a
  * connection, so it cannot collide with the program's files; it must be duplicated and closed with the calls here. andrm_mmap,
  * andrm_munmap, andrm_dup and andrm_close pass anything that is not theirs to the system calls.
  * shortcut: a connection does not survive fork(); Vulkan does not allow using a device in the child anyway. */

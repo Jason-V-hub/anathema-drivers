@@ -121,6 +121,29 @@ two_connections(void)
 	T(andrm_close(x) == 0 && closes == 2 && last_closed == 2);
 }
 
+/* A browser's GPU process may not open what it likes, /dev/null for writing included. andrm.c's open() would come here. */
+static int refused;
+int
+open(const char *path, int flags, ...)
+{
+	(void)path; (void)flags;
+	refused++;
+	errno = EPERM;
+	return -1;
+}
+
+static void
+in_a_sandbox(void)
+{
+	opens = closes = refused = 0;
+	int fd = andrm_open();
+	int d = andrm_dup(fd);
+	T(fd >= 0 && d >= 0 && !refused);
+	T((fcntl(fd, F_GETFD) & FD_CLOEXEC) && (fcntl(d, F_GETFD) & FD_CLOEXEC));
+	check_card(d, &cards[0]);
+	T(andrm_close(fd) == 0 && andrm_close(d) == 0 && closes == 1);
+}
+
 int
 main(void)
 {
@@ -134,6 +157,7 @@ main(void)
 	two_connections();
 	cards[1] = cards[0];                  /* two opens on the same adapter */
 	two_connections();
+	in_a_sandbox();
 
 	/* a plain command: passed on once, errors translated */
 	fd = andrm_open();

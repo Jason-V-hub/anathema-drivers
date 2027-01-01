@@ -88,7 +88,7 @@ int
 andrm_open(void)
 {
 	struct conn *c = calloc(1, sizeof(*c));
-	int fd, r;
+	int ends[2], fd = -1, r;
 
 	if (c == NULL)
 		return -1;
@@ -98,7 +98,12 @@ andrm_open(void)
 		return -1;
 	}
 	c->refs = 1;
-	fd = open("/dev/null", O_RDWR | O_CLOEXEC);
+	/* A pipe, because it has no path: a browser's GPU process may not open /dev/null for writing, and found no card */
+	if (pipe(ends) == 0) {
+		close(ends[1]);
+		fd = ends[0];
+		fcntl(fd, F_SETFD, FD_CLOEXEC);
+	}
 	pthread_mutex_lock(&lock);
 	r = fd >= 0 ? slot_add(fd, c) : -1;
 	pthread_mutex_unlock(&lock);
