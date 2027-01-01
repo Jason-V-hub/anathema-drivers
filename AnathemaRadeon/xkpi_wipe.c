@@ -411,8 +411,6 @@ any_holder(struct dma_fence *first, struct dma_fence *second, struct dma_fence *
 	return (first);
 }
 
-#undef HOLDER_ALLOC
-
 /* A job that has to stand back on a later pass may already hold
  * the extra place. Never count it twice or make it wait for a new
  * place. Only consider free places that it may take on this pass. */
@@ -428,6 +426,79 @@ holder_place(struct dma_fence *mine, int places)
 			free_at = i;
 	}
 	return (free_at);
+}
+
+/* The desktop can take the turn before a job gets onto its queue.
+ * A program that needn't stand back should then ask again, not wait
+ * through the old job's next pause. Share one wakeup among all such
+ * waiters. Neither a wakeup nor a change of turn schedules the job. */
+struct turn_wait {
+	struct dma_fence wake;
+	struct dma_fence_cb cb;
+	struct dma_fence *job;
+};
+_Static_assert(offsetof(struct turn_wait, wake) == 0, "fence release frees the enclosing wait");
+static struct turn_wait *watch;
+static DEFINE_SPINLOCK(turn_lock);
+static const char *turn_name(struct dma_fence *f) { return ("turn"); }
+static const struct dma_fence_ops turn_ops = { .get_driver_name = turn_name, .get_timeline_name = turn_name };
+
+static void
+turn_scheduled(struct dma_fence *job, struct dma_fence_cb *cb)
+{
+	struct turn_wait *w = container_of(cb, struct turn_wait, cb);
+
+	dma_fence_signal(&w->wake);
+}
+
+/* Under lock. If the job is already on its way, or storage runs out,
+ * use its scheduled fence as before. */
+static struct dma_fence *
+wait_turn(int eligible)
+{
+	struct turn_wait *w;
+
+	if (!eligible || turn_system || !xkpi_wipe_system_first)
+		return (dma_fence_get(turn));
+	if (watch == NULL) {
+		w = HOLDER_ALLOC(3, kzalloc(sizeof(*w), GFP_ATOMIC));
+		if (w == NULL)
+			return (dma_fence_get(turn));
+		dma_fence_init(&w->wake, &turn_ops, &turn_lock, dma_fence_context_alloc(1), 1);
+		if (dma_fence_add_callback(turn, &w->cb, turn_scheduled)) {
+			dma_fence_put(&w->wake);
+			return (dma_fence_get(turn));
+		}
+		w->job = dma_fence_get(turn);
+		watch = w;
+	}
+	return (dma_fence_get(&watch->wake));
+}
+
+#undef HOLDER_ALLOC
+
+static struct turn_wait *
+take_turn(struct dma_fence *mine, int system)
+{
+	struct turn_wait *old = watch;
+
+	watch = NULL;
+	keep(&turn, mine);
+	turn_system = system;
+	return (old);
+}
+
+/* After dropping lock. The callback and its removal take the same
+ * job lock: one or the other signals the wakeup before we drop it. */
+static void
+turn_changed(struct turn_wait *old)
+{
+	if (old == NULL)
+		return;
+	if (dma_fence_remove_callback(old->job, &old->cb))
+		dma_fence_signal(&old->wake);
+	dma_fence_put(old->job);
+	dma_fence_put(&old->wake);
 }
 
 static struct dma_fence *
@@ -449,7 +520,7 @@ before_vmid(struct drm_sched_job *sj, struct amdgpu_ring *ring)
 		if (back)
 			dep = back_waits(ring, job, pasid, starved);
 		if (dep == NULL && job->gang_submit == NULL && open_yet(turn))
-			dep = dma_fence_get(turn);
+			dep = wait_turn(!back);
 	}
 	if (dep == NULL && job->gang_submit == NULL) {
 		k = holder_place(mine, places);
@@ -469,6 +540,7 @@ before_vmid(struct drm_sched_job *sj, struct amdgpu_ring *ring)
 }
 
 #ifdef XKPI_WIPE_TRIAL
+static struct amdgpu_device *the_adev;
 #include "tests/cez/holder_trial.h"
 #endif
 
@@ -508,6 +580,7 @@ struct dma_fence *
 xkpi_wipe_prepare(struct drm_sched_job *sj, struct drm_sched_entity *entity)
 {
 	struct dma_fence *dep = NULL, *mine = &sj->s_fence->scheduled;
+	struct turn_wait *old = NULL;
 	struct amdgpu_ring *ring = to_amdgpu_ring(entity->rq->sched);
 	struct amdgpu_job *job = to_amdgpu_job(sj);
 	const int ours = bo != NULL && xkpi_shares_units(ring);
@@ -532,10 +605,10 @@ xkpi_wipe_prepare(struct drm_sched_job *sj, struct drm_sched_entity *entity)
 	/* The desktop goes before all who only wait: many programs in line would hold it up for as long as all their jobs take. The one it goes
 	 * before is asked again, and waits for the desktop's then. One already let through (passed) is waited for as before */
 	if (turn != mine && open_yet(turn) && !(system && !turn_system && xkpi_wipe_system_first))
-		dep = dma_fence_get(turn);
+		dep = wait_turn(!back && !system && job->gang_submit == NULL);
 	else if (turn == mine || owner != job->pasid || on_chip != job->pasid) {
 		if (turn != mine)
-			keep(&turn, mine), turn_system = system;
+			old = take_turn(mine, system);
 		owner = job->pasid;
 		dep = others_work(ring);
 	} else if (seen[ring->idx] != number && open_yet(before))
@@ -546,6 +619,7 @@ xkpi_wipe_prepare(struct drm_sched_job *sj, struct drm_sched_entity *entity)
 			gang_goes = job->gang_submit;
 	}
 	spin_unlock_irqrestore(&lock, f);
+	turn_changed(old);
 	if (back && dep == NULL) {
 		let_through(job->pasid);
 		line_moves(NULL);
@@ -1145,7 +1219,6 @@ try_all(struct amdgpu_device *adev)
 
 #ifdef XKPI_WIPE_TRIAL
 /* the tests: the gate asks to open once more */
-static struct amdgpu_device *the_adev;
 int xkpi_gate_enable(struct amdgpu_device *adev);
 int xkpi_wipe_reopen(void);
 int xkpi_wipe_reopen(void) { return (xkpi_gate_enable(the_adev)); }

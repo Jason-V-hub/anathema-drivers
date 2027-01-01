@@ -119,12 +119,140 @@ out:
 	return (r);
 }
 
+/* Ask both scheduler paths while an ordinary job, then a system
+ * job, has the turn. The waiting job never goes on the ring. */
+static int
+turn_routes(struct dma_fence *expected)
+{
+	struct amdgpu_job job = {0};
+	struct drm_sched_rq rq = {0};
+	struct drm_sched_entity entity = { .rq = &rq };
+	struct drm_sched_fence *sf;
+	struct dma_fence *pre, *post;
+	struct amdgpu_ring *ring;
+	unsigned long flags;
+	int ok;
+
+	if (the_adev == NULL || bo == NULL)
+		return (0);
+	ring = &the_adev->gfx.gfx_ring[0];
+	rq.sched = &ring->sched;
+	job.vm = kzalloc(sizeof(*job.vm), GFP_KERNEL);
+	if (job.vm == NULL)
+		return (0);
+	sf = kzalloc(sizeof(*sf), GFP_KERNEL);
+	if (sf == NULL) {
+		kfree(job.vm);
+		return (0);
+	}
+	dma_fence_init(&sf->scheduled, &line_ops, &pause_lock, dma_fence_context_alloc(1), 1);
+	job.vm->pasid = job.pasid = 123;
+	job.base.s_fence = sf;
+	pre = before_vmid(&job.base, ring);
+	kfree(job.vm);
+	job.vm = NULL;
+	job.vmid = 1;
+	post = xkpi_wipe_prepare(&job.base, &entity);
+	spin_lock_irqsave(&lock, flags);
+	ok = pre == expected && post == expected && passed[ring->idx] != &sf->scheduled &&
+	    holds[0] != &sf->scheduled && holds[1] != &sf->scheduled && holds[2] != &sf->scheduled;
+	spin_unlock_irqrestore(&lock, flags);
+	dma_fence_put(pre);
+	dma_fence_put(post);
+	dma_fence_signal(&sf->scheduled);
+	dma_fence_put(&sf->scheduled);
+	return (ok);
+}
+
+/* Only holderwake runs here. Start from an idle scheduler and restore
+ * the old turn, including its reference, after both signal orders. */
+static int
+turn_trial(int scheduled_first)
+{
+	struct dma_fence *job[2], *a = NULL, *b = NULL, *next = NULL, *plain = NULL, *saved;
+	struct turn_wait *old;
+	unsigned long flags;
+	int saved_system, routes, i, r = -ENOMEM;
+
+	for (i = 0; i < 2; i++) {
+		job[i] = kzalloc(sizeof(*job[i]), GFP_ATOMIC);
+		if (job[i] == NULL)
+			goto out;
+		dma_fence_init(job[i], &line_ops, &pause_lock, dma_fence_context_alloc(1), 1);
+	}
+	r = -EIO;
+	spin_lock_irqsave(&lock, flags);
+	if (watch != NULL || open_yet(turn) || !xkpi_wipe_system_first) {
+		spin_unlock_irqrestore(&lock, flags);
+		goto out;
+	}
+	saved = turn;
+	saved_system = turn_system;
+	turn = dma_fence_get(job[0]);
+	turn_system = 0;
+	holder_fail_at = 3;
+	plain = wait_turn(1);
+	if (holder_fail_at || watch != NULL || plain != job[0])
+		goto restore;
+	dma_fence_put(plain);
+	a = wait_turn(1);
+	b = wait_turn(1);
+	plain = wait_turn(0);
+	if (plain != job[0] || a != b || a == job[0] || !watch || dma_fence_is_signaled(a))
+		goto restore;
+	spin_unlock_irqrestore(&lock, flags);
+
+	routes = turn_routes(a);
+	if (scheduled_first)
+		dma_fence_signal(job[0]);
+	spin_lock_irqsave(&lock, flags);
+	if (!!dma_fence_is_signaled(a) != scheduled_first)
+		goto restore;
+	old = take_turn(job[1], 1);
+	next = wait_turn(1);
+	spin_unlock_irqrestore(&lock, flags);
+	turn_changed(old);
+	routes &= turn_routes(job[1]);
+
+	spin_lock_irqsave(&lock, flags);
+	/* Rechecking must find the desktop's own pending fence. Only the
+	 * surrogate wakes when a system job replaces a pending turn. */
+	if (routes && watch == NULL && next == job[1] && !dma_fence_is_signaled(next) && dma_fence_is_signaled(a) &&
+	    !!dma_fence_is_signaled(job[0]) == scheduled_first && kref_read(&a->refcount) == 2 &&
+	    kref_read(&job[0]->refcount) == 2)
+		r = 0;
+restore:
+	holder_fail_at = 0;
+	old = watch;
+	watch = NULL;
+	dma_fence_put(turn);
+	turn = saved;
+	turn_system = saved_system;
+	spin_unlock_irqrestore(&lock, flags);
+	turn_changed(old);
+out:
+	dma_fence_put(plain);
+	dma_fence_put(next);
+	dma_fence_put(a);
+	dma_fence_put(b);
+	while (i > 0) {
+		struct dma_fence *f = job[--i];
+
+		if (!dma_fence_is_signaled(f))
+			dma_fence_signal(f);
+		dma_fence_put(f);
+	}
+	return (r);
+}
+
 int xkpi_test_holders(void);
 int
 xkpi_test_holders(void)
 {
 	int r;
 
+	if ((r = turn_trial(0)) != 0 || (r = turn_trial(1)) != 0)
+		return (r);
 	for (int n = 2; n <= 3; n++) {
 		if ((r = holder_trial(n, 0, 0, NO_PAIR)) != 0 || (r = holder_trial(n, 0, 0, NO_ARRAY)) != 0)
 			return (r);
