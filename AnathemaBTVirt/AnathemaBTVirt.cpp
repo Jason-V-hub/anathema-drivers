@@ -13,14 +13,14 @@ public:
 };
 OSDefineMetaClassAndStructors(AnathemaBTVirt, IOService)
 
-bool virtWanted()
+enum btway_mode virtMode()
 {
 	uint32_t on = 0;
 #ifdef VIRT_ALWAYS
 	on = 1;
 #endif
 	PE_parse_boot_argn("anbtvirt", &on, sizeof on);
-	return on != 0;
+	return btway_mode(on);
 }
 uint8_t virtMaker()
 {
@@ -32,12 +32,12 @@ uint8_t virtMaker()
 	/* 1: the kind that is known to come On. The others are for tests: the revision itself, e.g. 0xb8 */
 	return look == 1 ? 0x66 : look >= 0x60 && look <= 0xff ? (uint8_t)look : 0;
 }
-IOService *AnathemaBTVirt::probe(IOService *p, SInt32 *score) { return virtWanted() ? IOService::probe(p, score) : nullptr; }
+IOService *AnathemaBTVirt::probe(IOService *p, SInt32 *score) { return virtMode() != BTWAY_OFF ? IOService::probe(p, score) : nullptr; }
 bool AnathemaBTVirt::start(IOService *p)
 {
 	if (!IOService::start(p))
 		return false;
-	LOG("started, built " __DATE__ " " __TIME__ "%s", virtMaker() ? ", in the look that advertises" : "");
+	LOG("started, built " __DATE__ " " __TIME__ "%s%s", virtMode() == BTWAY_AUTO ? ", only for adapters that need it" : "", virtMaker() ? ", in the look that advertises" : "");
 	if (!gMid.up(this)) {
 		IOService::stop(p);
 		return false;

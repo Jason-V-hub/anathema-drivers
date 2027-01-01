@@ -1,0 +1,78 @@
+/* SPDX-License-Identifier: MIT */
+/* Which way an adapter goes: plain (AnathemaBTFirmware gives it its firmware and the service drives the adapter itself) or
+ * virtual (AnathemaBTVirt drives it and shows macOS an adapter of its own). The one place for that choice: both drivers ask here in
+ * their probe(), so exactly one of them takes an adapter. And, with one of each in the PC, which of them macOS gets to see.
+ * No IOKit here: tools/btvirt/test_way.c plays the PC. */
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+
+/* the boot argument anbtvirt. An unknown value is off: a typing mistake must not change which driver runs */
+enum btway_mode { BTWAY_OFF, BTWAY_ALL, BTWAY_AUTO };
+static inline enum btway_mode btway_mode(uint32_t arg) { return arg == 1 ? BTWAY_ALL : arg == 2 ? BTWAY_AUTO : BTWAY_OFF; }
+
+/* by the driver that loads its firmware, which is the chip's family; the same rows for both drivers (ids.py) */
+enum btway_family { BTWAY_UNTESTED, BTWAY_UNTOUCHED, BTWAY_INTEL, BTWAY_QUALCOMM, BTWAY_MEDIATEK, BTWAY_RUNS, BTWAY_REALTEK, BTWAY_FAMILIES };
+enum btway_known { BTWAY_MEASURED, BTWAY_SIMULATED, BTWAY_UNKNOWN };    /* how it does the plain way */
+
+/* `automatic` may say virtual only for a family that is known not to work plain. Nothing known: plain, the way with less in it */
+static const struct btway_line { bool virt; enum btway_known known; const char *why; } btway_lines[BTWAY_FAMILIES] = {
+	[BTWAY_UNTESTED]  = { false, BTWAY_UNKNOWN,   "no row of ours has seen one work; AnathemaBTVirt can't bring them up either" },
+	[BTWAY_UNTOUCHED] = { false, BTWAY_UNKNOWN,   "CSR and Broadcom: on the service's own list, it drives them as they are" },
+	[BTWAY_INTEL]     = { true,  BTWAY_MEASURED,  "AX200 and AX201: macOS finds no Bluetooth. The older ones share the firmware's ways and the refused commands" },
+	[BTWAY_QUALCOMM]  = { true,  BTWAY_MEASURED,  "AR3012: Bluetooth stays Off. The row has only its kind" },
+	[BTWAY_MEDIATEK]  = { false, BTWAY_UNKNOWN,   "the one Off on record came from a number the service has a loader for; not shown any more (btid.h)" },
+	[BTWAY_RUNS]      = { false, BTWAY_UNKNOWN,   "made for Macs, runs without firmware from us" },
+	[BTWAY_REALTEK]   = { false, BTWAY_MEASURED,  "UB500: On, pairs, types and plays the plain way" },
+};
+
+static inline enum btway_family btway_family(uint32_t vendor, bool untested, bool runs, bool qualcomm, bool mediatek)
+{
+	return untested ? BTWAY_UNTESTED : vendor == 0x0a12 || vendor == 0x0a5c ? BTWAY_UNTOUCHED : vendor == 0x8087 ? BTWAY_INTEL :
+	    runs ? BTWAY_RUNS : qualcomm ? BTWAY_QUALCOMM : mediatek || vendor == 0x0e8d ? BTWAY_MEDIATEK : BTWAY_REALTEK;
+}
+
+/* true: AnathemaBTVirt's, false: AnathemaBTFirmware's. With `all` the untested rows belong to nobody, as ever */
+static inline bool btway_virtual(enum btway_mode m, enum btway_family f) { return m == BTWAY_ALL || (m == BTWAY_AUTO && btway_lines[f].virt); }
+
+/* One of each. macOS uses one adapter and pairs with that one only, so it gets to see one, and always the same: a plain one that
+ * works comes first, whichever was there earlier. Otherwise a start of macOS would decide anew with which one the keyboard
+ * is paired. Ours stays behind it, with its chip running, and comes when the plain one is gone for good */
+enum btway_see { BTWAY_NONE, BTWAY_COMING, BTWAY_READY };       /* the best plain one: none, still without firmware, ready for the service */
+enum btway_next { BTWAY_STAY, BTWAY_SHOW, BTWAY_HIDE };
+enum {
+	BTWAY_GONE_MS = 10000,          /* as BTGONE_MS: a reset after the firmware, a quick replug, the bus after a sleep */
+	BTWAY_COMING_MS = 30000,        /* firmware takes 1 to 6 s; longer is a chip without a file, or one that doesn't take it */
+};
+struct btway { uint64_t seen, from; bool asked, had, asleep; };
+
+/* our adapter could be shown from now on */
+static inline void btway_ask(struct btway *w, uint64_t now) { w->seen = w->from = now; w->asked = true; w->had = false; }
+/* no USB while asleep, and after waking a plain one is given to macOS anew: both times count from there */
+static inline void btway_sleep(struct btway *w, bool down, uint64_t now) { w->asleep = down; w->seen = w->from = now; }
+
+/* asked about once a second while the real adapter of ours is there. `able`: its chip runs; `shown`: macOS sees ours */
+static inline enum btway_next btway_next(struct btway *w, uint64_t now, bool able, bool shown, enum btway_see see)
+{
+	if (w->asleep)
+		return BTWAY_STAY;
+	if (shown) {
+		if (see != BTWAY_READY)
+			return BTWAY_STAY;
+		btway_ask(w, now);
+		w->had = true;
+		return BTWAY_HIDE;
+	}
+	if (!w->asked)
+		btway_ask(w, now);
+	if (see != BTWAY_NONE) {
+		w->seen = now;
+		w->had = true;
+	}
+	if (see == BTWAY_READY)
+		w->from = now;
+	bool go = see == BTWAY_NONE ? !w->had || now - w->seen >= BTWAY_GONE_MS : see == BTWAY_COMING && now - w->from >= BTWAY_COMING_MS;
+	if (go && able)
+		w->asked = false;
+	return go && able ? BTWAY_SHOW : BTWAY_STAY;
+}

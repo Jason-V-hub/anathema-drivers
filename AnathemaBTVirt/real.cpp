@@ -17,7 +17,7 @@ static IOBufferMemoryDescriptor *onePiece(uint32_t size)
 {
 	return IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, kIODirectionIn, size, PAGE_SIZE);
 }
-static bool bluetoothFirst(IOUSBHostDevice *d)          /* the first interface is a Bluetooth controller's */
+bool bluetoothFirst(IOUSBHostDevice *d)          /* the first interface is a Bluetooth controller's */
 {
 	auto *c = (const uint8_t *)d->getConfigurationDescriptor(0);
 	uint32_t len = c ? c[2] | c[3] << 8 : 0;
@@ -32,7 +32,7 @@ IOService *AnathemaBTVReal::probe(IOService *p, SInt32 *score)
 	auto *d = OSDynamicCast(IOUSBHostDevice, p);
 	const StandardUSB::DeviceDescriptor *dd = d ? d->getDeviceDescriptor() : nullptr;
 	/* loaded into a running macOS all of the kext's drivers start at once, and an adapter turned down isn't offered again */
-	for (int i = 0; i < 40 && dd && !gMid.on && virtWanted(); i++)
+	for (int i = 0; i < 40 && dd && !gMid.on && virtMode() != BTWAY_OFF; i++)
 		IOSleep(50);
 	if (!gMid.on || !dd || OSDynamicCast(AnathemaBTVDevice, p) || !super::probe(p, score))
 		return nullptr;
@@ -45,6 +45,9 @@ IOService *AnathemaBTVReal::probe(IOService *p, SInt32 *score)
 		return nullptr;
 	if (getProperty("AnathemaLookInside") && !(mtk && bluetoothFirst(d)))
 		return nullptr;
+	enum btway_family f = btway_family(v, false, getProperty("AnathemaRuns"), getProperty("AnathemaQualcomm"), getProperty("AnathemaMediaTek"));
+	if (!btway_virtual(gMid.mode, f))
+		return nullptr;         /* AnathemaBTFirmware's, which asks the same */
 	maker = btid_untouched(v) ? -1 : v == kIntel ? BTFW_INTEL : getProperty("AnathemaRuns") ? BTFW_ANY : getProperty("AnathemaQualcomm") ? BTFW_QUALCOMM :
 	    mtk || getProperty("AnathemaMediaTek") ? BTFW_MEDIATEK : BTFW_REALTEK;
 	return this;
@@ -60,7 +63,15 @@ bool AnathemaBTVReal::start(IOService *p)
 	cmds.b = (uint8_t *)IOMallocData(cmds.size = kCmdRoom);
 	acls.b = (uint8_t *)IOMallocData(acls.size = kAclRoom);
 	scos.b = (uint8_t *)IOMallocData(scos.size = kScoRoom);
-	if (!dd || !lock || !cmds.b || !acls.b || !scos.b || !loader.init() || !gMid.take(this)) {
+	if (!dd || !lock || !cmds.b || !acls.b || !scos.b || !loader.init()) {
+		super::stop(p);
+		return false;
+	}
+	p->setProperty("AnathemaBTLater", kOSBooleanTrue);      /* before the question: ours may become free right after it */
+	bool mine = gMid.take(this);
+	if (mine)
+		p->removeProperty("AnathemaBTLater");
+	else {
 		super::stop(p);
 		return false;
 	}

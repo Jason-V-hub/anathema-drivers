@@ -43,6 +43,7 @@ typedef uint32_t IOPMDriverAssertionLevel;
 #include "btboard.h"
 #include "btfw.h"
 #include "btid.h"
+#include "btway.h"
 #include "btname.h"
 #include "btsleep.h"
 #include "btswitch.h"
@@ -295,7 +296,9 @@ static bool usesAnother(IOUSBHostDevice *d)
 	OSIterator *it = m ? IOService::getMatchingServices(m) : nullptr;
 	while (OSObject *o = it && !is ? it->getNextObject() : nullptr) {
 		auto *e = OSDynamicCast(IOUSBHostDevice, o);
-		is = e && e != d && openedBy(e, true);
+		/* AnathemaBTVirt's says nothing about who has it open. It makes room for ours within a second or two, and the
+		 * service ends with it: ended now, it might take that one again */
+		is = e && e != d && (openedBy(e, true) || (!e->isInactive() && !strcmp(e->getMetaClass()->getClassName(), "AnathemaBTVDevice")));
 	}
 	OSSafeReleaseNULL(it);
 	OSSafeReleaseNULL(m);
@@ -947,8 +950,10 @@ IOService *AnathemaBTFirmware::probe(IOService *provider, SInt32 *score)
 	const StandardUSB::DeviceDescriptor *dd = d ? d->getDeviceDescriptor() : nullptr;
 	if (!dd || !super::probe(provider, score))
 		return nullptr;
-	uint32_t virt = 0;              /* AnathemaBTVirt takes the adapters then, and shows macOS one of its own */
-	if (PE_parse_boot_argn("anbtvirt", &virt, sizeof virt) && virt)
+	uint32_t virt = 0;              /* what AnathemaBTVirt takes, and shows macOS an adapter of its own for (btway.h) */
+	if (PE_parse_boot_argn("anbtvirt", &virt, sizeof virt) &&
+	    btway_virtual(btway_mode(virt), btway_family(OSSwapLittleToHostInt16(dd->idVendor), getProperty("AnathemaUntested") || getProperty("AnathemaAsk"),
+	    getProperty("AnathemaRuns"), getProperty("AnathemaQualcomm"), getProperty("AnathemaMediaTek"))))
 		return nullptr;
 	if (gPastLock) {
 		IOLockLock(gPastLock);

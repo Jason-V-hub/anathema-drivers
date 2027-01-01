@@ -1,0 +1,48 @@
+#!/usr/bin/env python3
+"""mutants_way.py: plants one mistake after the other in btway.h; test_way.c has to catch every one (as mutants.py)."""
+import os, subprocess, sys, tempfile
+from concurrent.futures import ThreadPoolExecutor
+here = os.path.dirname(os.path.abspath(__file__)); F = here + "/../../AnathemaBTFirmware/btway.h"; src = open(F).read()
+M = [
+	("an unknown value is on", "arg == 2 ? BTWAY_AUTO : BTWAY_OFF", "arg ? BTWAY_AUTO : BTWAY_OFF"),
+	("1 is automatic", "arg == 1 ? BTWAY_ALL : arg == 2", "arg == 1 || arg == 2"),
+	("intel plain", "[BTWAY_INTEL]     = { true,", "[BTWAY_INTEL]     = { false,"),
+	("ar3012 plain", "[BTWAY_QUALCOMM]  = { true,", "[BTWAY_QUALCOMM]  = { false,"),
+	("ub500 virtual", "[BTWAY_REALTEK]   = { false,", "[BTWAY_REALTEK]   = { true,"),
+	("mediatek virtual, nothing known", "[BTWAY_MEDIATEK]  = { false,", "[BTWAY_MEDIATEK]  = { true,"),
+	("csr virtual", "[BTWAY_UNTOUCHED] = { false,", "[BTWAY_UNTOUCHED] = { true,"),
+	("untested virtual", "return untested ? BTWAY_UNTESTED : vendor == 0x0a12", "return vendor == 0x0a12"),
+	("the kind of the row not asked", "qualcomm ? BTWAY_QUALCOMM : mediatek", "mediatek"),
+	("automatic takes all", "(m == BTWAY_AUTO && btway_lines[f].virt)", "(m == BTWAY_AUTO)"),
+	("all leaves some", "return m == BTWAY_ALL || (m == BTWAY_AUTO &&", "return (m != BTWAY_OFF &&"),
+	("ours although the plain one works", "	if (see == BTWAY_READY)\n		w->from = now;\n	bool go = see == BTWAY_NONE", "	bool go = see == BTWAY_READY || see == BTWAY_NONE"),
+	("both for ever", "		if (see != BTWAY_READY)\n			return BTWAY_STAY;", "		return BTWAY_STAY;"),
+	("ours goes before the other works", "		if (see != BTWAY_READY)", "		if (see == BTWAY_NONE)"),
+	("no patience with a quick replug", "!w->had || now - w->seen >= BTWAY_GONE_MS", "true"),
+	("no patience after it took over", "		w->had = true;\n		return BTWAY_HIDE;", "		return BTWAY_HIDE;"),
+	("a wait with one adapter only", "!w->had || now - w->seen", "now - w->seen"),
+	("never ours after the plain one", "!w->had || now - w->seen >= BTWAY_GONE_MS", "!w->had"),
+	("waits for a broken one for ever", " : see == BTWAY_COMING && now - w->from >= BTWAY_COMING_MS", " : false"),
+	("a new start of the chip counts anew", "	if (see == BTWAY_READY)\n		w->from = now;", "	if (see != BTWAY_COMING)\n		w->from = now;"),
+	("the time it worked counts", "	if (see == BTWAY_READY)\n		w->from = now;", ""),
+	("the last look not noted", "		w->seen = now;\n		w->had", "		w->had"),
+	("decides while asleep", "	if (w->asleep)\n		return BTWAY_STAY;\n", ""),
+	("the sleep counts", "w->asleep = down; w->seen = w->from = now;", "w->asleep = down;"),
+	("shown without a running chip", "	return go && able ?", "	return go ?"),
+	("the question over before the answer could be used", "	if (go && able)", "	if (go)"),
+]
+def one(m):
+	name, a, b = m
+	if src.count(a) != 1: return name, "TEXT %d times" % src.count(a)
+	with tempfile.TemporaryDirectory() as d:
+		os.makedirs(d + "/AnathemaBTFirmware"); os.makedirs(d + "/tools/btvirt")
+		open(d + "/AnathemaBTFirmware/btway.h", "w").write(src.replace(a, b))
+		for n in ("test_way.c", "btgone.h"): open(d + "/tools/btvirt/" + n, "w").write(open(here + "/" + n).read())
+		c = subprocess.run(["clang", "-std=gnu2x", "-w", "-O1", "-o", d + "/t", d + "/tools/btvirt/test_way.c"], capture_output=True, text=True)
+		if c.returncode: return name, "DOES NOT COMPILE " + c.stderr[:200]
+		r = subprocess.run([d + "/t"], capture_output=True, text=True, timeout=60)
+		return name, r.stdout.strip() if r.returncode == 1 else "NOT CAUGHT"
+with ThreadPoolExecutor(8) as x: R = list(x.map(one, M))
+bad = [r for r in R if not r[1].startswith("test_way.c:")]
+for n, w in (R if "-v" in sys.argv else bad): print("%s: %s" % (n, w))
+print("way: %d of %d mistakes caught" % (len(R) - len(bad), len(R))); sys.exit(bool(bad))

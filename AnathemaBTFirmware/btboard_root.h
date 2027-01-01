@@ -93,6 +93,9 @@ static IOLock *gBoardLock;
 static OSObject *gBoard;                /* ours on the root */
 static OSData *gOwnName;                /* the root's own name, when ours is in its place */
 
+/* the name is there by the other one of our two Bluetooth drivers: with an adapter of each kind in the PC both are at work */
+static bool oursToo(const OSObject *o) { return o && !strncmp(o->getMetaClass()->getClassName(), "AnathemaBT", 10); }
+
 /* before the service may look at `d`. true: the name is there */
 static bool boardOn(IOUSBHostDevice *d)
 {
@@ -102,11 +105,15 @@ static bool boardOn(IOUSBHostDevice *d)
 	if (!root)
 		return false;
 	IOLockLock(gBoardLock);
+	bool is = false;
 	if (!gBoard) {
 		OSObject *name = root->copyProperty(BTBOARD_KEY), *in = root->copyProperty(BTBOARD_IN);
+		is = oursToo(name) || oursToo(in);      /* it stays as long as an adapter of either carries the mark */
 		OSData *own = OSDynamicCast(OSData, name);
 		enum btboard_way way = btboard_way(name, own ? own->getLength() : 0, in);
-		if (way == BTBOARD_LEAVE)
+		if (is)
+			;
+		else if (way == BTBOARD_LEAVE)
 			LOG("the PC has %s already, left as it is", name ? "a board name" : "a " BTBOARD_IN);
 		else {
 			gBoard = way == BTBOARD_OVER ? (OSObject *)AnathemaBTBoardOver::make(own) : AnathemaBTBoard::make();
@@ -122,7 +129,7 @@ static bool boardOn(IOUSBHostDevice *d)
 		OSSafeReleaseNULL(name);
 		OSSafeReleaseNULL(in);
 	}
-	bool is = gBoard != nullptr;
+	is = is || gBoard;
 	if (is)
 		d->setProperty(kBoard, kOSBooleanTrue);
 	IOLockUnlock(gBoardLock);

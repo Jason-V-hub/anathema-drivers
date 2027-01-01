@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: MIT
+// test_way.c: btway.h, no macOS needed. First the choice, then a PC with one adapter of each kind, second by second
+#include "../../AnathemaBTFirmware/btway.h"
+#include "btgone.h"
+#include <stdio.h>
+#include <string.h>
+static unsigned checks;
+#define OK(x) do { checks++; if (!(x)) { printf("test_way.c:%d: %s\n", __LINE__, #x); return 1; } } while (0)
+
+// the PC: the real one of ours and a plain one. What macOS sees of them
+struct pc {
+	struct btway w;
+	struct btgone gone;
+	uint64_t t;
+	bool intel, runs, shown;        // on the bus, its chip runs, macOS sees our device
+	enum btway_see plain;
+	uint32_t both, none, shows, hides, maxBoth, maxNone;    // ms with two to choose from, with none although one works
+};
+static void step(struct pc *p)          // one second, as Middle::arm() and show()
+{
+	p->t += 1000;
+	if (p->shown && !btgone_left(&p->gone, p->t))
+		p->shown = false;
+	if (p->intel) {
+		enum btway_next n = btway_next(&p->w, p->t, p->runs, p->shown, p->plain);
+		if (n == BTWAY_SHOW) { p->shown = true; p->shows++; }
+		if (n == BTWAY_HIDE) { p->shown = false; p->hides++; }
+	}
+	if (p->w.asleep)
+		return;
+	bool ours = p->shown && p->intel && p->runs, his = p->plain == BTWAY_READY;
+	p->both = ours && his ? p->both + 1000 : 0;
+	p->none = !ours && !his && (p->intel && p->runs) ? p->none + 1000 : 0;
+	if (p->both > p->maxBoth) p->maxBoth = p->both;
+	if (p->none > p->maxNone) p->maxNone = p->none;
+}
+static void go(struct pc *p, unsigned s) { while (s--) step(p); }
+static void nap(struct pc *p, bool down) { btway_sleep(&p->w, down, p->t); btgone_sleep(&p->gone, down, p->t); }
+static void intel(struct pc *p, bool in)
+{
+	p->intel = p->runs = in;
+	if (in) btgone_back(&p->gone); else btgone_lost(&p->gone, p->t);
+}
+static struct pc start(bool ours, enum btway_see plain) { struct pc p = { .t = 5000, .plain = plain }; if (ours) intel(&p, true); return p; }
+
+static int choice(void)
+{
+	static const uint32_t args[] = { 0, 1, 2, 3, 4, 10, 0x80000000u, 0xffffffffu };
+	for (unsigned i = 0; i < sizeof args / sizeof *args; i++)
+		OK(btway_mode(args[i]) == (args[i] == 1 ? BTWAY_ALL : args[i] == 2 ? BTWAY_AUTO : BTWAY_OFF));
+	for (unsigned f = 0; f < BTWAY_FAMILIES; f++) {
+		const struct btway_line *l = &btway_lines[f];
+		OK(l->why && strlen(l->why) > 20);
+		OK(!l->virt || l->known != BTWAY_UNKNOWN);      // nothing known: plain
+		OK(!btway_virtual(BTWAY_OFF, f) && btway_virtual(BTWAY_ALL, f) && btway_virtual(BTWAY_AUTO, f) == l->virt);
+	}
+	// vendor, and the marks of its row: untested, runs, qualcomm, mediatek
+	OK(btway_virtual(BTWAY_AUTO, btway_family(0x8087, 0, 0, 0, 0)));        // AX200, AX201
+	OK(!btway_virtual(BTWAY_AUTO, btway_family(0x8087, 1, 0, 0, 0)));       // the 6235's, by its class only
+	OK(btway_virtual(BTWAY_AUTO, btway_family(0x0cf3, 0, 0, 1, 0)));        // AR3012
+	OK(btway_virtual(BTWAY_AUTO, btway_family(0x0489, 0, 0, 1, 0)));        // the same under another maker's number
+	OK(!btway_virtual(BTWAY_AUTO, btway_family(0x0cf3, 1, 0, 1, 0)));       // Qualcomm's later ones
+	OK(!btway_virtual(BTWAY_AUTO, btway_family(0x2357, 0, 0, 0, 0)));       // UB500
+	OK(!btway_virtual(BTWAY_AUTO, btway_family(0x0bda, 0, 0, 0, 0)));
+	OK(!btway_virtual(BTWAY_AUTO, btway_family(0x0489, 0, 0, 0, 1)));       // MT7922
+	OK(!btway_virtual(BTWAY_AUTO, btway_family(0x0e8d, 0, 0, 0, 0)));
+	OK(!btway_virtual(BTWAY_AUTO, btway_family(0x05ac, 0, 1, 0, 0)));
+	OK(!btway_virtual(BTWAY_AUTO, btway_family(0x0a12, 0, 0, 0, 0)) && !btway_virtual(BTWAY_AUTO, btway_family(0x0a5c, 0, 0, 0, 0)));
+	OK(btway_family(0x0a12, 0, 0, 0, 0) == BTWAY_UNTOUCHED && btway_family(0x0a12, 1, 0, 0, 0) == BTWAY_UNTESTED);
+	OK(btway_family(0x2357, 0, 0, 0, 0) == BTWAY_REALTEK && btway_family(0x05ac, 0, 1, 0, 0) == BTWAY_RUNS && btway_family(0x0e8d, 0, 0, 0, 0) == BTWAY_MEDIATEK);
+	return 0;
+}
+static int pairs(void)
+{
+	struct pc p = start(true, BTWAY_NONE);          // one adapter, ours: no delay
+	step(&p);
+	OK(p.shown && p.shows == 1);
+	go(&p, 1000);
+	OK(p.shown && p.shows == 1 && !p.hides);
+	nap(&p, true); go(&p, 5000); nap(&p, false); go(&p, 100);
+	OK(p.shown && p.shows == 1 && !p.hides);
+
+	p = start(true, BTWAY_COMING);                  // both from the start; the plain one leaves the bus once with its firmware
+	go(&p, 3); p.plain = BTWAY_NONE; go(&p, 2); p.plain = BTWAY_COMING; go(&p, 4); p.plain = BTWAY_READY; go(&p, 3600);
+	OK(!p.shows && !p.maxBoth);
+
+	p.plain = BTWAY_NONE; go(&p, 4);                // the plain one pulled and back at once, in use or not: nothing of ours
+	p.plain = BTWAY_COMING; go(&p, 6); p.plain = BTWAY_READY; go(&p, 100);
+	OK(!p.shows);
+	p.plain = BTWAY_NONE; go(&p, BTWAY_GONE_MS / 1000 - 1); // pulled for good
+	OK(!p.shown);
+	go(&p, 2);
+	OK(p.shown && p.shows == 1 && p.maxNone <= BTWAY_GONE_MS + 1000);
+	p.plain = BTWAY_COMING; go(&p, 6);              // and plugged in again: ours stays until it works
+	OK(p.shown);
+	p.plain = BTWAY_READY; step(&p);
+	OK(!p.shown && p.hides == 1 && !p.maxBoth);
+	go(&p, 1000);
+	OK(!p.shown && p.shows == 1);
+	p.plain = BTWAY_NONE; go(&p, 5);                // just after it took over, a loose contact
+	OK(!p.shown);
+	p.plain = BTWAY_READY; go(&p, 5);
+	OK(p.shows == 1);
+
+	p = start(true, BTWAY_NONE);                    // late: ours first, then the plain one
+	go(&p, 60); p.plain = BTWAY_COMING; go(&p, 5); p.plain = BTWAY_READY; go(&p, 60);
+	OK(!p.shown && p.shows == 1 && p.hides == 1 && !p.maxBoth);
+	intel(&p, false); go(&p, 60);                   // ours pulled while the other one is used: macOS sees nothing of it
+	OK(!p.shown && p.hides == 1);
+	intel(&p, true); go(&p, 60);
+	OK(!p.shown && p.shows == 1);
+
+	p = start(true, BTWAY_COMING);                  // the plain one never gets ready: no file, or a broken chip
+	go(&p, BTWAY_COMING_MS / 1000 - 1);
+	OK(!p.shown);
+	go(&p, 3);
+	OK(p.shown && p.maxNone <= BTWAY_COMING_MS + 1000);
+	go(&p, 1000);
+	OK(p.shown && p.shows == 1 && !p.hides);
+	p.plain = BTWAY_READY; go(&p, 2);               // its file came after all
+	OK(!p.shown && p.hides == 1);
+
+	p = start(true, BTWAY_NONE);                    // a chip that starts anew over and over doesn't hold ours back for ever
+	p.plain = BTWAY_COMING;
+	for (int i = 0; i < 60; i++) { p.plain = i % 4 != 3 ? BTWAY_COMING : BTWAY_NONE; step(&p); }
+	OK(p.shown && p.maxNone <= BTWAY_COMING_MS + 3000);
+
+	p = start(true, BTWAY_NONE);                    // works for one second only, then starts anew
+	go(&p, 60); p.plain = BTWAY_READY; step(&p); p.plain = BTWAY_NONE; go(&p, 5);
+	OK(!p.shown && p.hides == 1);
+	p = start(true, BTWAY_COMING);                  // our own chip takes longer than the broken one may: shown as soon as it runs
+	p.runs = false; go(&p, BTWAY_COMING_MS / 1000 + 10); p.runs = true; step(&p);
+	OK(p.shown && p.shows == 1);
+
+	p = start(true, BTWAY_COMING);                  // pulled during the decision: the plain one, then ours
+	go(&p, 2); p.plain = BTWAY_NONE; go(&p, 12);
+	OK(p.shown && p.shows == 1);
+	p = start(true, BTWAY_COMING);
+	go(&p, 2); intel(&p, false); go(&p, 5); p.plain = BTWAY_READY; go(&p, 60);
+	OK(!p.shows);
+	return 0;
+}
+static int sleeps(void)
+{
+	struct pc p = start(true, BTWAY_READY);         // the plain driver takes its adapter away before a sleep and gives it back after
+	go(&p, 60); p.plain = BTWAY_NONE; go(&p, 2); nap(&p, true); go(&p, 30000); nap(&p, false);
+	go(&p, 7); p.plain = BTWAY_COMING; go(&p, 6); p.plain = BTWAY_READY; go(&p, 600);
+	OK(!p.shows && !p.maxBoth);
+	p.plain = BTWAY_NONE; nap(&p, true); go(&p, 30000); nap(&p, false);     // pulled while asleep
+	OK(!p.shown);
+	go(&p, 12);
+	OK(p.shown && p.shows == 1);
+	nap(&p, true); go(&p, 100); p.plain = BTWAY_READY; go(&p, 100);         // the other came while asleep: nothing moves before the wake
+	OK(p.shown && !p.hides);
+	nap(&p, false); go(&p, 2);
+	OK(!p.shown && p.hides == 1);
+
+	p = start(true, BTWAY_COMING);                  // asleep in the middle of the decision
+	go(&p, 20); nap(&p, true); go(&p, 1000); nap(&p, false); go(&p, 20);
+	OK(!p.shown);
+	p.plain = BTWAY_READY; go(&p, 60);
+	OK(!p.shows);
+
+	p = start(true, BTWAY_READY);                   // our chip is away while the plain one goes: counted from its own end, and not shown before the chip runs
+	go(&p, 30); p.runs = false; go(&p, 300); p.plain = BTWAY_NONE; go(&p, 1); p.runs = true; go(&p, 5);
+	OK(!p.shown);
+	p.runs = false; go(&p, 30);
+	OK(!p.shown);
+	p.runs = true; go(&p, 1);
+	OK(p.shown && p.shows == 1);
+	intel(&p, false); go(&p, 12);                   // ours pulled for good: gone, and no trace of it when it comes again
+	OK(!p.shown);
+	intel(&p, true); go(&p, 1);
+	OK(p.shown);
+	return 0;
+}
+int main(void)
+{
+	if (choice() || pairs() || sleeps())
+		return 1;
+	printf("way: %u checks\n", checks);
+	return 0;
+}

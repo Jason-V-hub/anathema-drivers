@@ -4,6 +4,7 @@
 #include "virt.h"
 #include "btv.h"
 #include "btgone.h"
+#include "../AnathemaBTFirmware/btway.h"
 struct btv_past;
 class AnathemaBTVReal;
 
@@ -31,7 +32,8 @@ struct Middle : VirtBack {
 	void speak();                           /* under lock */
 	void arm();                             /* under lock */
 	void show();
-	bool hide();                            /* on `shower`: true: our device is on its way out */
+	bool hide(bool room);                   /* on `shower`: true: our device is on its way out. room: for a plain adapter */
+	enum btway_next way();                  /* on `shower` */
 	void nameBack(uint64_t ms);
 	IOLock *lock;
 	struct btv *v;
@@ -43,6 +45,10 @@ struct Middle : VirtBack {
 	bool on, there, named;                  /* named: our device carries another name for now */
 	uint64_t openedAt;                      /* by the service, the first time */
 	struct btgone gone;
+	struct btway ways;                      /* `automatic`: ours or a plain one */
+	enum btway_mode mode;
+	uint64_t lookAt;                        /* not with every packet */
+	bool waits;                             /* an adapter that take() turned away */
 	IONotifier *power;
 	uint64_t lastReset;
 	uint32_t resets;
@@ -53,6 +59,7 @@ struct Middle : VirtBack {
 	uint8_t wideSetting, said;              /* what the real adapter wants for a call in 16 kHz (0: it can't); what it was told last */
 };
 extern Middle gMid;
-bool virtWanted();                      /* the boot argument anbtvirt=1 */
+enum btway_mode virtMode();             /* the boot argument anbtvirt */
 uint8_t virtMaker();                    /* anbtlook: the look with which the service advertises, see btvLooks; the chip's revision, 0: the plain look */
 void virtBoard(IOUSBHostDevice *d);     /* as soon as a real adapter is there: the service asks once, when it starts */
+bool bluetoothFirst(IOUSBHostDevice *d); /* its first interface is a Bluetooth controller's */
