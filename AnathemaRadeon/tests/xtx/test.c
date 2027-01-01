@@ -5,12 +5,13 @@
 #include <stdio.h>
 #include "copy.h"
 enum scenario { OK,PROBE,IGPU,NO_RING,NO_BLOCKS,FAIL_DEVICE,FAIL_GFX,FAIL_DMA,
-    WRONG_ENGINE,MISSING_IP,MIXED_IP,WRONG_BOARD,SHORT_VM,BAD_ALIGN,ALIAS,CPU_ALIAS,MAP_NULL,NO_LIST,
+    WRONG_ENGINE,MISSING_IP,MIXED_IP,WRONG_BOARD,SHORT_VM,BAD_ALIGN,
+    ZERO_VM_ALIGN,LARGE_VM_ALIGN,ODD_VM_ALIGN,ALIAS,CPU_ALIAS,MAP_NULL,NO_LIST,
     RESET_AFTER_LIST,QUERY_ERROR_AFTER_LIST,HANG_AFTER_LIST,NO_FENCE,MAX_FENCE,TIMEOUT,RESET,NO_OP,SHORT_COPY,
     SOURCE_HIT,GUARD_HIT,COMMAND_HIT,UNMAP_FAIL,COUNT };
 static enum scenario test;
 static unsigned created,mapped,released,submitted,waited;
-static uint64_t va[NOBJ];
+static struct drm_amdgpu_gem_va views[NOBJ];
 static unsigned fail_object;
 static int list_ready;
 static unsigned command_byte=19;
@@ -48,6 +49,9 @@ static int call(int fd,unsigned long cmd,void *arg) {
             d->family=AMDGPU_FAMILY_GC_11_0_0;
             d->virtual_address_max=test==SHORT_VM ? START_VA+NOBJ*XTX_SIZE-1 : (1ULL<<47);
             d->virtual_address_alignment=4096;
+            if (test==ZERO_VM_ALIGN) d->virtual_address_alignment=0;
+            if (test==LARGE_VM_ALIGN) d->virtual_address_alignment=8192;
+            if (test==ODD_VM_ALIGN) d->virtual_address_alignment=3072;
         } else {
             assert(q->query==AMDGPU_INFO_HW_IP_INFO);
             struct drm_amdgpu_info_hw_ip *i=(void*)(uintptr_t)q->return_pointer;
@@ -69,6 +73,7 @@ static int call(int fd,unsigned long cmd,void *arg) {
     } else if (cmd==DRM_IOCTL_AMDGPU_CTX) {
         union drm_amdgpu_ctx *q=arg;
         if (q->in.op==AMDGPU_CTX_OP_ALLOC_CTX) {
+            memset(views,0,sizeof views);
             list_ready=0;
             q->out.alloc.ctx_id=17;
         } else {
@@ -88,20 +93,25 @@ static int call(int fd,unsigned long cmd,void *arg) {
         a->out.handle=expected_handle(created-1);
     } else if (cmd==DRM_IOCTL_AMDGPU_GEM_VA) {
         struct drm_amdgpu_gem_va *v=arg;
-        assert(created>0 && created<=NOBJ && v->map_size==XTX_SIZE && !v->offset_in_bo);
+        assert(created>0 && created<=NOBJ);
         const unsigned i=created-1;
         assert(test!=ALIAS || i<alias_at);
         const uint32_t flags=AMDGPU_VM_PAGE_READABLE |
             (i==DEST ? AMDGPU_VM_PAGE_WRITEABLE : 0) |
             (i==IB ? AMDGPU_VM_PAGE_EXECUTABLE : 0);
         assert(v->handle==expected_handle(i) && v->operation==AMDGPU_VA_OP_MAP);
-        assert(v->flags==flags && v->va_address==START_VA+(uint64_t)i*XTX_SIZE);
+        assert(!views[i].map_size && v->flags==flags);
+        const uint64_t base=START_VA+(uint64_t)i*65536;
+        assert(v->offset_in_bo==(i==IB ? 0 : 4096));
+        assert(v->map_size==(i==IB ? 16 : 14)*4096);
+        assert(v->va_address==base+v->offset_in_bo);
         if (created==fail_object && cmd==fail_ioctl) return -1;
-        va[created-1]=v->va_address;
+        views[i]=*v;
     } else if (cmd==DRM_IOCTL_AMDGPU_GEM_MMAP) {
         union drm_amdgpu_gem_mmap *m=arg;
         assert(test!=ALIAS || created<=alias_at);
         assert(created>0 && created<=NOBJ && m->in.handle==expected_handle(created-1));
+        assert(views[created-1].handle==m->in.handle);
         m->out.addr_ptr=offsets[created-1]; /* Valid even on error, so only the ioctl result rejects it. */
         if (created==fail_object && cmd==fail_ioctl) return -1;
     } else if (cmd==DRM_IOCTL_AMDGPU_BO_LIST) {
@@ -121,7 +131,7 @@ static int call(int fd,unsigned long cmd,void *arg) {
         assert(chunk->chunk_id==AMDGPU_CHUNK_ID_IB && chunk->length_dw==8);
         struct drm_amdgpu_cs_chunk_ib *ib=(void*)(uintptr_t)chunk->chunk_data;
         assert(ib->ip_type==AMDGPU_HW_IP_DMA && !ib->ring && !ib->ip_instance);
-        assert(!ib->flags && ib->va_start==va[IB] && ib->ib_bytes==32);
+        assert(!ib->flags && ib->va_start==views[IB].va_address && ib->ib_bytes==32);
         cs->out.handle=test==NO_FENCE ? 0 : (test==MAX_FENCE ? UINT64_MAX : 42);
     } else if (cmd==DRM_IOCTL_AMDGPU_WAIT_CS) {
         union drm_amdgpu_wait_cs *w=arg;
@@ -132,8 +142,10 @@ static int call(int fd,unsigned long cmd,void *arg) {
         uint32_t p[8]; memcpy(p,data[IB],sizeof p);
         assert(p[0]==1 && !p[2] && !p[7] && p[1]+1==XTX_BYTES);
         uint64_t a=p[3]|((uint64_t)p[4]<<32), b=p[5]|((uint64_t)p[6]<<32);
-        assert(a==va[SOURCE]+XTX_GUARD && b==va[DEST]+XTX_GUARD);
-        memcpy(data[DEST]+(b-va[DEST]),data[SOURCE]+(a-va[SOURCE]),p[1]+1-(test==SHORT_COPY));
+        assert(a==views[SOURCE].va_address && b==views[DEST].va_address);
+        assert(p[1]+1==views[SOURCE].map_size && p[1]+1==views[DEST].map_size);
+        memcpy(data[DEST]+views[DEST].offset_in_bo,data[SOURCE]+views[SOURCE].offset_in_bo,
+               p[1]+1-(test==SHORT_COPY));
         if (test==SOURCE_HIT) data[SOURCE][1234]^=1;
         if (test==GUARD_HIT) data[DEST][XTX_SIZE-1]^=1;
         if (test==COMMAND_HIT) data[IB][command_byte]^=1;
@@ -146,6 +158,11 @@ int main(void) {
         created=mapped=released=submitted=waited=0;
         const char *e=run_copy(&t,test!=PROBE,0x12597631u+test);
         assert((e==NULL)==(test==OK||test==PROBE));
+        if (test==SHORT_VM || test==BAD_ALIGN || test==ZERO_VM_ALIGN ||
+            test==LARGE_VM_ALIGN || test==ODD_VM_ALIGN) {
+            assert(e && !strcmp(e,"incompatible VM or IB alignment"));
+            assert(!created && !mapped && !released);
+        }
         // Count map attempts separately from the unique views requiring cleanup.
         if (test==ALIAS) {
             assert(created==2 && mapped==1 && released==1);

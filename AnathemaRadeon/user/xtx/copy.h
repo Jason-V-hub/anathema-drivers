@@ -41,7 +41,11 @@ static int allocate(struct transport *t,struct object *objects,unsigned i) {
     o->va=START_VA+(uint64_t)i*XTX_SIZE;
     struct drm_amdgpu_gem_va v={0};
     v.handle=o->handle; v.operation=AMDGPU_VA_OP_MAP;
-    v.va_address=o->va; v.map_size=XTX_SIZE;
+    // Map only the data payload. The packet builder adds the same guard to
+    // the original VA base. The CPU still sees both guards through GEM_MMAP.
+    v.offset_in_bo=i==IB ? 0 : XTX_GUARD;
+    v.va_address=o->va+v.offset_in_bo;
+    v.map_size=i==IB ? XTX_SIZE : XTX_BYTES;
     v.flags=AMDGPU_VM_PAGE_READABLE;
     if (i==DEST) v.flags|=AMDGPU_VM_PAGE_WRITEABLE;
     if (i==IB) v.flags|=AMDGPU_VM_PAGE_EXECUTABLE;
@@ -80,7 +84,7 @@ static const char *run_copy_with_report(struct transport *t,int submit,uint32_t 
     // The IP implementation version and hardware discovery are distinct.
     if ((gfx.ip_discovery_version >> 8)!=0x0b00 || (dma.ip_discovery_version >> 8)!=0x0600)
         return "missing or conflicting hardware IP discovery versions";
-    if (!dev.virtual_address_alignment || XTX_SIZE%dev.virtual_address_alignment ||
+    if (!dev.virtual_address_alignment || XTX_GUARD%dev.virtual_address_alignment ||
         dev.virtual_address_offset>START_VA || dev.virtual_address_max<START_VA+NOBJ*XTX_SIZE ||
         !dma.ib_start_alignment || XTX_SIZE%dma.ib_start_alignment ||
         !dma.ib_size_alignment || 32%dma.ib_size_alignment) return "incompatible VM or IB alignment";

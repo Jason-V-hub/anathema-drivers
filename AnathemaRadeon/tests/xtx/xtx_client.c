@@ -268,7 +268,8 @@ static const char *expected(enum scenario which)
     case FAIL_GFX: case FAIL_DMA: return "IP query failed";
     case NO_BLOCKS: case NO_RING: case WRONG_ENGINE: return "GC 11.0 and SDMA 6.0 ring 0 required";
     case MISSING_IP: case MIXED_IP: return "missing or conflicting hardware IP discovery versions";
-    case SHORT_VM: case BAD_ALIGN: return "incompatible VM or IB alignment";
+    case SHORT_VM: case BAD_ALIGN: case ZERO_VM_ALIGN: case LARGE_VM_ALIGN: case ODD_VM_ALIGN:
+        return "incompatible VM or IB alignment";
     case ALIAS: case CPU_ALIAS: case MAP_NULL: return "private buffer allocation, mapping or identity failed";
     case RESET_AFTER_LIST: case QUERY_ERROR_AFTER_LIST: case HANG_AFTER_LIST:
         return "context check failed before submission";
@@ -337,7 +338,9 @@ int main(void)
             assert(requests == 1 && !created);
         else if (test == FAIL_GFX)
             assert(requests == 2 && !created);
-        else if (test == PROBE || test == FAIL_DMA || test == NO_BLOCKS || test == NO_RING)
+        else if (test == PROBE || test == FAIL_DMA || test == NO_BLOCKS || test == NO_RING ||
+                 test == SHORT_VM || test == BAD_ALIGN || test == ZERO_VM_ALIGN ||
+                 test == LARGE_VM_ALIGN || test == ODD_VM_ALIGN)
             assert(requests == 3 && !created);
         assert(submitted == (test == OK || test >= NO_FENCE));
         assert(waited == (test == OK || test >= TIMEOUT));
