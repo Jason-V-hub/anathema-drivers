@@ -21,6 +21,9 @@ int xkpi_gate_munmap(void *cookie, uint64_t addr);
 #include <pthread.h>
 #ifndef __APPLE__
 #include "xkpi_sleep.h"
+struct amdgpu_bo;
+int xkpi_gate_buffer(void *cookie, uint64_t va, uint64_t size, struct amdgpu_bo **bo, uint64_t *off);
+void amdgpu_bo_unref(struct amdgpu_bo **bo);
 
 /* as gate_enter in AnathemaRadeon.cpp: every call waits while the PC sleeps */
 struct gated { int what, pid, system; void *cookie, **out, *data, *task; unsigned int cmd; uint64_t offset, size, fixed, *addr; };
@@ -34,6 +37,8 @@ gated_body(void *p)
 	case 0: return (xkpi_gate_open(g->pid, g->system, g->out));
 	case 1: xkpi_gate_close(g->cookie); return (0);
 	case 2: return (xkpi_gate_ioctl(g->cookie, g->cmd, g->data));
+	case 5: return (xkpi_gate_buffer(g->cookie, g->fixed, g->size, (struct amdgpu_bo **)g->out, g->addr));
+	case 6: amdgpu_bo_unref((struct amdgpu_bo **)g->out); return (0);
 	case 3: return (xkpi_gate_mmap(g->cookie, g->task, g->offset, g->size, g->fixed, g->addr));
 	}
 	return (xkpi_gate_munmap(g->cookie, g->fixed));
@@ -473,6 +478,44 @@ t_spaces(void)
 	xkpi_gate_close(a.cl);
 	xkpi_gate_close(b.cl);
 }
+
+#ifndef __APPLE__
+/* whose buffer a twin may be: the one at this address of the same program, in any of its connections, and only a system program's */
+static void
+t_twinbuf(void)
+{
+	enum { ROOM = 1 << 20 };
+	struct prog p[5];	/* WindowServer, its second connection, another system program, an ordinary one, an ordinary one with its number */
+	struct buf b[5];
+	static const int pid[5] = { 700, 700, 701, 702, 700 }, sys[5] = { 1, 1, 1, 0, 0 };
+	void *bo = NULL, *other = NULL;
+	uint64_t off = 1;
+	int i;
+
+#define FIND(i, va_, n, to) (off = 1, gated((struct gated){ .what = 5, .cookie = p[i].cl, .fixed = (va_), .size = (n), .out = &(to), .addr = &off }))
+#define DROP(x) gated((struct gated){ .what = 6, .out = &(x) })
+	for (i = 0; i < 5; i++)
+		CHECK(xkpi_gate_open(pid[i], sys[i], &p[i].cl) == 0);
+	if (bad)
+		return;
+	CHECK(buf_all(&p[0], &b[0], ROOM, VRAM, VA(2)) == 0 && buf_all(&p[2], &b[2], ROOM, VRAM, VA(4)) == 0);
+	CHECK(buf_all(&p[3], &b[3], ROOM, VRAM, VA(6)) == 0 && buf_all(&p[4], &b[4], ROOM, VRAM, VA(8)) == 0);
+	CHECK(FIND(0, VA(2), ROOM, bo) == 0 && off == 0);
+	CHECK(FIND(1, VA(2) + 8192, ROOM - 8192, other) == 0 && off == 8192 && other == bo);
+	DROP(other);
+	CHECK(FIND(0, VA(2) + 4096, ROOM, other) == ENOENT && FIND(0, VA(2) - 4096, ROOM, other) == ENOENT);	/* over the end, before the start */
+	CHECK(FIND(0, VA(2), 0, other) == EINVAL && FIND(0, ~4095ull, 8192, other) == EINVAL);
+	CHECK(FIND(0, VA(4), ROOM, other) == ENOENT && FIND(0, VA(6), ROOM, other) == ENOENT && FIND(0, VA(8), ROOM, other) == ENOENT);
+	CHECK(FIND(2, VA(2), ROOM, other) == ENOENT && FIND(3, VA(6), ROOM, other) == EPERM && FIND(4, VA(2), ROOM, other) == EPERM);
+	CHECK(other == NULL);
+	CHECK(buf_gpu(&p[0], &b[0], VA(2), AMDGPU_VA_OP_UNMAP) == 0 && FIND(0, VA(2), ROOM, other) == ENOENT);
+	for (i = 0; i < 5; i++)
+		xkpi_gate_close(p[i].cl);	/* with the twin still held: its memory goes only now */
+	DROP(bo);
+	CHECK(xkpi_gate_open(700, 1, &p[0].cl) == 0 && FIND(0, VA(2), ROOM, other) == ENOENT);	/* the next one starts with nothing */
+	xkpi_gate_close(p[0].cl);
+}
+#endif
 
 /* R1: a program keeps a mapping of its own of a buffer it gave back. The machine must stand, and whoever gets memory next must not
  * share it with that program */
@@ -3892,6 +3935,9 @@ static const struct { const char *name; void (*fn)(void); } tests[] = {
 	{ "again", t_again },
 	{ "stray", t_stray },
 	{ "spaces", t_spaces },
+#ifndef __APPLE__
+	{ "twinbuf", t_twinbuf },
+#endif
 	{ "alias", t_alias },
 	{ "endless", t_endless },
 	{ "stubborn", t_stubborn },
