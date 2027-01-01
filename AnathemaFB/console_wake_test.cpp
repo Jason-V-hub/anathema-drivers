@@ -190,6 +190,7 @@ struct Mac {
 	{
 		for (auto &s : screens) if (&s != &screens[0]) for (uint8_t &b : s) if (b == fresh) b = old;
 		const int i = flipBack(&flip, &pl);
+		CHECK(i >= 0 && i < 3);
 		memset(screens[1 + i], fresh, sizeof screens[0]);
 		flipTo(&flip, &pl, i, kHome, now);
 		wait(20);
