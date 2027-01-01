@@ -47,7 +47,8 @@ PLANTS = {
     'firmware: half painted': (['firmware'], [(ASL, '{ bytes = size; row', '{ bytes = size / 2; row')]),
     'firmware: not painted at off': (['firmware'], [(ASL, '\t\twhile (step(p, now) && now() - t0 < turnNS) { }\n\t\treturn !more() ? 0 : pass == was ? 2 : gap[pass - 1 < 2 ? pass - 1 : 2];',
                                                      '\t\t(void)p; (void)gap; (void)t0; (void)was; (void)turnNS; return 0;')]),
-    'firmware: not painted at on': (['firmware'], [(FW, 'd->paint.wake(d->mem(), darkNS, kWakeNS, kFullNS)', '(d->paint.stop(), 0ull)')]),
+    'firmware: not painted straight to a system sleep': (['firmware'], [(FW, 'if (!st && !d->paint.active()) {', 'if (false) {')]),
+    'firmware: not painted at on': (['firmware'], [(FW, 'd->paint.wake(d->mem(), darkNS, st ? kWakeNS : kDownNS, kFullNS)', '(d->paint.stop(), 0ull)')]),
 }
 
 

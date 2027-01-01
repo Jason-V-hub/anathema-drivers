@@ -98,8 +98,8 @@ static int run(const char *name, uint64_t perKB, LockGap gap)
 	p.slept = [] {};
 	p.sleep = [] { power(0); };
 	p.wake = [](bool lit) { power(lit ? 2 : 1); };
-	// no state 1 before the sleep: nothing is painted at all. And a wake leaves what it can't paint in its time
-	p.gaps = LOCK_ANY(kLockStraightDark) | LOCK_SLOW(kLockDisplay) | LOCK_SLOW(kLockSystemDark);
+	// a wake leaves what it can't paint in its time
+	p.gaps = LOCK_SLOW(kLockDisplay) | LOCK_SLOW(kLockSystemDark) | LOCK_SLOW(kLockStraightDark);
 	return lockRun(p, perKB, gap);
 }
 

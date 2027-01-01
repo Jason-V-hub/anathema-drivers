@@ -29,7 +29,7 @@ class AnathemaFirmwareDark : public IOService
 	IOMemoryMap *map;
 	AsleepPaint paint;
 	static const uint32_t kTurnMS = 20;
-	static const uint64_t kWakeNS = 500000000ull, kFullNS = 50000000ull;
+	static const uint64_t kWakeNS = 500000000ull, kDownNS = 2000000000ull, kFullNS = 50000000ull;
 
 	volatile uint8_t *mem() { return (volatile uint8_t *)map->getVirtualAddress(); }
 	static bool found(void *me, void *, IOService *s, IONotifier *);
@@ -148,8 +148,13 @@ IOReturn AnathemaFirmwareDark::state(OSObject *me, void *to, void *, void *, voi
 	}
 	// lit again, or the PC goes to sleep and the card with it: nothing is written later than this
 	d->timer->cancelTimeout();
+	if (!st && !d->paint.active()) {               // straight to sleep, the display was on: a wake would show what stands there now
+		uint32_t row = 0;
+		const uint64_t bytes = d->picture(&row);
+		d->paint.begin(bytes, row, 1);
+	}
 	if (!d->paint.active() || !d->map) return kIOReturnSuccess;     // also the first start: the start picture stands
-	const uint64_t t0 = darkNS(), old = d->paint.wake(d->mem(), darkNS, kWakeNS, kFullNS);
+	const uint64_t t0 = darkNS(), old = d->paint.wake(d->mem(), darkNS, st ? kWakeNS : kDownNS, kFullNS);
 	IOLog("AnathemaFirmwareDark: state %lu, %llu KB not black, %llu us\n", st, old >> 10, (darkNS() - t0) / 1000);
 	return kIOReturnSuccess;
 }
