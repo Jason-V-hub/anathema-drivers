@@ -30,6 +30,8 @@
 #include "accelstate.h"
 #include "cardlost.h"
 #include "cardsleep.h"
+#include "displaysleep.h"
+#include "../../../AnathemaFB/paint_limit.h"
 #include "../../../shared/pci_back.h"
 #include "colour.h"
 #include "../accel.h"
@@ -80,6 +82,7 @@ class NVCleanFB : public IOFramebuffer {
     OSDeclareDefaultStructors(NVCleanFB)
     friend struct SleepIo;
     friend struct PlugIo;
+    friend struct DisplayIo;
     struct Card {                       // the card, once: shared by the framebuffers of its screens, freed with the last one
         volatile SInt32 users;
         NVCleanFB *fbs[NVC_SCREENS];    // one framebuffer per screen: [0] isn't retained, the others are until it is freed
@@ -112,6 +115,7 @@ class NVCleanFB : public IOFramebuffer {
         uint32_t sleepBoot0;            // what the card said it is before the sleep
         volatile bool startOver;        // the start-up thread is through with the display
         CardSleep<struct SleepIo> sleep;
+        DisplaySleep displays;
         AnaPCIBack back;                // the card's addresses, from before the sleep
         volatile bool looking;          // comeBack runs
         uint64_t shown() const          // frames, on any screen
@@ -1658,7 +1662,38 @@ void NVCleanFB::tellFamily(IOIndex event, bool there)
     if (!there && !fFrameBuffer) fFrameBuffer = picture;
 }
 
-// Power states from enableController's table: the head stays lit, but over a system sleep with nvc_sleep=1. 0 is the system's
+// What a display's sleep does to the screens (displaysleep.h). With the gate held
+struct DisplayIo {
+    NVCleanFB::Card *card;
+    bool there() const { return card->sleep.state == kCardAwake && nvc_card_look(&card->desc) != 0xffffffff; }
+    void forget(int n)
+    {
+        NVCleanFB *fb = n < card->heads ? card->fbs[n] : nullptr;
+        if (!fb || !fb->s || !there()) return;
+        const bool rests = scan_forget(fb->s->pipe);
+        const Mode &m = fb->s->cur == kBootMode ? fb->s->boot : fb->s->native;
+        const uint64_t bytes = (uint64_t)m.pitch * m.h, t0 = mk_now_ns();
+        const uint64_t done = fb->fFrameBuffer ? paintBlack((volatile uint8_t *)fb->fFrameBuffer, bytes, mk_now_ns) : 0;
+        mk_log("screen %d: %u of %u KB black in %u us%s", n, (uint32_t)(done / 1024), (uint32_t)(bytes / 1024), (uint32_t)((mk_now_ns() - t0) / 1000),
+               rests ? "" : "; its display pipe does not stop");
+    }
+    void go(int n) { if (n < card->heads && card->fbs[n] && card->fbs[n]->s) scan_resume(card->fbs[n]->s->pipe); }
+    bool dark(bool d)
+    {
+        if (!there()) return false;
+        const bool done = nvc_display_dark(d) == 0;
+        mk_log("the displays %s%s", d ? "sleep: dark" : "wake: lit", done ? "" : ", but not every screen did it");
+        return done;
+    }
+    uint32_t open() const           // the screens that have a display
+    {
+        uint32_t all = 0;
+        for (int i = 0; i < card->heads; i++) if (card->fbs[i] && card->fbs[i]->s && (!i || card->fbs[i]->s->told)) all |= 1u << i;
+        return all & card->powered;
+    }
+};
+
+// Power states from enableController's table: the head goes dark with the last display (displaysleep.h). 0 is the system's
 // sleep, 1 and 2 are the doze and on; after a sleep 1 is a wake in the background (powerWord).
 IOReturn NVCleanFB::setAttribute(IOSelect attribute, uintptr_t value)
 {
@@ -1666,6 +1701,11 @@ IOReturn NVCleanFB::setAttribute(IOSelect attribute, uintptr_t value)
         const UInt32 me = s ? 1u << s->n : 0;
         const PowerWord word = s && card->sleeps ? powerWord(value, (card->resting & me) != 0, card->dark) : PowerWord {};
         if (s && !word.wakes && !word.lights) s->colours.power(value);
+        DisplayIo screens = { card };
+        if (s && !word.sleeps && !word.wakes && !word.lights && !card->dark) {
+            if (value >= 2) card->displays.wake(screens, s->n);
+            else card->displays.sleep(screens, s->n, screens.open() | me);
+        }
         if (!word.sleeps && !word.wakes && !word.lights) return kIOReturnSuccess;
         NVCleanFB *first = card->fbs[0];
         SleepIo *io = first ? (SleepIo *)IOMallocZero(sizeof(SleepIo)) : nullptr;
@@ -1683,6 +1723,9 @@ IOReturn NVCleanFB::setAttribute(IOSelect attribute, uintptr_t value)
             }
             s->sleptAt = s->native.phys;
             tellFamily(kIOFBNotifyWillSleep, there || (s->n && s->cur == kBootMode));
+            screens.forget(s->n);           // the family has saved it by now
+            screens.go(s->n);
+            card->displays.over(s->n);
             if ((card->resting & card->powered) == card->powered) {
                 card->powerOff = true;
                 if (card->sleep.down(*io)) mk_log("sleep: the card is stopped");
