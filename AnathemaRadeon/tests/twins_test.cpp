@@ -14,10 +14,18 @@ static int bad;
 #define CHECK(c) do { if (!(c)) { bad = 1; printf("FAILED line %d: %s\n", __LINE__, #c); } } while (0)
 struct IOLock { int held = 0; };
 static IOLock locks[2], *presentLock = &locks[0];
-static IOLock *IOLockAlloc() { return &locks[1]; }
-static void IOLockLock(IOLock *l) { CHECK(!l->held); l->held = 1; }
-static void IOLockUnlock(IOLock *l) { CHECK(l->held); l->held = 0; }
+static int allocs, taken, gates;
+static IOLock *IOLockAlloc() { allocs++; return &locks[1]; }
+static void IOLockLock(IOLock *l) { CHECK(l != NULL); if (!l) return; CHECK(!l->held); l->held = 1; taken++; }
+static void IOLockUnlock(IOLock *l) { CHECK(l != NULL); if (!l) return; CHECK(l->held); l->held = 0; }
 static void IOLog(const char *, ...) {}
+static int arg = -1;		// radeontwin, -1: not given
+static bool PE_parse_boot_argn(const char *n, void *to, int size)
+{
+	CHECK(!strcmp(n, "radeontwin") && size == 4);
+	if (arg >= 0) memcpy(to, &arg, 4);
+	return arg >= 0;
+}
 static uint64_t now = 1000000000;
 static void clock_get_uptime(uint64_t *t) { *t = now; }
 static void absolutetime_to_nanoseconds(uint64_t t, uint64_t *n) { *n = t; }
@@ -34,6 +42,7 @@ static int gate_enter(gate_call *c);
 #include TWINS
 static int gate_enter(gate_call *c)
 {
+	gates++;
 	CHECK(!twinLock->held);					// never over a call into amdgpu
 	switch (c->what) {
 	case gate_call::TWIN_GET:
@@ -65,8 +74,16 @@ static uint32_t set(uint32_t sid) { return twins_set(&ws, &root, sid, 0x100000, 
 
 int main()
 {
-	twins_start(false); CHECK(!twinsOn);
-	twins_start(true); CHECK(twinsOn && twinLock != NULL);
+	// not asked for: the picture takes the way it took before there were twins. No lock, nothing asked of amdgpu, no answer that stops a copy
+	for (int a : {-1, 0, 2}) {
+		arg = a; twins_start(); CHECK(!twinsOn && twinLock == NULL && !allocs);
+		for (uint32_t sid = 0; sid < 9; sid++) CHECK(frame(sid) == -1 && !twins_missed(sid));
+		const int before = taken;
+		for (int who : {(int)TWINS_SCREEN, (int)TWINS_SLEEP}) { twins_dark(who, true); CHECK(frame(5) == -1 && !twins_missed(5)); twins_dark(who, false); }
+		twins_gone(&ws);
+		CHECK(taken == before + 2 && !gates);		// frame()'s own presentLock
+	}
+	arg = 1; twins_start(); CHECK(twinsOn && twinLock != NULL);
 	CHECK(set(5) == 0 && alive.empty());
 	CHECK(frame(5) == -1 && twins_state(&ws, 5) == TWIN_SHOWN);
 	getResult = ENOENT; CHECK(set(5) == TWIN_SHOWN && alive.empty() && frame(5) == -1);	// no such buffer, or not the program's

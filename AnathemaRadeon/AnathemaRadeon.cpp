@@ -147,7 +147,7 @@ backlight(IOPCIDevice *pci)
 
 static IOLock *presentLock;	// the desktop's frames, below
 static IOLock *sleepLock;	// mainDone
-static void twins_start(bool on);	// twins.h
+static void twins_start();	// twins.h
 static bool mainDone, mainFailed;
 
 class AnathemaRadeon : public IOService {
@@ -254,9 +254,7 @@ AnathemaRadeon::start(IOService *provider)
 	}
 	device.pci->retain();
 	presentLock = IOLockAlloc();
-	uint32_t twins = 1;
-	PE_parse_boot_argn("radeontwin", &twins, sizeof(twins));	// 0: every picture goes through the surface's pages
-	twins_start(twins != 0);
+	twins_start();
 	sleepLock = IOLockAlloc();
 	if (presentLock == NULL || sleepLock == NULL) {
 		device.pci->setProperty(kRadeonDeskWait, false);

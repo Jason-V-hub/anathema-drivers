@@ -37,4 +37,11 @@ mutant "a dead program's buffers stay" "	twin_gone(&twinTable, owner);
 mutant "twins though the engine is off" "presentDead ? 0 : " ""
 mutant "the switch does nothing" "	if (!twinsOn)
 		return false;" ""
+mutant "on without being asked" "	uint32_t on = 0;" "	uint32_t on = 1;"
+mutant "any number turns them on" "	if (on != 1)" "	if (on == 0)"
+mutant "a table though nobody asked" "	if (on != 1)
+		return;
+	twinLock = IOLockAlloc();
+	twinsOn = twinLock != NULL;" "	twinLock = IOLockAlloc();
+	twinsOn = on == 1 && twinLock != NULL;"
 echo "twins: $n planted mistakes found"

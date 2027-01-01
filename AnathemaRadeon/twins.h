@@ -23,12 +23,17 @@ twins_now()
 	return ns;
 }
 
-// before anybody can ask
+// before anybody can ask. Off unless radeontwin=1: there is no lock then, and every call from outside ends before it touches the table
 static void
-twins_start(bool on)
+twins_start()
 {
+	uint32_t on = 0;
+
+	PE_parse_boot_argn("radeontwin", &on, sizeof(on));
+	if (on != 1)
+		return;
 	twinLock = IOLockAlloc();
-	twinsOn = on && twinLock != NULL;
+	twinsOn = twinLock != NULL;
 }
 
 // a program's thread only: it may wait for the PC to wake, AnathemaFB's may not
