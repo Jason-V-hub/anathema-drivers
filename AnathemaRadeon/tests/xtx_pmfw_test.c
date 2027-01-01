@@ -32,6 +32,8 @@ static struct {
 	u32 reply, previous;
 } pm;
 
+#include "xtx_pmfw_profile.h"
+
 /* The driver buffer's MC address is a token in this CPU fixture. It must
  * never be used as a pointer. Each half has a separate command and reply. */
 static const u64 table_token = 0x8123456000ULL;
@@ -223,15 +225,14 @@ static int pm_suppressed(void)
 	struct smu_context *smu = &combo_smu;
 	struct smu_table_context *t = &smu->smu_table;
 	pm.before = pm.after = pm.writes = pm.invalidations = pm.diagnostics = pm.fresh = 0;
+	pm_seed_metadata();
 	pm.combo = pm.sentinels;
-	t->power_play_table = NULL;
-	t->power_play_table_size = 0;
 	memset(&pm.parsed, 0xa5, sizeof(pm.parsed));
 	pm.device.no_hw_access = true;
 	int rc = smu->ppt_funcs->setup_pptable(smu);
 	CHECK(!pm.before && !pm.after && !pm.writes && !pm.fresh && !unexpected);
 	CHECK(!memcmp(&pm.driver, &pm.incoming, sizeof(pm.driver)));
-	CHECK(!pm_complete(rc) && pm_parsed(!rc));
+	CHECK(!pm_complete(rc) && pm_parsed(!rc) && pm_metadata(!rc));
 	if (!rc) {
 		CHECK(t->power_play_table == pm.combo.data);
 		CHECK(!memcmp(&pm.combo, &pm.driver, sizeof(pm.combo)));
@@ -252,16 +253,15 @@ static int pm_transfer(u32 previous, u32 reply_code, int expected)
 	CHECK(pm_placed());
 	pm.reply = reply_code;
 	pm.previous = previous;
+	pm_seed_metadata();
 	pm.combo = pm.sentinels;
 	memset(&pm.parsed, 0xa5, sizeof(pm.parsed));
-	t->power_play_table = NULL;
-	t->power_play_table_size = 0;
 	CHECK(!unexpected && smu->smc_fw_state == SMU_FW_RUNTIME && !pm.device.no_hw_access);
 	int rc = smu->ppt_funcs->setup_pptable(smu);
 	printf("CPU PMFW: old=%#x next=%#x rc=%d polls=%u/%u writes=%u invalidates=%u fresh=%u unexpected=%u\n",
 	    previous, reply_code, rc, pm.before, pm.after, pm.writes, pm.invalidations, pm.fresh, unexpected);
 	CHECK(rc == expected && !unexpected && pm_complete(rc) == !expected);
-	CHECK(pm_parsed(!expected));
+	CHECK(pm_parsed(!expected) && pm_metadata(!expected));
 	CHECK(pm.before == (previous ? 1 : 20) && pm.writes == (previous ? 3 : 0));
 	CHECK(pm.after == (!previous ? 0 : reply_code ? 2 : 20));
 	CHECK(pm.diagnostics == ((!previous || !reply_code) ? 3u : 0u));
@@ -317,10 +317,12 @@ int main(int argc, char **argv)
 	CHECK(!pm_placement_tests());
 	memset(&reply.smc_pptable.SkuTable, 0x37, sizeof(reply.smc_pptable.SkuTable));
 	memset(&reply.smc_pptable.BoardTable, 0x51, sizeof(reply.smc_pptable.BoardTable));
-	memcpy(pm.incoming.data, &reply, sizeof(reply));
+	pm_make_reply(0);
 	for (size_t i = sizeof(reply); i < PM_BYTES; ++i) pm.incoming.data[i] = (u8)(i ^ 0x73);
 	CHECK(!pm_transfer(1, 1, 0));
 	CHECK(!pm_suppressed());
+	pm_make_reply(1);
+	CHECK(memcmp(pm.driver.data, pm.incoming.data, sizeof(reply)));
 	/* Reuse the successful staging buffer. A stale ready word and a
 	 * previously valid payload cannot answer a second command. */
 	CHECK(!pm_transfer(1, 0, -ETIME));
@@ -328,10 +330,13 @@ int main(int argc, char **argv)
 	CHECK(!pm_transfer(1, 0xfc, -EBUSY));
 	CHECK(!pm_transfer(1, 0xfd, -EINVAL));
 	CHECK(!pm_transfer(1, 0xfe, -EOPNOTSUPP));
-	reply.smc_pptable.SkuTable.Version ^= 0x1234;
-	memcpy(pm.incoming.data, &reply, sizeof(reply));
 	pm.incoming.data[PM_BYTES-1] ^= 1;
 	CHECK(!pm_transfer(1, 1, 0));
+	for (unsigned i = 2; i < 4; ++i) {
+		pm_make_reply(i);
+		CHECK(!pm_transfer(1, 1, 0));
+	}
+	printf("CPU PMFW: four metadata profiles, separate borrowed views and stale reply refusal\n");
 	/* The common SMU code latches a hang on -EREMOTEIO. Some
 	 * compatibility headers give -EIO this same value. Exercise the
 	 * two final statuses in fresh processes, never clear a latched fault. */
@@ -348,7 +353,7 @@ int main(int argc, char **argv)
 		pm.before = pm.after = pm.writes = pm.invalidations = pm.diagnostics = pm.fresh = 0;
 		CHECK(smu->ppt_funcs->setup_pptable(smu) == -EREMOTEIO);
 		CHECK(!pm.before && !pm.after && !pm.writes && !pm.invalidations && !pm.fresh);
-		CHECK(!t->power_play_table && !t->power_play_table_size && pm_parsed(false));
+		CHECK(pm_metadata(false) && pm_parsed(false));
 		CHECK(!memcmp(&pm.combo, &pm.sentinels, sizeof(pm.combo)));
 	}
 	if (smu->smc_fw_state == SMU_FW_HANG) {
@@ -358,12 +363,11 @@ int main(int argc, char **argv)
 	mutex_destroy(&smu->message_lock);
 	t->driver_table.mc_address = 0;
 	t->driver_table.cpu_addr = NULL;
-	t->power_play_table = NULL;
-	t->power_play_table_size = 0;
+	pm_drop_views();
 	t->driver_pptable = parsed;
 	t->combo_pptable = allocation;
 	CHECK(!smu->ppt_funcs->fini_smc_tables(smu));
-	CHECK(!t->driver_pptable && !t->combo_pptable && !unexpected);
+	CHECK(!t->driver_pptable && !t->combo_pptable && !smu->od_settings && !t->power_play_table && !unexpected);
 	printf("CPU PMFW: linked %u-byte combo transfer, no device or firmware\n", PM_BYTES);
 	return 0;
 }

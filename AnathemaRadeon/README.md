@@ -249,6 +249,15 @@ reply only after the expected mailbox exchange and cache invalidation.
 The test compares the full transfer, the smaller packed table and the
 extracted driver table. It rejects a stale success word, timeouts, error
 responses and previously staged data returned without a new command.
+
+Four synthetic replies exercise GPIO power source notification, BACO,
+MACO, fan control, thermal controller type and overdrive limits. The
+fixture clears the borrowed table and overdrive views before reusing
+combo storage. It resets derived flags between profiles and checks that
+transport failure leaves these initial values untouched. The linked helper
+does not perform this reset for the caller. The synthetic header and
+version values identify the fixture only. No board policy is inferred.
+
 Run `CHIP_OUT/pmfw command-failed` as well. Some compatibility headers
 give EIO and EREMOTEIO the same value. A failed command can then latch
 the same hang as an unreadable response. Each terminal case starts in a
