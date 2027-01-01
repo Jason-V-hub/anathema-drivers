@@ -302,6 +302,10 @@ int nvc_display_free(void);                 /* 0: a call into NVKMS hangs, and t
 /* Monitors that come and go while the display is up: kms.c */
 int nvc_display_wait(uint64_t us);          /* until something was plugged in or pulled (1), us at most (0) */
 void nvc_display_ask(void);                 /* somebody wants a look now (Detect Displays): as if something had been plugged in; doesn't wait */
+/* 1: every lit screen goes dark and keeps its memory, mode and monitor; flips count as done, monitors that come wait. 0: lit again as they were, on the
+ * surface asked for last. Asleep only the wish is kept, and nvc_display_wake follows it. 0: done. A card that doesn't answer isn't asked: -1 at once. */
+int nvc_display_dark(int dark);
+unsigned nvc_display_scans(void);                   /* bit n: screen n sends a picture to its monitor now, asked of NVKMS and not of what is written down here */
 /* A sleep that keeps RM, its clients and their video memory (nvc_sleep=2): pm.c */
 int nvc_pm_on(void);                        /* nvc_sleep=2 */
 int nvc_pm_prepare(void);                   /* while everything still runs: memory for what is in the card's. Up to 20 s. 0: reserved */

@@ -105,7 +105,10 @@ class NVCleanFB : public IOFramebuffer {
         volatile UInt32 restarting;     // cardLost
         bool offered;                   // the accelerator has been asked for (offerCard)
         bool sleeps;                    // it may sleep with the machine: nvc_sleep=1 and nobody draws on it, or nvc_sleep=2
-        bool powerOff;                  // all its framebuffers have been told to sleep
+        bool powerOff;                  // all its framebuffers have been told to sleep, and it has not been started since
+        volatile bool dark;             // awake in the background: no screen may be lit (darkWatch looks)
+        uint64_t darkAt;
+        volatile uint32_t darkNo, darkLooks, darkLit[NVC_SCREENS];
         uint32_t sleepBoot0;            // what the card said it is before the sleep
         volatile bool startOver;        // the start-up thread is through with the display
         CardSleep<struct SleepIo> sleep;
@@ -182,6 +185,9 @@ class NVCleanFB : public IOFramebuffer {
     static void crcWatch(void *ctx);
     static void plugWatch(void *ctx);
     static void comeBack(void *ctx);
+    void darkBegin();
+    void darkOver(const char *how);
+    static void darkWatch(void *ctx);
     static const AnaScanoutOps scanoutOps;
     static NVCleanFB *self(IOService *fb) { return OSDynamicCast(NVCleanFB, fb); }
     static IOReturn opScanoutMemory(IOService *fb, IOMemoryDescriptor **md);
@@ -1595,6 +1601,48 @@ void NVCleanFB::comeBack(void *ctx)
     fb->release();
 }
 
+// Looks at the card all through a wake in the background. The words are the same as AnathemaFB's.
+void NVCleanFB::darkWatch(void *ctx)
+{
+    NVCleanFB *fb = (NVCleanFB *)ctx;
+    Card *card = fb->card;
+    const uint32_t no = card->darkNo;
+    while (card->dark && card->darkNo == no && !card->stopped) {
+        const uint32_t on = nvc_display_scans();
+        if (!card->dark || card->darkNo != no) break;
+        card->darkLooks++;
+        for (int i = 0; i < card->heads; i++)
+            if (on >> i & 1 && !card->darkLit[i]++) mk_log("dark wake: output %u is LIT after %llu ms", i, (unsigned long long)((mk_now_ns() - card->darkAt) / 1000000));
+        IOSleep(250);
+    }
+    fb->release();
+}
+
+void NVCleanFB::darkBegin()
+{
+    if (card->dark) return;
+    card->darkLooks = 0;
+    for (auto &n : card->darkLit) n = 0;
+    card->darkAt = mk_now_ns();
+    card->darkNo++;
+    card->dark = true;
+    retain();
+    if (mk_thread_start(darkWatch, this)) release();
+}
+
+void NVCleanFB::darkOver(const char *how)
+{
+    if (!card->dark) return;
+    card->dark = false;
+    const uint64_t ms = (mk_now_ns() - card->darkAt) / 1000000;
+    for (int i = 0; i < card->heads; i++)
+        if (!i || card->fbs[i]->s->cur != kBootMode)
+            mk_log("dark wake: output %u: %s after %llu ms, lit in %u of %u looks", i, how, (unsigned long long)ms, card->darkLit[i], card->darkLooks);
+    setProperty("NVCleanDarkWakeMS", ms, 32);
+    setProperty("NVCleanDarkWakeLooks", card->darkLooks, 32);
+    setProperty("NVCleanDarkWakeLit", card->darkLit[0], 32);
+}
+
 // Only passes it on, but it has to lie in this kext: a change of power that takes longer than 45 s is a panic when the function
 // belongs to Apple's IOGraphicsFamily, and a line in the log when it belongs to anyone else (IOServicePM.cpp).
 IOReturn NVCleanFB::setPowerState(unsigned long state, IOService *who) { return IOFramebuffer::setPowerState(state, who); }
@@ -1611,19 +1659,20 @@ void NVCleanFB::tellFamily(IOIndex event, bool there)
 }
 
 // Power states from enableController's table: the head stays lit, but over a system sleep with nvc_sleep=1. 0 is the system's
-// sleep, 1 and 2 are the doze and on.
+// sleep, 1 and 2 are the doze and on; after a sleep 1 is a wake in the background (powerWord).
 IOReturn NVCleanFB::setAttribute(IOSelect attribute, uintptr_t value)
 {
     if (attribute == kIOPowerAttribute) {
         const UInt32 me = s ? 1u << s->n : 0;
-        const bool changes = s && card->sleeps && (value == 0) != ((card->resting & me) != 0);
-        if (s && (!value || !changes)) s->colours.power(value);
-        if (!changes) return kIOReturnSuccess;
+        const PowerWord word = s && card->sleeps ? powerWord(value, (card->resting & me) != 0, card->dark) : PowerWord {};
+        if (s && !word.wakes && !word.lights) s->colours.power(value);
+        if (!word.sleeps && !word.wakes && !word.lights) return kIOReturnSuccess;
         NVCleanFB *first = card->fbs[0];
         SleepIo *io = first ? (SleepIo *)IOMallocZero(sizeof(SleepIo)) : nullptr;
         if (!io) return kIOReturnNoMemory;
         io->fb = first; io->card = card; io->s = first->s;
-        if (value == 0) {
+        if (word.sleeps) {
+            darkOver("asleep again");
             card->resting |= me;
             const uint32_t v = nvc_card_look(&card->desc);
             const bool there = card->sleep.state == kCardAwake && v != 0xffffffff;
@@ -1642,13 +1691,19 @@ IOReturn NVCleanFB::setAttribute(IOSelect attribute, uintptr_t value)
         } else {
             io->boot0 = card->sleepBoot0;
             const uint64_t t0 = mk_now_ns();
-            handleEvent(kIOFBNotifyWillWake);
-            if (card->powerOff) {
+            if (word.wakes) handleEvent(kIOFBNotifyWillWake);
+            if (word.lights) darkOver("the display wakes");
+            // before the start, which then lights the screens or leaves them dark; after it, it lights them by itself
+            if (io->keeps() && nvc_display_dark(!word.lights)) mk_log("wake: not every screen could be lit again");
+            if (card->powerOff && startsCard(word, io->keeps())) {
                 card->powerOff = false;
-                if (card->sleep.up(*io)) mk_log("wake: the card is started and lit again after %llu ms", (unsigned long long)((mk_now_ns() - t0) / 1000000));
-            }
+                if (card->sleep.up(*io)) mk_log("wake: the card is started %s after %llu ms", word.lights ? "and lit again" : "again, its screens stay dark,", (unsigned long long)((mk_now_ns() - t0) / 1000000));
+            } else if (word.lights) mk_log("wake: the screens are lit again after %llu ms", (unsigned long long)((mk_now_ns() - t0) / 1000000));
+            else if (card->powerOff && !card->dark) mk_log("wake: in the background: the card stays stopped");
+            if (word.dark) darkBegin();
             card->resting &= ~me;
             s->colours.power(value);        // not before: a table is for a head that is lit
+            if (!word.wakes) { IOFree(io, sizeof(SleepIo)); return kIOReturnSuccess; }      // the family has been told when the wake began
             // the family has the old address: a further screen may have got other memory, or none
             const bool own = s->n && s->cur == kBootMode && !s->sleptAt;
             tellFamily(kIOFBNotifyDidWake, own || (card->sleep.state == kCardAwake && io->answers() &&
