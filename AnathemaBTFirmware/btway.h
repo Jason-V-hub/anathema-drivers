@@ -48,6 +48,9 @@ enum {
 };
 struct btway { uint64_t seen, from; bool asked, had, asleep; };
 
+/* did its chip answer, all in all? `told`: it said what it is; `silent`: and then nothing to a reset, for seconds. The service may still
+ * have that one, where it's the only one. Next to ours it doesn't count: ours made room for it, and there was no Bluetooth (2027-01-01) */
+static inline bool btway_answers(bool told, bool silent) { return told && !silent; }
 /* does a plain one work? `busy`: AnathemaBTFirmware is at it; `answers`: its chip has answered commands, as the service's first ones;
  * `looks`: how often it was seen with neither. Nobody's word is taken for it: a dead stick must not take Bluetooth from a good adapter */
 static inline enum btway_see btway_judge(bool busy, bool answers, uint32_t looks)

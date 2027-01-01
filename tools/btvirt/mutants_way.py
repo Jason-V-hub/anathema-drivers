@@ -4,6 +4,8 @@ import os, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 here = os.path.dirname(os.path.abspath(__file__)); F = here + "/../../AnathemaBTFirmware/btway.h"; src = open(F).read()
 M = [
+	("a chip that went silent counts as one that works", "return told && !silent;", "return told;"),
+	("one that never said what it is counts", "return told && !silent;", "return !silent;"),
 	("an unknown value is on", "arg == 2 ? BTWAY_AUTO : BTWAY_OFF", "arg ? BTWAY_AUTO : BTWAY_OFF"),
 	("1 is automatic", "arg == 1 ? BTWAY_ALL : arg == 2", "arg == 1 || arg == 2"),
 	("intel plain", "[BTWAY_INTEL]     = { true,", "[BTWAY_INTEL]     = { false,"),

@@ -1463,14 +1463,17 @@ bool AnathemaBTFirmware::start(IOService *provider)
 	if (holds() && hold(d))
 		return true;
 	enum btfw_state st = BTFW_FAILED;
+	bool silent = false;
 	if (take(d)) {
 		btfw_init(&core, &ops, this, vendor == kVendorIntel ? BTFW_INTEL : getProperty("AnathemaRuns") ? BTFW_ANY : getProperty("AnathemaQualcomm") ? BTFW_QUALCOMM :
 		    getProperty("AnathemaMediaTek") || getProperty("AnathemaLookInside") || vendor == kVendorMediaTek ? BTFW_MEDIATEK :
 		    !getProperty("AnathemaAsk") ? BTFW_REALTEK : saysMediaTek(d) ? BTFW_MEDIATEK : BTFW_ANY, product);
 		core.release = OSSwapLittleToHostInt16(dd->bcdDevice);
 		st = btfw_identify(&core);
-		if (st == BTFW_RUNNING && !anxOff("btsettle") && btfw_settle(&core))
+		if (st == BTFW_RUNNING && !anxOff("btsettle") && btfw_settle(&core)) {
 			LOG("no answer to a reset, handed over as it is");
+			silent = true;
+		}
 		quiet();
 	}
 	Past p = past(location, ids);
@@ -1507,7 +1510,7 @@ bool AnathemaBTFirmware::start(IOService *provider)
 		LOG("%04x:%04x %s", vendor, product, why);
 		if (!getProperty("AnathemaAsk"))
 			dev->setProperty(kAsked, kOSBooleanTrue);
-		if (st == BTFW_RUNNING || (st == BTFW_NEEDS && p.loads))
+		if (btway_answers(st == BTFW_RUNNING || (st == BTFW_NEEDS && p.loads), silent))
 			dev->setProperty(kAnswers, kOSBooleanTrue);
 		if (st != BTFW_FAILED) {
 			remember({ location, ids, 0, 0, 0 });
