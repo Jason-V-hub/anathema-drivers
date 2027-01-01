@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // AnathemaBTVirt.cpp: matches once on the PC itself and publishes our Bluetooth adapter. Off unless the boot argument anbtvirt=1 is there
-// (a test build with the file always_on beside build.sh is always on). anbtlook=1 chooses the look with which macOS advertises (file: maker_on).
+// (a test build with the file always_on beside build.sh is always on). anbtlook=1 chooses the look with which macOS advertises, 0 the plain one; automatic has 0x98 without it (file: maker_on).
 #include "mid.h"
 #include <pexpert/pexpert.h>
 
@@ -24,7 +24,7 @@ enum btway_mode virtMode()
 }
 uint8_t virtMaker()
 {
-	uint32_t look = 0;
+	uint32_t look = btway_look(virtMode());
 #ifdef VIRT_MAKER
 	look = 1;
 #endif

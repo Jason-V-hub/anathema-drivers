@@ -78,6 +78,7 @@ static int choice(void)
 // AnathemaBTVirt took all its rows then. Only values nobody was told of, 2 and above, mean something else now
 static int before(void)
 {
+	OK(!btway_look(BTWAY_OFF) && !btway_look(BTWAY_ALL) && btway_look(BTWAY_AUTO) == 0x98);      // what `all` showed stays as it was
 	for (uint32_t arg = 0; arg < 2; arg++)
 		for (unsigned v = 0; v < 8; v++)
 			for (unsigned m = 0; m < 16; m++) {

@@ -11,6 +11,10 @@
 enum btway_mode { BTWAY_OFF, BTWAY_ALL, BTWAY_AUTO };
 static inline enum btway_mode btway_mode(uint32_t arg) { return arg == 1 ? BTWAY_ALL : arg == 2 ? BTWAY_AUTO : BTWAY_OFF; }
 
+/* the boot argument anbtlook without a value: with the plain look the service takes ours for an adapter from outside and drops its pairings
+ * at every change-over (2 of 2 settled ones, 2027-01-01); with this one they survived 5 of 5. Only `automatic` changes over by itself */
+static inline uint32_t btway_look(enum btway_mode m) { return m == BTWAY_AUTO ? 0x98 : 0; }
+
 /* by the driver that loads its firmware, which is the chip's family; the same rows for both drivers (ids.py) */
 enum btway_family { BTWAY_UNTESTED, BTWAY_UNTOUCHED, BTWAY_INTEL, BTWAY_QUALCOMM, BTWAY_MEDIATEK, BTWAY_RUNS, BTWAY_REALTEK, BTWAY_FAMILIES };
 enum btway_known { BTWAY_MEASURED, BTWAY_SIMULATED, BTWAY_UNKNOWN };    /* how it does the plain way */
