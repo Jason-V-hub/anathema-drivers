@@ -26,6 +26,7 @@ invalidation, a ring entry read before it was written, a write pointer inside a 
 | `sleeptwo`, `offtwo` | two programs' jobs behind each other on one ring when the PC goes to sleep (chip keeps its power, loses it): either, both or none hangs; and 24 programs whose jobs hang. What ends by itself is not put out, what hangs is, the PC sleeps and the GPU works after waking. CEZ_K: one case |
 | `lost` | nothing helps: programs are told, nobody claims a reset |
 | `exit`, `hog` | a program dies with work under way; one program's share of the memory |
+| `exitlate` | the same with two endless jobs on one ring, the first freed 50 ms late (a busy PC): closing stays under a second. Without the look behind an ended job (`kill_heads`) it takes three, and the others wait five |
 | `vmid`, `reach`, `regread` | what one program's commands can name of another's: its address space, addresses nobody mapped for it, registers |
 | `nonsense` | commands that are none, too long, not there, call themselves, or are the kernel's (`CEZ_K` 0 to 5) |
 | `leftover`, `wiped` | what a program finds of the one before it: in the shader units (the model plays the two shaders for this, only a real chip runs them), in memory |

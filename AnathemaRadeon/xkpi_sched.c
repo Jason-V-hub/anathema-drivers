@@ -338,6 +338,12 @@ kill_heads(struct amdgpu_device *adev)
 		}
 		if (j != NULL && !dma_fence_is_signaled(&j->s_fence->finished))
 			kill = whose(to_amdgpu_job(j)->pasid, 0, &pid, &system) == 2;
+		else if (j != NULL)	/* ended and not freed yet, so a call would be about it. Is there one to end behind it? Then look again */
+			list_for_each_entry_continue(j, &ring->sched.pending_list, list)
+				if (!dma_fence_is_signaled(&j->s_fence->finished)) {
+					n += whose(to_amdgpu_job(j)->pasid, 0, &pid, &system) == 2;
+					break;
+				}
 		spin_unlock(&ring->sched.job_list_lock);
 		if (kill) {
 			/* again at each scan: a job that starts or ends sets the scheduler's timer back to the full time */

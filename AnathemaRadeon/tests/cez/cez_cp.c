@@ -2,6 +2,7 @@
 /* The pretend Cezanne's command processors: the graphics ring, the compute queues with the kernel's own queue (KIQ), and the copy engine.
  * Packets as gfx_v9_0.c, sdma_v4_0.c, soc15d.h and vega10_sdma_pkt_open.h describe them. Shaders are not run: a dispatch looks at
  * the first instruction; s_branch to itself is an endless one, everything else counts as done. */
+#include <time.h>
 #include "cez_int.h"
 
 enum { POISON = 0xdeadf00d };	/* a ring entry that was read: met again, the write pointer moved before the entry was written */
@@ -95,6 +96,15 @@ cez_queue_reset(struct cez *c, int me, int pipe, int q)
 	return (0);
 }
 
+static uint64_t
+now_ns(void)
+{
+	struct timespec t;
+
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return ((uint64_t)t.tv_sec * 1000000000 + (uint64_t)t.tv_nsec);
+}
+
 void
 cez_kill_vmid(struct cez *c, int vmid)
 {
@@ -104,6 +114,7 @@ cez_kill_vmid(struct cez *c, int vmid)
 		if (c->ring[i].hung == 1 && c->ring[i].type != R_SDMA && (vmid < 0 || c->ring[i].hung_vmid == vmid)) {
 			c->ring[i].hung = 0;
 			c->ring[i].kill_next = c->how & CEZ_KILL_NEXT ? c->ring[i].hung_vmid + 1 : 0;
+			c->ring[i].lull = cez_lull != 0 ? now_ns() + (uint64_t)cez_lull : 0;
 			c->st.waves_killed++;
 			c->op.kick(c->ctx);
 		}
@@ -592,6 +603,8 @@ pm4(struct cez *c, struct ring *r, int op, const uint32_t *p, uint32_t n, int vm
 		i = vmid != 0 ? (uint32_t)vmid : p[2] >> 24 & 15;
 		if (op == 0x33)		/* the constant engine runs beside; its packets only load its own memory */
 			return (DONE);
+		if (vmid == 0 && i != 0 && r->lull != 0 && now_ns() < r->lull)
+			return (WAIT);
 		if (r->depth > 0 && (p[2] >> 20 & 1) && u64(p[0], p[1]) == r->ib[r->depth - 1].va) {	/* CHAIN back to its own start: round and round */
 			r->hung = 2, r->hung_vmid = vmid;
 			return (DONE);

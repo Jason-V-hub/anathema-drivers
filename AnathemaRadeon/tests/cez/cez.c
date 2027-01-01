@@ -125,6 +125,7 @@ vm_fault(struct cez *c, int hub, int vmid, uint64_t va, int write, int perm, con
 	}
 }
 
+int cez_lull;
 int cez_open;	/* a broken chip on purpose: a program's address inside the carve-out goes past its page tables. "reach" must fail then */
 
 int

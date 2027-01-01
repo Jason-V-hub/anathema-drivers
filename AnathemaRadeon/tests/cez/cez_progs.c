@@ -940,6 +940,40 @@ t_exit(void)
 	CHECK(memcmp(use, none, 5 * sizeof(*use)) == 0);
 }
 
+#ifndef __APPLE__	/* it makes the pretend chip and the threads late */
+/* The same with the two that hang on one ring, and the first one is freed late after the driver ended it: the driver must not take the ring for
+ * done. It did: closing took the full three seconds, and the other programs waited until the second job's own five were over */
+static void
+t_exitlate(void)
+{
+	struct prog a, b;
+	struct buf ia[2], ca, ib, db;
+	uint64_t seq, t0, t1;
+	int ip, i;
+
+	CHECK(prog_open(&b) == 0 && buf_all(&b, &ib, 4096, GTT, VA(1)) == 0 && buf_all(&b, &db, 4096, GTT, VA(2)) == 0);
+	for (ip = 0; ip < 2 && !bad; ip++) {
+		CHECK(prog_open(&a) == 0 && buf_all(&a, &ca, 4096, GTT, VA(20)) == 0);
+		for (i = 0; i < 2; i++)
+			CHECK(buf_all(&a, &ia[i], 4096, GTT, VA(1 + i)) == 0 && endless(&a, &ia[i], &ca, ip, 0, &seq) == 0);
+		usleep(50000);
+		cez_host_late_frees = 0;
+		cez_host_late_free = 50;
+		cez_lull = 1000000;		/* or one kill ends both */
+		t0 = ms();
+		xkpi_gate_close(a.cl);
+		t1 = ms();
+		cez_host_late_free = cez_lull = 0;
+		CHECK(job(&b, &ib, &db, ip, 0, 0, 3) == 0);
+		printf("exitlate: %s: closing took %llu ms, the other program's job %llu ms more, %d jobs freed late\n", ip ? "compute" : "graphics",
+		    (unsigned long long)(t1 - t0), (unsigned long long)(ms() - t1), cez_host_late_frees);
+		CHECK(cez_host_late_frees >= 1);	/* or nothing was tested */
+		CHECK(t1 - t0 < 1000 && ms() - t1 < 1000);
+	}
+	xkpi_gate_close(b.cl);
+}
+#endif
+
 /* R3: how much one program gets, and that another still gets something. A quarter of the memory is the limit */
 static void
 t_hog(void)
@@ -3685,6 +3719,9 @@ static const struct { const char *name; void (*fn)(void); } tests[] = {
 	{ "length", t_length },
 	{ "closed", t_closed },
 	{ "exit", t_exit },
+#ifndef __APPLE__
+	{ "exitlate", t_exitlate },
+#endif
 	{ "hog", t_hog },
 	{ "fuzz", t_fuzz },
 	{ "work", t_work },
