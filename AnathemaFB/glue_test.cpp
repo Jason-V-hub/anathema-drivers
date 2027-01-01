@@ -112,6 +112,12 @@ static int lights, lightsLate;
 static PanelIO intelPanelIO(FBHW *, bool = false) { return {}; }
 static AnathemaPanelPWM *panelLightStart(void *, FBHW *, const PanelIO &, const PanelIO &) { lights++; return &aLight; }
 static void panelLightStop(AnathemaPanelPWM *&l) { if (l) { lights--; if (stops) lightsLate++; } l = nullptr; }
+// the panic text (panic_text.h) draws on the chip as well
+struct AnathemaPanicText {} aPanic;
+struct PanicScreen;
+static int panics, panicsLate;
+static AnathemaPanicText *panicTextStart(void *, void *, bool (*)(void *, PanicScreen *)) { panics++; return &aPanic; }
+static void panicTextStop(AnathemaPanicText *&t) { if (t) { panics--; if (stops) panicsLate++; } t = nullptr; }
 static void intelStop(FBHW *) { stops++; }
 static void svgaStop(FBHW *) { stops += 100; }
 static void bochsStop(FBHW *) {}
@@ -263,6 +269,8 @@ struct AnathemaFB : IOFramebuffer {
 	IOWorkLoop loop;
 	uint64_t vblanks = 0, vblankAt = 0;
 	AnathemaPanelPWM *light = nullptr;
+	AnathemaPanicText *panicText = nullptr;
+	static bool panicScreen(void *, PanicScreen *) { return false; }
 	bool poweredOff = false, monitorIn = false, seen = false;
 	void monitorSeen(bool there) { seen = there; }
 	uint64_t goneAt = 0, ms = 5000;
@@ -378,15 +386,16 @@ static void testStartRefused()
 	fb.startsUp = false;
 	fb.hw.kind = kFBIntelHSW;
 	fb.hw.intel = &chip;
-	stops = lights = lightsLate = 0;
+	stops = lights = lightsLate = panics = panicsLate = 0;
 	CHECK(!fb.start(&pci) && stops == 1);
 	CHECK(!lights && !lightsLate && !fb.light);
+	CHECK(!panics && !panicsLate && !fb.panicText);
 	free(fb.cursorPlane);
 	AnathemaFB vm;
 	vm.startsUp = false;
 	vm.hw.kind = kFBSvga;
 	stops = 0;
-	CHECK(!vm.start(&pci) && stops == 100 && !lights);
+	CHECK(!vm.start(&pci) && stops == 100 && !lights && !panics);
 }
 
 // the memory for Metal's frames on Intel's Gen12: once, for a display that started, and for no other card

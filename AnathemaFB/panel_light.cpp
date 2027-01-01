@@ -12,7 +12,7 @@ typedef uint32_t IOPMDriverAssertionLevel;
 #include "panel_light.h"
 #include "../AnathemaPlatform/panel_call.h"
 
-// xnu's IOPlatformActions: a service with this property is called when a panic begins, before its text is painted
+// xnu's IOPlatformActions: a service with this property is called while the kernel panics, on a PC once its log is written (panic_text.cpp)
 #define kPanicAction "IOPlatformPanicAction"
 
 static uint64_t nowNS() { uint64_t ns; absolutetime_to_nanoseconds(mach_absolute_time(), &ns); return ns; }

@@ -43,6 +43,13 @@ for o in -O0 -O2 -O3 "-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=
 	# shellcheck disable=SC2086
 	${CXX:-c++} -std=gnu++17 -Wall -Wextra -Werror -Wno-multichar -Wno-unused-function -Wno-unused-parameter $o -I"$T/wake" console_wake_test.cpp -o "$T/t"
 	"$T/t"
+	# the kernel panics: whose screen is shown, what stands there and for how long
+	echo "== ${CXX:-c++} $o panic_text_test.cpp"
+	mkdir -p "$T/panic"
+	bash ./panic_text_parts.sh "$T/panic"
+	# shellcheck disable=SC2086
+	${CXX:-c++} -std=gnu++17 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-unused-function $o -I"$T/panic" panic_text_test.cpp -o "$T/t"
+	"$T/t"
 	# the virtio driver's own code against a device that is gone, silent or odd, and without memory (hosttest/ stands in for IOKit)
 	echo "== ${CXX:-c++} $o virtio_fault_test.cpp"
 	# shellcheck disable=SC2086

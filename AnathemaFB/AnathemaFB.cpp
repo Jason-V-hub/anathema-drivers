@@ -41,6 +41,8 @@ typedef uint32_t IOPMDriverAssertionLevel;
 #include "../AnathemaPlatform/laptop_glue.h"      // edid_external
 #include "irq_client.h"
 #include "panel_light.h"
+#include "panic_show.h"
+#include "panic_text.h"
 #include "idisp.h"
 #include <IOKit/IOFilterInterruptEventSource.h>
 #include "AnaScanout.h"   // a copy of AnathemaAccel/AnaScanout.h: the stick builds this folder alone
@@ -235,6 +237,8 @@ class AnathemaFB : public IOFramebuffer {
 	IOWorkLoop *irqLoop;           // its own: IOFramebuffer has none before the first open
 	IOFilterInterruptEventSource *irqSource;
 	IOTimerEventSource *plugTimer;
+	AnathemaPanicText *panicText;  // the kernel's panic log on this screen
+	static bool panicScreen(void *fb, PanicScreen *s);
 	AnathemaPanelPWM *light;       // Intel: a laptop panel's PWM, where ACPI has none
 	IOWorkLoop *wakeLoop;          // the one wakeLook is on, not retained
 	IOTimerEventSource *wakeLook;  // Intel, Radeon: looks at the chip all through a dark wake, in which no output may be lit
@@ -599,10 +603,12 @@ bool AnathemaFB::start(IOService *provider)
 		setLocation(place);
 	}
 	if (hw.intel) light = panelLightStart(this, &hw, intelPanelIO(&hw), intelPanelIO(&hw, true));       // before the family asks for "backlight"
+	if (!hw.head) panicText = panicTextStart(this, this, panicScreen);
 	hw.powerGoes = radeonMaySleep() && radeonSleepsOff();
 	hw.powerStays = radeonMaySleep() && !hw.powerGoes;
 	if (!IOFramebuffer::start(provider)) {
 		FB_LOG("IOFramebuffer::start failed");
+		panicTextStop(panicText);
 		panelLightStop(light);
 		// the chip must let go of our memory before it is freed (nobody calls stop() after this)
 		if (hw.intel) intelStop(&hw);
@@ -727,6 +733,7 @@ void AnathemaFB::virtioPlugged()
 
 void AnathemaFB::stop(IOService *provider)
 {
+	panicTextStop(panicText);
 	if (sleepWake) { sleepWake->remove(); sleepWake = nullptr; }
 	if (colours) colours->stop();        // before the chip lets go of the memory it shows
 	panelLightTimer(light, nullptr);
@@ -1508,6 +1515,25 @@ void AnathemaFB::hardwareWake(bool lit)
 }
 
 // The panel's light is held back only for a WindowServer whose pictures can be counted. Drawing with the processor can't be
+// Panic context (panic_show.h). Not for virtio-gpu and VMware's card: there the host shows a picture only when it is asked through a queue
+bool AnathemaFB::panicScreen(void *p, PanicScreen *s)
+{
+	AnathemaFB *fb = (AnathemaFB *)p;
+	FBHW *h = &fb->hw;
+	if (fb->poweredOff || fb->darkAt || !fb->fFrameBuffer) return false;
+	switch (h->kind) {
+	case kFBBochs: break;                                    // has one screen
+	case kFBIntelHSW: if (!intelPanicHome(h)) return false; break;
+	case kFBIntelGen12: if (!gen12PanicHome(h)) return false; break;
+	case kFBAmd: if (!amdPanicHome(h)) return false; break;
+	default: return false;
+	}
+	volatile uint8_t *at = h->picture ? h->picture : (volatile uint8_t *)fb->fFrameBuffer;
+	if (fb->shadow) at = (volatile uint8_t *)fb->hw.apertureMap->getVirtualAddress();    // Gen12: fFrameBuffer is only copied to the screen by a timer
+	*s = PanicScreen{at, h->stride, h->modes[h->curMode].srcW, h->modes[h->curMode].srcH, h->picture != nullptr};
+	return (uint64_t)s->stride * s->h <= h->surfMax;
+}
+
 void AnathemaFB::lightOff() { if (flipsIn) panelLightHold(light); }
 
 void AnathemaFB::lightOn()

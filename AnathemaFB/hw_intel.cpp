@@ -140,13 +140,15 @@ struct ChipLock {
 
 // Gen7 hangs the machine when two CPUs access registers of one cache line at the same moment (i915: intel_uncore.h,
 // intel_de.h). The cursor, a mode set and the interrupt run on different CPUs, so one lock serializes them all.
+// A panic: one processor is left, and one of those that were stopped may hold the lock. Never set back
+volatile bool gPanic;
 struct RegLock {
 	Intel *in;
 	IOInterruptState st;
 	bool took;
 	explicit RegLock(FBHW *h) : in(I(h) ? I(h)->lead : nullptr), st(0), took(false)
 	{
-		if (!in || !in->lock || in->owner == current_thread()) return;
+		if (gPanic || !in || !in->lock || in->owner == current_thread()) return;
 		st = IOSimpleLockLockDisableInterrupt(in->lock);
 		in->owner = current_thread();
 		took = true;
@@ -1013,6 +1015,19 @@ void intelFlipHome(FBHW *h, bool program)
 	IOLockLock(in->flipLock);
 	flipHome(&in->flip, planeRuns(h) ? &p : nullptr, program);
 	IOLockUnlock(in->flipLock);
+}
+
+// Panic context. The flip's own state may be half changed under another processor's lock: only the register says what is shown
+bool intelPanicHome(FBHW *h)
+{
+	Intel *in = I(h);
+	if (!in) return false;
+	gPanic = true;
+	if (!planeRuns(h)) return false;
+	const uint32_t r = PLANE_SURF + pipeOff(h->pipe), home = in->flip.n ? in->flip.home : (uint32_t)h->surfOffset, is = rd32(h, r);
+	if (is == 0xffffffffu) return false;             // no chip
+	if ((is ^ home) & ~0xfffu) planeSet(h, home);
+	return !((rd32(h, r) ^ home) & ~0xfffu);
 }
 
 void intelFlipCheck(FBHW *h)

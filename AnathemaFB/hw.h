@@ -199,6 +199,7 @@ IOReturn amdFlipShow(FBHW *h, AnaScanoutFrame *f);
 bool amdFlipDone(FBHW *h, uint64_t seq);
 void amdFlipPush(FBHW *h);                                         // the pipe has copied a frame into amdFlipMemory's
 void amdFlipHome(FBHW *h);
+bool amdPanicHome(FBHW *h);                                        // as intelPanicHome
 void amdFlipServer(FBHW *h, bool gpu);                             // WindowServer: the display pipe draws, or software
 uint32_t amdLook(FBHW *h);                                         // called again after so many ms
 
@@ -259,6 +260,7 @@ bool intelIrqCheck(FBHW *h);
 const char *intelGoneNews(FBHW *h);      // once a second: a line for the log, or nullptr
 uint32_t intelDry(FBHW *h);               // frames with a FIFO underrun so far
 const uint32_t *intelIrqSaw(FBHW *h);     // the six words it found, for the log
+bool intelPanicHome(FBHW *h);                                      // the kernel panics: software's screen, past every lock. false: nobody sees a picture
 void intelFlipCheck(FBHW *h);                                      // once a second: the plane shows what was asked for
 // Gen12 (Xe-LP), hw_gen12.cpp: the firmware's mode, and the display pipe's surfaces shown where they are
 bool gen12Probe(FBHW *h);
@@ -267,6 +269,7 @@ bool gen12SetMode(FBHW *h, uint32_t idx);
 IOReturn gen12Flip(FBHW *h, IOMemoryDescriptor *md, OSObject *surface, uint64_t off, uint32_t w, uint32_t rows,
                    uint32_t stride, uint64_t *seq);
 bool gen12FlipDone(FBHW *h, uint64_t seq);
+bool gen12PanicHome(FBHW *h);                                // as intelPanicHome
 void gen12FlipRestore(FBHW *h);                              // the firmware surface again (the pages stay bound)
 void gen12FlipRelease(FBHW *h);                              // restore, then unbind and release every surface
 bool gen12BacklightProbe(FBHW *h);                         // true when the panel has a PWM backlight we can drive

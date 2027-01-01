@@ -245,9 +245,12 @@ static void lateWrite(IOReturn failure, int prior)
 	CHECK(amdPower(&h, true));
 	pass(17000);
 	CHECK(!amdShows(&h) && !screenIs(13) && !screenIs(9) && !screenIs(12));          // none of them is lit again: dark until a new one
+	CHECK(!amdPanicHome(&h));                        // a panic now: nobody would see the text, so it isn't waited for
 	live(3100);
 	CHECK(amdShows(&h) && R(0x625) == p.home && !screenIs(13) && !screenIs(9) && !screenIs(12));
 	shown(10); CHECK(screenIs(10));
+	CHECK(amdPanicHome(&h)); pass(17000); CHECK(R(0x625) == p.home);
+	shown(14); CHECK(screenIs(14));
 	amdSleep(&h); pass(17000); CHECK(amdWake(&h));
 	shown(11); CHECK(screenIs(11));
 	CHECK(e.asked == prior + 1 && mem.data()[lost] == 99);

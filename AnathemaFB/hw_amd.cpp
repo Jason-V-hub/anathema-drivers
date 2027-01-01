@@ -497,6 +497,15 @@ void amdFlipHome(FBHW *h)        // for software, which draws there from now on
 	goHome(h);
 }
 
+// Panic context: without the lock, and without the wait for the frame under way. adHome leaves a chip alone that is gone or whose pipe is off
+bool amdPanicHome(FBHW *h)
+{
+	Amd *a = A(h);
+	if (!a || a->stopped || a->away || a->dark || a->hold || !a->p.d.taken) return false;       // hold: the lamp is still off after a wake
+	adHome(&a->p.d);
+	return !a->p.d.dead;
+}
+
 // WindowServer says who draws from now on
 void amdFlipServer(FBHW *h, bool gpu)
 {
