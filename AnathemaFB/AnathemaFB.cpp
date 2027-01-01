@@ -1480,6 +1480,7 @@ void AnathemaFB::hardwareWake(bool lit)
 	darkLooks = darkLit = 0;
 	if (lit) panelLightAgain(light);
 	if (lit && plugTimer) plugTimer->setTimeoutMS(2000);       // pulled during the sleep: no interrupt told
+	if (lit && hw.kind == kFBAmd && refreshTimer) refreshTimer->setTimeoutMS(1);
 	if (colours) colours->setAwake(true);
 	if (colours && !lit) colours->setLit(false);
 	FB_LOG("wake: output %u, %ux%u %s%s", hw.head, hw.modes[hw.curMode].srcW, hw.modes[hw.curMode].srcH,
@@ -1535,7 +1536,8 @@ void AnathemaFB::displayPower(bool on)
 	if (colours) colours->setLit(on);
 	if (hw.kind == kFBAmd) {
 		if (on) displayOn = true;
-		if (displayOn && amdPower(&hw, on)) FB_LOG("radeon: display %s", on ? "on" : "asleep");
+		if (displayOn && amdPower(&hw, on)) FB_LOG("radeon: display %s", on ? "on, lit with the first new picture" : "asleep");
+		if (on && refreshTimer) refreshTimer->setTimeoutMS(1);     // looks for it
 	}
 }
 

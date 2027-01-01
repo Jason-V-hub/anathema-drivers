@@ -13,14 +13,18 @@ static const uint64_t VRAM = 0xf400000000ULL;
 static uint32_t regs[1];
 static struct { uint8_t *p; uint8_t *data() { return p; } } mem;
 static uint64_t ns = 1000000000;
+static const int LIT = 2600;                              // ms after which a wake is lit without a new picture, too: 2 s, and a chip that takes no flip
 static uint32_t tick = 1, writes, lampWrites, stallAt, stallMS;        // the stallAt. register write from now takes stallMS: a virtual machine's host is busy
 static struct cez *chip;
+static bool probing, external, twin;                            // the driver starts: it asks for the EDID. external: a monitor, without a lamp of ours
+static uint32_t edidWrites, edidErrors;                   // what the model says to that: known, and only while it starts
+static const uint32_t LAMP = 0x2883 + 0x34c0, OTG = 0x1b41 + 0x34c0, HUBP = 0x5f3 + 0x34c0;     // twin: a second screen is lit, too
 static void (*onStep)();                                  // after every step of the clock and every register write (cez_lamp_test.cpp)
 static void pass(uint64_t us) { ns += us * 1000; if (onStep) onStep(); }
 struct Reg {
 	uint32_t o;
-	operator uint32_t() const { return cez_mmio_read(chip, o * 4); }
-	void operator=(uint32_t v) const { writes++; lampWrites += o == 0x2883 + 0x34c0; if (stallAt && !--stallAt) pass(stallMS * 1000); cez_mmio_write(chip, o * 4, v); if (onStep) onStep(); }
+	operator uint32_t() const { return external && o == LAMP ? ~0u : cez_mmio_read(chip, (twin && (o == OTG + 0x80 || o == HUBP + 0xdc) ? o == OTG + 0x80 ? OTG : HUBP : o) * 4); }
+	void operator=(uint32_t v) const { writes++; edidWrites += probing && o >= 0x542c && o < 0x5444; lampWrites += o == 0x2883 + 0x34c0; if (stallAt && !--stallAt) pass(stallMS * 1000); cez_mmio_write(chip, o * 4, v); if (onStep) onStep(); }
 };
 #define AMD_REG(h, r) (Reg{r})
 #include "amd_kit.h"
@@ -31,7 +35,12 @@ class IOService;
 static const char *scene = "";
 static int noDma(void *, uint64_t, void *, unsigned, int) { return -1; }
 static void nothing(void *) {}
-static void error(void *, const char *t) { printf("%s: CHIP ERROR %.300s\n", scene, t); bad++; }
+static void error(void *, const char *t)
+{
+	if (probing && !strncmp(t, "write to the display: DP_AUX", 28)) { edidErrors++; return; }
+	printf("%s: CHIP ERROR %.300s\n", scene, t); bad++;
+}
+static bool clean() { return cez_stats(chip)->errors == edidErrors; }
 static uint64_t now(void *) { return ns; }
 static IOPCIDevice pci;
 static FBHW h;
@@ -82,13 +91,15 @@ static void light(const char *sw)
 	RadeonScreens s = {OFF, ROOM, 3, kRadeonScreensVersion};
 	if (!pci.screens) pci.screens = new OSData;
 	pci.screens->b.assign((uint8_t *)&s, (uint8_t *)(&s + 1));
-	writes = 0; tick = 1;
+	writes = edidWrites = edidErrors = 0; tick = 1;
 }
 static bool up(const char *name, const char *sw = "")
 {
 	scene = name; light(sw);
+	probing = true;
 	const bool ok = amdProbe(&h);
-	OK(writes == 0);                                     // looking changes nothing on the chip
+	probing = false;
+	OK(writes == edidWrites);                                     // looking changes nothing on the chip
 	// the rate is the clock the firmware set, to the kHz (DP_DTO0_PHASE)
 	if (ok && !*sw) OK(h.native.pclkKHz == rd(&h, 0x141) / 1000 && A(&h)->p.d.measuredKHz * 100ull / h.native.pclkKHz - 98 < 4);
 	return ok && amdStart(&h) && amdFlipMemory(&h);
@@ -97,7 +108,7 @@ static void down()
 {
 	amdStop(&h); pass(100000); amdFree(&h); OSSafeReleaseNULL(h.mmioMap);
 	cez_panel_end(chip);
-	OK(!cez_stats(chip)->errors && !maps);
+	OK(clean() && !maps);
 	free(chip); free(mem.p);
 }
 static void live(int ms) { for (int next = 0; ms > 0; ms--) { if (--next <= 0) next = (int)amdLook(&h); IOSleep(1); } }
@@ -128,7 +139,7 @@ static void odd(const char *only)
 		if (when == 0) {
 			if (!up(name, t)) {                     // refused: the firmware's picture stays with IONDRV
 				OK(writes == 0); amdFree(&h); OSSafeReleaseNULL(h.mmioMap); cez_panel_end(chip);
-				OK(!cez_stats(chip)->errors && !maps && n != 1); free(chip); free(mem.p); continue;
+				OK(clean() && !maps && n != 1); free(chip); free(mem.p); continue;
 			}
 		} else { OK(up(name)); OK(show(1) && seen(1)); }
 		if (when == 2) OK(show(2, false));
@@ -159,9 +170,10 @@ static void lampLater()
 		if (when != 1) amdPower(&h, false);
 		live(ms); const bool s2 = show(2); if (getenv("SAY")) printf("%s: show(2) %d\n", name, s2);
 		if (when) amdPower(&h, true);
-		live(ms); sw(*how == 'g' ? "gone=0" : "odd=0"); live(2000);
+		live(ms); sw(*how == 'g' ? "gone=0" : "odd=0"); live(LIT);
 		if (when) { OK(panel().lamp == l0); OK(show(3)); live(700); OK(seen(3) && rd(&h, 0x2883 + 0x34c0) == r0); }
-		else { OK(!panel().lamp && black()); amdPower(&h, true); live(500); OK(panel().lamp == l0); OK(rd(&h, 0x2883 + 0x34c0) == r0); OK(seen(2)); OK(!seen(1)); OK(!black()); }
+		else { OK(!panel().lamp && black()); amdPower(&h, true); live(20); OK(!panel().lamp); live(LIT); OK(panel().lamp == l0); OK(!seen(1));      // 2 came while it was off: not waited for either
+			OK(show(3)); live(700); OK(seen(3) && panel().lamp == l0 && rd(&h, 0x2883 + 0x34c0) == r0); }
 		down();
 	}
 }
@@ -277,7 +289,7 @@ int main()
 		if (k == 4) { amdFlipServer(&h, false); software(76); amdFlipServer(&h, true); live(600); OK(show(want = 78)); }
 		OK(black() && !panel().lamp);
 		if (k == 5) sw("noflip=-1");
-		OK(amdPower(&h, true)); OK(panel().lamp == l0); live(300); OK(home()); OK(seen(want) == (k == 3));       // 3: software drew it
+		OK(amdPower(&h, true)); OK(!panel().lamp); live(LIT); OK(panel().lamp == l0); OK(home()); OK(seen(want) == (k == 3));       // 3: software drew it
 		if (k == 3) amdFlipServer(&h, true);
 		if (k == 5) { sw("noflip=0"); live(1500); }
 		for (int i = 90; i < 99; i++) { OK(show(i)); OK(seen(i)); }
@@ -297,7 +309,7 @@ int main()
 			if (k >= 6) { sw("gone=1"); OK(!amdRise(&h, true)); live(2500); OK(writes == w); sw("gone=0"); live(2500); }   // the chip is late
 			else if (k >= 4) { OK(amdRise(&h, false)); live(1500); OK(black() && !panel().lamp); OK(amdPower(&h, true)); }
 			else OK(amdRise(&h, true));
-			OK(panel().lamp == l0 && panel().lit); live(300); OK(home() && !seen(k == 2 ? 40 : n ? 90 + n : 3));
+			live(LIT); OK(panel().lamp == l0 && panel().lit); OK(home() && black() && !seen(k == 2 ? 40 : n ? 90 + n : 3));
 			OK(show(91 + n)); OK(seen(91 + n));
 		}
 		down();
@@ -315,16 +327,16 @@ int main()
 			else { OK(amdRise(&h, false)); OK(!panel().lamp); }
 			live(300); OK(!panel().lamp); OK(!amdShows(&h));
 			if (n & 1) continue;                            // asleep again without having been lit
-			OK(amdPower(&h, true)); live(700); OK(panel().lamp == l0); OK(amdShows(&h));
+			OK(amdPower(&h, true)); live(LIT); OK(panel().lamp == l0); OK(amdShows(&h));
 			amdFlipServer(&h, true); OK(show(80 + n)); live(700); OK(seen(80 + n));
 		}
 		amdStop(&h); OK(panel().lamp == l0); down();
 	}
 	{ OK(up("power stays, gone for good")); OK(show(1)); OK(amdRest(&h)); sw("gone=1"); OK(!amdRise(&h, true)); show(2); live(5000); OK(amdRest(&h) == false); OK(!amdRise(&h, true)); down(); }
 	{ OK(up("power stays, back without its mode")); OK(show(1)); OK(amdRest(&h)); sw("dark=1"); const uint32_t w = writes; OK(!amdRise(&h, true)); live(3000); OK(writes == w); down(); }
-	OK(up("asleep while the screen is off")); OK(show(1)); OK(amdPower(&h, false)); amdSleep(&h); OK(amdWake(&h)); OK(panel().lit && panel().lamp); OK(!amdPower(&h, true)); amdFlipServer(&h, true); OK(show(2) && seen(2)); down();
+	OK(up("asleep while the screen is off")); OK(show(1)); OK(amdPower(&h, false)); amdSleep(&h); OK(amdWake(&h)); OK(!panel().lamp); live(LIT); OK(panel().lit && panel().lamp); OK(!amdPower(&h, true)); amdFlipServer(&h, true); OK(show(2) && seen(2)); down();
 	OK(up("gone while the screen is off")); OK(show(1)); OK(amdPower(&h, false)); sw("gone=1"); show(2); OK(!amdPower(&h, true)); show(3); live(200); down();
-	OK(up("counter stands still when it comes back")); OK(show(1)); OK(amdPower(&h, false)); sw("nocount=1"); amdPower(&h, true); OK(panel().lamp); down();
+	OK(up("counter stands still when it comes back")); OK(show(1)); OK(amdPower(&h, false)); sw("nocount=1"); amdPower(&h, true); live(LIT); OK(panel().lamp); down();
 
 	// no answer for a while, then the same card again: the picture goes on, whatever was drawn meanwhile and wherever it stopped
 	const char *away[] = {"gone=1", "goneflip=1", "goneflip=2", "gonehalf=1"};
@@ -339,7 +351,7 @@ int main()
 	}
 	// away while the screen is off, and while flips were given up
 	{ OK(up("away while the screen is off")); const uint32_t l0 = panel().lamp; OK(show(1)); OK(amdPower(&h, false)); sw("gone=1"); show(2); live(1500); OK(A(&h)->p.d.dead);
-	  sw("gone=0"); live(1500); OK(!A(&h)->p.d.dead && black() && !panel().lamp); show(3); OK(black()); OK(amdPower(&h, true)); live(300); OK(home() && !seen(3) && panel().lamp == l0); OK(show(4) && seen(4)); down(); }
+	  sw("gone=0"); live(1500); OK(!A(&h)->p.d.dead && black() && !panel().lamp); show(3); OK(black()); OK(amdPower(&h, true)); live(LIT); OK(home() && !seen(3) && panel().lamp == l0); OK(show(4) && seen(4)); down(); }
 	OK(up("away while stuck")); OK(show(1)); sw("noflip=-1"); show(2, false); live(300); OK(A(&h)->p.stuck); sw("gone=1"); show(3); live(1500); sw("noflip=0"); sw("gone=0"); live(300); live(1500);
 	OK(!A(&h)->p.d.dead); for (int i = 4; i < 9; i++) { OK(show(i)); OK(seen(i)); } OK(!A(&h)->p.stuck); down();      // frame 3 had no card to go to
 	// the pipe switched off under the desktop, and on again: no flip to it meanwhile (down() wants no complaint of the chip)
@@ -399,6 +411,7 @@ int main()
 			if (k & 4) sw("noflip=0");
 			if (!(k & 2)) { pass(100000); cez_reset(chip, 1); }
 			const bool ok = amdWake(&h);
+			if (ok) { OK(!panel().lamp); live(LIT); }
 			OK(panel().lamp == l0); OK(ok || (k & 4));
 			if (!ok) break;
 			amdFlipServer(&h, true); live(300); OK(show(50 + n)); live(700); OK(seen(50 + n)); OK(panel().lamp == l0);
@@ -421,7 +434,7 @@ int main()
 			live(300); OK(!panel().lamp); OK(!amdShows(&h));
 			if (!(k & 1)) { amdFlipServer(&h, true); show(60 + n); live(1500); OK(!panel().lamp); OK(!amdShows(&h)); }
 			if (n & 1) continue;                            // asleep again without having been lit
-			OK(amdPower(&h, true)); live(300); OK(panel().lamp == l0); OK(amdShows(&h));
+			OK(amdPower(&h, true)); live(LIT); OK(panel().lamp == l0); OK(amdShows(&h));
 			amdFlipServer(&h, true); OK(show(70 + n)); live(700); OK(seen(70 + n));
 		}
 		amdStop(&h); down();

@@ -935,10 +935,10 @@ static void testDarkWake()
 	amd.refreshTimer = &refresh;
 	amd.hw.kind = kFBAmd; amd.hw.powerStays = true;
 	amd.hardwareSleep(); amd.hardwareWake(false);
-	CHECK(amdLitAt == 0 && amd.darkWake);
+	CHECK(amdLitAt == 0 && amd.darkWake && !refresh.ms);
 	CHECK(amd.hw.textOnly);                                    // nobody has opened the screen: the kernel's text stays
 	amd.displayPower(true);
-	CHECK(amdLitAt == 1 && !amd.darkWake);
+	CHECK(amdLitAt == 1 && !amd.darkWake && refresh.ms == 1);
 	amd.managed = true;
 	amd.hw.powerStays = false; amd.hw.powerGoes = true;        // the chip's power goes: the firmware lights the panel, and amdWake has to know
 	IOTimerEventSource look;
@@ -953,7 +953,7 @@ static void testDarkWake()
 	}
 	refresh.ms = 0;
 	amd.hardwareSleep(); amd.hardwareWake();
-	CHECK(amdLitAt == 1 && !amd.darkWake && !amd.hw.textOnly);
+	CHECK(amdLitAt == 1 && !amd.darkWake && refresh.ms == 1 && !amd.hw.textOnly);
 }
 
 // the memory the screen shows is empty before the output goes off and before it is lit again, and only then
