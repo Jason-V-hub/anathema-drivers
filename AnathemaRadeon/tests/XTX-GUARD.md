@@ -112,3 +112,12 @@ checks that pair again, compares the new pair and checks continuity
 between the two. A gap, duplicate, rollover, changed identity or failed
 comparison ends the trace. A new observation interval needs new records
 and a new zeroed cursor.
+
+If a check uses the retained pair later, save a copy of the cursor just
+before the advance. Call `xtx_blank_revalidate(&cursor, &previous)`
+before using the result. For example, changing the owner on both retained
+records leaves their tags in agreement while breaking continuity with
+the preceding records. Revalidation replays that comparison without
+advancing either cursor. A failure ends the current trace. The saved copy
+is only a reference for comparison. It cannot resume a failed trace or
+substitute for fresh evidence after another operation.

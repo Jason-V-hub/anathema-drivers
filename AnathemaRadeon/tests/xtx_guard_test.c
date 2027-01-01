@@ -1055,6 +1055,66 @@ series_test(struct xtx_blank_record a, struct xtx_blank_record b, struct xtx_bla
 	s = seed;
 	assert(!xtx_blank_advance(&s, &r, NULL));
 
+	/* Check the accepted pair before use, without waiting for another
+	 * sample. Matching tags on the two halves are not enough. */
+	struct xtx_blank_series saved = seed;
+	assert(xtx_blank_advance(&saved, &r, &m));
+	assert(!xtx_blank_revalidate(NULL, &seed));
+	s = saved;
+	assert(xtx_blank_revalidate(&s, &seed));
+	assert(xtx_blank_revalidate(&s, &seed));
+	assert(seed.last.sequence == c.sequence && s.last.sequence == r.sequence);
+	struct xtx_blank_record later = r;
+	struct xtx_memory_record later_mem = m;
+	++later.sequence;
+	++later_mem.sequence;
+	assert(xtx_blank_advance(&s, &later, &later_mem));
+	assert(xtx_blank_revalidate(&s, &saved));
+	assert(!xtx_blank_revalidate(&s, &seed) && s.tracking == -1);
+	s = saved;
+	assert(!xtx_blank_revalidate(&s, NULL) && s.tracking == -1);
+	s = saved;
+	assert(!xtx_blank_revalidate(&s, &s) && s.tracking == -1);
+	s = saved;
+	assert(!xtx_blank_revalidate(&s, &fresh) && s.tracking == -1);
+	struct xtx_blank_series earlier = seed;
+	earlier.last.display.pg_config[1] = 1;
+	s = saved;
+	assert(!xtx_blank_revalidate(&s, &earlier) && s.tracking == -1);
+	s = saved;
+	s.tracking = 0;
+	assert(!xtx_blank_revalidate(&s, &seed) && s.tracking == -1);
+	s = saved;
+	s.memory.sample.valid = 0;
+	assert(!xtx_blank_revalidate(&s, &seed) && s.tracking == -1);
+
+#define BREAK_RETAINED(change) do { \
+	s = saved; \
+	change; \
+	assert(xtx_blank_matches(&s.last, &s.memory)); \
+	assert(!xtx_blank_revalidate(&s, &seed) && s.tracking == -1); \
+	s.last = saved.last; s.memory = saved.memory; \
+	assert(!xtx_blank_revalidate(&s, &seed)); \
+	assert(!xtx_blank_advance(&s, &later, &later_mem)); \
+} while (0)
+	BREAK_RETAINED(++s.last.session; ++s.memory.session);
+	BREAK_RETAINED(++s.last.device; ++s.memory.device);
+	BREAK_RETAINED(++s.last.sequence; ++s.memory.sequence);
+	BREAK_RETAINED(++s.last.display.owner; ++s.memory.owner);
+	BREAK_RETAINED(++s.last.display.epoch; ++s.memory.epoch);
+	BREAK_RETAINED(++s.last.display.desktop_owner; ++s.memory.desktop_owner);
+	BREAK_RETAINED(s.memory.sample.memory.boot_fb += MIB);
+	for (unsigned n = 0; n < XTX_PIPES; ++n) {
+		BREAK_RETAINED(s.last.display.clocks[n] &= ~1u);
+		BREAK_RETAINED(s.last.display.pg[n] = 0);
+		BREAK_RETAINED(s.last.display.dpp[n] &= ~(uint32_t)XTX_DPP_CLOCK_ENABLE);
+		/* The old surface of a blank pipe is outside the comparison. */
+		s = saved;
+		s.memory.sample.state.pipe[n].address ^= 4096;
+		assert(xtx_blank_revalidate(&s, &seed));
+	}
+#undef BREAK_RETAINED
+
 	/* The cursor owns a copy. Reusing input storage must not change
 	 * the previous sample that a later one is checked against. */
 	s = seed;
