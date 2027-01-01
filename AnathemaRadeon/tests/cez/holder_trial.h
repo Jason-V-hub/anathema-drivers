@@ -78,7 +78,13 @@ holder_trial(int n, int winner, int ready, enum holder_path path)
 	else {
 		holder_fail_at = path == NO_PAIR ? 1 : path == NO_ARRAY ? 2 : 0;
 		dep = holder_before(input, n);
-		if (path != VIA_VMID) {
+		if (path == VIA_VMID) {
+			/* One reference in the test and one per array input.
+			 * Check before arming or signaling any of the holders. */
+			for (int j = 0; j < n; j++)
+				if (kref_read(&input[j]->refcount) != 2)
+					goto out;
+		} else {
 			/* Keep exactly one extra reference to the original
 			 * fallback, even when it was the third place. */
 			int k = n == 3 ? 2 : 0;
@@ -164,6 +170,55 @@ turn_routes(struct dma_fence *expected)
 	return (ok);
 }
 
+/* Drive the displacement through prepare itself. A synthetic system
+ * connection takes the turn while the old job is still unscheduled.
+ * There are no other jobs here and nothing is submitted. */
+static int
+turn_prepare(struct dma_fence *mine)
+{
+	struct amdgpu_job job = {0};
+	struct drm_sched_rq rq = {0};
+	struct drm_sched_entity entity = { .rq = &rq };
+	struct amdgpu_fpriv *file;
+	struct xkpi_app *app;
+	struct amdgpu_ring *ring;
+	struct dma_fence *saved, *dep;
+	unsigned long flags;
+	u32 prior;
+	int ok = 0;
+
+	if (the_adev == NULL || bo == NULL)
+		return (0);
+	ring = &the_adev->gfx.gfx_ring[0];
+	rq.sched = &ring->sched;
+	file = kzalloc(sizeof(*file), GFP_KERNEL);
+	if (file == NULL)
+		return (0);
+	file->vm.pasid = job.pasid = 456;
+	job.vmid = 1;
+	job.base.s_fence = container_of(mine, struct drm_sched_fence, scheduled);
+	app = xkpi_app_new(file, 456, 1);
+	if (app == NULL)
+		goto out;
+	spin_lock_irqsave(&lock, flags);
+	prior = owner;
+	saved = dma_fence_get(passed[ring->idx]);
+	spin_unlock_irqrestore(&lock, flags);
+
+	dep = xkpi_wipe_prepare(&job.base, &entity);
+	spin_lock_irqsave(&lock, flags);
+	ok = !dep && turn == mine && turn_system && owner == job.pasid && passed[ring->idx] == mine;
+	owner = prior;
+	dma_fence_put(passed[ring->idx]);
+	passed[ring->idx] = saved;
+	spin_unlock_irqrestore(&lock, flags);
+	dma_fence_put(dep);
+	xkpi_app_gone(app);
+out:
+	kfree(file);
+	return (ok);
+}
+
 /* Only holderwake runs here. Start from an idle scheduler and restore
  * the old turn, including its reference, after both signal orders. */
 static int
@@ -175,7 +230,7 @@ turn_trial(int scheduled_first)
 	int saved_system, routes, i, r = -ENOMEM;
 
 	for (i = 0; i < 2; i++) {
-		job[i] = kzalloc(sizeof(*job[i]), GFP_ATOMIC);
+		job[i] = kzalloc(sizeof(struct drm_sched_fence), GFP_ATOMIC);
 		if (job[i] == NULL)
 			goto out;
 		dma_fence_init(job[i], &line_ops, &pause_lock, dma_fence_context_alloc(1), 1);
@@ -208,10 +263,23 @@ turn_trial(int scheduled_first)
 	spin_lock_irqsave(&lock, flags);
 	if (!!dma_fence_is_signaled(a) != scheduled_first)
 		goto restore;
-	old = take_turn(job[1], 1);
+	if (scheduled_first) {
+		old = take_turn(job[1], 1);
+		spin_unlock_irqrestore(&lock, flags);
+		turn_changed(old);
+		spin_lock_irqsave(&lock, flags);
+	} else {
+		if (list_empty(&job[0]->cb_list))
+			goto restore;
+		spin_unlock_irqrestore(&lock, flags);
+		routes &= turn_prepare(job[1]);
+		spin_lock_irqsave(&lock, flags);
+		if (dma_fence_is_signaled(job[0]) || !list_empty(&job[0]->cb_list) ||
+		    !dma_fence_is_signaled(a))
+			goto restore;
+	}
 	next = wait_turn(1);
 	spin_unlock_irqrestore(&lock, flags);
-	turn_changed(old);
 	routes &= turn_routes(job[1]);
 
 	spin_lock_irqsave(&lock, flags);
@@ -233,8 +301,7 @@ restore:
 out:
 	dma_fence_put(plain);
 	dma_fence_put(next);
-	dma_fence_put(a);
-	dma_fence_put(b);
+	/* Retain the wake through cleanup even if a callback check failed. */
 	while (i > 0) {
 		struct dma_fence *f = job[--i];
 
@@ -242,6 +309,8 @@ out:
 			dma_fence_signal(f);
 		dma_fence_put(f);
 	}
+	dma_fence_put(a);
+	dma_fence_put(b);
 	return (r);
 }
 
