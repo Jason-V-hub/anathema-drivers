@@ -3,6 +3,7 @@
 #include <vector>
 #include "touch_track.h"
 #include "touch_typing.h"
+#include "touch_rest.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -363,6 +364,67 @@ static Touchpad padOf(int toX, int toY, int wide, int high) {
 }
 /* Place in = place out, in mm from the front edge: macOS takes y 0 for 50 mm above it and judges thumbs and palms by that. The
  * scale is the one of a Magic Trackpad 2's sensor on its surface (0.92, from 1.7 mm beyond the edge), so the places agree to 3 mm in the front 15 mm */
+/* Palms and thumbs that lie still beside fingers that move, on a pad without contact sizes: which fingers macOS still hears of at the
+ * end, and that no gesture of several fingers loses one. Places in mm, y from the front edge */
+static void resting(const Touchpad &t) {
+    struct W { int from, to; double x, y, x2, y2; int go; bool palm = false; };     // lands, lifts, from there to there, starts to move; ms
+    enum { kAll = 900 };
+    auto play = [&t](std::initializer_list<W> l, bool held = false, int size = 0, unsigned *most = nullptr, bool off = false) {
+        Chain c(t);
+        RestGuard g = {};
+        g.off = off;
+        unsigned seen = 0;
+        for (int ms = 0; ms < kAll; ms += 8) {
+            TouchFrame f = {};
+            unsigned id = 0;
+            for (const W &w : l) {
+                id++;
+                if (ms < w.from || ms >= w.to) continue;
+                const double u = ms < w.go ? 0 : ms > w.go + 500 ? 1 : (ms - w.go) / 500.;
+                const double x = w.x + (w.x2 - w.x) * u, y = w.y + (w.y2 - w.y) * u;
+                f.finger[f.count++] = {id, true, false, (int32_t)(x * t.maxX / 133), (int32_t)((78 - y) * t.maxY / 78), (uint16_t)size, 0, 0};
+                f.finger[f.count - 1].palm = w.palm;
+            }
+            f.button = held && ms > 100;
+            f.scan = (uint16_t)(ms * 10); f.clock = 1000000 + ms * 10;
+            g.take(t, f);
+            c.take(f);
+            const unsigned n = __builtin_popcount(c.track.mask);
+            if (n > seen) seen = n;
+        }
+        if (most) *most = seen;
+        return (unsigned)__builtin_popcount(c.track.mask);
+    };
+    const W palm = {0, kAll, 20, 14, 20, 14, 0}, right = {60, kAll, 110, 14, 110, 14, 0}, thumb = {0, kAll, 66, 3, 66, 3, 0};
+    const W move = {250, kAll, 60, 40, 80, 50, 300}, up = {250, kAll, 60, 30, 60, 55, 300}, up2 = {250, kAll, 75, 30, 75, 55, 300};
+    // what rests is left out
+    assert(play({palm, move}) == 1);
+    assert(play({palm, right, move}) == 1);
+    assert(play({thumb, move}) == 1);
+    assert(play({thumb, up, up2}) == 2);
+    assert(play({palm, right, up, up2}) == 2);
+    assert(play({palm, right, up, up2}, false, 0, nullptr, true) == 4);      // switched off
+    assert(play({palm, move}, false, 300) == 2);                              // a pad that tells sizes
+    assert(play({{0, kAll, 15, 38, 15, 38, 0}, move}) == 1);                                      // far to the side of it, on the same height
+    assert(play({{0, kAll, 50, 5, 66, 12, 0}, {520, kAll, 60, 40, 90, 70, 530}}) == 1);           // it moved before, and rests since the other came
+    assert(play({{0, kAll, 50, 10, 75, 30, 450}, {150, kAll, 50, 50, 120, 75, 160}}) == 1);       // moves later, beside the other: still out
+    assert(play({{0, kAll, 50, 10, 56, 10, 350}, {150, 600, 50, 50, 80, 70, 160}}) == 0);         // what it crept before it was alone does not count
+    // what belongs to a gesture stays
+    assert(play({{0, kAll, 15, 60, 15, 60, 0}, {250, kAll, 80, 20, 80, 45, 300}}) == 2);          // to the side and higher up: no palm lies there
+    assert(play({{0, kAll, 66, 10, 66, 10, 0}, {250, kAll, 60, 40, 80, 60, 300, true}}) == 1);    // a palm that is left out already moves nothing
+    assert(play({thumb, move}, true) == 2);                                                       // dragged with the button under the thumb
+    assert(play({{0, kAll, 66, 3, 66, 3, 0}, {60, kAll, 60, 40, 80, 60, 100}}) == 2);             // a pinch round a resting thumb, both came together
+    assert(play({{0, kAll, 50, 40, 50, 40, 0}, {250, kAll, 66, 42, 66, 65, 300}}) == 2);          // the finger beside it on the same height
+    assert(play({{0, kAll, 50, 40, 50, 40, 0}, {250, kAll, 66, 42, 66, 42, 0}}) == 2);            // a tap with the second finger
+    assert(play({{0, kAll, 50, 30, 50, 50, 300}, {20, kAll, 65, 30, 65, 50, 300}, {40, kAll, 80, 30, 80, 50, 300}, {60, kAll, 95, 30, 95, 50, 300}}) == 4);
+    assert(play({{0, kAll, 50, 10, 50, 30, 300}, {250, kAll, 66, 30, 66, 50, 300}}) == 2);        // both move
+    // the finger lifts, and the thumb goes on as a finger
+    assert(play({{0, kAll, 50, 10, 70, 30, 350}, {50, 300, 50, 50, 80, 70, 60}}) == 1);
+    unsigned most = 0;
+    assert(play({{0, kAll, 50, 10, 50, 10, 0}, {150, 700, 50, 50, 80, 70, 200}}, false, 0, &most) == 0 && most == 2);        // alone and still: out
+    assert(play({{0, kAll, 50, 10, 75, 30, 450}, {150, 420, 50, 50, 120, 75, 160}}) == 1);        // alone and moving: back
+}
+
 /* A palm that brushes the pad while somebody types: nothing of it may reach macOS. What is no typing, and a finger that was there first
  * or comes after, must go through as ever */
 static void typed(const Touchpad &t) {
@@ -587,5 +649,6 @@ int main() {
     assert(m.expire(r) && r.count == 3 && !m.mask && !m.expire(r));
     saysWhatItSends();
     typed(t);
+    resting(t);
     puts("touchpad ok");
 }

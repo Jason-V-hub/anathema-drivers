@@ -8,6 +8,8 @@
 #include "apple_trackpad.h"
 #include "touch_track.h"
 #include "touch_typing.h"
+#include "touch_rest.h"
+#include "../shared/anx_off.h"
 #define TRACKPAD_WITH(macro, ...) macro(__VA_ARGS__)       // so that the name is put in before it is made a string
 
 static uint32_t nowTicks() {            // 100 us
@@ -25,6 +27,7 @@ public:
     TouchTrack track = {};
     TouchAssembler assembler;
     TypingGuard palms = {};
+    RestGuard rests = {};
     const char *transport = "I2C";
     bool alone = false;                     // there is no mouse beside it: until multitouch is on it is one itself (plain)
     uint32_t location;
@@ -41,6 +44,9 @@ public:
      * millisecond, seen after a sleep on 2026-12-29) and both wait for ever: the pad never comes back, ioreg hangs */
     IOWorkLoop *loop = nullptr;
     bool init(OSDictionary *properties = nullptr) override {
+#ifdef KERNEL
+        rests.off = anxOff("resting");
+#endif
         return IOHIDDevice::init(properties) && (loop || (loop = IOWorkLoop::workLoop()));
     }
     IOWorkLoop *getWorkLoop() const override { return loop ? loop : IOHIDDevice::getWorkLoop(); }
@@ -113,12 +119,14 @@ public:
         news();
         if (!assembler.take(mt.pad, p, n, nowTicks())) return;
         palms.take(mt.pad, assembler.frame, typing);
+        rests.take(mt.pad, assembler.frame);
         track.take(assembler.frame, tell());
     }
     // the same for a pad whose reports are no HID reports
     void take(TouchFrame f) {
         news();
         palms.take(mt.pad, f, typing);
+        rests.take(mt.pad, f);
         if (on) track.take(f, tell());
         else if (alone) plain(f);
     }
@@ -160,6 +168,7 @@ public:
     void reset() {
         assembler.missing = 0;
         palms.reset();
+        rests.reset();
         track.reset(tell());
         if (alone && !on) plain(TouchFrame{});      // a button that is down goes up
     }
