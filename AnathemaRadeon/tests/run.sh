@@ -225,8 +225,9 @@ lines=$(grep -c "AnathemaRadeon: gate:" "$out/refused.log" || true)
 # eight threads fail the same way at the same time: each way is written down once
 twice=$(grep -o "gate: ioctl .* failed: .*" "$out/kinds.log" | sort | uniq -d)
 [ -z "$twice" ] || { echo "kinds.log: written down twice: $twice" >>"$out/kinds.log"; touch "$out/kinds.failed"; }
-# amdgpu does with Barcelo what it does with Cezanne: the same firmware, guard, power messages and register counts, line by line
-same() { sed -E 's/15e7|1638/ID/gI; s/Barcelo|Cezanne/CHIP/g; s/0x[0-9a-f]{9,}/ADDR/g' "$out/$1.log"; }
+# amdgpu does with Barcelo what it does with Cezanne: the same firmware, guard, power messages and register counts, line by line.
+# How many pictures the panel drew is how long the run took on the clock; none at all would still be a difference
+same() { sed -E 's/15e7|1638/ID/gI; s/Barcelo|Cezanne/CHIP/g; s/0x[0-9a-f]{9,}/ADDR/g; /^panel: /s/ frames=[1-9][0-9]* / frames=SOME /' "$out/$1.log"; }
 if ! grep -q 1002:15e7 "$out/barcelo.log" || ! diff <(same prog) <(same barcelo) >"$out/barcelo.diff"; then
   { echo "barcelo.log differs from prog.log by more than the chip's id and name:"; head -20 "$out/barcelo.diff"; } >>"$out/barcelo.log"; touch "$out/barcelo.failed"
 fi
