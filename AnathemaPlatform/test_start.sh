@@ -1,6 +1,6 @@
 #!/bin/bash
 # test_start.sh: test_start.cpp with AnathemaPlatform.cpp itself, then once more with a deliberate mistake for each cure:
-# every one has to be noticed. SRC=DIR: the driver in another folder (then without the mistakes)
+# every one has to be noticed. SRC=DIR: the driver in another folder (then without the mistakes); QUICK=1: without them too
 set -euo pipefail
 cd "$(dirname "$0")"
 S=$(cd "${SRC:-.}" && pwd); O=$(mktemp -d); trap 'rm -rf -- "$O"' EXIT
@@ -13,7 +13,7 @@ build() {       # the driver, the program
 }
 export ASAN_OPTIONS=detect_leaks=0
 build "$S/AnathemaPlatform.cpp" "$O/t"; timeout 60 "$O/t"
-[ -z "${SRC:-}" ] || exit 0
+[ -z "${SRC:-}${QUICK:-}" ] || exit 0
 while IFS= read -r line; do
     FROM="${line%% =>*}" TO="${line#*=>}" python3 -I -c 'import os,sys; s=open(sys.argv[1]).read(); f,t=(os.environ[k].replace("\\n","\n") for k in ("FROM","TO")); assert f in s, f; open(sys.argv[2],"w").write(s.replace(f,t,1))' "$S/AnathemaPlatform.cpp" "$O/wrong.cpp"
     build "$O/wrong.cpp" "$O/w"
