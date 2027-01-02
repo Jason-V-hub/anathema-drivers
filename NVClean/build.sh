@@ -149,6 +149,10 @@ cp "$O/NVClean" "$B/Contents/MacOS/"
 # ---- checks ----------------------------------------------------------------------------------------------------------
 # no build paths, user or host names in the binary
 "$HERE/tools/leakcheck.sh" "$O/NVClean" "$HERE/src" "$W/ogkm" "$HOME" "$W" || exit 1
+# the failure made on purpose (src/nvos/mailbox.c) is in test builds only
+if [ "${NVC_TEST_MAILBOX:-0}" = 1 ]; then want=1; else want=0; fi
+if grep -qaE 'nvc_testmailbox|TEST BUILD: the mailbox' "$B/Contents/MacOS/NVClean"; then found=1; else found=0; fi
+if [ $found != $want ]; then echo "the mailbox's failure on purpose: in the kext $found, expected $want" >&2; exit 1; fi
 if [ "${NVC_NO_FIRMWARE:-0}" = 1 ]; then
 	# nothing of NVIDIA's firmware may be in it: no embedded image (the names in the table are only the pins')
 	if grep -q incbin "$O/fw/firmware.s"; then

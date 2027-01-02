@@ -24,11 +24,11 @@ static int fewer, no_range;       /* so many large pieces and then none; no 54 M
 static int fragmented, empty, searches, aliases, dmas, refused;
 static NvU64 largest;                           /* fragmented: pages in the largest piece that can still be had, 0: none */
 static NvU64 clock;                             /* ns */
-enum { SEARCH_MS = 300 };                       /* what a search in vain costs */
+static int search_ms = 300;                     /* what a search in vain costs */
 static mk_dma *dma(NvU64 size, int contig, NvU64 align)
 {
     mk_dma *d;
-    if (contig && size > 4096) { searches++; if (fragmented && size / 4096 > largest) { clock += SEARCH_MS * 1000000ull; return NULL; } }
+    if (contig && size > 4096) { searches++; if (fragmented && size / 4096 > largest) { clock += search_ms * 1000000ull; return NULL; } }
     if (contig && fewer && size / 4096 == largest && !--fewer) largest /= 2;
     if (!contig && no_range && size / 4096 == 13733) { no_range = 0; refused++; return NULL; }
     if (empty || size / 4096 > room) { refused++; return NULL; }
@@ -146,7 +146,7 @@ static int fell_back(int n) { int i; for (i = 0; i < N; i++) if (fell[i] != (i =
 int pc_start(void) { return start(); }
 void pc_stop(void) { stop(); }
 void pc_bad(const char *what) { printf("pagescheck: FAILED %s (pageswake.cpp, %s)\n", what, now); fails++; }
-int pc_wake(void (*pause)(unsigned tried), unsigned *ms, int *starts);
+int pc_wake(void (*pause)(unsigned tried), unsigned *ms, int *starts); int pc_part(char what); void pc_anew(void);
 static NvU64 before;
 static void still(unsigned tried) { CHECK(taken + 1 >= before && taken <= before); }      /* a failed start leaves nothing and loses nothing */
 static void third(unsigned tried) { still(tried); if (tried == 2) room = ~0ull; }
@@ -187,13 +187,17 @@ int main(void)
         CHECK(taken == full + 13733); nvc_pages_keep(0); CHECK(taken == full && strstr(said, "given back: 13733 pages that only this start needed, 0 pages kept"));
         largest = 512;
     }
+    search_ms = 10;
     now = "another buffer, smaller, was given back since";
     { buf b; CHECK(get(&b, &(buf){ 2000, NV_MEMORY_CACHED, 4096, 0, 1 })); give_back(&b); }
     said[0] = 0; nvc_pages_keep(1); CHECK(strstr(said, "13733 pages laid ready for the wake in 27 pieces")); stop(); CHECK(start()); nvc_pages_keep(0); CHECK(taken == full);
     now = "smaller pieces before the sleep";
-    largest = 64; said[0] = 0; nvc_pages_keep(1); CHECK(strstr(said, "laid ready for the wake in 215 pieces")); stop(); largest = 0; CHECK(start()); nvc_pages_keep(0); CHECK(taken == full);
+    largest = 64; said[0] = 0; nvc_pages_keep(1); CHECK(strstr(said, "laid ready for the wake in 215 pieces, 30 ms; of 2048 KB and smaller: 0 0 0 215 0 0")); stop(); largest = 0; CHECK(start()); nvc_pages_keep(0); CHECK(taken == full);
     now = "the large pieces run out on the way";
-    largest = 512; fewer = 20; said[0] = 0; nvc_pages_keep(1); CHECK(strstr(said, "laid ready for the wake in 34 pieces")); stop(); CHECK(start()); nvc_pages_keep(0); CHECK(taken == full); fewer = 0;
+    largest = 512; fewer = 20; said[0] = 0; nvc_pages_keep(1); CHECK(strstr(said, "laid ready for the wake in 34 pieces") && strstr(said, "smaller: 20 14 0 0 0 0")); stop(); CHECK(start()); nvc_pages_keep(0); CHECK(taken == full); fewer = 0;
+    now = "no time before the sleep: given up after 100 ms, and what was found is given back";
+    largest = 512; fewer = 20; search_ms = 100; said[0] = 0; searches = 0; nvc_pages_keep(1); CHECK(taken == full && searches == 21 && strstr(said, "could not be laid ready") && strstr(said, "(10240 found, 100 ms, no more time)"));
+    fewer = 0; search_ms = 10; stop(); said[0] = 0; CHECK(start() && strstr(said, "in 13733 pieces")); nvc_pages_keep(0); CHECK(taken == full);
     now = "no pieces before the sleep: as without";
     largest = 8; said[0] = 0; searches = 0; nvc_pages_keep(1); CHECK(taken == full && searches <= 8 && strstr(said, "13733 pages could not be laid ready")); stop(); searches = 0;
     CHECK(start() && !searches && strstr(said, "in 13733 pieces")); nvc_pages_keep(0); CHECK(taken == full);
@@ -258,6 +262,23 @@ int main(void)
     }
     fresh();
 
+    search_ms = 10;
+    now = "what was laid aside comes back, however the sleep ends";
+#define BACK CHECK(taken == full && laid == returned && laid > was)
+    { NvU32 was = 0; int i2;
+      fresh(); pc_anew(); CHECK(start()); full = taken; fragmented = 1; largest = 512; laid = returned = 0; said[0] = 0;
+      CHECK(pc_part('d') && taken > 13733 && laid == 27 && !returned); CHECK(pc_part('u')); BACK; CHECK(strstr(said, "laid ready for wakes: 27 taken, 27 given back"));      /* an ordinary one */
+      was = laid; CHECK(pc_part('d') && !pc_part('d') && laid == was + 27); CHECK(pc_part('u')); BACK;      /* asked to sleep twice */
+      for (i2 = 0; i2 < 4; i2++) { was = laid; CHECK(pc_part('d')); CHECK(pc_part('u')); BACK; }            /* one after the other */
+      was = laid; nvc_pages_keep(1); CHECK(laid == was + 27); nvc_pages_keep(0); BACK;                      /* broken off before the card was stopped */
+      was = laid; CHECK(pc_part('d')); late = 1; CHECK(pc_part('u') && !late); BACK;                        /* the first of the wake's two tries fails */
+      was = laid; CHECK(pc_part('d')); late = 2; CHECK(!pc_part('u') && !pc_part('d') && pc_part('u')); BACK;       /* the wake fails; the next sleep finds the card stopped, and its wake lights it */
+      was = laid; CHECK(pc_part('d')); pc_part('e'); CHECK(!taken && laid == returned && laid == was + 27);  /* the driver is stopped while asleep */
+      CHECK(!pc_part('u') && !pc_part('d') && !taken && laid == was + 27);                                    /* a wake and a sleep after that */
+      pc_anew(); CHECK(start()); was = laid; CHECK(pc_part('d')); late = 2; CHECK(!pc_part('u') && taken); pc_part('e'); CHECK(!taken && laid == returned && laid > was);      /* and after a failed wake */
+      pc_anew(); CHECK(start()); was = laid; CHECK(pc_part('d')); late = 1; CHECK(!pc_part('l') && !taken && laid == returned && laid > was);      /* lost for good */
+      pc_anew(); fresh(); }
+    search_ms = 300;
     now = "the first start searches, and so does one after the card was lit again";
     fragmented = 1; __builtin_memset(fell, 0, sizeof(fell)); CHECK(get(&has[1], &wanted[1]) && searches == 2 && fell[1] == 1); fresh();
     CHECK(get(&has[1], &wanted[1]) && searches == 1 && !fell[1] && has[1].page_size == HUGE); fresh();

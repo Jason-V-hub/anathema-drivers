@@ -17,6 +17,7 @@ struct Card {
     void hold() { CHECK(!held); held = true; }
     void release() { CHECK(held && (shown || kept)); held = false; }
     void displayOff() { CHECK(held && started && shown && !asleep); shown = false; }
+    static void drop() {}
     void cardStop() { CHECK(held && started && !shown && !late); started = false; stops++; }
     bool answers() { if (awayFor > 0) return false; return there; }
     bool cardStart()

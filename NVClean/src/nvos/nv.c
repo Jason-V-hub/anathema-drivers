@@ -47,12 +47,13 @@ static nvc_alloc *alloc_new(NvU64 pages)
     return a;
 }
 
+static NvU32 laid, returned;      /* pieces taken for it and given back since the driver came: apart only while the machine sleeps or wakes */
 static void alloc_free(nvc_alloc *a)
 {
     NvU64 i;
     if (a->stage) mk_dma_free(a->stage);
     if (a->chunks) {
-        for (i = 0; i < a->nchunks; i++) if (a->chunks[i]) mk_dma_free(a->chunks[i]);
+        for (i = 0; i < a->nchunks; i++) if (a->chunks[i]) { mk_dma_free(a->chunks[i]); returned += a->apart; }
         mk_free(a->chunks, a->nchunks * sizeof(mk_dma *));
     }
     if (a->len) mk_free(a->len, a->nchunks * sizeof(NvU32));
@@ -117,30 +118,35 @@ static int waking(void)
 enum { PIECE_MAX = 512, PIECE_MIN = 16 };       /* pages: 2 MB, 64 KB */
 static struct { NvU64 pages; NvU32 cache; } gone;       /* the largest buffer RM gave back while the card ran: the next start asks for it again */
 
+enum { LAY_MS = 100 };          /* the going to sleep is made no longer than this by it: then the wake takes single pages, as without */
+
 static nvc_alloc *lay_ready(NvU64 pages, NvU32 cache)
 {
     const unsigned bits = nvc_the_dev && nvc_the_dev->dma_bits ? nvc_the_dev->dma_bits : 64;
     const NvU64 from = mk_now_ns();
     NvU64 at = 0, size = PIECE_MAX, used = 0, j;
+    NvU32 of[6] = { 0 }, k = 0, late = 0;     /* pieces of 2 MB, 1 MB ... 64 KB */
     nvc_alloc *a = alloc_new(pages);
     if (!a) return NULL;
     a->cache = cache; a->page_size = 4096; a->apart = 1;
     a->nchunks = (pages + PIECE_MIN - 1) / PIECE_MIN;
     a->chunks = mk_alloc(a->nchunks * sizeof(mk_dma *));
     a->len = mk_alloc(a->nchunks * sizeof(NvU32));
-    while (a->chunks && a->len && at < pages && size >= PIECE_MIN) {
+    while (a->chunks && a->len && at < pages && size >= PIECE_MIN && !(late = mk_now_ns() - from >= LAY_MS * 1000000ull)) {
         const NvU64 n = pages - at < size ? pages - at : size;
         mk_dma *d = mk_dma_alloc_aligned(n * 4096, size * 4096, mk_cache_of(cache), bits);
-        if (!d) { size /= 2; continue; }
+        if (!d) { size /= 2; k++; continue; }        /* nobody waits for memory here: what isn't there at once is asked for in half the size */
+        laid++; of[k]++;
         a->len[used] = (NvU32)n;
         a->chunks[used++] = d;
         for (j = 0; j < n; j++) a->phys[at++] = mk_dma_page(d, j);
     }
-    if (at == pages) mk_log("system memory: %llu pages laid ready for the wake in %llu pieces, %llu ms", (unsigned long long)pages, (unsigned long long)used,
-                            (unsigned long long)(mk_now_ns() - from) / 1000000);
+    if (at == pages) mk_log("system memory: %llu pages laid ready for the wake in %llu pieces, %llu ms; of 2048 KB and smaller: %u %u %u %u %u %u", (unsigned long long)pages,
+                            (unsigned long long)used, (unsigned long long)(mk_now_ns() - from) / 1000000, of[0], of[1], of[2], of[3], of[4], of[5]);
     else {
-        mk_log("system memory: %llu pages could not be laid ready for the wake (%llu found, %llu ms): it takes single pages", (unsigned long long)pages,
-               (unsigned long long)at, (unsigned long long)(mk_now_ns() - from) / 1000000);
+        mk_log("system memory: %llu pages could not be laid ready for the wake (%llu found, %llu ms%s): it takes single pages; of 2048 KB and smaller: %u %u %u %u %u %u",
+               (unsigned long long)pages, (unsigned long long)at, (unsigned long long)(mk_now_ns() - from) / 1000000, late ? ", no more time" : "",
+               of[0], of[1], of[2], of[3], of[4], of[5]);
         alloc_free(a);
         a = NULL;
     }
@@ -181,6 +187,7 @@ void nvc_pages_keep(int on)
         alloc_free(a);
         a = n;
     }
+    if (!on && laid) mk_log("system memory: pieces laid ready for wakes: %u taken, %u given back", laid, returned);
     /* RM itself gives the larger firmware buffer back as soon as the card has started: that one is no leftover of the sleep */
     if (used || unused) mk_log("system memory: given back: %llu pages that only this start needed, %llu pages kept over the sleep that it did not ask for",
                                (unsigned long long)used, (unsigned long long)unused);

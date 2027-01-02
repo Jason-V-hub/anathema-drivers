@@ -7,6 +7,7 @@ struct Io {
     void hold() {}
     void release() {}
     void displayOff() {}
+    static void drop() {}
     void cardStop() { mc_stop(); }
     bool answers() { return mc_answers(); }
     bool cardStart() { return mc_start(); }

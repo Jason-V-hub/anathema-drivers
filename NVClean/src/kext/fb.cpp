@@ -1297,7 +1297,7 @@ void NVCleanFB::stop(IOService *provider)
     if (s) card->stopped = true;
     if (s && s->cur != kBootMode) nvc_display_leave();    // plugWatch lets go of this object at once, or the kext could not be unloaded for a while
     if (s && card->gpu) { card->gpu->end(); card->gpu->detach(provider); OSSafeReleaseNULL(card->gpu); }
-    if (s) nvc_pages_keep(0);       // stopped while asleep, or after a wake that failed: no start comes that would take them
+    if (s) card->sleep.end();
     IOFramebuffer::stop(provider);
 }
 
@@ -1588,6 +1588,7 @@ struct SleepIo {
     void hold() { mk_screen_hold_asleep(); }
     void release() { mk_screen_release(); }
     void displayOff() { nvc_pages_keep(1); nvc_display_stop(); }
+    static void drop() { nvc_pages_keep(0); }
     void cardStop() { card->gpu->rest(); }
     bool looks() { if (nvc_mock_injected("pm_answer")) return false; const uint32_t v = keeps() ? nvc_card_peek(&card->desc) : nvc_card_look(&card->desc); return v != 0xffffffff && v == boot0; }
     // macOS gives a card up that was away when it wanted to write the addresses back, at this wake and all later ones

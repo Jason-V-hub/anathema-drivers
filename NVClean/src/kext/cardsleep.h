@@ -127,9 +127,14 @@ template <class Io> struct CardSleep {
         // no release: nothing may draw where no surface is
         if (io.mayRetry()) { state = kCardFailed; io.failed(); return false; }
         state = kCardLost;      // for good: later sleeps do nothing with the card, and the machine still sleeps and wakes
+        Io::drop();
         io.lost();
         return false;
     }
+
+    // The driver is stopped, perhaps while the machine sleeps or after a wake that failed: no start comes that takes what down() laid aside,
+    // and a sleep or a wake that macOS still announces does nothing with the card
+    void end() { state = kCardLost; Io::drop(); }
 
     // ms until later() is to be called again; 0: not any more
     unsigned pause() const
