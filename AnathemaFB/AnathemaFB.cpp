@@ -52,6 +52,7 @@ typedef uint32_t IOPMDriverAssertionLevel;
 #include "../shared/radeon_sleep.h"
 #include "../shared/xe_driver.h"
 #include "../shared/xe_twin.h"
+#include "../shared/twin_room.h"
 #include <sys/proc.h>
 
 // callers may be in an interrupt: no lock, each line takes its place with one atomic step. The last byte stays 0
@@ -385,7 +386,7 @@ static IOLock *gMarksLock;              // for gMarks and gIntelTwins, below: In
 // is stale: the Metal layer sees that at its next frame, writes the pages again and clears the twin. All guarded by gMarksLock.
 struct IntelTwin { uint32_t sid, stride; uint64_t off, need; IOMemoryDescriptor *md; bool stale; };
 struct IntelShown { uint32_t sid; uint64_t at; };
-static IntelTwin gIntelTwins[4];
+static IntelTwin gIntelTwins[kTwinPlaces];
 static IntelShown gIntelShown[8];       // the last surfaces shown in the screen's size: only these get a twin
 static uint32_t gIntelShownNext, gIntelTwinFailed;
 static bool gIntelTwinsOff;             // the display engine does not take them: none on this boot
@@ -2080,7 +2081,7 @@ IOReturn AnathemaFB::callPlatformFunction(const OSSymbol *name, bool wait, void 
 		uint64_t age = ~0ull;
 		for (auto &q : gIntelShown)
 			if (q.sid == req->sid) { absolutetime_to_nanoseconds(now - q.at, &age); break; }
-		const bool shown = age < 10000000000ull;
+		const bool room = twinRoom(gIntelTwins, gIntelShown, req->sid, now), shown = age < 10000000000ull;
 		IntelTwin *slot = nullptr, *empty = nullptr;
 		for (auto &q : gIntelTwins) {
 			if (q.sid == req->sid) slot = &q;
@@ -2091,7 +2092,7 @@ IOReturn AnathemaFB::callPlatformFunction(const OSSymbol *name, bool wait, void 
 			slot = nullptr;
 		} else if (op == 1 && usable) {
 			if (!shown) rc = kIOReturnNotReady;
-			else if (!slot && !(slot = empty)) rc = kIOReturnNoResources;
+			else if (!room || (!slot && !(slot = empty))) rc = kIOReturnNoResources;
 			else {
 				oldMd = slot->md;
 				req->md->retain();
@@ -2101,16 +2102,17 @@ IOReturn AnathemaFB::callPlatformFunction(const OSSymbol *name, bool wait, void 
 			rc = kIOReturnBadArgument;
 		}
 		if (!rc && usable)
-			req->state = (shown ? 1u : 0u) | (slot && !slot->stale && slot->md ? 2u : 0u);
+			req->state = (shown && room ? 1u : 0u) |     // without room: as if not shown, or every frame would be copied twice and asked for
+			              (slot && !slot->stale && slot->md ? 2u : 0u);
 		IOLockUnlock(gMarksLock);
 		if (oldMd) oldMd->release();
 		return rc;
 	}
 	if (name->isEqualTo("AnathemaFBSurfaceTwinDrop")) {
 		if (!shadow || !gMarksLock) return kIOReturnUnsupported;
-		IOMemoryDescriptor *drop[4] = {};
+		IOMemoryDescriptor *drop[kTwinPlaces] = {};
 		IOLockLock(gMarksLock);
-		for (int i = 0; i < 4; i++) {
+		for (uint32_t i = 0; i < kTwinPlaces; i++) {
 			if (!gIntelTwins[i].sid || (p1 && gIntelTwins[i].md != p1)) continue;
 			drop[i] = gIntelTwins[i].md;
 			gIntelTwins[i].md = nullptr;
