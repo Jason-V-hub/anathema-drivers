@@ -3633,8 +3633,9 @@ t_wait(void)
 			/* case 5, one program's jobs for both queues: 29 lies between what was measured, 40 s each at load 28 to 127: 21 to 24 % as it
 			 * is (9 runs), 31 to 37 % when jobs side by side aren't added up (13 runs). Shorter runs scatter more */
 			/* cases 1 and 2, jobs that never end: the first three may follow each other without a pause (FREE). In the first ten seconds that
-			 * is 35 to 38 % (20 runs of case 1), later it evens out: 24 to 25 % of 30 s. Undecided: this 50 is the bound of the rule with four */
-			CHECK(d.still <= ((c == 1 || c == 2) && secs < 30 ? 50u : c == 5 && secs >= 30 ? 29u : 35u));
+			 * is 35 to 38 % (66 runs of case 1, load 3 to 51). With a fourth (CEZ_NEW=3) it is 42 to 44 %, but 38 in 2 of 66: its fifth
+			 * hang begins just as the ten seconds end, and on a busy PC after them. Later it evens out: 24 to 25 % of 30 s */
+			CHECK(d.still <= ((c == 1 || c == 2) && secs < 30 ? 40u : c == 5 && secs >= 30 ? 29u : 35u));
 	}
 	xkpi_gate_close(desk.p.cl);
 }

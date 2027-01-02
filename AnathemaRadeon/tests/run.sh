@@ -192,6 +192,7 @@ for t in sleep sleepbusy sleepdesk sleephung sleepwait sleepdoor sleeplost sleep
 for t in sleeptwin offtwin; do for k in 0 1; do start $t$k CEZ_TWINS=$k "$P" sdma $t; done; done	# the same sleeps without and with pictures in the chip's memory
 for t in sleeptwo offtwo; do for k in 0 1 2 3 4; do start $t$k CEZ_K=$k "$P" sdma $t; done; done
 start killfine CEZ_FINE=1 "$P" sdma killnext
+start nottold "$out/chip/mistake-nottold" sdma killnext	# the job that hung is cut off and its program not told: must fail, below
 for k in 0 1 2 3 4 5; do start nonsense$k CEZ_K=$k "$P" sdma nonsense; done
 start holderwake "$P" sdma holderwake
 for t in wipeonce wipehang; do start $t "$P" sdma $t; done
@@ -214,6 +215,9 @@ start barcelo CEZ_DEVICE=15e7 "$P" sdma prog; start biosother CEZ_DEVICE=15e7 CE
 for t in fuzz work; do start $t CEZ_SEED=1 CEZ_CALLS=2000 "$P" sdma $t; done
 settle
 start waits CEZ_SECS=10 "$P" sdma wait	# measures waiting times: alone
+settle
+# a fourth hang without a pause costs the desktop too much: must fail, below. Red in 64 runs of 66 (cez_progs.c, t_wait): one bad run of three is enough
+start fourfree CEZ_NEW=3 CEZ_CASE=1 CEZ_SECS=10 bash -c 'for i in 1 2 3; do "$0" sdma wait || exit 1; done' "$P"
 settle
 for k in 1 2; do start endless30s$k CEZ_CASE=$k "$P" sdma wait; done	# the two whose first ten seconds say little
 # a new program after one, two others hung, or the same one twice: it goes at once. Every rule for it taken away once must fail: below
@@ -244,7 +248,7 @@ for n in nowipeleftover nowipeapart nowipeaparthung1 nowipeaparthung2 nowipeapar
   if [ -e "$out/$n.failed" ] && grep -q "524288 of 524288 words are the other's marks\|still runs: .* found: vector registers 131072 of" "$out/$n.log"; then rm "$out/$n.failed"; echo "ok      $n fails, as it must"
   else echo "$n.log: this run must find the other program's marks" >>"$out/$n.log"; touch "$out/$n.failed"; fi
 done
-for n in "nofirst FAILED.*after_hang.0. <= 1000" "nosecond FAILED.*after_hang.1. <= 1000" "heldlate FAILED.*after_hang.HANGS - 1. >= 1500" "neverheld FAILED.*after_hang.HANGS - 1. >= 1500" "notknown FAILED.*hung_for.1. >= 3000" \
+for n in "nofirst FAILED.*after_hang.0. <= 1000" "nosecond FAILED.*after_hang.1. <= 1000" "fourfree FAILED.*d.still <=" "nottold FAILED.*fine ? ran" "heldlate FAILED.*after_hang.HANGS - 1. >= 1500" "neverheld FAILED.*after_hang.HANGS - 1. >= 1500" "notknown FAILED.*hung_for.1. >= 3000" \
     "nowalkreach FAILED.*vm_faults" "reusealias FAILED.*hit == 0" "deskalways FAILED.*rest == UNITWORDS" "brimkept FAILED.*i < 100" "brimswap FAILED.*round for ever" "biosother Unable to locate a BIOS ROM" \
     "anyprogram FAILED.*FIND(2, VA(2)" "anyconnection FAILED.*FIND(0, VA(8)" "anybody FAILED.*== EPERM" "pastend FAILED.*VA(10), ROOM" "noreference fault at" "nofence FAILED.*n == 0" \
     "remembered FAILED.*tw_wrong(2" "remembereddead FAILED.*again) == ENOENT"; do

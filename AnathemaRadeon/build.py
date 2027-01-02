@@ -562,6 +562,8 @@ TWIN_MISTAKES = {
     'noreference': [('xkpi_gate.c', '				drm_gem_object_get(&bo->tbo.base);\n				*out = bo;', '				*out = bo;'),
                     ('xkpi_present.c', '	drm_gem_object_put(&t->bo->tbo.base);\n	kfree(t);', '	kfree(t);')],
     'nofence': [('xkpi_present.c', '	if (*fence != NULL)\n		dma_resv_add_fence(', '	if (0)\n		dma_resv_add_fence(')],
+    # a job that hung is cut off, and its program isn't told
+    'nottold': [('xkpi_sched.c', '		dma_fence_set_error(fence, -ENODATA);	/* the scheduler has', '		(void)0;	/* the scheduler has')],
     # the buffer found last is remembered by program and address
     'remembered': [('xkpi_gate.c', '	mutex_lock(&clients_lock);\n	list_for_each_entry(o, &clients, all) {\n		struct amdgpu_vm *vm',
                     '	static struct { struct amdgpu_bo *bo; uint64_t va, off; int pid; } last;\n\n'
