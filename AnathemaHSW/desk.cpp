@@ -195,19 +195,19 @@ static void tellSteps(const HswDesk &d, const IntelDesk &now, uint64_t t, const 
 	if (done) mk_log("desktop: %s", text);
 }
 
-// WindowServer `pid` gave up the display pipe itself before it was gone, on any of its screens
-static bool leftItself(int pid)
+// did WindowServer `pid` give up the display pipe itself before it was gone, on any of its screens?
+static IntelEnd endOf(int pid)
 {
 	IOService *fb[kHswScreens] = {};
-	bool is = false;
+	IntelEnd end = kIntelEndUnknown;
 	for (uint32_t i = 0, n = hswDeskScreens(fb); i < n; i++) {
 		OSObject *p = fb[i]->copyProperty(kIntelDeskLeft);
-		if (OSNumber *v = OSDynamicCast(OSNumber, p)) is |= v->unsigned32BitValue() == (UInt32)pid;
+		OSNumber *v = OSDynamicCast(OSNumber, p);
+		end = intelDeskEnd(end, v, v ? v->unsigned32BitValue() : 0, pid);
 		OSSafeReleaseNULL(p);
 		fb[i]->release();
 	}
-	mk_log("desktop: WindowServer %d is gone%s", pid, is ? ", it had given up the display pipe itself" : " without giving up the display pipe");
-	return is;
+	return end;
 }
 
 static void watch(void *)
@@ -215,6 +215,7 @@ static void watch(void *)
 	HswDesk d = {};
 	// AnathemaAccel starts on the chip now; WindowServer is let through when it is there
 	uint32_t ms = 0;
+	bool opened = false;
 	while (!pci->getProperty("AnathemaMetal") && ms < 15000 && !watchEnd) { IOSleep(50); ms += 50; }
 	if (pci->getProperty("AnathemaMetal")) pci->waitQuiet(5000000000ull);
 	else nvc_accel_mark_off(pci, nullptr);          // no accelerator of ours (no Metal wanted, another framebuffer): nothing against the chip
@@ -240,7 +241,16 @@ static void watch(void *)
 		const uint64_t t = mk_now_ns(), first = d.first;
 		const AccelJobs jobs = accelJobsUnpack(nvc_server_jobs());
 		const int was = d.openPid;
-		if (HGT_GEN == 8 && was && now.serverAt && now.pid != was) d.leftPid = leftItself(was) ? was : 0;
+		if (now.serverAt && !opened) {
+			opened = true;
+			if (endOf(0) == kIntelEndUnknown) mk_log("desktop: AnathemaFB is from another build, it doesn't tell a log out from a crash (no " kIntelDeskLeft ")");
+		}
+		if (was && now.serverAt && now.pid != was) {
+			const IntelEnd end = endOf(was);
+			d.leftPid = hswDeskLeft(end, was);
+			mk_log("desktop: WindowServer %d is gone%s", was, end == kIntelEndItself ? ", it had given up the display pipe itself" :
+			       end == kIntelEndGone ? " without giving up the display pipe" : ", nobody can tell how");
+		}
 		const HswDeskSays s = hswDeskLook(&d, now, t, jobs, handed, HGT_JOB_ALONE_MS);     // no job may take longer, not even one that nobody waits for
 		if (HGT_GEN == 8) tellSteps(d, now, t, jobs);
 		if (!first && d.first) mk_log("desktop: first picture %llu ms after WindowServer's open", (d.first - d.seen) / 1000000);

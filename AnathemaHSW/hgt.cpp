@@ -902,7 +902,7 @@ bool clearEU(Hgt *h, uint32_t tries)
 // A change of client is paid by whoever it is made for: a tiny job costs the others far more than it runs, and whoever sends many from many connections would always have had the least
 void charge(HgtProgram *p, uint64_t ns) { if (p) { p->used += ns; p->user->used += ns; } }
 
-void blame(Hgt *h, HgtUser *u, uint64_t ns);
+void blame(Hgt *h, HgtProgram *p, uint64_t ns);
 void wrongDir(Hgt *h, const HgtSpace *s)                    // every time: what there is to know about it
 {
 	const uint64_t t = h->ops.now(h->ops.ctx);
@@ -934,7 +934,7 @@ bool enter(Hgt *h, HgtSpace *s)
 			HgtSpace *out = h->cur;
 			const uint64_t now = h->ops.now(h->ops.ctx);
 			const bool again = !l.quiet && tooOften(out, now) == 3;
-			if (l.thread || again || (!l.saved && halfDone(h, out))) { h->st.endedFor++; out->dead = true; out->hangs++; blame(h, out->prog ? out->prog->user : nullptr, now - t); }
+			if (l.thread || again || (!l.saved && halfDone(h, out))) { h->st.endedFor++; out->dead = true; out->hangs++; blame(h, out->prog, now - t); }
 			else if (!l.came) { if (h->st.outKept++ < 20) LOG(h, "client %u goes on behind a reset, its registers %s", out->idx, l.saved ? "are saved" : "are those it last came with"); }
 			if (!l.came) { charge(out->prog, now - t); t = now; }        // not for whoever comes next
 		}
@@ -956,7 +956,7 @@ bool enter(Hgt *h, HgtSpace *s)
 #endif
 	if (other && !clearEU(h, 1)) {  // once more after a reset, then nobody gets the engine
 		if (h->lost) return false;
-		if (h->residue != HGT_NOBODY && !h->clearOdd && !quiet()) { LOG(h, "client %u (program %u) left something running", h->residue->idx, h->residue->owner.pid); h->residue->dead = true; h->residue->hangs++; blame(h, h->residue->prog ? h->residue->prog->user : nullptr, h->ops.now(h->ops.ctx) - t); }
+		if (h->residue != HGT_NOBODY && !h->clearOdd && !quiet()) { LOG(h, "client %u (program %u) left something running", h->residue->idx, h->residue->owner.pid); h->residue->dead = true; h->residue->hangs++; blame(h, h->residue->prog, h->ops.now(h->ops.ctx) - t); }
 		if (!reset(h, true)) return false;
 		for (uint32_t m = h->silences, i = 0; !clearEU(h, 4); m = h->silences) {
 			if (h->lost) return false;
@@ -1168,30 +1168,53 @@ void finish(Hgt *h, HgtJob &j)
 	j.s = nullptr;
 }
 
-// The account of a user (hgt.h, HGT_LOST_*)
-uint64_t lost(Hgt *h, HgtUser *u, uint64_t t)
+// What is on an account, of a program or a user, by now (hgt.h, HGT_LOST_*)
+template <class Account> uint64_t lost(Account *u, uint64_t t)
 {
 	const uint64_t n = (t - u->lostAt) / HGT_LOST_WEARS;
 	u->lost = n < u->lost ? u->lost - n : 0;
 	u->lostAt = u->lost ? u->lostAt + n * HGT_LOST_WEARS : t;
 	return u->lost;
 }
-void blame(Hgt *h, HgtUser *u, uint64_t ns)
+bool owes(HgtProgram *p, uint64_t t)
 {
-	if (!u || u->uid == HGT_DESKTOP) return;
-	const uint64_t was = lost(h, u, h->ops.now(h->ops.ctx));
-	u->lost = was + ns < HGT_LOST_MOST ? was + ns : HGT_LOST_MOST;
-	if (was <= HGT_LOST_FREE && u->lost > HGT_LOST_FREE) LOG(h, "user %u: others lost %llu ms to its programs' jobs: until some of it has worn off they are stopped sooner while others wait", u->uid, (unsigned long long)(u->lost / 1000000));
+	const bool a = lost(p->account, t) > HGT_LOST_FREE, u = lost(p->user, t) > 2 * HGT_LOST_FREE;
+	if (!a) p->account->spent = 0;
+	if (!u) p->user->spent = 0;
+	return a || u;
+}
+void blame(Hgt *h, HgtProgram *p, uint64_t ns)
+{
+	if (!p || p->who.uid == HGT_DESKTOP) return;
+	HgtAccount *a = p->account;
+	const uint64_t t = h->ops.now(h->ops.ctx), had = lost(a, t);
+	const bool was = owes(p, t);
+	a->lost = had + ns < HGT_LOST_FREE + HGT_LOST_OVER ? had + ns : HGT_LOST_FREE + HGT_LOST_OVER;
+	p->user->lost += a->lost - had;                         // what one program runs up in all never counts against the others
+	if (p->user->lost > 2 * HGT_LOST_FREE + HGT_LOST_OVER) p->user->lost = 2 * HGT_LOST_FREE + HGT_LOST_OVER;
+	if (!was && owes(p, t)) LOG(h, "program %u of user %u: others lost %llu ms to its jobs, %llu to all of the user's: until some of it has worn off they are stopped sooner while others wait", p->who.pid, p->who.uid, (unsigned long long)(a->lost / 1000000), (unsigned long long)(p->user->lost / 1000000));
 }
 // The longest that a job of this program is expected to take
-uint64_t expected(const Hgt *h, const HgtProgram *p, uint64_t t) { return p->ran && isLong(h, p, t) && 2 * p->longNs > HGT_USUAL_NS ? 2 * p->longNs : HGT_USUAL_NS; }
+uint64_t expected(const HgtProgram *p, uint64_t t)
+{
+	if (p->jobs && p->since < t) t = p->since;              // not forgotten while it waits for its turn
+	return p->account->knownUntil > t && 2 * p->account->knownNs > HGT_USUAL_NS ? 2 * p->account->knownNs : HGT_USUAL_NS;
+}
+// Only from a job's end: one that had to be stopped says nothing about how long the program's jobs take
+void endedBy(HgtProgram *p, uint64_t t, uint64_t took)
+{
+	if (took <= HGT_PICTURE_NS) return;
+	HgtAccount *a = p->account;
+	a->knownNs = took > a->knownNs || a->knownUntil <= t ? took : (a->knownNs * 3 + took) / 4;
+	a->knownUntil = t + HGT_LONG_FOR_NS;
+}
 // How long the job that runs may take while others wait
 uint64_t limit(Hgt *h, uint64_t t)
 {
 	const uint64_t most = h->jobMs * 1000000ull;
 	if (!h->cur || !h->cur->prog) return most;
-	if (lost(h, h->cur->prog->user, t) <= HGT_LOST_FREE) return most;
-	const uint64_t e = expected(h, h->cur->prog, t);
+	if (!owes(h->cur->prog, t)) return most;
+	const uint64_t e = h->cur->prog->account->spent >= HGT_SPENT_MOST || h->cur->prog->user->spent >= HGT_SPENT_MOST ? HGT_USUAL_NS : expected(h->cur->prog, t);
 	return e < most ? e : most;
 }
 
@@ -1206,7 +1229,7 @@ void putOut(Hgt *h, HgtSpace *s)
 	reset(h);
 }
 
-void hang(Hgt *h, const char *why)
+void hang(Hgt *h, const char *why, bool sooner = false)       // sooner: because of what it owes
 {
 	HgtSpace *s = h->cur;
 	const uint64_t t = h->ops.now(h->ops.ctx), waited = h->waitNs ? t - h->waitNs : 0;
@@ -1216,7 +1239,11 @@ void hang(Hgt *h, const char *why)
 	}
 	ranFor(h, s, t, t - h->startNs);
 	s->hangs++;
-	if (s->prog) blame(h, s->prog->user, waited);
+	if (s->prog && waited > HGT_USUAL_NS * 3 / 2 && owes(s->prog, t)) {
+		s->prog->account->spent += s->prog->account->lost > HGT_LOST_FREE;
+		s->prog->user->spent += s->prog->user->lost > 2 * HGT_LOST_FREE;
+	}
+	if (!sooner || (s->prog && lost(s->prog->account, t) <= HGT_LOST_FREE)) blame(h, s->prog, waited);      // or whoever takes a new program each time pays nothing
 	if (waited && s->prog && s->owner.uid != HGT_DESKTOP) { // whoever starts it anew at once waits until those with short jobs have had half a second
 		if (h->shortUntil < t + HGT_HOLD_NS) h->shortUntil = t + HGT_HOLD_NS;
 		h->strictUser = s->owner.uid; h->strictUntil = t + HGT_HOLD_NS;
@@ -1259,6 +1286,7 @@ void dropSpace(Hgt *h, HgtSpace *s)
 	if (s->prog && !--s->prog->refs) {                      // what it used counts for whoever comes after it, or one new program after the other would always have had the least
 		s->prog->user->floor += s->prog->used - s->prog->given;
 		s->prog->user->refs--;
+		s->prog->account->refs--;
 		*s->prog = HgtProgram{};
 	}
 	for (uint32_t i = 0; i < HGT_PTS; i++) drop(h, &s->pt[i]);
@@ -1653,9 +1681,10 @@ static void retire(Hgt *h)
 		h->silentNs = 0; h->again = 0;
 		const uint64_t t = h->ops.now(h->ops.ctx), took = t - h->startNs;
 		// longer than anybody could know, and others lost time to it
-		if (h->waitNs && j.s && j.s->prog && took > expected(h, j.s->prog, t)) { const uint64_t from = h->startNs > h->waitNs ? h->startNs : h->waitNs; if (t - from > HGT_USUAL_NS) blame(h, j.s->prog->user, t - from); }
+		if (h->waitNs && j.s && j.s->prog && took > expected(j.s->prog, t)) { const uint64_t from = h->startNs > h->waitNs ? h->startNs : h->waitNs; if (t - from > HGT_USUAL_NS) blame(h, j.s->prog, t - from); }
 		const uint64_t usual = j.s ? j.s->jobNs : 0;
 		ranFor(h, j.s, t, took);
+		if (j.s && j.s->prog) endedBy(j.s->prog, t, took);
 		if (j.s && j.progLen && !p.pieces) j.s->jobNs = usual;     // from `shut`: says nothing about its parts
 		if (j.s) learn(j.s, p.pieces, t, took);
 		h->startNs = t;
@@ -1680,8 +1709,8 @@ static void retire(Hgt *h)
 		if (!othersWait(h)) h->waitNs = 0; else if (!h->waitNs) h->waitNs = t;
 		const bool gone = h->cur && h->cur->leaving;
 		auto waited = [&](uint64_t from) { return h->waitNs ? t - (from > h->waitNs ? from : h->waitNs) : 0; };
-		if (waited(h->startNs) > limit(h, t)) { if (!gone && limit(h, t) < h->jobMs * 1000000ull) h->st.reined++; hang(h, gone ? "its program is gone" : "it ran too long"); }
-		else if (waited(h->issueNs) > h->jobMs * 1000000ull) hang(h, "what it had on the ring took too long");       // however many jobs that is: nobody waits for one after the other
+		if (waited(h->startNs) > limit(h, t)) { const bool sooner = limit(h, t) < h->jobMs * 1000000ull; h->st.reined += sooner && !gone; hang(h, gone ? "its program is gone" : "it ran too long", sooner); }
+		else if (waited(h->issueNs) > HGT_RING_MS * 1000000ull) hang(h, "what it had on the ring took too long");       // however many jobs that is: nobody waits for one after the other
 		else if (t - h->startNs > h->jobAloneMs * 1000000ull || (gone && t - (h->startNs > h->cur->leftNs ? h->startNs : h->cur->leftNs) > h->leaveMs * 1000000ull)) hang(h, gone ? "its program is gone" : "it ran too long");
 	} else h->waitNs = 0;
 }
@@ -1794,11 +1823,26 @@ static HgtUser *userOf(Hgt *h, const HgtOwner &o)          // nobody's programs 
 	HgtUser *u = nullptr;
 	for (HgtUser &x : h->user) if (o.pid && x.uid == o.uid && (x.refs || x.used || x.lost)) return &x;
 	const uint64_t t = h->ops.now(h->ops.ctx);
-	for (HgtUser &x : h->user) if (const uint64_t n = lost(h, &x, t); !x.refs && (!u || n < u->lost || (n == u->lost && x.used < u->used))) u = &x;     // there is one: no more users than connections
+	for (HgtUser &x : h->user) if (const uint64_t n = lost(&x, t); !x.refs && (!u || n < u->lost || (n == u->lost && x.used < u->used))) u = &x;     // there is one: no more users than connections
 	*u = HgtUser{};
 	u->uid = o.pid ? o.uid : HGT_ANY_USER;
 	u->lostAt = t;
 	return u;
+}
+
+static HgtAccount *accountOf(Hgt *h, const HgtOwner &o)
+{
+	HgtAccount *a = nullptr;
+	const uint64_t t = h->ops.now(h->ops.ctx);
+	for (HgtAccount &x : h->account) {
+		const uint64_t n = lost(&x, t);
+		if (o.pid && (x.refs || n) && x.who.pid && x.who.uid == o.uid && !__builtin_memcmp(x.who.code, o.code, sizeof o.code)) return &x;
+		if (!x.refs && (!a || n < a->lost)) a = &x;         // there is one: HGT_GONE more than programs
+	}
+	*a = HgtAccount{};
+	a->who = o;
+	a->lostAt = t;
+	return a;
 }
 
 int hgtMayOpen(Hgt *h, const HgtOwner &owner)
@@ -1844,7 +1888,7 @@ HgtSpace *hgtOpen(Hgt *h, int *err, const HgtOwner &owner)
 		h->taken = true;
 		h->only = owner;
 #endif
-		if (!p->refs) { p->user = userOf(h, owner); p->user->refs++; }
+		if (!p->refs) { p->user = userOf(h, owner); p->user->refs++; p->account = accountOf(h, owner); p->account->refs++; }
 		h->space[i].prog = p;
 		p->refs++;
 		return &h->space[i];

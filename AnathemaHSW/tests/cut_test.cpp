@@ -127,7 +127,7 @@ int main(int argc, char **)
 		a.put({MEDIA_CURBE_LOAD | 2, 0, 64, 0x800}); a.again(); a.again(); CHECK(at); a.go(); a.store(5, 5); a.go();
 		uint64_t count; const uint64_t worst = desk(r, b, [&] { return a.busy(); }, &count);
 		if (v) printf("  its fourth dispatch never ends: the other waits %lu ms at most, %lu dispatches ran, %lu jobs of the other, %lu hangs, %x\n", worst / MS, r.s.walks, count, r.h->st.hangs, a.data(5));
-		CHECK(worst > 2900 * MS && worst < 3200 * MS && a.s->dead && a.s->good == 0 && a.data(5) == 0 && r.s.walks == 4 && count > 3 && r.h->st.hangs == 1);
+		CHECK(worst > (HGT_JOB_MS - 100) * MS && worst < (HGT_JOB_MS + 200) * MS && a.s->dead && a.s->good == 0 && a.data(5) == 0 && r.s.walks == 4 && count > 3 && r.h->st.hangs == 1);
 	}
 	{   // memory taken back while a long job runs: the wait is for the dispatch that runs, not for the job
 		Rig r; Prog a(r, 501); a.spin(100000); for (int i = 1; i < 20; i++) a.again(); a.go(); for (int i = 0; i < 300; i++) r.tick();
