@@ -28,7 +28,8 @@ def run():
     r = subprocess.run([out + "/m"], capture_output=True, text=True, timeout=60)
     return "" if r.returncode == 0 else r.stdout.strip().split("\n")[-1]
 subprocess.check_call(["bash", "./console_wake_parts.sh", out])
-assert run() == "", "the unchanged driver fails"
+first = run()
+assert first == "", "the unchanged driver: " + first
 bad = 0
 for f, a, b in M:
     s = open(out + "/" + f).read()

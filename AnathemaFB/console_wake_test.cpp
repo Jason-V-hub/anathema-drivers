@@ -124,7 +124,7 @@ struct IOFramebuffer : IOService {
 	void removeProperty(const char *) {}
 };
 struct OSNumber : OSObject { uint32_t unsigned32BitValue() { return 0; } };
-#define kIntelDeskLeft "left"
+#include "../shared/intel_desk.h"
 struct AnathemaFB : IOFramebuffer {
 	FBHW hw;
 	Colours *colours = nullptr;
@@ -132,7 +132,7 @@ struct AnathemaFB : IOFramebuffer {
 	IOTimerEventSource *lightTimer = nullptr, *plugTimer = nullptr, *darkTimer = nullptr, *wakeLook = nullptr, *refreshTimer = nullptr;
 	bool poweredOff = false, displayOn = false, oldPicture = false, darkWake = false, flipsIn = false;
 	uint64_t darkAt = 0, deskAt = 0, darkWakeAt = 0;
-	uint32_t darkLooks = 0, darkLit = 0, wsaa = 0;
+	uint32_t darkLooks = 0, darkLit = 0, wsaa = 0, deskLeft = 0;
 	task_t deskTask = nullptr;
 	int deskPid = 0;
 	bool managed = true;
