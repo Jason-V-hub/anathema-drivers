@@ -1978,7 +1978,7 @@ void *xb_pages_alloc(size_t size, int contig, uint64_t max_phys, void **handle);
 void xb_pages_free(void *handle);
 uint64_t xb_vtophys(const void *va);
 
-enum { FR_W = 1920, FR_H = 1080, FR_WORDS = FR_W * FR_H, FR_PAGES = FR_WORDS / 1024 };	/* cez_host.c's panel */
+enum { FR_W = 1920, FR_H = 1200, FR_WORDS = FR_W * FR_H, FR_PAGES = FR_WORDS / 1024 };	/* the pretend panel's (cez_dcn.c); another size is refused */
 struct frame { uint32_t *p; void *mem, *bound; };
 
 static void
