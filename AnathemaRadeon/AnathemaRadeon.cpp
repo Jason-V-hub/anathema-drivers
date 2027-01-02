@@ -9,6 +9,7 @@
 #include <IOKit/pci/IOPCIDevice.h>
 #include "../shared/anx_off.h"
 #include "../shared/radeon_desk.h"
+#include "../shared/radeon_c8.h"
 #include <IOKit/IOWorkLoop.h>
 #include <IOKit/IOUserClient.h>
 #include <IOKit/IOLocks.h>
@@ -222,30 +223,10 @@ AnathemaRadeon::probe(IOService *provider, SInt32 *score)
 	if (strcmp(mode, "off") == 0 || anxOff("radeon"))
 		return NULL;
 #ifdef ANATHEMA_C8_DESKTOP
-	// Only the secondary XFX board with the full VRAM aperture in the lab guest.
 	uint32_t desktop = 0;
-	if (!pci || !PE_parse_boot_argn("c8desktop", &desktop, sizeof(desktop)) || desktop != 1 ||
-	    strcmp(mode, "sdma") || pci->getBusNumber() != 1 || pci->getDeviceNumber() || pci->getFunctionNumber() ||
-	    pci->configRead32(0) != 0x744c1002 || pci->configRead32(8) != 0x030000c8 ||
-	    pci->configRead32(0x2c) != 0x79011eae)
+	if (!PE_parse_boot_argn("c8desktop", &desktop, sizeof(desktop)) || desktop != 1 ||
+	    strcmp(mode, "sdma") || !radeonC8Board(pci))
 		return NULL;
-	// Changing the virtual display relocates BAR5. Match the PCI resources
-	// assigned to the card rather than the addresses from a previous boot.
-	const struct {
-		UInt8 reg;
-		uint64_t size;
-	} bars[] = {{0x10, 1ULL << 35}, {0x18, 1ULL << 28}, {0x24, 1ULL << 20}};
-	for (const auto &bar : bars) {
-		uint64_t addr = pci->configRead32(bar.reg);
-		if ((addr & 7) != (bar.reg == 0x24 ? 0u : 4u))
-			return NULL;
-		if (bar.reg != 0x24)
-			addr |= (uint64_t)pci->configRead32(bar.reg + 4) << 32;
-		addr &= ~15ULL;
-		IODeviceMemory *mem = pci->getDeviceMemoryWithRegister(bar.reg);
-		if (!addr || addr % bar.size || !mem || mem->getPhysicalAddress() != addr || mem->getLength() != bar.size)
-			return NULL;
-	}
 #endif
 	IOService *s = IOService::probe(provider, score);
 	uint32_t apps = xkpi_apps_default = ours;
@@ -268,11 +249,25 @@ AnathemaRadeon::start(IOService *provider)
 	}
 	device.pci = OSDynamicCast(IOPCIDevice, provider);
 #ifdef ANATHEMA_C8_DESKTOP
-	if (!device.pci || (device.pci->configRead16(kIOPCIConfigCommand) & ~2u))
+	// The XFX EFI display driver can leave bus mastering on at handoff.
+	// Quiesce it before the usual memory-only entry and let the native
+	// driver claim DMA in its normal initialization sequence.
+	const bool direct = radeonC8Display(0x1002, 0x744c);
+	uint16_t command = device.pci ? device.pci->configRead16(kIOPCIConfigCommand) : 0xffff;
+	if (direct) IOLog("AnathemaRadeon: XTX display handoff, PCI command %#x\n", command);
+	if (direct && (command == 6 || command == 4)) {
+		device.pci->IOPCIDevice::setBusMasterEnable(false);
+		command = device.pci->configRead16(kIOPCIConfigCommand);
+	}
+	if (command & ~2u) {
+		provider->setProperty(kRadeonDeskWait, false);
 		return false;
+	}
 	device.pci->IOPCIDevice::setMemoryEnable(true);
-	if (device.pci->configRead16(kIOPCIConfigCommand) != 2)
+	if (device.pci->configRead16(kIOPCIConfigCommand) != 2) {
+		provider->setProperty(kRadeonDeskWait, false);
 		return false;
+	}
 #endif
 	device.workLoop = IOWorkLoop::workLoop();
 	device.maps = OSArray::withCapacity(4);

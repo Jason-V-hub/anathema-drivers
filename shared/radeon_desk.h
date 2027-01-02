@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // What AnathemaRadeon (3D), AnathemaFB (screen) and AnathemaGA (accelerator) say to each other about one Radeon: properties on its PCI device.
 #pragma once
 #include <stdint.h>
@@ -21,9 +22,28 @@ static inline bool &radeonBarceloAsked() { static bool asked; return asked; }   
 #endif
 static inline bool radeonBarcelo(uint16_t vendor, uint16_t device) { return vendor == 0x1002 && device == 0x15e7; }
 // The laptop chips with DCN 2.1 whose screen AnathemaFB may take: Cezanne, and Barcelo when asked for
-static inline bool radeonPanelChip(uint16_t vendor, uint16_t device)
+static inline bool radeonLaptopPanel(uint16_t vendor, uint16_t device)
 {
 	return (vendor == 0x1002 && device == 0x1638) || (radeonBarcelo(vendor, device) && radeonBarceloAsked());
+}
+// The three drivers must agree on physical scanout. The usual Navi 31
+// guest has an independent virtual display and only uses the GPU for rendering.
+static inline bool radeonC8Display(uint16_t vendor, uint16_t device)
+{
+#if defined(KERNEL) && defined(ANATHEMA_C8_DESKTOP)
+	uint32_t guest = 0, dp = 0;
+	return vendor == 0x1002 && device == 0x744c &&
+	    PE_parse_boot_argn("c8desktop", &guest, sizeof(guest)) && guest == 1 &&
+	    PE_parse_boot_argn("c8dp", &dp, sizeof(dp)) && dp == 1;
+#else
+	(void)vendor;
+	(void)device;
+	return false;
+#endif
+}
+static inline bool radeonPanelChip(uint16_t vendor, uint16_t device)
+{
+	return radeonLaptopPanel(vendor, device) || radeonC8Display(vendor, device);
 }
 // What AnathemaRadeon's probe leaves alone even when radeon= names a stage
 static inline bool radeonLeftAlone(uint16_t vendor, uint16_t device) { return radeonBarcelo(vendor, device) && !radeonBarceloAsked(); }

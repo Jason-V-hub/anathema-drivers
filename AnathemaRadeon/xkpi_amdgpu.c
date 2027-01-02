@@ -87,6 +87,9 @@ extern int (*xkpi_testenv_hook)(const char *name);
 int xkpi_guard_setup(struct amdgpu_device *adev, struct pci_dev *pdev);
 int xkpi_guard_check(const char *when);
 int xkpi_guard_verify(struct amdgpu_device *adev);
+#ifdef ANATHEMA_C8_DESKTOP
+void xkpi_c8_display_online(struct amdgpu_device *adev);
+#endif
 int xkpi_guard_screens(uint64_t *off, uint64_t *room);
 
 /* For the desktop, once the stage is over (AnathemaRadeon.cpp): bit 0, the panel's hidden screens are set aside and the
@@ -358,6 +361,17 @@ xkpi_main(void *dev, const char *mode)
 		xkpi_steps_end();
 		return (r);
 	}
+#ifdef ANATHEMA_C8_DESKTOP
+	/* Keep the firmware's AC/DC notification, default OD setup and other
+	 * late SMU work ahead of the display client's clock votes. Only a
+	 * successful, resident SDMA stage can inherit a real display. */
+	if (!unload && xkpi_chip->gc == XKPI_GC110 && !strcmp(name, "sdma")) {
+		struct pci_dev *pdev = xkpi_pci_attached();
+		struct drm_device *ddev = pdev != NULL ? pci_get_drvdata(pdev) : NULL;
+		if (ddev != NULL)
+			xkpi_c8_display_online(drm_to_adev(ddev));
+	}
+#endif
 	pause("radeon", 3 * hz);	/* amdgpu's delayed init work runs the IB tests after 2 s */
 	xkpi_trace_end();
 	screens_kept = picture_whole = gate_open = 0;

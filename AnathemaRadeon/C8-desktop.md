@@ -6,7 +6,7 @@ on a physical Navi 31 in a disposable Anthem 0.3.0 guest. One XFX board
 was measured, 1002:744c rev c8, subsystem 1eae:7901 at guest 01:00.0.
 The host used its separate Radeon 610M for the Fedora desktop.
 
-## What ran
+## First run with virtual output
 
 The normal AnathemaRadeon application path ran with DC disabled, DCN 3.2
 display observation, IH6, PSP, SMU, GFX11, SDMA6 and MES. The kernel
@@ -24,8 +24,8 @@ graphics jobs and zero jobs on dedicated compute queues.
 For the desktop, AnathemaMetal loaded a bundle containing only
 `libvulkan_radeon.dylib`. AnathemaFB used a 2D VirtIO display with
 VIRGL off, zero capsets and host GL disabled. The XTX rendered the
-desktop. The VM window showed the result. Physical XTX outputs, direct
-scanout and bare-metal operation remain unverified.
+desktop. The VM window showed the result. The physical display run is
+described below. Both runs used a guest.
 
 | Sample | WindowServer PID | Graphics jobs | Accumulated GPU time |
 | --- | ---: | ---: | ---: |
@@ -54,8 +54,8 @@ engine revision `9d982f3` of the 0.2.0 tree, matching AnathemaFB,
 AnathemaAccel and Metal sources, IOPresentment enabled and the
 `user/build-radv.sh` driver in the bundle's `Contents/Resources/Vulkan/lib`.
 The Metal source mark was `84ce938e2e234028`. Use the mark produced
-by the matching build. Only the latest desktop run used these options
-together.
+by the matching build. These were the desktop options for
+the virtual display.
 
 ```text
 radeon=sdma radeonapps=1 radeonpresent=0 c8desktop=1 radeonprograms=1 anvgpu3d=0 anametal=2 anaiop=1
@@ -64,6 +64,76 @@ radeon=sdma radeonapps=1 radeonpresent=0 c8desktop=1 radeonprograms=1 anvgpu3d=0
 The existing `radeonapps=1` access policy stands. Per-program reporting
 is for an isolated measurement session and exposes job counts and PIDs
 in the registry. Omit `radeonprograms=1` for ordinary use.
+
+## Physical DisplayPort on the XFX board
+
+On 2 January 2027, a second disposable guest used the XTX as its only
+display adapter. The user saw a working desktop on a monitor connected
+by a DisplayPort to HDMI cable. Fedora stayed on the 610M. A separate
+monitor on the motherboard is important for recovery.
+
+The firmware offered 2560×1440 and the lab loader explicitly selected
+1920×1080. The display controller scaled the linear 1920×1080 image
+(7,680 bytes per row) to 2560×1440 at about 60 Hz. Anathema offered
+only that one desktop size. Native 1440p rendering and 144 Hz are
+unverified. The driver inherits an already trained link and routing.
+There is no new link training, connector selection or mode setting.
+
+| Observation | Result |
+| --- | --- |
+| State after the SMU finished late initialization | DCF, DPP and DISP each measured 145,762 kHz |
+| After the display clock request | All three measured 260,606 kHz, with the original timing |
+| Timing generator 0 | 183 frames in 3,040,322 µs, about 60.19 Hz |
+| First aligned observation | WindowServer PID 151, 2,972 graphics jobs and 484 framebuffer presentations |
+| Later observation with input working | Same PID, 73,884 graphics jobs, 15,540 presentations, zero hung jobs and zero resets |
+
+The timing generator measures refresh. It cannot tell how often the
+desktop produced new frames. The XTX rendered through Metal and RADV.
+With `radeonpresent=0`, the CPU copied the final image to VRAM and
+the driver flipped the scanout surface. The copy counter for the GPU
+remained zero. The final sample recorded 139,152,162 µs in CPU copies,
+about 8.95 ms per presented frame. Both SDMA rings reported ready.
+
+### Reproduction and limits
+
+Build AnathemaRadeon, AnathemaFB and AnathemaAccel from the same checkout.
+Export both variables for all three builds and rebuild the Metal bundle
+from that tree. The build script itself contributes to the Metal mark.
+
+```sh
+export RADEON_CHIPS=navi31_c8 RADEON_C8_DESKTOP=1
+```
+
+Use the desktop arguments above plus `c8dp=1 c8clocks=1`. The measured
+guest placed the XFX at 01:00.0 with its 32 GiB BAR and no virtual GPU.
+The driver reserves the firmware image and three additional surfaces.
+It requests minimum display clocks only after successful driver attachment
+on the matching board, firmware, memory layout, stream and timing. Check
+the console for the GOP selection, SMU result, clock response and SDMA
+stage. Compare the WindowServer PID, `AnathemaRadeonPrograms` and
+`AnathemaRadeonFlips` over time, and check the physical picture too.
+
+* Initially the desktop wrapped even with a clean display error count.
+  Turning just the monitor off and on aligned it. A separate experimental
+  stream restart once left the display black. Its revised version did
+  not trigger on the successful run. That experiment is excluded here.
+* An earlier clock request during startup preceded a power notification
+  timeout and the host became unresponsive. The version here waits until
+  after attachment. Save host work before testing. Twice, VFIO lost the
+  PCIe link at guest shutdown. Recovery required a full host power-off.
+* A moving window disappeared on the physical display and in a separate
+  guest using standard VGA without the XTX. Rebuilding only WindowManager
+  locally with m27aot from engine `9d982f3` corrected it. The original
+  translator lacked the newer SkyLight transform signatures. In the VGA
+  comparison, 120 of 126 moving-window samples lost most of the window
+  area with the original build. All 210 samples with the rebuild retained
+  the window. Restoring the original reproduced the fault. The user also
+  confirmed the fix on the physical display. This is a separate guest
+  application change. Dock and Finder crashes were observed as well.
+* The lab image used the original matched accelerator and Metal mark
+  `84ce938e2e234028`. The build scripts here yield `ead3a3c7748ce54f`
+  on the same engine sources. The submitted combination was compiled
+  and linked separately. It has not had a fresh hardware boot.
 
 ## Findings during bring-up
 
