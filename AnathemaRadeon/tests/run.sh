@@ -130,9 +130,13 @@ start() {
   cez "$@" &
   runs+=("$1")
 }
+# This case times a desktop job beside competing shader jobs in its own
+# simulator. Run it before the other simulators compete for the same CPUs.
+runs+=(price)
+cez price "$P" sdma price
 for s in discovery selftest; do start $s "$P" $s; done
 start nofirmware env -u XB_FIRMWARE_DIR "$P" gmc
-for t in prog spaces compute register stray again reggfx regcomp straygfx straycomp alias closed length endless stubborn stuck double killnext killcomp killboth toldgfx toldcomp toldlong toldfull queue lost exit exitlate exitlive exitpair outlate counts hog vmid reach regread leftover apart seen aparthung1 aparthung2 aparthung3 aparthung4 died price wiped flood maps scatter changes brim crowd mem refused kinds range; do
+for t in prog spaces compute register stray again reggfx regcomp straygfx straycomp alias closed length endless stubborn stuck double killnext killcomp killboth toldgfx toldcomp toldlong toldfull queue lost exit exitlate exitlive exitpair outlate counts hog vmid reach regread leftover apart seen aparthung1 aparthung2 aparthung3 aparthung4 died wiped flood maps scatter changes brim crowd mem refused kinds range; do
   start $t "$P" sdma $t
 done
 # the PC's sleep: the chip keeps its power, or loses it (off)
@@ -222,6 +226,7 @@ for n in "${runs[@]}"; do
   [ -e "$out/$n.failed" ] || continue
   bad=1
   echo "---- $n"
+  if [ "$n" = price ]; then grep -E '^price:|FAILED' "$out/$n.log" || true; fi
   tail -30 "$out/$n.log"
 done
 [ $bad = 0 ] || exit 1
