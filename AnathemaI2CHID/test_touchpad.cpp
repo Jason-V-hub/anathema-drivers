@@ -348,6 +348,47 @@ static void sizes() {
     assert(p[4] == 47 && p[5] == 42 && p[6] == 22 && p[3] >> 5 == 5);
 }
 
+// a descriptor as limits() makes it, but with another range and another size (0.1 mm, 0: none given) for y
+static Touchpad padOf(int toX, int toY, int wide, int high) {
+    uint8_t d[256];
+    size_t n = limits(d, 0, toX, 0, wide, 14, wide ? 0x11 : 0);
+    uint8_t *y = (uint8_t *)memmem(d, n, "\x09\x31\x81\x02", 4);
+    const uint8_t own[] = {0x27, (uint8_t)toY, (uint8_t)(toY >> 8), 0, 0, 0x47, (uint8_t)high, (uint8_t)(high >> 8), 0, 0};
+    memmove(y + sizeof(own), y, (size_t)(d + n - y));
+    memcpy(y, own, sizeof(own));
+    Touchpad t;
+    assert(touchpad_parse(d, n + sizeof(own), &t) && t.maxX == toX && t.maxY == toY);
+    return t;
+}
+/* Place in = place out, in mm from the front edge: macOS takes y 0 for 50 mm above it and judges thumbs and palms by that. The
+ * scale is the one of a Magic Trackpad 2's sensor on its surface (0.92, from 1.7 mm beyond the edge), so the places agree to 3 mm in the front 15 mm */
+static void heights(const Touchpad &cirque) {
+    const Touchpad pads[] = {
+        padOf(1300, 680, 650, 340),                         // a netbook's, 65 x 34 mm
+        cirque,                                             // 133 x 78 mm
+        padOf(3000, 2000, 1500, 1000),                      // a large one, 150 x 100 mm
+        padOf(2000, 1100, 0, 0),                            // one that doesn't say: taken for 105 x 57.75 mm
+    };
+    assert(pads[0].width == 6500 && pads[0].height == 3400 && pads[2].height == 10000 && pads[3].width == 10500 && pads[3].height == 5775);
+    bool good = true;
+    for (const Touchpad &t : pads) {
+        AppleTrackpad m;
+        m.pad = t;
+        uint8_t d9[AppleTrackpad::kFeatureMax];
+        assert(m.feature(0xd9, d9) == 17);
+        for (int mm = 0; mm <= 30; mm += 5) {
+            AppleTrackpad::Reports r;
+            const int y = t.maxY - (int)((int64_t)(t.maxY - t.minY) * mm * 100 / (int64_t)t.height);
+            m.convert(frameOf({{0, t.maxX / 2, y}}, 1000 + 8 * mm), r);
+            const double out = finger(r, r.count - 1, 0).y * .02 + 50;
+            const double want = (AppleTrackpad::s16(d9 + 11) + mm * 100. * (AppleTrackpad::s16(d9 + 15) - AppleTrackpad::s16(d9 + 11)) / t.height) / 100;
+            if (out - want > .05 || want - out > .05 || (mm <= 15 && (out - mm > 3 || mm - out > 3)))
+                fprintf(stderr, "a pad %.1f mm high: a finger %d mm from the front edge is told %.1f mm from it\n", t.height / 100., mm, out), good = false;
+        }
+    }
+    assert(good);
+}
+
 int main() {
     sizes();
     uint8_t d[1024], p[20], out[80];
@@ -355,6 +396,7 @@ int main() {
     Touchpad t;
     assert(touchpad_parse(d, n, &t));
     assert(t.report == 1 && t.bytes == 20 && t.slots == 3 && t.maxX == 3141 && t.maxY == 1842 && t.width == 13300 && t.height == 7800);
+    heights(t);
     assert(t.slot[1].x.bit == 8 * 7 && t.scan.bit == 8 * 16 && t.count.bit == 8 * 18 && t.button.bit == 8 * 19 && t.button.size == 1);
     // cut off anywhere it is refused or harmless, never read beyond the end
     for (size_t k = 0; k < n; k++) { uint8_t *c = new uint8_t[k ? k : 1]; memcpy(c, d, k); Touchpad u; touchpad_parse(c, k, &u); delete[] c; }
@@ -422,16 +464,17 @@ int main() {
         assert(b.take(t, p, 20, 0) && b.frame.count == 4 && b.frame.button && b.frame.finger[3].tip == !up);
     }
 
-    // the corners are the sensor's, up is positive, 13 bits are enough, 1 mm is 50 counts
+    // the corners are the sensor's, up is positive, 50 mm from the front edge are 0, 13 bits are enough, 1 mm is 50 counts
     AppleTrackpad m;
     m.pad = t;
-    assert(m.unitsX(0) == -3135 && m.unitsX(3141) == 3354 && m.unitsY(0) == 1827 && m.unitsY(1842) == -1750);
+    assert(m.unitsX(0) == -3135 && m.unitsX(3141) == 3354 && m.unitsY(0) == 1017 && m.unitsY(1842) == -2561);
     assert(m.unitsX(-5) == m.unitsX(0) && m.unitsX(9999) == m.unitsX(3141));
 
     // the feature reports of a real one, for its size
     m.pad.width = AppleTrackpad::kWidth; m.pad.height = AppleTrackpad::kHeight;
     const uint8_t d9[] = {0xd9, 0xf0, 0x3c, 0, 0, 0x20, 0x2b, 0, 0, 0x44, 0xe3, 0x52, 0xff, 0xbd, 0x1e, 0xe4, 0x26};
     assert(m.feature(0xd9, out) == 17 && !memcmp(out, d9, 17));
+    assert(m.unitsY(0) == 2478 && m.unitsY(1842) == -2587);     // as far as its own fingers reach
     assert(m.feature(0xdb, out) == 2 + 6 * 2 + 2 + 13 + 16 + 7 + 17 + 5 && out[0] == 0xdb && out[2] == 2 && out[4] == 0xd1);
     assert(!m.feature(0x55, out) && m.answer(0xd9, out) == 5 && out[1] == 0xd9 && out[3] == 16);
     m.pad = t;
@@ -447,9 +490,9 @@ int main() {
     feed({{1, 1570, 921}}, 1080);
     assert(r.count == 1 && r.length[0] == 21 && r.bytes[0][0] == 2 && r.bytes[0][7] == 3 && r.bytes[0][8] == 0x31);
     F f = finger(r, 0, 0);
-    assert(f.state == 3 && f.id == 2 && f.type == 3 && f.x > 100 && f.x < 115 && f.y > 30 && f.y < 45);
+    assert(f.state == 3 && f.id == 2 && f.type == 3 && f.x > 100 && f.x < 115 && f.y > -780 && f.y < -765);
     feed({{1, 1670, 821}}, 1160); f = finger(r, 0, 0);
-    assert(r.count == 1 && f.state == 4 && f.x > 300 && f.y > 220);
+    assert(r.count == 1 && f.state == 4 && f.x > 300 && f.y > -590);
     feed({{1, 1670, 821, false}}, 1240);                   // the pad says so with the tip switch off
     assert(r.count == 3 && finger(r, 0, 0).state == 7 && finger(r, 1, 0).state == 0 && fingers(r, 2) == 0 && r.bytes[2][7] == 2);
     feed({}, 1320); assert(!r.count);

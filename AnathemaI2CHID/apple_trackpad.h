@@ -20,7 +20,6 @@ struct AppleTrackpad {
     enum : uint8_t { kInactive = 0, kStart = 3, kActive = 4, kStop = 7 };    // near = 2, transition = 1, contact = 4
     // a Magic Trackpad 2: its surface, and the rectangle its sensor covers of it, in 0.01 mm. A finger's place is in 0.02 mm
     enum : int { kWidth = 15600, kHeight = 11040, kLeft = -7356, kRight = 7869, kBottom = -174, kTop = 9956,
-                 kFingerBottom = -4956, kFingerTop = 5174,
                  kMiddle = 2500 };                                       // macOS takes a finger's y 0 for 50 mm above the edge, whatever the size
     enum : uint16_t { kVendor = 0x5ac, kProduct = 0x340 };                   // "Trackpad Intel MT2" of AppleTopCaseDriverV2
     enum : uint32_t { kLongestGap = 2000 };                                  // 200 ms in 100 us ticks
@@ -174,14 +173,16 @@ struct AppleTrackpad {
         return learned = true;
     }
 
-    // ---- fingers: the pad's edges are the sensor's. A pad that said what it is: its places as they are
+    /* ---- fingers: the pad's edges are the sensor's. A pad that said what it is: its places as they are
+     * The height is counted from the front edge, not from the middle of the pad: scaled with the pad it told macOS that every finger on a
+     * pad 70 mm high is 17 mm further up than it is, and a thumb or a palm resting at the edge was then a finger like any other */
     static int between(int v, int from, int to, int low, int high) {
         v = v < from ? from : v > to ? to : v;
         return low + (int)((int64_t)(v - from) * (high - low) / (to - from));
     }
     static int limit(int v) { return v < -4095 ? -4095 : v > 4095 ? 4095 : v; }     // 13 bits
     int unitsX(int x) const { return learned ? limit(x / 2) : limit(between(x, pad.minX, pad.maxX, wide(kLeft) / 2, wide(kRight) / 2)); }
-    int unitsY(int y) const { return learned ? limit((pad.minY + pad.maxY - y) / 2 - kMiddle) : limit(between(y, pad.minY, pad.maxY, high(kFingerTop) / 2, high(kFingerBottom) / 2)); }
+    int unitsY(int y) const { return learned ? limit((pad.minY + pad.maxY - y) / 2 - kMiddle) : limit(between(y, pad.minY, pad.maxY, high(kTop) / 2 - kMiddle, high(kBottom) / 2 - kMiddle)); }
 
     struct Finger { uint8_t id, state; int16_t x, y; uint8_t wide, across; };    // wide 0: the pad tells no size
 

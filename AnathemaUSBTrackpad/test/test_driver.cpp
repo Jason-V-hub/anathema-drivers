@@ -256,6 +256,9 @@ int main(int argc, char **argv) {
         CHECK(good.learned && good.db == word && good.asked == 3);
         CHECK(good.x == -500 && good.y == 500 - 2500 && good.x2 == 1500 && good.y2 == 3000 - 2500);      // 0.02 mm; macOS adds 50 mm to y
         CHECK(!none.learned && none.asked == 1 && none.db.size() == 74);
+        auto near = [](int u, int v) { return u - v <= 100 && v - u <= 100; };      // 2 mm
+        printf("  without an answer: 10.0 and 60.0 mm from the front edge are told as %.1f and %.1f\n", none.y * .02 + 50, none.y2 * .02 + 50);
+        CHECK(near(none.x, good.x) && near(none.y, good.y) && near(none.x2, good.x2) && near(none.y2, good.y2));
         auto usual = [&](const Told &t) { return !t.learned && t.db == none.db && t.x == none.x && t.y == none.y && t.x2 == none.x2 && t.y2 == none.y2; };
         for (int n = 0; n < (int)word.size(); n++) { CHECK(usual(told(word, n))); auto w = word; w.resize(n); if (n) CHECK(n == (int)word.size() - 7 ? told(w).learned : usual(told(w))); }     // cut off on the way, and short from the start (7F, the last, isn't needed)
         { const Told t = told(word, -1, true); CHECK(usual(t) && t.ms <= 500); }        // it never answers: macOS isn't kept waiting

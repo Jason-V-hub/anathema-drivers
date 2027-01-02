@@ -48,7 +48,8 @@ M = [
 # the same in the part it shares with the I2C touchpad, on a copy
 H = [
  ('places stretched although the pad said its size', 'learned ? limit(x / 2) : ', ''),
- ('a finger 17 mm too high', 'learned ? limit((pad.minY + pad.maxY - y) / 2 - kMiddle) : ', ''),
+ ('heights stretched although the pad said its size', 'learned ? limit((pad.minY + pad.maxY - y) / 2 - kMiddle) : ', ''),
+ ('a finger 17 mm too high where the pad said nothing', 'high(kTop) / 2 - kMiddle, high(kBottom) / 2 - kMiddle', 'high(5174) / 2, high(-4956) / 2'),
  ('a part beyond the end', 'if (!len || len > n - at) return false;', 'if (!len) return false;'),
  ('a part that is too long', 'len > kPartMost || ', ''),
  ('a part twice', ' || partLength[k])', ')'),
