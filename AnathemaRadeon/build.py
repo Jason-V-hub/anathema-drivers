@@ -9,6 +9,7 @@
 #       FBSD_SYS  freebsd-src/sys (sparse is enough, see README.md)
 #       SDK       a macOS SDK with Kernel.framework's headers (tools/m27/kext/fetch_kernel_headers.py), or
 #       XNU       xnu source tree, IOKIT_HEADERS directory containing IOKit/pci/IOPCIDevice.h
+#       RADEON_CHIPS=granite_610m   dedicated 1002:13c0 build (see Granite-610M.md)
 #       RADEON_CHIPS=navi31_c8   opt-in signed firmware and SDMA6 queues (see sdma6/README.md)
 #       RADEON_C8_LOCAL=1   firmware-free XTX experiment in a dedicated OUT (see C8.md)
 #       JOBS      parallel compiles (default: all CPUs)
