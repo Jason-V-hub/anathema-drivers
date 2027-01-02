@@ -8,6 +8,8 @@
 #include <unistd.h>
 #include <atomic>
 #include <thread>
+static thread_local char threadMark;
+static void *current_thread() { return &threadMark; }
 #if __has_include("irq_client.h")
 #include "irq_client.h"
 #include "../shared/mirror_end.h"
@@ -53,10 +55,11 @@ static void kitDelete(void *p) { CHECK(!spinLock); free(p); }
 enum { kIOFBUserRequestProbe = 1, kIOReturnNotFound = (int)0xe00002f0 };
 #define OSSafeReleaseNULL(x) ((x) = nullptr)
 static void IODelay(unsigned us) { usleep(us); }
-static void IOSleep(unsigned) {}
+static std::atomic<int> napped;
+static void IOSleep(unsigned ms) { if (ms == 1) { napped++; usleep(1000); } }     // the wait for a listener's call; nothing else waits here
 static uint64_t mach_absolute_time() { return 1; }
 
-struct OSObject {};
+struct OSObject { int kept = 0; void retain() { kept++; } };
 struct IOService : OSObject { virtual IOReturn requestProbe(IOOptionBits) { return kIOReturnUnsupported; } };
 typedef void (*IOFBInterruptProc)(OSObject *, void *);
 struct IOInterruptEventSource {};
@@ -461,6 +464,92 @@ static void testClient()
 	end = true;
 	chip.join();
 	CHECK(deadCalls == 0);
+}
+
+// a listener's call that hangs about until it is let go (its thread is off the CPU), or that takes itself off the list
+struct Slow : OSObject {
+	AnathemaFB *fb = nullptr;
+	void *volatile ref = nullptr;
+	std::atomic<int> in{0}, out{0}, back{0};
+	std::atomic<bool> hold{false}, self{false};
+};
+static void slow(OSObject *t, void *)
+{
+	Slow *l = (Slow *)t;
+	l->in++;
+	if (l->self.exchange(false)) { CHECK(l->fb->unregisterInterrupt(l->ref) == kIOReturnSuccess); l->back++; }
+	else while (l->hold) usleep(100);
+	l->out++;
+}
+
+static void testSlowListener()
+{
+	// vblank from the chip, hot plug from a thread, each in the middle of a call when the driver ends; then the same with the
+	// display off and the machine asleep before. Nobody may be in the listener once it is let go
+	for (int asleep = 0; asleep < 2; asleep++) for (int type = 0; type < 2; type++) {
+		AnathemaFB fb;
+		Slow l;
+		IOFilterInterruptEventSource src;
+		fb.irqSource = &src;
+		fb.hw.kind = type ? kFBSvga : kFBIntelHSW;
+		void *ref = nullptr;
+		CHECK(fb.registerForInterruptType(type ? kIOFBConnectInterruptType : kIOFBVBLInterruptType, slow, &l, nullptr, &ref) == kIOReturnSuccess);
+		l.hold = true;
+		std::atomic<bool> end{false};
+		std::thread caller([&] { do if (type) fb.monitorBack(); else AnathemaFB::irqFilter(&fb, nullptr); while (!end); });
+		while (!l.in) usleep(100);
+		if (asleep) { fb.displayPower(false); fb.hardwareSleep(); }        // these don't wait for it
+		CHECK(!l.out);
+		std::thread late([&] { usleep(400000); l.hold = false; });
+		CHECK(fb.unregisterInterrupt(ref) == kIOReturnSuccess);
+		const int in = l.in, out = l.out;
+		CHECK(in == out && !l.kept);
+		usleep(2000);                                                      // the interrupt keeps coming, to nobody
+		CHECK(l.in == in);
+		if (asleep) fb.hardwareWake();
+		end = true;
+		caller.join();
+		late.join();
+		CHECK(l.in == in);
+	}
+	// off the list from inside its own call: back at once, and the place is free for the next one
+	AnathemaFB fb;
+	Slow l;
+	fb.hw.kind = kFBSvga;
+	l.fb = &fb;
+	CHECK(fb.registerForInterruptType(kIOFBConnectInterruptType, slow, &l, nullptr, (void **)&l.ref) == kIOReturnSuccess);
+	napped = 0;
+	l.self = true;
+	fb.monitorBack();
+	CHECK(!napped && l.in == 1 && l.back == 1 && l.out == 1 && !l.kept && !fb.irqClient[1].kept);
+	fb.monitorBack();
+	CHECK(l.in == 1);
+	// the same while another CPU is in a call too: waiting could be for ever, if that one wants the same. So the listener stays
+	CHECK(fb.registerForInterruptType(kIOFBConnectInterruptType, slow, &l, nullptr, (void **)&l.ref) == kIOReturnSuccess);
+	l.hold = true;
+	std::thread other([&] { fb.monitorBack(); });
+	while (l.in != 2) usleep(100);
+	l.self = true;
+	fb.monitorBack();
+	CHECK(!napped && l.back == 2 && l.out == 2 && l.kept == 1);
+	CHECK(fb.registerForInterruptType(kIOFBConnectInterruptType, slow, &l, nullptr, (void **)&l.ref) == kIOReturnBusy);
+	l.hold = false;
+	other.join();
+	CHECK(l.out == 3);
+	// a call that never ends: given up on, the listener stays and its place isn't used again
+	FBIrqClient<IOFBInterruptProc, OSObject> c;
+	memset((void *)&c, 0, sizeof c);
+	Slow dead;
+	dead.hold = true;
+	CHECK(c.take(slow, &dead, nullptr));
+	std::thread stuck([&] { c.call(); });
+	while (!dead.in) usleep(100);
+	uint32_t asked = 0;
+	CHECK(!c.drop([&](uint32_t n) { asked = n; return n < 20; }, [](OSObject *o) { o->retain(); }));
+	CHECK(asked == 20 && dead.kept == 1 && !c.take(slow, &l, nullptr));
+	dead.hold = false;
+	stuck.join();
+	CHECK(!c.running);
 }
 
 // Intel, two outputs: numbers of their own, each hears only its own vblanks, through the one interrupt
@@ -1047,6 +1136,7 @@ int main()
 	testCursor();
 	testColours();
 	testClient();
+	testSlowListener();
 	testTakenOver();
 	testStartRefused();
 	testShadow();

@@ -23,9 +23,47 @@ struct Buf {
 };
 static HgtSpace *open(Rig &r) { int e; HgtSpace *s = hgtOpen(r.h.get(), &e); if (!s) { printf("open: %d\n", e); exit(1); } return s; }
 
-int main(int argc, char **)
+int main(int argc, char **argv)
 {
 	bool v = argc > 1;
+	// The engine doesn't come to rest as the books have it, though its ring is empty: nobody did anything wrong, so nobody loses anything, however often it happens. A client that hangs is found all the same
+	for (int what = 0; what < 2; what++) for (int times : {1, 3, 1 << 30}) for (int way = 0; way < 3; way++) for (uint32_t clients = 2; clients <= 3; clients++) {
+		Rig r(v); Hgt *h = r.h.get(); uint64_t q; r.s.verbose = false; HgtSpace *c[3] = {};
+		{ std::unique_ptr<Buf> b[3]; for (uint32_t i = 0; i < clients; i++) { c[i] = open(r); b[i].reset(new Buf(r, c[i], 0x10000, 1)); b[i]->store(0x10800, 1); b[i]->go(&q); r.run(); r.s.gpr[2] = 100 + i; }
+		  const HgtStats was = h->st; int &plant = what ? r.s.headStays : r.s.noIdle; plant = times; const unsigned met = r.s.acted;
+		  int right = 0; for (uint32_t n = 2; n < 10; n++) for (uint32_t i = 0; i < clients; i++) {
+			b[i]->at = 0; b[i]->store(0x10800, n); b[i]->put({MI(OP_SRM, 1), 0x2608, 0x10804}); b[i]->go(&q); r.run(); right += b[i]->p()[512] == n && b[i]->p()[513] == 100 + i;
+			if (way == 1) for (const uint64_t end = r.s.t + 50000000; r.s.t < end;) { r.s.t += hgtNextLook(h, r.s.t, h->irq) * 1000ull; hgtPump(h); }
+			if (way == 2 && n % 4 == 1) { hgtSleep(h); if (hgtWake(h) != HGT_OK) right = -1000; } }
+		  const uint64_t quirks = what ? h->st.headAgain + h->st.headStuck : h->st.noIdle - was.noIdle;
+		  if (v) printf("  %s, %d times, way %d, %u clients: met %u times, seen %lu, resets %lu, right %d\n", what ? "the head doesn't go to 0" : "no idle bit", times, way, clients, r.s.acted - met, quirks, h->st.resets - was.resets, right);
+		  CHECK(right == 8 * (int)clients && r.s.acted > met && quirks && (times > 3 || (quirks <= (uint32_t)times && !h->st.headStuck)) && !h->st.hangs && !h->st.endedFor && !h->lost);
+		  for (uint32_t i = 0; i < clients; i++) CHECK(!c[i]->dead && !c[i]->hangs);
+		  if (way == 0) { b[0]->at = 0; b[0]->put({MI(OP_BATCH_START, 0) | MI_BATCH_PPGTT, 0x10000}); b[0]->go(&q); b[1]->at = 0; b[1]->store(0x10800, 77); b[1]->go(&q); r.run(); CHECK(c[0]->dead && !c[1]->dead && h->st.hangs == 1 && b[1]->p()[512] == 77); }
+		  plant = 0; }
+		for (uint32_t i = 0; i < clients; i++) hgtClose(h, c[i]);
+		hgtStop(h); CHECK(!r.s.allocs && !r.s.violations);
+	}
+	// It hangs while a client's registers are saved (half of the image is written then) or loaded. Nobody has an unfinished job: everybody keeps its device and comes back with registers of its own
+	for (int load = 0; load < 2; load++) for (int times : {1, load ? 2 : 3, 1 << 30}) for (int sleeps = 0; sleeps < 2; sleeps++) for (int n = 2; n <= 3; n++) {
+		Rig r(v); Hgt *h = r.h.get(); uint64_t q; r.s.verbose = false; HgtSpace *c[3] = {}; const int was = fails; const bool all = load && times > 3;
+		for (int i = 0; i < n; i++) c[i] = open(r);
+		{ std::unique_ptr<Buf> b[3]; for (int i = 0; i < n; i++) b[i].reset(new Buf(r, c[i], 0x10000, 1));
+		  for (int k = 0; k < 2; k++) for (int i = 0; i < n; i++) { b[i]->store(0x10800, 1); b[i]->go(&q); r.run(); if (!k) r.s.gpr[2] = 0x100 + i; }
+		  const HgtStats st = h->st; const uint64_t from = r.s.t; int &left = load ? r.s.loadStuck : r.s.saveStuck; left = times;
+		  for (uint32_t k = 0; k < 4; k++) { for (int i = 0; i < n; i++) { b[i]->store(0x10800, 10 * k + i); b[i]->put({MI(OP_SRM, 1), 0x2608, 0x10804}); b[i]->go(&q); r.run(); if (!all) CHECK(b[i]->p()[512] == 10 * k + i && b[i]->p()[513] == 0x100u + i); }
+		    if (sleeps && k % 2) { hgtSleep(h); CHECK(hgtWake(h) == HGT_OK); } }
+		  const unsigned met = times - left, asleep = sleeps ? 2 : 0; left = 0;
+		  CHECK(met && (times > 3 || met == (unsigned)times));
+		  if (load) CHECK(h->st.loadAgain - st.loadAgain == met);
+		  else CHECK(h->st.outKept - st.outKept <= met && h->st.outKept - st.outKept + asleep >= met && h->st.putBack - st.putBack <= met && h->st.putBack - st.putBack + n >= met);
+		  for (int i = 0; i < n; i++) CHECK(all ? c[i]->dead || h->lost : !c[i]->dead && !c[i]->hangs);
+		  if (!all) CHECK(!h->st.hangs && !h->st.endedFor && !h->lost); else CHECK(r.s.t - from < 6000000000); }
+		for (int i = 0; i < n; i++) hgtClose(h, c[i]);
+		hgtStop(h); CHECK(!r.s.allocs && !r.s.violations);
+		if (fails != was) printf("  ^ %s hangs %d times, %s, %d clients\n", load ? "the loading" : "the saving", times, sleeps ? "asleep between" : "awake", n);
+	}
+	if (argc > 1 && !strcmp(argv[1], "stops")) { puts(fails ? "FAIL" : "stops ok"); return fails != 0; }
 	{   // bring-up, the ring's own store, and nothing left behind
 		Rig r(v);
 		CHECK(!r.rc);
