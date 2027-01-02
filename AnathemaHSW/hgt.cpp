@@ -1012,7 +1012,7 @@ bool enter(Hgt *h, HgtSpace *s)
 		return false;
 	}
 	h->twice = nullptr;
-	if (!s->idx) s->odd[0] = s->odd[1] = 0;                 // without the kernel's own there is no engine: only three in a row end it
+	h->space[0].odd[0] = h->space[0].odd[1] = 0;            // whoever's registers went in, the engine works: only three failures of the kernel's own in a row end it
 	part(h, 6);
 	h->st.switches++;
 	h->sliceNs = h->ops.now(h->ops.ctx);

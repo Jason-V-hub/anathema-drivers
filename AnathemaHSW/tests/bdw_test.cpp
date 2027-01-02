@@ -597,6 +597,17 @@ static uint64_t hangNs(void (*plant)(Sim &))
 		OK(!r.c[0]->dead && r.c[1]->dead == (gap < 60) && r.h.st.endedFor == (gap < 60) && r.h.st.loadAgain == (gap < 60 ? 3 : 24) && !r.h.lost);
 		if (gap < 60) { OK(!r.send(0, store(0x40000000, 99))); OK(r.settle()); OK(*r.word(0, 0) == 99); } else after(r, true, r.s.t);
 	}
+	{
+		part = "the kernel's own loading hangs now and then";   // and goes in at the next try: only three in a row mean that the engine is gone
+		Rig r; OK(!r.e && r.open(0)); if (r.e) return;
+		for (uint32_t k = 1; k <= 6; k++) {
+			OK(r.open(1)); OK(!r.send(1, store(0x40000000, k))); OK(r.settle()); OK(*r.word(1, 0) == k);
+			r.s.kernelStuck = 1; OK(hgtClose(&r.h, r.c[1])); r.s.free(&r.data[1]);
+			OK(!r.s.kernelStuck && !r.h.lost && r.h.st.loadAgain == k);
+			OK(!r.send(0, store(0x40000000, k))); OK(r.settle()); OK(*r.word(0, 0) == k && !r.c[0]->dead);
+		}
+		OK(r.open(1)); after(r, true, r.s.t);
+	}
 	for (uint64_t ms : {0, 50}) {                            // the second copy: once a second is enough after the start, and then it's no older than that
 		part = "how old the second copy is";
 		Rig r; OK(!r.e && r.open(0) && r.open(1)); if (r.e) return;
