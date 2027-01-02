@@ -118,3 +118,23 @@ payloads had these SHA-256 values on both boots.
 A development build panicked at the NBIO doorbell-range callback before
 submission. The indirect PCIe callbacks are needed even for MMIO pointer
 publication. These two boots both used the corrected bindings.
+
+## Pitched 2D surfaces
+
+Add `c8surface=1` to the above boot arguments to submit two more indirect
+buffers on each engine before shutdown. Each engine clears its own target
+with a hardware fill, waits for completion, then copies a 192 × 96 XRGB
+image with a source pitch of 1024 bytes and a destination pitch of 896.
+The blit has 96 seven-dword copy packets. Both operations use the native
+polled fence, which reaches sequence 2 on each ring. These submissions
+advance each ring from 0x4040 to 0x40c0, leaving 126 of the direct-copy
+slots resident. The original 512 direct copies still run first.
+
+On two XFX guest boots the host read back both destination images, their
+padding, the indirect buffers and completion records. All 36,864 pixels
+matched on both reads of each boot. The final guest reported
+`SDMASurfaces` with `fill=3 blit=3 fence=2,2 dw=672,672 bad=ffffffff,ffffffff`.
+The fill and blit values are engine bit masks. A further boot with the
+option omitted finished at `sdma6-copy-verified` without the new property.
+All surfaces are driver-owned and offscreen. No desktop renders through
+this path.
