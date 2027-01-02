@@ -209,6 +209,9 @@ void AnathemaRadeonC8::prepareSDMA()
 	    sdma.board_opt && PE_parse_boot_argn("c8power", &powerOpt, sizeof(powerOpt)) && powerOpt == 1;
 	UInt32 rings = 0;
 	sdma.ring_opt = sdma.power_opt && PE_parse_boot_argn("c8rings", &rings, sizeof(rings)) && rings == 1;
+	UInt32 surface = 0;
+	sdma.surface_opt =
+	    sdma.ring_opt && PE_parse_boot_argn("c8surface", &surface, sizeof(surface)) && surface == 1;
 	int rc = xb_guarded_call(xkpi_c8_start, &sdma, &aborted);
 	if (!sdma.mp_pending) {
 		sdma.runtime = nullptr;
@@ -364,6 +367,15 @@ void AnathemaRadeonC8::prepareSDMA()
 			         (sdma.ring_done[0] + sdma.ring_done[1]) * 4096);
 			setProperty("SDMACompletions", state);
 			LOG("C8 Fences %s", state);
+			if (sdma.surface_opt) {
+				snprintf(state, sizeof(state),
+				         "fill=%x blit=%x fence=%u,%u dw=%u,%u bad=%x,%x width=192 height=96 "
+				         "srcPitch=1024 dstPitch=896",
+				         sdma.surface_fill, sdma.surface_blit, sdma.ib_seq[0], sdma.ib_seq[1],
+				         sdma.ib_dw[0], sdma.ib_dw[1], sdma.surface_bad[0], sdma.surface_bad[1]);
+				setProperty("SDMASurfaces", state);
+				LOG("C8 Surfaces %s", state);
+			}
 		}
 	}
 	snprintf(line, sizeof(line),
@@ -461,7 +473,8 @@ void AnathemaRadeonC8::delayed(void *context, wait_result_t)
 	}
 	const auto &state = self->sdma;
 	const bool completed =
-	    self->finished && state.ring_started == 3 && state.ring_pass == 3 && state.ring_bad[0] == ~0u &&
+	    self->finished && (!state.surface_opt || (state.surface_blit == 3 && state.surface_fill == 3)) &&
+	    state.ring_started == 3 && state.ring_pass == 3 && state.ring_bad[0] == ~0u &&
 	    state.ring_bad[1] == ~0u && state.region_exit && !state.region_pending && !state.gc_pending &&
 	    state.km_stopped && state.ring_copy == 3 && state.ring_done[0] == C8_COPIES_PER_RING &&
 	    state.ring_done[1] == C8_COPIES_PER_RING && !state.ring_fault && state.ring_halted == 3 &&

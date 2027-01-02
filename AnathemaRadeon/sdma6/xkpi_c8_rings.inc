@@ -105,6 +105,7 @@ static void c8_vram_publish(struct amdgpu_ring *r)
 	amdgpu_device_flush_hdp(r->adev, NULL);
 	c8_orig[r->me]->set_wptr(r);
 }
+#include "xkpi_c8_surface.inc"
 static int c8_ring_run(struct amdgpu_device *adev)
 {
 	struct c8_allocation *a = &work.graphics;
@@ -202,6 +203,10 @@ static int c8_ring_run(struct amdgpu_device *adev)
 		}
 		if (rc) break;
 		c8->ring_copy |= 1u << i;
+		if (c8->surface_opt) {
+			rc = c8_surface(adev, r, i);
+			if (rc) break;
+		}
 	}
 	if (!c8_vm_owns(adev)) return -EIO;
 	c8_queue_sample(adev);

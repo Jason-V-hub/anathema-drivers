@@ -57,6 +57,7 @@ struct xkpi_c8_device {
 	unsigned ring_opt, queues_live, ring_started, ring_pass, ring_copy, ring_halted, ring_fault;
 	unsigned ring_bad[2], ring_ctl[2], ring_rp[2], ring_wp[2], ring_stat[2], ring_f32[2];
 	unsigned ring_done[2], ring_sequence[2];
+	unsigned surface_opt, surface_fill, surface_blit, surface_bad[2], ib_seq[2], ib_dw[2];
 	int sw_error;
 	const char *stage;
 };
