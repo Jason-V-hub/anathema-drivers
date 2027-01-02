@@ -152,6 +152,9 @@ static inline int touchpad_parse(const uint8_t *d, size_t n, Touchpad *t) {
     return 1;
 }
 
+/* the boot argument anpadgesture: 0 a mouse, 1 gestures, 2 gestures if touchpad_sure() */
+#define PADGESTURE_DEFAULT 0u       /* 2u once a real laptop's touchpad has been used with anpadgesture=2 */
+
 /* Does it describe itself well enough to have gestures without being asked? Every distance comes from the size. 30 x 15 mm to 300 x 250 mm:
  * smaller or larger is a wrong unit or exponent, and a finger would move the pointer by many times too much or too little */
 static inline int touchpad_sure(const Touchpad *t) {

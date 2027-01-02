@@ -197,7 +197,7 @@ static std::atomic<uint64_t> clockNs;
 static uint64_t mach_absolute_time() { return clockNs; }
 static void clock_get_uptime(uint64_t *t) { *t = clockNs; }
 static void absolutetime_to_nanoseconds(uint64_t a, uint64_t *n) { *n = a; }
-static int gestures = -1;       // anpadgesture= in the boot arguments, -1 without it
+static int gestures = 2;        // anpadgesture= in the boot arguments, -1 without it
 static bool PE_parse_boot_argn(const char *name, void *to, int) {
     if (strcmp(name, "anpadgesture") || gestures < 0) return false;
     *(uint32_t *)to = gestures;
@@ -321,7 +321,7 @@ struct Machine {
         d = new AnathemaI2CHID;
         d->attach(bus);
         if (refuseAt) { starting = true; up = d->start(bus); starting = false; return; }
-        if (!d->start(bus) || d->count != 1 || !d->devices[0]->trackpad != ((panel && !isPad) || !gestures)) { printf("the driver did not start: %s\n", d->stage); exit(2); }
+        if (!d->start(bus) || d->count != 1 || !d->devices[0]->trackpad != ((panel && !isPad) || gestures < 1)) { printf("the driver did not start: %s\n", d->stage); exit(2); }
     }
     AnathemaI2CDevice *dev() { return d->devices[0]; }
     AnathemaTrackpad *track() { return dev()->trackpad; }
@@ -534,13 +534,13 @@ int main(int argc, char **) {
         check(objects == m.before && locks == m.locked, "nothing is left over");
         if (objects != m.before || locks != m.locked) printf("    %d objects, %d locks\n", objects - m.before, locks - m.locked);
     }
-    puts("a touchpad has gestures unless anpadgesture=0 switches them off");
-    for (int set : {0, 1, -1}) {
+    puts("a touchpad is a mouse and nothing else until anpadgesture=1 or 2 asks for gestures");
+    for (int set : {-1, 0, 1, 2}) {
         gestures = set;
         Machine m; m.wire();
-        check(!m.track() == !set, !set ? "switched off it is a mouse and nothing else" : set < 0 ? "without the argument there is a trackpad for Apple's driver" : "asked for as well");
+        check(!m.track() == (set < 1), set < 1 ? "without it there is none" : "with it there is a trackpad for Apple's driver");
     }
-    puts("a pad that doesn't say what it is stays a mouse");
+    puts("a pad that doesn't say what it is stays a mouse with anpadgesture=2");
     {
         // the size: two bytes each of the largest value in 0.01 mm, where the made-up pad says 100 x 100 mm
         const std::vector<uint8_t> good = [] { Machine m; return pad.descriptor; }();
@@ -550,13 +550,13 @@ int main(int argc, char **) {
         for (auto &o : odd) {
             std::vector<uint8_t> d = good;
             if (o.max >= 0) { d[at] = (uint8_t)o.max; d[at + 1] = (uint8_t)(o.max >> 8); } else { d[at] = 0x84; d[at + 1] = 3; d[at + 3] = 1; }
-            for (int set : {-1, 1}) {
+            for (int set : {2, 1}) {
                 gestures = set;
-                Machine m(&d, set > 0);
-                check(!m.track() == (set < 0), set < 0 ? o.what : "  but anpadgesture=1 tries it");
+                Machine m(&d, set == 1);
+                check(!m.track() == (set == 2), set == 2 ? o.what : "  but anpadgesture=1 tries it");
             }
         }
-        gestures = -1;
+        gestures = 2;
         std::vector<uint8_t> d = good;
         for (size_t i = 0; i + 1 < d.size(); i++) if (d[i] == 0x09 && d[i + 1] == 0x52) d[i + 1] = 0x53;
         { Machine m(&d); check(!m.track(), "no way to ask it for fingers"); }
