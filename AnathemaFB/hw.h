@@ -258,6 +258,7 @@ void intelMarksReset(FBHW *h);                                     // another Wi
 void intelFlipHome(FBHW *h, bool program);                         // software's screen again
 bool intelIrqCheck(FBHW *h);
 const char *intelGoneNews(FBHW *h);      // once a second: a line for the log, or nullptr
+uint32_t intelNobody(FBHW *h, uint32_t *bits, uint32_t *all);      // interrupt causes nobody handles, switched off so far: how often; which; interrupts in all
 uint32_t intelDry(FBHW *h);               // frames with a FIFO underrun so far
 const uint32_t *intelIrqSaw(FBHW *h);     // the six words it found, for the log
 bool intelPanicHome(FBHW *h);                                      // the kernel panics: software's screen, past every lock. false: nobody sees a picture

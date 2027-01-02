@@ -1337,6 +1337,14 @@ uint32_t intelIrq(FBHW *h) { RegLock l(h); return idIrq(&I(h)->d, nowNS() / 1000
 bool intelLooking(FBHW *h) { return I(h) && I(h)->lead->asking; }
 bool intelIrqCheck(FBHW *h) { if (intelLooking(h)) return false; ChipLock c(h); RegLock l(h); return I(h) && idIrqCheck(&I(h)->d); }
 const char *intelGoneNews(FBHW *h) { if (intelLooking(h)) return nullptr; ChipLock c(h); RegLock l(h); return I(h) ? idGoneNews(&I(h)->d) : nullptr; }
+uint32_t intelNobody(FBHW *h, uint32_t *bits, uint32_t *all)
+{
+	if (!I(h) || I(h)->lead != I(h)) return 0;             // the chip counts for all its outputs: one of them tells it
+	const IDChip *c = idChip(&I(h)->d);
+	*bits = c->nobodyBits;
+	*all = c->irqs;
+	return c->nobody;
+}
 uint32_t intelDry(FBHW *h) { return I(h) ? I(h)->d.dry : 0; }
 const uint32_t *intelIrqSaw(FBHW *h) { return idChip(&I(h)->d)->irqSaw; }
 

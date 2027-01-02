@@ -53,7 +53,7 @@ const uint32_t TP_ENHANCED = 1u << 18, TP_PAT1 = 0, TP_PAT2 = 1u << 8, TP_IDLE =
 // interrupts
 const uint32_t DEIMR = 0x44004, DEIIR = 0x44008, DEIER = 0x4400C, ERR_INT = 0x44040;
 const uint32_t DE_PIPE_IMR = 0x44404, DE_PIPE_IIR = 0x44408, DE_PIPE_DRY = 1u << 31;     // Broadwell: + 0x10 a pipe
-const uint32_t GTIMR = 0x44014, GTIER = 0x4401C, GT_RENDER_USER = 1;
+const uint32_t GTIMR = 0x44014, GTIER = 0x4401C, PMIER = 0x4402C, GT_RENDER_USER = 1;
 
 // DDI buffer settings (intel_ddi_buf_trans.c). DisplayPort: one entry per voltage swing and pre-emphasis step.
 const uint32_t kDPTrans[9][2] = {
@@ -1532,6 +1532,14 @@ static uint32_t hswVblanks(IDisp *d)             // of all outputs
 
 static uint32_t gtMaster(const IDisp *d) { return idChip(d)->gt ? DE_MASTER : 0; }
 
+// without a 3D driver nobody clears these: causesOff() in idisp_gen9.cpp says why they must not stay on
+static void hswGtNone(IDisp *d)
+{
+	wr(d, GTIER, 0);
+	wr(d, PMIER, 0);
+	for (int i = 0; i < 2; i++) { wr(d, GTIER - 4, ~0u); wr(d, PMIER - 4, ~0u); }
+}
+
 void idIrqEnable(IDisp *d, bool vblank, bool hotplug)
 {
 	if (d->pipe < 0 || idChip(d)->irqOff) return;
@@ -1550,6 +1558,7 @@ void idIrqEnable(IDisp *d, bool vblank, bool hotplug)
 	c->irqHpd = c->hpdFor ? kIDSockets : 0;
 	if (!more || c->irqHpd != was) idPlug(d)->watch(d, c->irqHpd);
 	idChip(d)->irqBits = de ? de | DE_MASTER : 0;
+	if (!c->gt) hswGtNone(d);
 	wr(d, DEIER, idChip(d)->irqBits | gtMaster(d));
 	post(d, DEIER);
 }
@@ -1578,6 +1587,7 @@ void idIrqGT(IDisp *d, void (*fn)(void *), void *ctx)
 	if (d->gen != kIDHaswell) return;
 	wr(d, DEIER, 0);
 	post(d, DEIER);
+	if (!fn) hswGtNone(d);                         // off first, then the handler; none is inside, the caller's lock is the interrupt's
 	idChip(d)->gt = fn;
 	idChip(d)->gtCtx = ctx;
 	idChip(d)->gtOff = idChip(d)->gtPause = 0;
@@ -1664,6 +1674,11 @@ uint32_t idIrq(IDisp *d, uint64_t ms)
 		for (uint32_t i = 0; i < kIDOuts; i++) if (const IDisp *o = nth(d, i)) if (iir & hswVblank(o)) ev |= idEvVblank(i);
 	}
 	if (idChip(d)->gt && !gone) idChip(d)->gt(idChip(d)->gtCtx);
+	else if (!iir && !gone && rd(d, GTIER) | rd(d, PMIER)) {   // none of ours and no 3D driver: see causesOff() in idisp_gen9.cpp
+		hswGtNone(d);
+		idChip(d)->nobodyBits |= 1;
+		idChip(d)->nobody++;
+	}
 	if (ms - idChip(d)->irqSince >= 1000) { idChip(d)->irqSince = ms; idChip(d)->irqCount = idChip(d)->irqAll = 0; }
 	// A 3D interrupt that doesn't stop: its cause off, the 3D driver looks by itself when none come. Not for good, since very many
 	// very short jobs could look the same: another try after 1 s, then 2, 4 up to 64

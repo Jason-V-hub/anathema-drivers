@@ -262,6 +262,7 @@ class AnathemaFB : public IOFramebuffer {
 	void noPicture(const char *why);
 	uint32_t irqBack;
 	uint32_t drySeen, drySaid;
+	uint32_t nobodySeen, nobodySaid;
 	uint64_t vblanks, vblankAt;    // counted in the interrupt
 	bool displayOn;                // the power state has been 2 (on) once: state 1 before that is the start, not sleep
 	void startInterrupts();
@@ -798,6 +799,11 @@ void AnathemaFB::flipTick(OSObject *owner, IOTimerEventSource *t)
 	if (fb->gtStorms != fb->gtStormsSaid) {
 		fb->gtStormsSaid = fb->gtStorms;
 		if (fb->gtStormsSaid <= 8) FB_LOG("intel: the 3D interrupt didn't stop: off for a while (%u)", fb->gtStormsSaid);
+	}
+	uint32_t bits = 0, all = 0;
+	if (const uint32_t n = intelNobody(&fb->hw, &bits, &all); n != fb->nobodySeen) {
+		fb->nobodySeen = n;
+		if (fb->nobodySaid++ < 8) FB_LOG("intel: an interrupt nobody handles was switched off (%08x, %u times, %u interrupts in all)", bits, n, all);
 	}
 	if (const uint32_t dry = intelDry(&fb->hw); dry != fb->drySeen) {
 		if (fb->drySaid++ < 8) FB_LOG("intel: FIFO UNDERRUN in %u frames (%u in all)", dry - fb->drySeen, dry);

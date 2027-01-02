@@ -191,6 +191,7 @@ static bool changed;
 static uint32_t lookIn;
 static bool intelSocketsChanged(FBHW *) { return changed; }
 static uint32_t intelLookAgain(FBHW *) { return lookIn; }
+static uint32_t intelNobody(FBHW *, uint32_t *, uint32_t *) { return 0; }
 static uint32_t intelDry(FBHW *) { return 0; }
 static void intelFlipCheck(FBHW *) {}
 static bool intelIrqCheck(FBHW *) { return false; }
@@ -256,7 +257,7 @@ struct AnathemaFB : IOFramebuffer {
 	void noPicture(const char *) { flipsIn = false; }
 	void darkWakeOver(const char *how);
 	static void darkWakeLook(OSObject *owner, IOTimerEventSource *t);
-	uint32_t gtStormsSaid = 0, irqBack = 0, drySeen = 0, drySaid = 0;
+	uint32_t gtStormsSaid = 0, irqBack = 0, drySeen = 0, drySaid = 0, nobodySeen = 0, nobodySaid = 0;
 	MirrorEnd mirrorEnd = {};
 	MirrorEnd &mirror() { return first ? first->mirrorEnd : mirrorEnd; }
 	uint64_t nowNS() { return ms * 1000000; }
