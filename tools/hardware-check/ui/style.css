@@ -1326,3 +1326,23 @@ dialog .titlebar {
     display: none;
   }
 }
+@media (max-width: 930px) {
+  #quickcopy {
+    display: none;
+  }
+}
+@media (max-width: 390px) {
+  .dialog-buttons .bevel {
+    padding: 0 8px;
+    min-width: 64px;
+  }
+}
+@media (min-width: 931px) and (max-width: 1210px) {
+  .machine h2 {
+    font-size: 20px;
+  }
+}
+.machine h2 {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

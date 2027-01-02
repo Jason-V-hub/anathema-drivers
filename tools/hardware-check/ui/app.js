@@ -84,7 +84,7 @@ function guide() {
     '<h3>How to check your hardware</h3><p>Select any device to see its ID, the evidence and what to check next. Select a status to filter the list.</p><div class="legend">' +
       rows.map(([k, t]) => icon(k, 18) + '<strong>' + k + '</strong><span>' + t + '</span>').join('') +
       '</div>' +
-      '<p>Use <b>Export Text</b> to save the full report, including system devices. Review it before you share it. The app never sends the file for you.</p>' +
+      '<p>Use <b>Export Text</b> to save the full report, including system devices. The file starts with a prompt for a coding agent. Review it before sharing, or use <b>Copy for AI</b> to paste it yourself. Nothing is sent automatically.</p>' +
       '<p class="sub">' +
       (data.Static
         ? 'This is a saved report. Open the app on your computer for a new scan.'
@@ -115,11 +115,11 @@ function preview() {
       filename +
       '</h3><p>All ' +
       data.Devices.length +
-      ' devices · Check the text before sharing.</p></div></div><pre id="preview" tabindex="0">' +
+      ' devices · AI driver handoff included.</p></div></div><pre id="preview" tabindex="0">' +
       esc(data.Text) +
       '</pre><p id="saved" class="downloaded" role="status"></p>',
     actionBtn('dismiss', 'Close') +
-      actionBtn('copy', 'Copy Text') +
+      actionBtn('copy', 'Copy for AI') +
       actionBtn('export', icon('save', 18) + 'Export Text', true),
   )
 }
@@ -404,6 +404,7 @@ function openMenu(b) {
         ? [['open', 'Open Report…'], ['scan', data.Imported ? 'Scan This PC' : 'Rescan'], null]
         : []),
       ['preview', 'Preview Text…'],
+      ['copy', 'Copy for AI'],
       ['export', 'Export Text'],
       ...(alive ? [['html', 'Save Web Report'], null, ['quit', 'Quit Hardware Check']] : []),
     ],
@@ -540,8 +541,11 @@ async function action(cmd) {
     case 'copy':
       try {
         await navigator.clipboard.writeText(data.Text)
-        $('saved').textContent = 'Report copied.'
+        if ($('panel').open && $('saved'))
+          $('saved').textContent = 'AI handoff and hardware report copied.'
+        else notify('AI handoff and hardware report copied. Review before pasting.')
       } catch {
+        if (!$('panel').open || !$('preview')) preview()
         const range = document.createRange()
         range.selectNodeContents($('preview'))
         const sel = getSelection()

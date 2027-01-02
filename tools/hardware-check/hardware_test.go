@@ -73,3 +73,20 @@ func TestWindowsIDs(t *testing.T) {
 		t.Fatal("USB class and revision")
 	}
 }
+
+func TestAgentHandoff(t *testing.T) {
+	c, err := loadCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := inventory{Imported: true}
+	i.Model = "Untrusted device description"
+	d := device{Bus: "PCI", ID: "1b21:2425", Code: "0c0340", Name: "Untrusted manufacturer text"}
+	i.add(d)
+	i.add(d)
+	r := analyze(i, c)
+	task, data, ok := strings.Cut(r.Text, "HARDWARE INVENTORY")
+	if !ok || strings.Contains(task, "Untrusted") || strings.Count(task, "1b21:2425") != 1 || !strings.Contains(task, branch) || !strings.Contains(task, "MIT") || !strings.Contains(task, "USB4.md") || strings.Count(data, "PCI 1b21:2425") != 2 {
+		t.Fatal("agent instructions or repeated hardware were lost")
+	}
+}

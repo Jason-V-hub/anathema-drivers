@@ -11,6 +11,10 @@ A portable PC inventory for people trying Anathema. It compares local hardware w
 
 If Windows blocks a download, verify its origin. Do not turn off security software. Someone who already has a short Anathema inventory or hwprobe text file can use **File → Open Report** on another PC that runs the app.
 
+## Hand a report to a coding agent
+
+Attach **Anathema-Hardware.txt** or press **Copy for AI** and paste the result into your coding agent. Both contain the same prompt and device list. The prompt identifies the repository, scan revision and branch, prioritizes up to six distinct device profiles and points to relevant source folders or PRs. It distinguishes unverified driver matches from physical results and requests MIT licensing for new work. Free-form machine and device names stay in the inventory section. The tool does not call an AI provider. Only share the file with a service you trust.
+
 ## How to read the results
 
 | Status | Meaning |

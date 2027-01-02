@@ -15,14 +15,14 @@ func plaintext(r report) string {
 	var b strings.Builder
 	line := func(format string, v ...any) { fmt.Fprintf(&b, format+"\r\n", v...) }
 	line("Anathema Hardware Check %s", version)
+	handoff(r, line)
 	line("System: %s", r.Machine.Model)
 	for _, field := range [][2]string{{"CPU", r.Machine.CPU}, {"RAM", r.Machine.Memory}, {"OS", r.Machine.OS}, {"BIOS", r.Machine.BIOS}} {
 		if field[1] != "" {
 			line("%s: %s", field[0], field[1])
 		}
 	}
-	line("Driver list: %s/tree/%s", r.Repo, r.SHA)
-	line("Branch: %s (%s)", branch, r.Date)
+	line("Driver list: %s/tree/%s (%s)", r.Repo, r.SHA, r.Date)
 	line("")
 	counts := map[string]int{}
 	for _, d := range r.Devices {
