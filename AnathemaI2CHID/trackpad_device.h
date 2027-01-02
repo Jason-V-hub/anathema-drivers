@@ -7,6 +7,7 @@
 #pragma once
 #include "apple_trackpad.h"
 #include "touch_track.h"
+#include "touch_typing.h"
 #define TRACKPAD_WITH(macro, ...) macro(__VA_ARGS__)       // so that the name is put in before it is made a string
 
 static uint32_t nowTicks() {            // 100 us
@@ -15,12 +16,15 @@ static uint32_t nowTicks() {            // 100 us
     return (uint32_t)(ns / 100000);
 }
 
+static Typing typing;                   // one for all pads of a kext: one keyboard is typed on at a time. typing_watch.h fills it
+
 class TRACKPAD_CLASS : public IOHIDDevice {
     TRACKPAD_WITH(OSDeclareDefaultStructors, TRACKPAD_CLASS)
 public:
     AppleTrackpad mt;
     TouchTrack track = {};
     TouchAssembler assembler;
+    TypingGuard palms = {};
     const char *transport = "I2C";
     bool alone = false;                     // there is no mouse beside it: until multitouch is on it is one itself (plain)
     uint32_t location;
@@ -107,11 +111,14 @@ public:
     }
     void feed(const uint8_t *p, size_t n) {
         news();
-        if (assembler.take(mt.pad, p, n, nowTicks())) track.take(assembler.frame, tell());
+        if (!assembler.take(mt.pad, p, n, nowTicks())) return;
+        palms.take(mt.pad, assembler.frame, typing);
+        track.take(assembler.frame, tell());
     }
     // the same for a pad whose reports are no HID reports
-    void take(const TouchFrame &f) {
+    void take(TouchFrame f) {
         news();
+        palms.take(mt.pad, f, typing);
         if (on) track.take(f, tell());
         else if (alone) plain(f);
     }
@@ -152,10 +159,11 @@ public:
     void nothing(bool repeats, bool gone) { news(); track.nothing(nowTicks(), repeats, gone, tell()); }
     void reset() {
         assembler.missing = 0;
+        palms.reset();
         track.reset(tell());
         if (alone && !on) plain(TouchFrame{});      // a button that is down goes up
     }
-    bool touched() const { return track.down() || led || held; }
+    bool touched() const { return track.down() || led || held || palms.out(); }
     struct Tell {
         TRACKPAD_CLASS *to;
         void operator()(const TouchFrame &f) const {

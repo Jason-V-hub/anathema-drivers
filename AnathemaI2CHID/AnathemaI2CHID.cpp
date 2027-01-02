@@ -91,6 +91,10 @@ static bool readRegister(Controller *c, uint8_t address, uint16_t reg, uint8_t *
 #define TRACKPAD_CLASS AnathemaTrackpad
 #define TRACKPAD_LOG "AnathemaI2CHID: trackpad: "
 #include "trackpad_device.h"
+#ifdef KERNEL
+#define TYPING_CLASS AnathemaI2CHIDTyping
+#include "typing_watch.h"
+#endif
 
 // ---------------------------------------------------------------- one HID device
 

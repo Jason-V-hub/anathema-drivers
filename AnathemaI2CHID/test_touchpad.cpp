@@ -2,6 +2,7 @@
 #include "apple_trackpad.h"
 #include <vector>
 #include "touch_track.h"
+#include "touch_typing.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -362,6 +363,85 @@ static Touchpad padOf(int toX, int toY, int wide, int high) {
 }
 /* Place in = place out, in mm from the front edge: macOS takes y 0 for 50 mm above it and judges thumbs and palms by that. The
  * scale is the one of a Magic Trackpad 2's sensor on its surface (0.92, from 1.7 mm beyond the edge), so the places agree to 3 mm in the front 15 mm */
+/* A palm that brushes the pad while somebody types: nothing of it may reach macOS. What is no typing, and a finger that was there first
+ * or comes after, must go through as ever */
+static void typed(const Touchpad &t) {
+    enum : uint32_t { kA = 4, kLeftShift = 0xe1, kCommand = 0xe3, kEsc = 0x29, kF1 = 0x3a, kRight = 0x4f };
+    struct Pad {
+        Chain c;
+        Typing keys = {};
+        TypingGuard guard = {};
+        uint32_t now = 1000000;
+        explicit Pad(const Touchpad &t) : c(t) {}
+        void fingers(std::initializer_list<C> l, bool button = false) {
+            TouchFrame f = {};
+            for (const C &q : l) f.finger[f.count++] = {q.id, true, false, (int32_t)q.x, (int32_t)q.y, 0, 0, 0};
+            f.button = button; f.scan = (uint16_t)now; f.clock = now;
+            guard.take(c.m.pad, f, keys);
+            c.take(f);
+            now += 80;
+        }
+        void press(uint32_t usage) { keys.key(7, usage, true, now); keys.key(7, usage, false, now + 400); }
+        unsigned brush(unsigned id, unsigned frames = 12) {      // how many touches macOS hears of
+            const unsigned before = c.s.starts;
+            for (unsigned i = 0; i < frames; i++) fingers({{id, 500, 1500}});
+            fingers({});
+            return c.s.starts - before;
+        }
+    };
+    Pad p(t);
+    assert(p.brush(1) == 1);                                            // nobody types
+    p.press(kA); p.now += 1000; assert(p.brush(2) == 0);                // 100 ms after a key
+    p.press(kA); p.now += 2500; assert(p.brush(3) == 1);                // 250 ms after a single one
+    p.press(kA); p.now += 1500; p.press(kA); p.now += 4500; assert(p.brush(4) == 0);      // 450 ms after one in a run
+    p.now += 5000; assert(p.brush(5) == 1);
+    for (uint32_t k : {kEsc, kF1, kRight, kLeftShift}) { p.press(k); p.now += 500; assert(p.brush(6) == 1); p.now += 10000; }
+    p.keys.key(7, kCommand, true, p.now); p.press(kA); p.now += 500; assert(p.brush(7) == 1);      // a shortcut
+    p.keys.key(7, kCommand, false, p.now); p.now += 10000;
+    p.keys.key(7, kLeftShift, true, p.now); p.press(kA); p.now += 500; assert(p.brush(8) == 0);    // a capital letter
+    p.keys.key(7, kLeftShift, false, p.now); p.now += 10000;
+    p.keys.key(12, kA, true, p.now); p.now += 500; assert(p.brush(9) == 1); p.now += 10000;       // another page: a volume key
+
+    // a finger that moves already isn't cut off
+    unsigned starts = p.c.s.starts, stops = p.c.s.stops;
+    for (int i = 0; i < 40; i++) { if (i == 10 || i == 25) p.press(kA); p.fingers({{10, 500 + 20 * i, 900}}); }
+    assert(p.c.s.starts == starts + 1 && p.c.s.stops == stops);
+    p.fingers({}); p.now += 10000;
+    // one that came while the keys went stays out for as long as it rests, whatever it does then
+    starts = p.c.s.starts;
+    p.press(kA); p.now += 800; p.press(kA); p.now += 800; p.fingers({{11, 500, 900}}); p.press(kA);
+    for (int i = 0; i < 120; i++) p.fingers({{11, 500 + 10 * i, 900}});
+    assert(p.c.s.starts == starts);
+    p.fingers({}); p.now += 10000;
+    // one that came after the last key counts once the time is over and it moves, or the pad is pressed
+    p.press(kA); p.now += 800;
+    for (unsigned i = 0; i < 60; i++) p.fingers({{12, 500, 900}});
+    assert(p.c.s.starts == starts);                                     // it only rests: a palm, or a tap that came too early
+    for (int i = 0; i < 10; i++) p.fingers({{12, 500 + 10 * i, 900}});
+    assert(p.c.s.starts == starts + 1);
+    p.fingers({}); p.now += 10000; starts = p.c.s.starts;
+    p.press(kA); p.now += 800; p.fingers({{13, 500, 900}}); p.fingers({{13, 500, 900}}, true);
+    assert(p.c.s.starts == starts + 1);
+    p.fingers({});
+    p.now += 10000; starts = p.c.s.starts;
+    // moving while the time still runs is no reason
+    p.press(kA); p.now += 400;
+    for (int i = 0; i < 12; i++) p.fingers({{14, 500 + 10 * i, 900}});
+    assert(p.c.s.starts == starts);
+    p.fingers({}); p.now += 10000;
+    // it hovered before the key, and came down after it
+    TouchFrame f = {};
+    f.finger[f.count++] = {15, false, false, 500, 900, 0, 0, 0};
+    f.clock = p.now; p.guard.take(p.c.m.pad, f, p.keys);
+    p.press(kA); p.now += 400;
+    f.finger[0].tip = true; f.clock = p.now; p.guard.take(p.c.m.pad, f, p.keys);
+    assert(f.finger[0].palm);
+    // days later the clock has gone round
+    for (uint32_t d = 1; d < 64; d++) { Typing k = p.keys; assert(!k.active(k.last + (d << 26))); }
+    assert(p.keys.active(p.keys.last - 5) && p.keys.active(p.keys.last + 5));
+    for (uint32_t now : {0u, 5u, ~5u}) assert(!Typing{}.active(now));
+}
+
 static void heights(const Touchpad &cirque) {
     const Touchpad pads[] = {
         padOf(1300, 680, 650, 340),                         // a netbook's, 65 x 34 mm
@@ -506,5 +586,6 @@ int main() {
     assert(r.count == 4 && finger(r, 0, 0).state == 7 && finger(r, 3, 0).state == 3);
     assert(m.expire(r) && r.count == 3 && !m.mask && !m.expire(r));
     saysWhatItSends();
+    typed(t);
     puts("touchpad ok");
 }

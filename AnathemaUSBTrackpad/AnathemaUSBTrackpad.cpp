@@ -36,6 +36,10 @@ typedef uint64_t IOPMDriverAssertionID; typedef uint64_t IOPMDriverAssertionType
 #define TRACKPAD_CLASS AnathemaUSBTrackpadDevice
 #define TRACKPAD_LOG "AnathemaUSBTrackpad: "
 #include "../AnathemaI2CHID/trackpad_device.h"
+#ifdef KERNEL
+#define TYPING_CLASS AnathemaUSBTrackpadTyping
+#include "../AnathemaI2CHID/typing_watch.h"
+#endif
 #include "pad_format.h"
 #include "../shared/anx_off.h"
 #include "pad_follow.h"

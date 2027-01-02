@@ -302,6 +302,13 @@ int main(int argc, char **argv) {
       one(7, 0, 0); CHECK(!r.t()->touched());
       r.say(real({{3, 3, -1400, 3100, 280}, {4, 3, 1390, 3100, 140}})); r.say(real({{3, 4, -1400, 3100, 280}, {4, 5, 1390, 3100, 60}}));
       CHECK(r.fingers() == 2 && byte(0, 4) > 2 * byte(1, 4) && byte(0, 3) >> 5 == 4 && byte(1, 3) >> 5 == 5); r.say(real({})); r.finish(false); }
+    part("a palm while somebody types is no touch, a press is one, and a pad that starts anew forgets it");
+    { Rig r; CHECK(make(r)); r.multitouch(true); auto palm = [&](bool b = false) { r.say(real({{5, 4, 100, 1000, 150}}, b)); }; auto key = [] { typing.key(7, 4, true, nowTicks()); typing.key(7, 4, false, nowTicks()); };
+      palm(); CHECK(r.fingers() == 1); r.say(real({}));
+      key(); r.pass(100); for (int i = 0; i < 9; i++) { palm(); CHECK(!r.t()->track.down()); } palm(true); CHECK(r.fingers() == 1 && r.pressed()); r.say(real({})); r.pass(1000);
+      key(); r.pass(100); palm(); CHECK(!r.t()->track.down()); r.say(real({})); r.pass(1000); palm(); CHECK(r.fingers() == 1); key(); palm(); CHECK(r.fingers() == 1); r.say(real({}));
+      r.pass(1000); key(); r.pass(100); palm(); CHECK(!r.t()->track.down()); r.pass(1000); palm(); CHECK(r.fingers() == 1);      // silence was the lift: another touch
+      r.finish(false); typing = {}; }
     part("reports longer than expected: each read has room for 512 bytes, one too many is an overrun, and the pad goes on");
     for (uint16_t packet : {8, 16, 32, 64}) { Rig r; r.u->cfg.e[1].wMaxPacketSize = packet; CHECK(make(r)); r.multitouch(true); const uint32_t room = r.u->pipe->room;
         CHECK(room >= 512 && room % packet == 0);
