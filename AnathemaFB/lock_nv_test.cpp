@@ -42,7 +42,8 @@ static void nvc_pm_keep(int) {}
 
 // ---- as much of the driver as the two touch
 typedef int IOReturn; typedef unsigned IOSelect; typedef int32_t IOIndex; typedef uint32_t UInt32;
-enum { kIOReturnSuccess = 0, kIOReturnNoMemory = 1, kIOPowerAttribute = 1, kIOMirrorAttribute = 2, kIOPCIConfigBaseAddress0 = 0x10, kBootMode = 1,
+enum { kIOReturnSuccess = 0, kIOReturnNoMemory = 1, kIOPowerAttribute = 1, kIOMirrorAttribute = 2, kIOWindowServerActiveAttribute = 3, kIOPCIConfigBaseAddress0 = 0x10, kBootMode = 1,
+       kIOWSAA_Accelerated = 1, kIOWSAA_From_Accelerated = 2, kIOWSAA_To_Accelerated = 3, kIOWSAA_StateMask = 0xf,
        kIOFBNotifyWillSleep = 1, kIOFBNotifyDidSleep, kIOFBNotifyWillWake, kIOFBNotifyDidWake };
 struct AnaPCIBack {};
 static void anaPCIBackForget(AnaPCIBack *) {}
@@ -57,7 +58,7 @@ struct NVCleanFB : IOFramebuffer {
 	struct Mirror { void inMirror(uint32_t) {} };
 	struct Card {
 		NVCleanFB *fbs[4]; int heads; Mirror mirror; UInt32 powered, resting; void *pci; int desc;
-		bool sleeps, powerOff; volatile bool dark; uint32_t sleepBoot0;
+		bool sleeps, powerOff; volatile bool dark; uint32_t sleepBoot0; int serverPid; volatile int leftPid;
 		CardSleep<SleepIo> sleep; DisplaySleep displays; AnaPCIBack back;
 	} *card;
 	struct Colours { void power(uintptr_t) {} };
