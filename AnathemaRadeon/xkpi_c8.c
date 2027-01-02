@@ -168,18 +168,18 @@ static bool c8_local_current(struct amdgpu_device *adev)
 	const u32 dc = 0x34c0, hub = 0x1a000;
 	unsigned i;
 	if (!c8_db_present(adev) || c8->idle != 2 || c8->ls_base[0] != 0x11400 || c8->vram_ranges != 2 ||
-	    adev->gart.ptr || c8_reg(adev, C8_MEMSIZE) != 24560 ||
-	    c8_reg(adev, C8_BOOT) != 0x80000000u ||
+	    adev->gart.ptr || c8_reg(adev, C8_MEMSIZE) != 24560 || c8_reg(adev, C8_BOOT) != 0x80000000u ||
 	    c8_reg(adev, hub + regMMVM_CONTEXT0_CNTL) != 0x01fffe00 ||
 	    c8_reg(adev, hub + 0x8ec) != c8->fb_base || c8_reg(adev, hub + 0x8ed) != c8->fb_top ||
-	    c8_reg(adev, hub + 0x8d7) != 0 || c8_reg(adev, dc + 0xca) != 0x10000)
+	    c8_reg(adev, hub + 0x8d7) != 0 || c8_reg(adev, dc + 0xca) != 0x10000 ||
+	    c8_reg(adev, dc + 0x95) != 1)
 		return false;
 	/* The same four DCN 3.2 pipes and zero clock requests as the two
 	 * observations in the IOKit front end. Never set blanking or clock bits. */
 	for (i = 0; i < 4; i++)
 		if (c8_reg(adev, dc + 0x5f3 + i * 0xdc) != (0xf000a | (i << 4)) ||
 		    c8_reg(adev, dc + 0x1b41 + i * 0x80) != 0x300 || (c8_reg(adev, dc + 0x5f4 + i * 0xdc) & 1) ||
-		    (c8_reg(adev, dc + 0xcc5 + i * 0x16b) & 0x10) ||
+		    (c8_reg(adev, dc + 0xcc5 + i * 0x16b) & 0x10) || c8_reg(adev, dc + 0x80 + i * 2) != 0 ||
 		    c8_reg(adev, dc + 0x81 + i * 2) != 0x10000000)
 			return false;
 	return c8_reg(adev, c8->ls_base[0] + regLSDMA_PIO_CONTROL) == 0 &&
@@ -213,6 +213,9 @@ static int c8_local_transfer(struct amdgpu_device *adev)
 	mb();
 	rc = c8_local_match(false);
 	if (rc) return rc;
+	/* Both BOs are uncached. Complete the full readback and a BAR5 status
+	 * read before submission. The generic HDP flush remap is not installed. */
+	mb();
 	c8->primed = 1;
 	if (!c8_local_current(adev)) return -EBUSY;
 	/* No CPU stores to either VRAM mapping below this point. */
@@ -300,11 +303,12 @@ static int c8_probe(struct pci_dev *pci, const struct pci_device_id *match)
 	adev->asic_type = CHIP_IP_DISCOVERY;
 	card.adev = adev;
 	pci_set_drvdata(pci, &adev->ddev);
+	c8->attached = 1;
 	rc = c8_memory(adev);
 	if (!rc) rc = c8_local_start(adev);
 	/* Keep the attachment alive even on a partial allocation or a timeout.
 	 * Return the actual operation result separately from PCI attachment. */
-	c8->sw_error = rc;
+	c8->operation = rc;
 	return 0;
 }
 
@@ -327,7 +331,7 @@ int xkpi_c8_start(void *arg)
 	int rc;
 	if (!in || !in->xb || !in->local_opt || !in->runtime || in->idle != 2 || !in->lsdma) return -ENODEV;
 	if (!__sync_bool_compare_and_swap(&c8, NULL, in)) return -EBUSY;
-	c8->sw_error = -ENODEV;
+	c8->operation = -ENODEV;
 	c8->stage = "xkpi";
 	rc = xkpi_init(0);
 	if (rc) return rc;
@@ -336,9 +340,6 @@ int xkpi_c8_start(void *arg)
 	if (rc) return rc;
 	c8->stage = "attach-pci";
 	rc = xkpi_pci_attach_driver(c8->xb, &c8_driver);
-	if (rc)
-		pci_unregister_driver(&c8_driver);
-	else
-		rc = c8->sw_error;
+	if (rc && !c8->attached) pci_unregister_driver(&c8_driver);
 	return rc;
 }

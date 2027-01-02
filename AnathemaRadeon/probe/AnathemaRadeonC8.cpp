@@ -14,6 +14,7 @@
 #include <libkern/c++/OSNumber.h>
 #include <pexpert/pexpert.h>
 #include "../xb/aks.h"
+#include "../../shared/anx_off.h"
 extern "C" {
 #include "../xkpi_c8.h"
 void xb_xnu_init(void);
@@ -290,6 +291,8 @@ void AnathemaRadeonC8::copyLocal()
 	copy.runtime = nullptr;
 	runtime->release();
 	if (!aborted) xkpi_thread_release();
+	setProperty("PCIAttached", (uint64_t)copy.attached, 32);
+	if (!aborted && !rc) rc = copy.attached ? copy.operation : -1;
 	const char *stage = aborted ? "aborted" : (copy.stage ? copy.stage : "no-stage");
 	const UInt16 command = pci->configRead16(kIOPCIConfigCommand);
 	setProperty("Result", !aborted && !rc && command == 2 && copy.copied == 4096 && copy.attempts == 1
@@ -334,18 +337,24 @@ void AnathemaRadeonC8::delayed(void *context, wait_result_t)
 
 bool AnathemaRadeonC8::start(IOService *provider)
 {
-	char arg[16] = "";
+	char arg[16] = "", mode[32] = "";
+	if (anxOff("radeon") || (aks_boot_arg("radeon", mode, sizeof(mode)) > 0 && !strcmp(mode, "off"))) {
+		LOG("C8 disabled before PCI access");
+		return false;
+	}
 	UInt32 local = 0;
-	if (!PE_parse_boot_argn("radeonprobe", arg, sizeof(arg)) ||
-	    strncmp(arg, "xtx-wide-c8", sizeof(arg)) ||
+	if (aks_boot_arg("radeonprobe", arg, sizeof(arg)) <= 0 || strncmp(arg, "xtx-wide-c8", sizeof(arg)) ||
 	    !PE_parse_boot_argn("c8localcopy", &local, sizeof(local)) || local != 1)
 		return false;
 	auto card = OSDynamicCast(IOPCIDevice, provider);
-	if (!c8Board(card) || !IOService::start(provider)) return false;
+	if (!c8Board(card)) return false;
 	const UInt16 command = card->configRead16(kIOPCIConfigCommand);
-	if (command & ~2U) return false;
+	if ((command & ~2U) || !IOService::start(provider)) return false;
 	if (!command) card->IOPCIDevice::setMemoryEnable(true);
-	if (card->configRead16(kIOPCIConfigCommand) != 2) return false;
+	if (card->configRead16(kIOPCIConfigCommand) != 2) {
+		IOService::stop(provider);
+		return false;
+	}
 	setProperty("ProbeMode", "wide-c8-native");
 	setProperty("PCICommandBefore", (uint64_t)command, 32);
 	setProperty("Result", "waiting-for-vga");

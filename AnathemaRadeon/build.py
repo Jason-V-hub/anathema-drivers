@@ -9,6 +9,7 @@
 #       FBSD_SYS  freebsd-src/sys (sparse is enough, see README.md)
 #       SDK       a macOS SDK with Kernel.framework's headers (tools/m27/kext/fetch_kernel_headers.py), or
 #       XNU       xnu source tree, IOKIT_HEADERS directory containing IOKit/pci/IOPCIDevice.h
+#       RADEON_C8_LOCAL=1   firmware-free XTX experiment in a dedicated OUT (see C8.md)
 #       JOBS      parallel compiles (default: all CPUs)
 # The steps: shim headers (generated from FreeBSD's, see SHIMS), compile, check (no %gs access, no FreeBSD-side
 # import that would bind to a same-named XNU function), panic stubs for every remaining function import
@@ -193,7 +194,7 @@ def overlay(shim):
     drm, own = env('DRMKMOD'), os.path.join(HERE, 'own')
     h = hashlib.sha256()
     for rel, o in sorted(OWN_HEADERS.items()):
-        if rel not in LOCAL_ABI and not os.path.exists(os.path.join(drm, rel)):
+        if rel not in HELD_INPUTS and not os.path.exists(os.path.join(drm, rel)):
             sys.exit(f'OWN_HEADERS: {drm} has no {rel}')
         h.update(open(os.path.join(own, o), 'rb').read())
     roots = [{'name': os.path.dirname(os.path.join(drm, rel)), 'type': 'directory', 'contents': [
@@ -682,7 +683,7 @@ def firmware_object(out, c):
     subprocess.run(['rm', '-rf', d], check=True)	# never carry firmware over from an earlier build
     os.makedirs(d, exist_ok=True)
     names = []
-    if not fwdir:
+    if not fwdir and not C8_LOCAL:
         if os.environ.get('REQUIRE_FIRMWARE'):
             sys.exit('REQUIRE_FIRMWARE is set but FIRMWARE is not: no kext without firmware for the hardware')
         sys.stderr.write('\n*** NO FIRMWARE EMBEDDED (FIRMWARE not set): the QEMU self-test can run. '
@@ -750,7 +751,7 @@ def link_kext(out, fbsd_objs, njobs):
     for f in XNU_SRCS:
         src = os.path.normpath(os.path.join(HERE, f))
         o = os.path.join(xdir, os.path.basename(f) + '.o')
-        opts = ['-DRADEON_P0_XTX_ONLY=1', '-DRADEON_P0_APERTURE_ONLY=1'] if f.startswith('probe/') else []
+        opts = ['-DRADEON_P0_XTX_ONLY=1', '-DRADEON_P0_APERTURE_ONLY=1'] if C8_LOCAL and f.startswith('probe/') else []
         rc, txt = run((cxx if f.endswith('.cpp') else c) + opts + [src, '-o', o])
         if rc:
             bad.append((src, txt))
