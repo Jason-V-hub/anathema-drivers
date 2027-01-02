@@ -86,7 +86,14 @@ int csproc_hardened_runtime(struct proc *p) { (void)p; return 0; }
 int csproc_get_platform_binary(struct proc *p) { (void)p; return 0; }
 int proc_pid(struct proc *p) { (void)p; return 0; }
 void proc_name(int pid, char *b, int n) { (void)pid; if (n) b[0] = 0; }
-boolean_t PE_parse_boot_argn(const char *a, void *p, int n) { (void)a, (void)p, (void)n; return 0; }
+/* with_arg: the kernel was started with anx_tc_bound=0 */
+static int asked_bound, with_arg;
+boolean_t PE_parse_boot_argn(const char *a, void *p, int n) {
+    if (strcmp(a, "anx_tc_bound") || n != sizeof(int)) return 0;
+    asked_bound++;
+    if (with_arg) *(int *)p = 0;
+    return with_arg;
+}
 int mac_policy_register(struct anx_policy_conf *c, unsigned int *h, void *x) { (void)c, (void)h, (void)x; return policy_error; }
 kern_return_t kernel_thread_start(void (*f)(void *, int), void *a, thread_t *o) { (void)o; if (!thread_error) f(a, 0); return thread_error; }
 void thread_deallocate(thread_t t) { (void)t; }
@@ -232,9 +239,18 @@ static void bound_all(void) {
     bound("XML twice", LISTED | BOTH | TWICE, O, "true", 1, "true", 1, 0);
     bound("DER longer than the signature", LISTED | BOTH | CUT, O, "true", 1, "true", 1, 0);
     bound("listed hash isn't this CodeDirectory's", LISTED | BOTH | OTHER_CD, O, "true", 1, "true", 1, 0);
-    anx_tc_bound = 0;
-    bound("switched off: an altered copy keeps the mark", LISTED | HX | SD | HD, O, "true", 1, "true", 1, 1);
-    anx_tc_bound = 1, anx_rules_platform_mark = was;
+    /* the boot argument that turns the check off: heard by the build made for comparing, unknown to the one users get */
+    with_arg = 1, anx_amfi_register(), with_arg = 0;
+    anx_rules_platform_mark = 1;
+#ifdef ANX_TEST_TC_BOUND
+    CHECK(asked_bound, "the test build did not ask for anx_tc_bound");
+    bound("anx_tc_bound=0, test build: an altered copy keeps the mark", LISTED | HX | SD | HD, O, "true", 1, "true", 1, 1);
+    anx_tc_bound = 1;
+#else
+    CHECK(!asked_bound, "the build for users asks for anx_tc_bound");
+    bound("anx_tc_bound=0, build for users: an altered copy loses the mark", LISTED | HX | SD | HD, O, "true", 1, "true", 1, 0);
+#endif
+    anx_rules_platform_mark = was;
 }
 
 int main(int argc, char **argv) {
