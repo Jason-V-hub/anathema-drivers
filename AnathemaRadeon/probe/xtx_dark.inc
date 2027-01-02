@@ -196,6 +196,18 @@ const char *xtxCheckedDisplay(const xtx_guard_regs &io, const xtx_guard_memory &
 		if (v & XTX_DPP_CLOCK_ENABLE) r.dpp |= 1u << n;
 	}
 	if (!xtxDcnProfile(io)) return "dcn-power-changed";
+	// Only pair clock masks with the original refusal if its raw controls
+	// still agree. Equal endpoints cannot rule out an intervening change.
+	for (unsigned n = 0; n < XTX_PIPES; ++n) {
+		uint32_t h, t;
+		if (!xtx_guard_read1(&io, xtxDcn, XTX_HUBP_CNTL + n*XTX_HUBP_STRIDE, &h) ||
+		    h == UINT32_MAX) return "display-unreadable";
+		if (h != sample.controls.hubp[n]) return "display-changed";
+		if (!xtx_guard_read1(&io, xtxDcn, XTX_OTG_CONTROL + n*XTX_OTG_STRIDE, &t) ||
+		    t == UINT32_MAX) return "display-unreadable";
+		if (t != sample.controls.otg[n]) return "display-changed";
+	}
+	if (!xtxDcnProfile(io)) return "dcn-power-changed";
 	requests = r;
 	return issue;
 }

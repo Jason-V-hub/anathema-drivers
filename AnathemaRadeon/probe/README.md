@@ -382,8 +382,13 @@ number and the four HUBP and OTG control words in pipe order. For that
 sample only, `DisplayClocks` adds per-pipe masks (bit zero is pipe 0).
 `hubp_en` and `dpp_en` come from HUBP_CLK_CNTL and DPP_CONTROL.
 The other four masks report HUBP clock activity. Incomplete clock reads
-give `clock-unreadable`. A final power check must still match before
-either property is published. A refusal on sample 1 ends the check.
+give `clock-unreadable`. After the clock and power checks, the probe
+compares each raw HUBP and OTG control with the earlier reading. An
+unreadable word gives `display-unreadable`. A mismatch gives
+`display-changed`, even if the pipe still appears quiet. Neither result
+publishes either property. Matching controls require a final power
+check and cannot exclude a transient change between reads. A refusal
+on sample 1 ends the check.
 
 In three read-only WideLab observations, all HUBP clock control words
 were 0x00500000 and all DPP controls were 0x70000000. Both enables

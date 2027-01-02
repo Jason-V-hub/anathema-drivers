@@ -242,6 +242,8 @@ static void exclusions(unsigned mask, unsigned instance) {
 struct PowerTrace {
     unsigned seen, dependent, clocks, pass, failPass, failPipe, failClock;
     bool failRead=false;
+    unsigned controls=0, stopControl=0;
+    bool drift=false;
     XtxRequests requests{{99,99,99,99,99},99};
     void empty() const {
         const auto &h=requests.hubp;
@@ -269,13 +271,26 @@ struct PowerTrace {
                 }
         }
         assert(t.seen==15);
+        if (t.pass==3) {
+            // The clock readings and their power check must precede the
+            // second set of controls. Never continue past a mismatch.
+            assert(t.clocks==2*XTX_PIPES && t.controls<2*XTX_PIPES);
+            const unsigned n=t.controls/2;
+            const bool timing=t.controls%2;
+            assert(off==(timing ? XTX_OTG_CONTROL+n*XTX_OTG_STRIDE : XTX_HUBP_CNTL+n*XTX_HUBP_STRIDE));
+            if (++t.controls==t.stopControl) {
+                if (t.failRead) return 0;
+                if (t.drift) *value ^= timing ? 0x300u : unsigned(XTX_HUBP_TTU_DISABLE);
+                else *value=UINT32_MAX;
+            }
+        }
         ++t.dependent;
         return 1;
     }
 };
 static void checkPower() {
     xtx_guard_memory m{24560ULL<<20,0xf000000000ULL,32ULL<<30,0x80000000,0x100000};
-    for (unsigned n=0;n<XTX_PIPES;++n) for (unsigned pass=1;pass<=3;++pass) {
+    for (unsigned n=0;n<XTX_PIPES;++n) for (unsigned pass=1;pass<=4;++pass) {
         PowerTrace t{0,0,0,0,pass,n,0};
         xtx_guard_regs io{PowerTrace::read,&t,sizeof regs,xtxDcn,xtxHub};
         xtx_offscreen_sample sample{};
@@ -284,7 +299,8 @@ static void checkPower() {
         assert(issue && !strcmp(issue,pass==1?"dcn-power-unconfirmed":"dcn-power-changed"));
         assert(!sample.valid);
         t.empty();
-        assert(t.pass==pass && (!!t.dependent)==(pass>1) && t.clocks==(pass==3?8u:0u));
+        assert(t.pass==pass && (!!t.dependent)==(pass>1) && t.clocks==(pass>=3?8u:0u));
+        assert(t.controls==(pass==4?8u:0u));
     }
     for (unsigned stop=1;stop<=2*XTX_PIPES;++stop) for (unsigned fail=0;fail<=1;++fail) {
         PowerTrace t{0,0,0,0,0,0,stop,!!fail};
@@ -292,7 +308,19 @@ static void checkPower() {
         xtx_offscreen_sample sample{};
         const char *issue=xtxCheckedDisplay(io,m,sample,t.requests);
         assert(issue && !strcmp(issue,"clock-unreadable"));
-        assert(t.clocks==stop && t.pass==2 && !sample.valid);
+        assert(t.clocks==stop && t.pass==2 && !t.controls && !sample.valid);
+        t.empty();
+    }
+    for (unsigned stop=1;stop<=2*XTX_PIPES;++stop) for (unsigned mode=0;mode<3;++mode) {
+        PowerTrace t{};
+        t.stopControl=stop;
+        t.failRead=mode==1;
+        t.drift=mode==2; // Still quiet and missing requests, but different raw controls.
+        xtx_guard_regs io{PowerTrace::read,&t,sizeof regs,xtxDcn,xtxHub};
+        xtx_offscreen_sample sample{};
+        const char *issue=xtxCheckedDisplay(io,m,sample,t.requests);
+        assert(issue && !strcmp(issue,t.drift?"display-changed":"display-unreadable"));
+        assert(t.controls==stop && t.pass==3 && !sample.valid);
         t.empty();
     }
 }
