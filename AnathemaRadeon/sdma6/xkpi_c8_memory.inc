@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /* Native C8 staging. All BOs remain pinned with the lifetime of this
- * single PCI attachment. The CPU builds a GART image for the reserved
- * aperture without installing it as the GPU's translation table. */
+ * single PCI attachment. The CPU assembles the GART image here. A later
+ * MMHUB transaction installs and then removes that table. */
 #include "amdgpu_smu.h"
 #include "amdgpu_reset.h"
 #include "navi10_enum.h"

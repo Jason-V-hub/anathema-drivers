@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 /* Normal signed PM firmware startup. Use the driver's existing runtime
- * checks and version queries. No feature enable, table writes or clocks. */
+ * checks and version queries. Feature enablement follows board identification. */
 int xkpi_c8_psp_smc(struct psp_context *);
 int smu_v13_0_check_fw_status(struct smu_context *);
 int smu_v13_0_check_fw_version(struct smu_context *);

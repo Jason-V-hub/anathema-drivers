@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-// Included in P0's private namespace only in the dedicated board diagnostic.
-// A matching profile is informational. No path from here to driver admission.
+// Compiled only for the single-board SDMA6 experiment. Collect the display,
+// placement and discovery evidence used by the attachment and driver checks.
 bool xtxBoard(IOService *pci, UInt32 *location = nullptr)
 {
 	const struct {

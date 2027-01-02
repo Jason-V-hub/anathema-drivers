@@ -218,7 +218,8 @@ void AnathemaRadeonC8::prepareSDMA()
 	finished = !aborted && !rc && c8Board(pci) && pci->configRead16(kIOPCIConfigCommand) == 2;
 	char line[208];
 	snprintf(line, sizeof(line),
-	         "%s rc=%d files=%u mask=%x fw=%x feature=%x bytes=%u image=%u copy_dw=%u pte=%u rings=%u",
+	         "%s rc=%d files=%u mask=%x fw=%x feature=%x bytes=%u image=%u copy_dw=%u pte_schedulers=%u "
+	         "rings=%u",
 	         aborted ? "aborted" : (sdma.stage ? sdma.stage : "no-stage"), rc, sdma.files, sdma.callbacks,
 	         sdma.version, sdma.feature, sdma.bytes, sdma.image_bytes, sdma.copy_dw, sdma.scheds,
 	         sdma.rings);
@@ -460,7 +461,9 @@ void AnathemaRadeonC8::delayed(void *context, wait_result_t)
 	}
 	const auto &state = self->sdma;
 	const bool completed =
-	    self->finished && state.ring_copy == 3 && state.ring_done[0] == C8_COPIES_PER_RING &&
+	    self->finished && state.ring_started == 3 && state.ring_pass == 3 && state.ring_bad[0] == ~0u &&
+	    state.ring_bad[1] == ~0u && state.region_exit && !state.region_pending && !state.gc_pending &&
+	    state.km_stopped && state.ring_copy == 3 && state.ring_done[0] == C8_COPIES_PER_RING &&
 	    state.ring_done[1] == C8_COPIES_PER_RING && !state.ring_fault && state.ring_halted == 3 &&
 	    !state.queues_live && !state.region_open && !state.mp_pending && !state.sw_error && state.stage &&
 	    !strcmp(state.stage, "psp-ring-stopped");
@@ -510,9 +513,14 @@ bool AnathemaRadeonC8::start(IOService *provider)
 	if (kernel_thread_start(delayed, this, &thread) == KERN_SUCCESS)
 		thread_deallocate(thread);
 	else {
-		target->release();
-		release();
 		setProperty("Result", "thread-failed");
+		if (!command && c8Board(card) && card->configRead16(kIOPCIConfigCommand) == 2)
+			card->IOPCIDevice::setMemoryEnable(false);
+		target->release();
+		target = nullptr;
+		IOService::stop(provider);
+		release();
+		return false;
 	}
 	registerService();
 	return true;

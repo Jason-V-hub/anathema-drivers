@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* Single system domain for the owned C8 table. No queue is started.
+/* Temporary MMHUB domain for the owned C8 table. SDMA6 uses local VRAM via GFXHUB.
  * The C8 device has one private boot-time caller. All guest allocations
  * remain wired for the entire boot, including on an incomplete restore. */
 void xkpi_c8_mmhub_cache(struct amdgpu_device *);
