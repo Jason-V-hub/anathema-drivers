@@ -1073,7 +1073,9 @@ IOReturn AnathemaFB::unregisterInterrupt(void *interruptRef)
 {
 	for (IrqClient &c : irqClient)
 		if (interruptRef == &c) {
-			if (!c.drop(IODelay)) FB_LOG("an interrupt client was let go while its call still ran");
+			// IOFramebuffer::stop, with its two gates held: what it registered only wakes a work loop or sets a timer, needs neither
+			auto wait = [](uint32_t n) { if (n < 100) IODelay(10); else IOSleep(1); return n < 10000; };
+			if (!c.drop(wait, [](OSObject *o) { o->retain(); })) FB_LOG("an interrupt client's call doesn't end: it stays in memory");
 			return kIOReturnSuccess;
 		}
 	return IOFramebuffer::unregisterInterrupt(interruptRef);
