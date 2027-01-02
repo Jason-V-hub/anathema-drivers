@@ -7,7 +7,24 @@
 enum { LIST_READS = 256 };      /* a capability list has at most 48 entries, and RM reads up to 4 bytes of each */
 
 /* The start's thread alone writes these; nothing else of RM's runs when it asks. */
-static struct { int on; NvU32 bytes, first, command, polls, word; } now;
+static struct { int on, stuck; NvU32 bytes, first, command, polls, word; } now;
+
+#ifdef NVC_TEST_MAILBOX
+/* ONLY in a build with NVC_TEST_MAILBOX=1, whose binary holds "TEST BUILD": a card whose mailbox works gives no UUID there. What is read of
+ * the command keeps its interrupt bit, as from an rtx 3070 once its GSP runs; RM's own polling, time limit and way to the GSP's UUID are the
+ * real ones, and nothing else is written to the card. nvc_testmailbox=1: from the first start on, 2: from the first wake on. */
+static unsigned asked;
+static int stuck(void)
+{
+    const unsigned how = (unsigned)mk_boot_arg("nvc_testmailbox", 0);
+    const int yes = how == 1 || (how == 2 && asked);
+    asked++;
+    if (yes) mk_log("TEST BUILD: the mailbox is made to fail (nvc_testmailbox=%u)", how);
+    return yes;
+}
+#else
+static int stuck(void) { return 0; }
+#endif
 
 static int same(const nvc_card_marks *a, const nvc_card_marks *b)
 {
@@ -60,10 +77,11 @@ NvU8 nvc_mailbox_byte(NvU8 v)
     return now.on && ++now.bytes > LIST_READS ? 0 : v;
 }
 
-void nvc_mailbox_dword(NvU32 off, NvU32 v)
+NvU32 nvc_mailbox_dword(NvU32 off, NvU32 v)
 {
     if (now.on && !now.first) { now.first = off; now.command = off - 0xc; }     /* RM begins with the mutex, 12 bytes after the command */
-    if (off == now.command && off) { now.polls++; now.word = v; }
+    if (off == now.command && off) { if (now.stuck) v |= 1u << 31; now.polls++; now.word = v; }
+    return v;
 }
 
 void nvc_mailbox_ask(nv_state_t *nv, const nvc_gpu_desc *desc)
@@ -94,9 +112,10 @@ void nvc_mailbox_ask(nv_state_t *nv, const nvc_gpu_desc *desc)
     }
     nvc_stage("GPU mailbox");
     t = mk_now_ns();
+    now.stuck = stuck();
     now.on = 1;
     rm_get_gpu_uuid_raw(NULL, nv);
-    now.on = 0;
+    now.on = now.stuck = 0;
     ms = (NvU32)((mk_now_ns() - t) / 1000000);
     st = nv->nv_uuid_cache.pci_uuid_read_attempted ? nv->nv_uuid_cache.pci_uuid_status : NV_ERR_BUSY_RETRY;
     look(desc, &after);

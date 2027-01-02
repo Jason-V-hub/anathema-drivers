@@ -30,6 +30,10 @@ CFLAGS := $(TARGET) -include $(C)/sdk/nvidia/inc/cpuopsys.h $(INC) -std=gnu11 -O
 ifeq ($(NVC_TEST_MONITOR),1)
 CFLAGS += -DNVC_TEST_MONITOR
 endif
+# a mailbox that fails, for a card whose mailbox works (src/nvos/mailbox.c): never in what is shipped
+ifeq ($(NVC_TEST_MAILBOX),1)
+CFLAGS += -DNVC_TEST_MAILBOX
+endif
 
 # accel.c on this machine over a model of RM's mapping rules: the same headers and defines, without the kernel's flags
 HOSTFLAGS := $(filter-out -target x86_64-apple-macos11 -mkernel -msoft-float -mno-% -fno-pic -O2,$(CFLAGS)) -U__linux__ -O1 \

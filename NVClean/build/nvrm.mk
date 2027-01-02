@@ -87,3 +87,4 @@ $(OUT)/mailboxcheck: $(HERE)/../tools/mailboxcheck.c $(HERE)/../tools/mailboxwak
 	@cd $(SRC) && $(CLANG) $(HOSTFLAGS) -c src/kernel/platform/chipset/pci_pbi.c -o $@-pbi.host
 	@$(CLANG) -std=gnu++17 -O1 -Wall -Wextra -fno-exceptions -fno-rtti -c $(HERE)/../tools/mailboxwake.cpp -o $@-wake.host
 	@cd $(SRC) && $(CLANG) $(HOSTFLAGS) -I$(HERE)/../src/nvos -Wl,--gc-sections $< $@-osapi.host $@-pbi.host $@-wake.host -o $@
+	@cd $(SRC) && $(CLANG) $(HOSTFLAGS) -DNVC_TEST_MAILBOX -I$(HERE)/../src/nvos -Wl,--gc-sections $< $@-osapi.host $@-pbi.host $@-wake.host -o $@-test

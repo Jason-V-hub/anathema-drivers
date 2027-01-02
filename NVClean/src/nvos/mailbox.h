@@ -16,5 +16,5 @@
 void nvc_mailbox_ask(nv_state_t *nv, const nvc_gpu_desc *desc);     /* before rm_set_rm_firmware_requested, as in NVIDIA's probe */
 void nvc_mailbox_told(nv_state_t *nv, const nvc_gpu_desc *desc);    /* after rm_init_adapter: the UUID, and where RM has it from */
 NvU8 nvc_mailbox_byte(NvU8 v);                                      /* os.c: every byte and dword read of config space */
-void nvc_mailbox_dword(NvU32 off, NvU32 v);
+NvU32 nvc_mailbox_dword(NvU32 off, NvU32 v);
 #endif

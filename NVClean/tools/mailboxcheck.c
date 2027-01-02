@@ -72,7 +72,7 @@ uint32_t mk_pci_read(mk_pci *p, uint32_t off, int w) { return rd((card_t *)p, of
 uint32_t mk_pci_read_untold(mk_pci *p, uint32_t off) { return rd((card_t *)p, off, 4); }
 NvU8 osPciReadByte(void *h, NvU32 off) { return nvc_mailbox_byte((NvU8)rd(h, off, 1)); }
 NvU16 osPciReadWord(void *h, NvU32 off) { return (NvU16)rd(h, off, 2); }
-NvU32 osPciReadDword(void *h, NvU32 off) { const NvU32 v = rd(h, off, 4); nvc_mailbox_dword(off, v); return v; }
+NvU32 osPciReadDword(void *h, NvU32 off) { return nvc_mailbox_dword(off, rd(h, off, 4)); }
 void osPciWriteDword(void *h, NvU32 off, NvU32 v) { wr(h, off, v); }
 NV_STATUS osDelay(NvU32 ms) { clock_ns += ms * 1000000ull; return NV_OK; }
 uint64_t mk_now_ns(void) { return clock_ns; }
@@ -80,7 +80,8 @@ void *mk_memset(void *d, int c, size_t n) { return __builtin_memset(d, c, n); }
 void *mk_memcpy(void *d, const void *s, size_t n) { return __builtin_memcpy(d, s, n); }
 NvU32 nvc_card_ask(void) { return cur->gone ? 0xffffffffu : cur->boot0; }
 void nvc_stage(const char *s) {}
-uint64_t mk_boot_arg(const char *n, uint64_t def) { return strstr(n, "uuidsum") ? sums : uuid_off ? 0 : def; }
+static unsigned made_fail;
+uint64_t mk_boot_arg(const char *n, uint64_t def) { return strstr(n, "uuidsum") ? sums : strstr(n, "testmailbox") ? made_fail : uuid_off ? 0 : def; }
 void mk_log(const char *f, ...)
 {
     __builtin_va_list a;
@@ -235,6 +236,19 @@ int main(void)
     row = "the log"; d = attach(c = card(UUID, 9)); start(d);
     CHECK(!says("abcd0009") && !says("7e57ab1e") && !says("sum")); { char h[9]; int n; for (i = 0; i < 4; i++) { void mk_hex(char *, NvU32); mk_hex(h, get(c->uuid, 4 * i)); n = says(h); CHECK(!n); } }
     CHECK(!asserted); sums = 1; start(d); CHECK(says("UUID: sum "));
+    sums = 0;
+#ifdef NVC_TEST_MAILBOX
+    row = "a working mailbox made to fail"; d = attach(c = card(UUID, 1)); made_fail = 1; start(d);
+    CHECK(last.ok && last.same && last.before == 1300 && !last.after && d->keep.kept && FREE(c) && says("TEST BUILD") && says("no UUID") && says("from the GSP") && says("the first in this boot"));
+    for (i = 0; i < 3; i++) { start(d); CHECK(last.ok && last.same && !last.before && !c->commands && says("not asked") && says("from the GSP") && says("the same as")); }
+    row = "from the first wake on"; d = attach(c = card(UUID, 1)); made_fail = 2; asked = 0; start(d); CHECK(says("from the mailbox") && !says("TEST BUILD") && !d->keep.kept);
+    CHECK(mc_sleep_wake() && last.same && last.before == 1300 && says("TEST BUILD") && says("from the GSP") && says("the same as") && d->keep.kept && FREE(c));
+    CHECK(mc_sleep_wake() && last.same && !c->commands && !last.before);
+    made_fail = 0; d = attach(c = card(UUID, 1)); start(d); CHECK(says("from the mailbox") && !says("TEST BUILD"));
+#else
+    row = "what is shipped has no such switch"; d = attach(c = card(UUID, 1));
+    for (made_fail = 1; made_fail < 3; made_fail++) { start(d); start(d); CHECK(last.ok && last.same && last.before < 20 && says("from the mailbox") && !says("TEST BUILD")); }
+#endif
     printf("mailboxcheck: %d checks, %d failed\n", checks, bad);
     return bad != 0;
 }

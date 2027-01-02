@@ -76,6 +76,7 @@ make -s -f "$HERE/build/nvos.mk" NV="$W/ogkm" OUT="$W/out/nvos" "$W/out/nvos/pag
 "$W/out/nvos/pagescheck"
 make -s -f "$HERE/build/nvrm.mk" NV="$W/ogkm" OUT="$W/out/rm" "$W/out/rm/mailboxcheck"
 "$W/out/rm/mailboxcheck"
+"$W/out/rm/mailboxcheck-test"
 make -s -f "$HERE/build/nvos.mk" NV="$W/ogkm" OUT="$W/out/nvos" "$W/out/nvos/timercheck"
 "$W/out/nvos/timercheck"
 make -s -f "$HERE/build/nvos.mk" NV="$W/ogkm" OUT="$W/out/nvos" "$W/out/nvos/plugsim"
