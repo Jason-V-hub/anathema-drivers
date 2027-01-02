@@ -93,7 +93,7 @@ static void tellLeads(bool leads)
 	}
 }
 /* ours is free: whoever was turned away or put aside may try again */
-static void offer(bool again)
+static void offer(bool again, IOUSBHostDevice *at = nullptr)    /* at: only the one in its port that take() turned away */
 {
 	OSDictionary *m = IOService::serviceMatching("IOUSBHostDevice");
 	OSIterator *it = m ? IOService::getMatchingServices(m) : nullptr;
@@ -101,6 +101,8 @@ static void offer(bool again)
 		auto *d = OSDynamicCast(IOUSBHostDevice, o);
 		bool aside = d && d->getProperty(kAside);
 		if (!d || d->isInactive() || (!aside && !d->getProperty(kLater)))
+			continue;
+		if (at && (d == at || aside || number(d, "locationID") != number(at, "locationID")))
 			continue;
 		if (aside) {
 			numberOf(d, number(d, kAside));
@@ -110,7 +112,7 @@ static void offer(bool again)
 		if (!again)
 			continue;       /* an unload: only its number back */
 		d->removeProperty(kLater);
-		LOG("the other adapter's turn");
+		LOG("%s", at ? "it is back already, as a new device: its turn" : "the other adapter's turn");
 		d->registerService();
 	}
 	OSSafeReleaseNULL(it);
@@ -409,6 +411,7 @@ void Middle::drop(AnathemaBTVReal *r)
 {
 	lost(r);
 	IOLockLock(lock);
+	bool was = on && real == r;
 	if (real == r) {
 		real = nullptr;
 		btgone_lost(&gone, virtMs());
@@ -420,6 +423,11 @@ void Middle::drop(AnathemaBTVReal *r)
 			arm();
 	}
 	IOLockUnlock(lock);
+	/* after a sleep macOS may have made the new device of the same adapter before the old one let go. take() turned that one away, and
+	 * nobody came back to it for BTGONE_MS: ours went, and the service started anew (real AX201, 1 wake of 5, 2027-01-01) */
+	auto *d = was ? OSDynamicCast(IOUSBHostDevice, r->getProvider()) : nullptr;
+	if (d && number(d, "locationID"))
+		offer(true, d);
 }
 /* what a device that is on its way out still says */
 static struct : VirtBack {
