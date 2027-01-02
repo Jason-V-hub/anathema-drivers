@@ -247,6 +247,10 @@ def compile_all(jobs, flags_of, out_tag, outdir, njobs):
     def one(j):
         src, o, extra = j
         dep = max(os.path.getmtime(src), ours if src.startswith(HERE) else 0)
+        if C8_LOCAL and os.path.basename(src) == 'amdgpu_ttm.c':
+            # The generated AMD source includes this file by name. Editing its
+            # contents leaves the generated source and the flags unchanged.
+            dep = max(dep, os.path.getmtime(os.path.join(HERE, 'xkpi_c8_ttm.inc')))
         if not fresh and os.path.exists(o) and os.path.getmtime(o) >= dep:
             return None
         os.makedirs(os.path.dirname(o), exist_ok=True)
