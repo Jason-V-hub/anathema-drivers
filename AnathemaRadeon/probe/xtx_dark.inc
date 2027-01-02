@@ -251,10 +251,11 @@ const char *xtxSample(Regs &regs, const xtx_guard_regs &io, uint32_t mb, xtx_off
 // Publish only a complete control set from the sample that refused blanking.
 // No additional reads here. Clock masks describe observations, not permission.
 const char *xtxReportGuard(IOService *service, const char *issue, const xtx_offscreen_sample &sample,
-                           const XtxRequests &requests, unsigned pass)
+                           const XtxRequests &requests, unsigned pass, xtx_pipe_controls &refusal)
 {
 	if (!strcmp(issue, "blank-status-only")) {
 		const auto &c = sample.controls;
+		refusal = c;
 		char text[128];
 		snprintf(text, sizeof(text), "sample=%u hubp=%08x,%08x,%08x,%08x otg=%08x,%08x,%08x,%08x",
 		         pass, c.hubp[0], c.hubp[1], c.hubp[2], c.hubp[3],
@@ -269,7 +270,7 @@ const char *xtxReportGuard(IOService *service, const char *issue, const xtx_offs
 }
 
 const char *xtxDark(IOService *service, Regs &regs, const rp_result &res, uint32_t mb, uint32_t msg, const XtxRanges &ranges,
-                    XtxDesktop &first)
+                    XtxDesktop &first, xtx_pipe_controls &refusal)
 {
 	// Require independently observed segment bases before the first display read.
 	unsigned dcn = 0, hub = 0;
@@ -290,7 +291,7 @@ const char *xtxDark(IOService *service, Regs &regs, const rp_result &res, uint32
 	XtxRequests requests{};
 	if (!regs.current()) return "board-changed";
 	if (const char *issue = xtxSample(regs, io, mb, a, first, ranges.vga, requests))
-		return xtxReportGuard(service, issue, a, requests, 1);
+		return xtxReportGuard(service, issue, a, requests, 1, refusal);
 	IOSleep(20);
 	if (!regs.current()) return "board-changed";
 	if (rd(&regs, RP_mmRCC_CONFIG_MEMSIZE) != mb || rd(&regs, RP_mmMP0_SMN_C2PMSG_33) != msg)
@@ -298,7 +299,7 @@ const char *xtxDark(IOService *service, Regs &regs, const rp_result &res, uint32
 	const char *issue = xtxSample(regs, io, mb, b, last, ranges.vga, requests);
 	if (issue && strcmp(issue, "blank-status-only")) return issue;
 	if (!first.same(last)) return "changed";
-	if (issue) return xtxReportGuard(service, issue, b, requests, 2);
+	if (issue) return xtxReportGuard(service, issue, b, requests, 2, refusal);
 	if (rd(&regs, RP_mmRCC_CONFIG_MEMSIZE) != mb || rd(&regs, RP_mmMP0_SMN_C2PMSG_33) != msg ||
 	    !xtx_offscreen_stable(&a, &b)) return "changed";
 	return regs.current() ? "idle-samples-only" : "board-changed";
