@@ -55,6 +55,11 @@ for o in -O0 -O2 -O3 "-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=
 	# shellcheck disable=SC2086
 	${CXX:-c++} -std=gnu++17 -Wall -Werror -Wno-multichar -Wno-address-of-packed-member -Wno-mismatched-tags -Ihosttest $o virtio_fault_test.cpp edid.cpp -o "$T/t"
 	"$T/t"
+	# its two time limits, each with a case that runs into it
+	for c in "endless computed 1 s" "blocked 2 s on the clock"; do
+		if out=$("$T/t" "${c%% *}") || [[ $out != "${c%% *}: FAILED, ${c#* }"* ]]; then echo "virtio_fault_test.cpp: the limit for \"${c%% *}\" did not end it: $out"; exit 1; fi
+		echo "ended, as it must: $out"
+	done
 	# what is on the screen around a sleep, for each display driver (lock_watch.h says what is wanted; side by side, they share nothing)
 	I="idisp.cpp idisp_edid.cpp idisp_gen9.cpp idisp_panel.cpp"; P=()
 	for t in "lock_hsw_test.cpp $I" "lock_bdw_test.cpp $I" "lock_gen9_test.cpp $I" "lock_amd_test.cpp adisp.cpp adisp_edid.cpp" "-Ihosttest lock_virtio_test.cpp edid.cpp" "lock_nv_test.cpp" "lock_firmware_test.cpp" "lock_gen12_test.cpp"; do
