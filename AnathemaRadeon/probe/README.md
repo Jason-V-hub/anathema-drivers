@@ -323,7 +323,11 @@ build declines all dedicated arguments. Never load both probes together.
 
   This mode requires memory decoding with bus mastering and I/O decoding
   off, a 32 GiB aperture, 24,560 MiB reported VRAM, the observed MP0 13.0.0
-  loader state and the four observed display control and power words.
+  loader state and the observed display control and power words. The
+  refusing sample must already match the four HUBP and four OTG words
+  of this profile. Otherwise the probe keeps the display report, sets
+  `RuntimeDB` to `runtime-profile` and skips both mappings. It compares
+  later pipe reads with the saved controls from that same sample.
   Each mapping starts 1 MiB below the reported end of VRAM and requests
   524 bytes. It reads at most five dwords from fixed positions. Both reads
   must agree on a version 1 directory with just one four-byte SCPM entry
