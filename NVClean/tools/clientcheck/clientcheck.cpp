@@ -374,7 +374,7 @@ void mk_log(const char *fmt, ...)
         if (strstr(fmt, "kept the card")) { charged[u] += va_arg(ap, unsigned long long); charges[u]++; } else turns[u]++;
         va_end(ap);
     }
-    if (!verbose) return; va_start(ap, fmt); printf("  nvclean: "); vprintf(fmt, ap); puts(""); va_end(ap);
+    if (!verbose) return; va_start(ap, fmt); printf("  %llu nvclean: ", (unsigned long long)(mk_now_ns() / 1000000)); vprintf(fmt, ap); puts(""); va_end(ap);
 }
 void mk_trace_error(const char *, ...) {}
 void mk_trace_pin(const char *, ...) {}
@@ -1596,14 +1596,20 @@ static void toldEach(int how)
     CHECK(!IOServiceClose(bad.c) && turn(good, 1000) != ~0ull && !told(good.sync, good.n));
     CHECK(!IOServiceClose(ws.c) && !IOServiceClose(good.c));
 }
-// Two programs beside one that is cut off again and again, each time as a new process: every job of all three is asked about
+// Two programs beside one that is cut off again and again, each time as a new process: every job of all three is asked about.
+// The time stands still while the card does: a program cut off twice rests for 6 s, and a computer that stood still for 4 s (out of memory) ate the rest of
+// the 9 s its question waits. With the asking thread the last to wake, that was one wrong answer, and the driver had made none
 static void toldBeside(int)
 {
-    ruleArg();
+    ruleArg(); model_fair = 1;
     Party ws = party(88, (task_t)8), calm[2] = { party(501, (task_t)3), party(503, (task_t)4) };
-    int asked = 0, wrong = 0, hostile = 0;
-    auto ask = [&](Party &p, uint64_t point, int want) { C = p.c; asked++; const int is = told(p.sync, point, 9000); if (is != want) { wrong++; printf("clientcheck: point %llu, the program is told %d, not %d\n", (unsigned long long)point, is, want); } };
+    int asked = 0, wrong = 0, hostile = 0, round = 0;
+    uint64_t longest = 0;
+    auto ask = [&](Party &p, uint64_t point, int want) { C = p.c; asked++; const uint64_t t0 = msNow(); const int is = told(p.sync, point, 9000); const uint64_t ms = msNow() - t0; if (ms > longest) longest = ms;
+        if (is != want) wrong++;
+        if (is != want || (verbose && ms > 300)) printf("clientcheck: round %d, program %d, point %llu: told %d after %llu ms, %d is right\n", round, (int)(&p == &calm[0] ? 1 : &p == &calm[1] ? 2 : 0), (unsigned long long)point, is, (unsigned long long)ms, want); };
     for (int i = 0; i < 4; i++) {
+        round = i;
         processAdd = 60 + (uint64_t)i;
         Party bad = party(504, (task_t)2);
         queueJobs(bad, 2); ask(bad, 2, 0);
@@ -1620,7 +1626,7 @@ static void toldBeside(int)
         for (Party &p : calm) ask(p, 1, 0);
     }
     processAdd = 0;
-    printf("clientcheck: two programs beside one cut off 4 times: %d questions, %d of them about its last jobs, %d wrong answers\n", asked, hostile, wrong);
+    printf("clientcheck: two programs beside one cut off 4 times: %d questions, %d of them about its last jobs, %d wrong answers, the longest wait %llu ms\n", asked, hostile, wrong, (unsigned long long)longest);
     CHECK(!wrong && !IOServiceClose(ws.c) && !IOServiceClose(calm[0].c) && !IOServiceClose(calm[1].c));
 }
 // The other unfinished jobs of the program whose job is cut off: behind it in its channel, in a channel for compute and in one for copies. Each has
@@ -2789,7 +2795,7 @@ static void *lookThread(void *)
 // once such a job is at work. That took them off the runlist with the job at work: the same again, past the turns
 static void offLast(int late)
 {
-    ruleArg(); model_solid = 1; bootArgs[0] = { "nvc_joblimit", 1000 };
+    ruleArg(); model_solid = 1; model_fair = 1; bootArgs[0] = { "nvc_joblimit", 1000 };
     if (late) { bootArgs[1] = { "nvc_interrupt", 1 }; bootArgs[4] = { "nvc_early", 0 }; }
     if (!shown()) return;
     Party ws = party(88, (task_t)99), bad[8];
