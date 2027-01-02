@@ -108,12 +108,19 @@ echo "== SOC21 doorbell indices and NBIO 4.3 routing in RAM"
 cez() {
   local n=$1
   shift
-  if env XB_FIRMWARE_DIR="$src/linux-firmware" radeontrace=0 radeonapps=1 "$@" >"$out/$n.log" 2>&1; then
-    echo "ok      $n"
-  else
-    echo "FAILED  $n"
-    touch "$out/$n.failed"
-  fi
+  local i
+  for i in 1 2 3; do
+    if env XB_FIRMWARE_DIR="$src/linux-firmware" radeontrace=0 radeonapps=1 "$@" >"$out/$n.log" 2>&1; then
+      echo "ok      $n"
+      return
+    fi
+    # The pretend chip got no processor while the driver waited by the clock (cez_host.c): says nothing, once more. Without that line it counts
+    [ "$i" -lt 3 ] && grep -aq "^HOST STALL:" "$out/$n.log" || break
+    mv "$out/$n.log" "$out/$n.void$i.log"
+    echo "VOID    $n: $(grep -a -m1 "^HOST STALL:" "$out/$n.void$i.log")"
+  done
+  echo "FAILED  $n"
+  touch "$out/$n.failed"
 }
 ulimit -c 0
 echo "== SDMA trap controls through startup and shutdown in RAM"

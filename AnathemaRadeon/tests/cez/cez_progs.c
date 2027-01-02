@@ -4032,8 +4032,9 @@ kinds(void *arg)
 			a[k] = v % 3 == 0 ? v % 7 : v % 3 == 1 ? 1u << (v >> 8) % 32 : v;
 		}
 		__atomic_add_fetch(&kinds_go[i], 1, __ATOMIC_SEQ_CST);
-		while (__atomic_load_n(&kinds_go[i], __ATOMIC_SEQ_CST) < 8 && !bad)
-			;
+		for (k = 0; __atomic_load_n(&kinds_go[i], __ATOMIC_SEQ_CST) < 8 && !bad; k++)
+			if (k > 20000)	/* some of the eight have no processor: give them this one, or each meeting costs a whole time slice */
+				sched_yield();
 		n += xkpi_gate_ioctl(p.cl, 0xc0006400u | (uint32_t)cmds[c].size << 16 | cmds[c].nr, a) != 0;
 	}
 	__atomic_add_fetch(&kinds_seen, n, __ATOMIC_SEQ_CST);

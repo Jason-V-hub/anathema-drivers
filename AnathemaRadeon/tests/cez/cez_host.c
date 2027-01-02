@@ -122,6 +122,7 @@ host_panic(const char *s)
 	}
 	fprintf(stderr, "PANIC: %s\n", s);
 	frames(0, (uintptr_t)__builtin_frame_address(0));
+	cez_host_stalled();
 	_exit(3);
 }
 
@@ -612,13 +613,60 @@ chip_error(void *ctx, const char *text)
 		abort();
 }
 
-static void chip_kick(void *ctx) { kicked = 1; pthread_cond_signal(&chip_cv); }
+/* The driver gives the chip 200 ms for a wipe, by the clock on the wall. Here the chip is a thread, and on a full computer it may get no
+ * processor for that long: then the test says nothing about the driver. So: how long is it from
+ * the bell, or from the last look, to the next one, and how much of that did it run?  tests/run.sh runs such a test again. CEZ_STALL=n: the n-th time it wakes it does nothing for 300 ms, to see that this is noticed */
+enum { STALL = 100 };		/* ms */
+static uint64_t kick_at;
+
+static void
+stalled(uint64_t ns)
+{
+	char s[120];
+	int n;
+
+	if (ns < STALL * 1000000ull)
+		return;
+	n = snprintf(s, sizeof(s), "HOST STALL: the pretend chip's thread got no processor for %llu ms\n", (unsigned long long)ns / 1000000);
+	fflush(stdout);
+	if (write(1, s, (size_t)n) < 0)
+		return;
+}
+
+/* at the end: it may be waiting still */
+void
+cez_host_stalled(void)
+{
+	const uint64_t at = kick_at;
+
+	if (kicked && at != 0)
+		stalled(xb_uptime_ns() - at);
+}
+
+static uint64_t
+ran(void)
+{
+	struct timespec t;
+
+	return (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t) == 0 ? t.tv_sec * 1000000000ull + t.tv_nsec : 0);
+}
+
+static void
+chip_kick(void *ctx)
+{
+	if (!kicked)
+		kick_at = xb_uptime_ns();
+	kicked = 1;
+	pthread_cond_signal(&chip_cv);
+}
 static uint64_t chip_now(void *ctx) { return (xb_uptime_ns()); }
 
 static void *
 chip_thread(void *arg)
 {
-	int r = 0;
+	const int stall = getenv("CEZ_STALL") != NULL ? atoi(getenv("CEZ_STALL")) : 0;
+	uint64_t at = xb_uptime_ns(), cpu = ran(), wall, own;
+	int r = 0, wakes = 0;
 
 	pthread_mutex_lock(&chip_lock);
 	for (;;) {
@@ -627,7 +675,13 @@ chip_thread(void *arg)
 			pthread_cond_signal(&idle_cv);
 			pthread_cond_wait(&chip_cv, &chip_lock);
 			parked = 0;
+			if (++wakes == stall)
+				usleep(300000);
+			at = kick_at;
 		}
+		wall = xb_uptime_ns(), own = ran();
+		stalled(wall - at > own - cpu ? wall - at - (own - cpu) : 0);
+		at = wall, cpu = own;
 		kicked = 0;
 		r = cez_run(chip);
 		if (r != 0) {		/* let the processor at the registers in between */
@@ -680,6 +734,7 @@ trap(int sig, siginfo_t *si, void *uc)
 	if (!(a >= BAR5 && a < BAR5 + CEZ_MMIO) && !(a >= BAR2 && a < BAR2 + CEZ_DOORBELL)) {
 		fprintf(stderr, "fault at %#llx\n", (unsigned long long)a);
 		frames((uintptr_t)ip, (uintptr_t)g[REG_RBP]);
+		cez_host_stalled();
 		_exit(3);
 	}
 	if (*ip == 0xf0)
