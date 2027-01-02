@@ -43,7 +43,7 @@ static uint32_t sr(ADisp *d, uint32_t r)
 
 static uint32_t lamp(ADisp *d)
 {
-	if (d->dcn32) return kGone;
+	if (d->external()) return kGone;
 	uint32_t v = d->io.rd(d->io.ctx, d->base + kLamp);
 	for (int i = 0, same = 0; i < 12; i++) {
 		const uint32_t w = d->io.rd(d->io.ctx, d->base + kLamp);
@@ -64,13 +64,13 @@ ADResult adTakeOver(ADisp *d)
 		const uint32_t otg = sr(d, kOtgCntl), hub = sr(d, kHubpCntl);
 		if (otg == kGone || hub == kGone) return kADGone;
 		const bool on = otg & 1;
-		// Unused Navi 31 pipes can have BLANK_EN clear. Count them as idle
+		// Unused DCN 3 pipes can have BLANK_EN clear. Count them as idle
 		// only when the selected timing generator is stopped, the plane
 		// reports IN_BLANK and no memory request remains outstanding.
-		const bool idle = d->dcn32 && !(otg & 0x10001) && ((hub >> 4) & 15) == (unsigned)i &&
+		const bool idle = d->external() && !(otg & 0x10001) && ((hub >> 4) & 15) == (unsigned)i &&
 		                  (hub & 0xf000a) == 0xf000a;
 		const bool plane = !(hub & kHubpBlank) && !idle;
-		if (d->dcn32 && on && plane && ((hub >> 4) & 15) != (unsigned)i) return kADNotPlain;
+		if (d->external() && on && plane && ((hub >> 4) & 15) != (unsigned)i) return kADNotPlain;
 		lit += on;
 		planes += plane;
 		if (on && plane) live = i;
@@ -83,7 +83,7 @@ ADResult adTakeOver(ADisp *d)
 	const uint32_t cfg = sr(d, kSurfConfig), vp = sr(d, kVpSize), ht = sr(d, kHTotal), hb = sr(d, kHBlank), hs = sr(d, kHSync);
 	const uint32_t vt = sr(d, kVTotal), vb = sr(d, kVBlank), vs = sr(d, kVSync), pitch = sr(d, kPitch);
 	// 32 bits a pixel (format 8), upright, linear, no compression, not encrypted, from the picture's corner
-	if ((cfg & (d->dcn32 ? 0xf7f : 0x77f)) != 8 || (sr(d, kTiling) & 0x1f) || (sr(d, kSurfCntl) & 3) || sr(d, kVpStart)) return kADNotPlain;
+	if ((cfg & (d->external() ? 0xf7f : 0x77f)) != 8 || (sr(d, kTiling) & 0x1f) || (sr(d, kSurfCntl) & 3) || sr(d, kVpStart)) return kADNotPlain;
 	FBMode m = {};
 	const uint32_t hTotal = (ht & 0x7fff) + 1, vTotal = (vt & 0x7fff) + 1;
 	const uint32_t hbs = hb & 0x7fff, hbe = hb >> 16 & 0x7fff, vbs = vb & 0x7fff, vbe = vb >> 16 & 0x7fff;
@@ -186,7 +186,7 @@ ADResult adMeasure(ADisp *d, uint64_t (*nowUs)(void *ctx))
 	d->measuredKHz = d->mode.pclkKHz = (uint32_t)kHz;
 	// Exact, and no clock of ours is needed for it: that one can be wrong too (a virtual machine on a busy host: 12 and 17 % seen). The frames only have to
 	// tell it from a pipe with two pixels a clock, so up to one and a half times either way
-	const uint32_t k = d->dcn32 ? 0 : asked(d);       // DCN 3.2 uses different clock registers
+	const uint32_t k = d->external() ? 0 : asked(d);       // DCN 3 uses different clock registers
 	if (k && kHz * 3 > k * 2ull && kHz * 2 < k * 3ull) d->mode.pclkKHz = k;
 	return kADOk;
 }
@@ -220,6 +220,7 @@ ADResult adFlip(ADisp *d, uint64_t addr)
 // the low half first: reading it holds the high half still (hubp1_is_flip_pending in dcn10_hubp.c, MIT, reads them so)
 static uint64_t pair(ADisp *d, uint32_t r)
 {
+	// DCN 3.1.5 retains the 0x625 pair. DCN 3.2 moved it down one dword.
 	if (d->dcn32 && r == kEarliest) r = kEarliest32;
 	const uint32_t lo = hr(d, r);
 	return (uint64_t)(hr(d, r + 1) & 0xffff) << 32 | lo;
@@ -312,7 +313,7 @@ ADResult adCrc(ADisp *d, uint32_t *rg, uint32_t *b)
 {
 	if (!d->taken) return kADNoPicture;
 	if (gone(d)) return kADGone;
-	if (d->dcn32) return kADBadArg;       // 2.1 CRC windows do not apply
+	if (d->external()) return kADBadArg;       // 2.1 CRC windows do not apply
 	const uint32_t was = sr(d, kCrcCntl);
 	// what the firmware left as the windows may see nothing: the whole picture in both, set while it's off
 	const uint32_t all[4] = {(uint32_t)d->mode.hActive << 16, (uint32_t)d->mode.vActive << 16, (uint32_t)d->mode.hActive << 16, (uint32_t)d->mode.vActive << 16};

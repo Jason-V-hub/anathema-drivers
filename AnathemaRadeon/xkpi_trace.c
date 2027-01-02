@@ -465,7 +465,8 @@ xkpi_trace_setup(struct amdgpu_device *adev, int has_gfx, int has_sdma)
 	}
 	/* Not on GC 9: it has power from the BIOS on, amdgpu sets up GFXHUB before the SMU's turn on Linux as well, and
 	 * gmc_v9_0 takes the carve-out's address from a GC register. A 0 for it would point the CPU at address 0. */
-	if (!has_gfx && xkpi_chip->gc != XKPI_GC9) {
+	/* GFXHUB 2.1 also supplies the UMA base before GFX starts. */
+	if (!has_gfx && xkpi_chip->gc != XKPI_GC9 && xkpi_chip->gc != XKPI_GC103) {
 		if (adev->reg_offset[GC_HWIP][0] == NULL) {
 			printf("AnathemaRadeon: GC's registers are not known, refusing the stage\n");
 			return (0);

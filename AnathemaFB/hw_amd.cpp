@@ -81,17 +81,18 @@ bool amdProbe(FBHW *h)
 #if defined(KERNEL) && defined(ANATHEMA_C8_DESKTOP)
 	d.dcn32 = radeonC8Display(0x1002, h->deviceID);
 #endif
+	d.dcn315 = radeonGraniteDisplay(0x1002, h->deviceID);
 	ADResult r = adTakeOver(&d);
 	for (int i = 0; i < 3 && r == kADOk && (r = adMeasure(&d, nowUs)) == kADStuck && i < 2; i++) r = kADOk;
 	if (r != kADOk) { FB_LOG("radeon: no picture of the firmware's to take over (%d)", r); return false; }
-	const uint32_t lb = d.dcn32 ? kVramBase32 : kVramBase, ub = d.dcn32 ? kVramTop32 : kVramTop;
+	const uint32_t lb = d.external() ? kVramBase32 : kVramBase, ub = d.external() ? kVramTop32 : kVramTop;
 	uint32_t lo = rd(h, lb), hi = rd(h, ub);
 	for (int i = 0; i < 8 && (lo != rd(h, lb) || hi != rd(h, ub)); i++) lo = rd(h, lb), hi = rd(h, ub);
 	const uint64_t base = (uint64_t)(lo & 0xffffff) << 24, bytes = (uint64_t)d.strideBytes * d.mode.srcH;
 	const uint64_t end = ((uint64_t)(hi & 0xffffff) + 1) << 24;
-	if (d.dcn32 && (d.fwAddr < base || d.fwAddr >= end || bytes > end - d.fwAddr ||
+	if (d.external() && (d.fwAddr < base || d.fwAddr >= end || bytes > end - d.fwAddr ||
 	                d.fwAddr - base + bytes > 0xffffffffULL || rd(h, lb) != lo || rd(h, ub) != hi)) {
-		FB_LOG("radeon: XTX firmware surface 0x%llx outside the stable DCN range 0x%llx..0x%llx", d.fwAddr, base, end);
+		FB_LOG("radeon: DCN 3 firmware surface 0x%llx outside the stable DCN range 0x%llx..0x%llx", d.fwAddr, base, end);
 		return false;
 	}
 	if (lo == 0xffffffffu || hi == 0xffffffffu || !(hi & 0xffffff) || d.fwAddr - base > h->apertureLen ||
@@ -107,11 +108,12 @@ bool amdProbe(FBHW *h)
 	static_assert(sizeof h->edid == kADEdidMax, "the whole EDID has room");
 	ADEdid e = {};
 	// Use the live firmware timing on external DisplayPort. DCN 2.1 panel
-	// AUX/DDC and backlight registers do not describe the XTX connectors.
-	if (!d.dcn32) adEdid(&d, nowUs, h->modes, h->edid, &e);
+	// AUX/DDC and backlight registers do not describe the external connectors.
+	if (!d.external()) adEdid(&d, nowUs, h->modes, h->edid, &e);
 	h->edidLen = e.len;
 	apInit(&a->p, base);
-	if (d.dcn32) FB_LOG("radeon: DCN 3.2 firmware output, address 0x%llx, memory 0x%llx", d.fwAddr, base);
+	if (d.dcn315) FB_LOG("radeon: DCN 3.1.5 firmware output, address 0x%llx, memory 0x%llx", d.fwAddr, base);
+	else if (d.dcn32) FB_LOG("radeon: DCN 3.2 firmware output, address 0x%llx, memory 0x%llx", d.fwAddr, base);
 	else FB_LOG("radeon: EDID %u bytes (%d), transmitter %d, %s %d", e.len, e.why, e.port, e.aux ? "aux" : "ddc", e.line);
 	const ADEdidTalk &l = e.talk;
 	if (e.aux) FB_LOG("radeon: EDID in %u us: %u requests, later %u+%u (%u in a row), no %u, garbled %u, silent %u, empty %u, short %u, bits %x; last failure: step %d at %u, reply %d, try %u",

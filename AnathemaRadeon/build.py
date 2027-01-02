@@ -49,6 +49,8 @@ OWN_HEADERS = {'drivers/gpu/drm/amd/amdgpu/amdgpu_vkms.h': 'amdgpu_vkms.h',
 C8_LOCAL = os.environ.get('RADEON_C8_LOCAL') == '1'
 XTX_C8 = os.environ.get('RADEON_CHIPS') == 'navi31_c8'
 C8_BUILD = C8_LOCAL or XTX_C8
+GRANITE = os.environ.get('RADEON_CHIPS') == 'granite_610m'
+BOARD_BUILD = C8_BUILD or GRANITE
 C8_DESKTOP = os.environ.get('RADEON_C8_DESKTOP') == '1'
 if C8_DESKTOP and not XTX_C8:
     sys.exit('RADEON_C8_DESKTOP requires RADEON_CHIPS=navi31_c8')
@@ -63,10 +65,10 @@ LOCAL_ABI = {
     'linuxkpi/bsd/include/linux/module.h': 'module.h',
 }
 HELD_GLUE = {'drivers/gpu/drm/amd/amdgpu/amdgpu_freebsd.c', 'drivers/gpu/drm/drm_os_freebsd.c'}
-if C8_BUILD:
+if BOARD_BUILD:
     OWN_HEADERS.update(LOCAL_ABI)
-OMIT_GLUE = {os.path.basename(x) for x in HELD_GLUE} if C8_BUILD else set()
-HELD_INPUTS = set(LOCAL_ABI) | HELD_GLUE if C8_BUILD else set()
+OMIT_GLUE = {os.path.basename(x) for x in HELD_GLUE} if BOARD_BUILD else set()
+HELD_INPUTS = set(LOCAL_ABI) | HELD_GLUE if BOARD_BUILD else set()
 # files under a free licence that are nothing without those headers: the virtual display, and VCN and JPEG 5.0, which no chip
 # we drive has. xkpi_absent.c defines the names the rest of amdgpu still takes from them.
 NOT_BUILT = {'amdgpu_vkms.c', 'vcn_v5_0_0.c', 'vcn_v5_0_1.c', 'jpeg_v5_0_0.c', 'jpeg_v5_0_1.c'}
@@ -318,14 +320,16 @@ def drmkmod_jobs(drm, sysdir, obj_root):
                 if os.path.basename(s) in FIRST:
                     extra += ['-include', os.path.join(HERE, FIRST[os.path.basename(s)])]
             jobs.append((mod, edited(src, obj), os.path.join(obj, s[:-2] + '.o'), fl + extra))
+        if GRANITE and mod == 'amd/amdgpu':
+            fl = fl + ['-DANATHEMA_GRANITE=1']
         if C8_DESKTOP and mod == 'amd/amdgpu':
             fl = fl + ['-DANATHEMA_C8_DESKTOP=1']
         if C8_RING_LAB and mod == 'amd/amdgpu':
             fl = fl + ['-DANATHEMA_SDMA6=1']
         # ours, built like the module they look into
-        for src in {'drm': ['tests/selftest_drm.c'] + (['own/drm_os_freebsd.c'] if C8_BUILD else []), 'amd/amdgpu': ['xkpi_amdgpu.c', 'xkpi_guard.c', 'xkpi_trace.c', 'xkpi_gate.c', 'xkpi_apps.c', 'xkpi_bomem.c', 'xkpi_sched.c', 'xkpi_block.c', 'xkpi_wipe.c', 'xkpi_present.c', 'xkpi_sleep.c',
+        for src in {'drm': ['tests/selftest_drm.c'] + (['own/drm_os_freebsd.c'] if BOARD_BUILD else []), 'amd/amdgpu': ['xkpi_amdgpu.c', 'xkpi_guard.c', 'xkpi_trace.c', 'xkpi_gate.c', 'xkpi_apps.c', 'xkpi_bomem.c', 'xkpi_sched.c', 'xkpi_block.c', 'xkpi_wipe.c', 'xkpi_present.c', 'xkpi_sleep.c',
                                                                          'xkpi_absent.c', 'xkpi_regs_dcn35.c', 'xkpi_regs_dcn21.c',
-                                                                         'xkpi_regs_dcn10.c'] + (['xkpi_regs_dcn32.c'] if C8_DESKTOP else ['sdma6/xkpi_c8.c'] if C8_RING_LAB else ['xkpi_c8.c'] if C8_LOCAL else [])}.get(mod, []):
+                                                                         'xkpi_regs_dcn10.c'] + (['xkpi_regs_dcn315.c'] if GRANITE else ['xkpi_regs_dcn32.c'] if C8_DESKTOP else ['sdma6/xkpi_c8.c'] if C8_RING_LAB else ['xkpi_c8.c'] if C8_LOCAL else [])}.get(mod, []):
             jobs.append((mod, os.path.join(HERE, src), os.path.join(obj, 'x_' + os.path.basename(src)[:-2] + '.o'), fl))
     return jobs
 
@@ -696,6 +700,12 @@ def fw_files():
         if not XTX_C8:
             sys.exit('navi31_c8 requires its own firmware table')
         return list(xtx_pins())
+    if 'granite_610m' in chips:
+        if not GRANITE:
+            sys.exit('granite_610m requires its own firmware table')
+        # GC 10.3.6 uses CE and two MEC images. The APU supplies SMU firmware.
+        return ['gc_10_3_6_' + u for u in ('ce', 'pfp', 'me', 'mec', 'mec2', 'rlc')] + [
+            'psp_13_0_5_toc', 'psp_13_0_5_ta', 'sdma_5_2_6']
     bad = [c for c in chips if c not in FW_SETS]
     if bad:
         sys.exit(f'RADEON_CHIPS: unknown {bad}, known {sorted(FW_SETS)}')
@@ -740,10 +750,14 @@ def firmware_object(out, c):
         pins = xtx_pins()
         if not fwdir or FW_FILES != list(pins):
             sys.exit('navi31_c8 needs FIRMWARE and the complete C8 set')
-        notice = Path(os.environ.get('XTX_AMD_NOTICE') or os.path.join(fwdir, 'LICENSE.amdgpu'))
+    if XTX_C8 or GRANITE:
+        if not fwdir:
+            sys.exit('granite_610m needs FIRMWARE')
+        notice_key = 'AMD_NOTICE' if GRANITE else 'XTX_AMD_NOTICE'
+        notice = Path(os.environ.get(notice_key) or os.path.join(fwdir, 'LICENSE.amdgpu'))
         license_text = notice.read_bytes() if notice.is_file() else b''
         if b'Advanced Micro Devices' not in license_text:
-            sys.exit('navi31_c8 requires AMD LICENSE.amdgpu')
+            sys.exit('This board build requires AMD LICENSE.amdgpu')
         (Path(d) / 'LICENSE.amdgpu').write_bytes(license_text)
     if not fwdir and not C8_LOCAL:
         if os.environ.get('REQUIRE_FIRMWARE'):
@@ -817,6 +831,8 @@ def link_kext(out, fbsd_objs, njobs):
         src = os.path.normpath(os.path.join(HERE, f))
         o = os.path.join(xdir, os.path.basename(f) + '.o')
         opts = ['-DRADEON_P0_XTX_ONLY=1', '-DRADEON_P0_APERTURE_ONLY=1'] if C8_BUILD and f.startswith('probe/') else []
+        if GRANITE and f == 'AnathemaRadeon.cpp':
+            opts.append('-DANATHEMA_GRANITE=1')
         if C8_DESKTOP and f == 'AnathemaRadeon.cpp':
             opts.append('-DANATHEMA_C8_DESKTOP=1')
         if C8_RING_LAB and f == 'xb/xb_xnu.cpp':
@@ -861,19 +877,19 @@ def link_kext(out, fbsd_objs, njobs):
     nm = subprocess.run(['llvm-nm', '--defined-only', '-n', binary], capture_output=True, text=True, check=True).stdout
     with open(os.path.join(out, 'AnathemaRadeon.map'), 'w') as f:
         f.writelines(f'{p[0]} {p[2]}\n' for p in (l.split() for l in nm.splitlines()) if len(p) == 3)
-    if XTX_C8:
+    if XTX_C8 or GRANITE:
         resources = Path(kext) / 'Contents' / 'Resources'
         resources.mkdir(exist_ok=True)
         (resources / 'LICENSE.amdgpu').write_bytes((Path(out) / 'fw' / 'LICENSE.amdgpu').read_bytes())
     info = os.path.join(HERE, 'Info.plist')
-    if C8_BUILD:
+    if BOARD_BUILD:
         import plistlib
         with open(info, 'rb') as src:
             plist = plistlib.load(src)
-        driver = 'AnathemaRadeon' if C8_DESKTOP else 'AnathemaRadeonC8'
+        driver = 'AnathemaRadeon' if GRANITE or C8_DESKTOP else 'AnathemaRadeonC8'
         plist['IOKitPersonalities'] = {driver: dict(
             CFBundleIdentifier=plist['CFBundleIdentifier'], IOClass=driver, IOMatchCategory=driver,
-            IOPCIMatch='0x744c1002', IOPCIClassMatch='0x03000000&0xff000000',
+            IOPCIMatch='0x13c01002' if GRANITE else '0x744c1002', IOPCIClassMatch='0x03000000&0xff000000',
             IOProbeScore=-1000, IOProviderClass='IOPCIDevice')}
         with open(os.path.join(kext, 'Contents', 'Info.plist'), 'wb') as dst:
             plistlib.dump(plist, dst)

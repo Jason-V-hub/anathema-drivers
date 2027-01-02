@@ -361,8 +361,23 @@ xkpi_guard_setup(struct amdgpu_device *adev, struct pci_dev *pdev)
 			    adev->ip_blocks[i].version->funcs->name);
 			return (0);
 		}
+	/* GMC 10 reads the framebuffer location and UMA carve-out from GFXHUB.
+	 * MMHUB 2.4.1 provides the aperture registers but no get_fb_location. */
+	const int granite = xkpi_chip->gc == XKPI_GC103;
+	if (granite && (!(adev->flags & AMD_IS_APU) ||
+	    amdgpu_ip_version(adev, GC_HWIP, 0) != IP_VERSION(10, 3, 6) ||
+	    amdgpu_ip_version(adev, SDMA0_HWIP, 0) != IP_VERSION(5, 2, 6) ||
+	    amdgpu_ip_version(adev, DCE_HWIP, 0) != IP_VERSION(3, 1, 5) ||
+	    amdgpu_ip_version(adev, MMHUB_HWIP, 0) != IP_VERSION(2, 4, 1) ||
+	    amdgpu_ip_version(adev, MP0_HWIP, 0) != IP_VERSION(13, 0, 5) ||
+	    amdgpu_ip_version(adev, MP1_HWIP, 0) != IP_VERSION(13, 0, 5))) {
+		printf("AnathemaRadeon: expected Granite Ridge hardware blocks, stopping before init\n");
+		return (0);
+	}
 	if (adev->reg_offset[DCE_HWIP][0] == NULL || adev->reg_offset[MMHUB_HWIP][0] == NULL ||
-	    adev->mmhub.funcs == NULL || adev->mmhub.funcs->get_fb_location == NULL ||
+	    adev->mmhub.funcs == NULL ||
+	    (granite ? !adev->gfxhub.funcs || !adev->gfxhub.funcs->get_fb_location || !adev->gfxhub.funcs->get_mc_fb_offset
+	             : !adev->mmhub.funcs->get_fb_location) ||
 	    adev->nbio.funcs == NULL ||
 	    adev->nbio.funcs->get_memsize == NULL) {
 		printf("AnathemaRadeon: guard: DCN/MMHUB/NBIO not known after early_init, refusing\n");
@@ -395,9 +410,13 @@ xkpi_guard_setup(struct amdgpu_device *adev, struct pci_dev *pdev)
 		    "switch the PC off and on for acceleration\n", mmhub_before[4]);
 		return (0);
 	}
-	in.fb_base_mc = adev->mmhub.funcs->get_fb_location(adev);
-	/* FB_OFFSET, in 16 MiB: what get_mc_fb_offset of MMHUB 3.3 and of GC 9's hub (MMHUB 1.0 has none) work out */
-	in.aper_base = (uint64_t)(mmhub_before[2] & 0xffffff) << 24;
+	if (granite) {
+		in.fb_base_mc = adev->gfxhub.funcs->get_fb_location(adev);
+		in.aper_base = adev->gfxhub.funcs->get_mc_fb_offset(adev);
+	} else {
+		in.fb_base_mc = adev->mmhub.funcs->get_fb_location(adev);
+		in.aper_base = (uint64_t)(mmhub_before[2] & 0xffffff) << 24;
+	}
 	in.vram_size = (uint64_t)adev->nbio.funcs->get_memsize(adev) << 20;
 	switch (xb_boot_fb(&gop_addr, &gop_size, &gw, &gh, &grow, &gdepth)) {
 	case 0:
@@ -435,6 +454,10 @@ xkpi_guard_setup(struct amdgpu_device *adev, struct pci_dev *pdev)
 	vram_mc = in.fb_base_mc;
 	/* A single firmware scanout. Keep the render-only guest unchanged. */
 	int display = xkpi_chip->gc == XKPI_GC9;
+	if (granite) {
+		char output[8] = { 0 };
+		display = xb_boot_arg("r610display", output, sizeof(output)) > 0 && !strcmp(output, "1");
+	}
 #ifdef ANATHEMA_C8_DESKTOP
 	char dp[8] = { 0 };
 	int direct = xkpi_chip->gc == XKPI_GC110 && gr == &xkpi_regs_dcn32 &&
@@ -450,6 +473,10 @@ xkpi_guard_setup(struct amdgpu_device *adev, struct pci_dev *pdev)
 			    (unsigned long long)screens.room, (unsigned long long)screens.off);
 			break;
 		}
+if (granite && display && (screens.n != 3 || !plan.gop_counted || dcn_base != 0x34c0)) {
+		printf("AnathemaRadeon: expected one protected 610M firmware screen on DCN 3.1.5\n");
+		return (0);
+	}
 #ifdef ANATHEMA_C8_DESKTOP
 	char clock_arg[8] = { 0 };
 	if (direct && screens.n == 3 && plan.gop_counted && dcn_base == 0x34c0 &&

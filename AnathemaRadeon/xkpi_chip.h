@@ -18,9 +18,9 @@ struct xkpi_guard_regs {
 };
 extern const struct xkpi_guard_regs xkpi_regs_dcn35, xkpi_regs_dcn21, xkpi_regs_dcn10;
 
-extern const struct xkpi_guard_regs xkpi_regs_dcn32;
+extern const struct xkpi_guard_regs xkpi_regs_dcn32, xkpi_regs_dcn315;
 
-enum { XKPI_GC110 = 110, XKPI_GC115 = 115, XKPI_GC9 = 9 };
+enum { XKPI_GC103 = 103, XKPI_GC110 = 110, XKPI_GC115 = 115, XKPI_GC9 = 9 };
 
 struct xkpi_smu_rule;
 

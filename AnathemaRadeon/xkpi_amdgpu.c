@@ -33,6 +33,9 @@ struct pci_dev *xkpi_pci_attached(void);
  * discovery table, amdgpu knows their blocks by heart; Renoir to Barcelo (PSP and SMU 12, DCN 2.1) have one.
  * Of the Vega ones only Cezanne has run on the hardware. Barcelo differs from it in nothing but the PCI id, as far as amdgpu knows. */
 static const struct xkpi_chip chips[] = {
+#ifdef ANATHEMA_GRANITE
+	{ 0x13C0, XKPI_GC103, "Granite Ridge (Radeon 610M)", &xkpi_regs_dcn315, NULL },
+#endif
 #ifdef ANATHEMA_C8_DESKTOP
 	{ 0x744C, XKPI_GC110, "Navi 31 (Radeon RX 7900 XTX)", &xkpi_regs_dcn32, NULL },
 #endif
@@ -52,8 +55,8 @@ const struct xkpi_chip *xkpi_chip;
 enum { MES_SLOT = 9 };
 enum { B_COMMON = 1 << 0, B_GMC = 1 << 1, B_IH = 1 << 2, B_PSP = 1 << 3, B_SMU = 1 << 4, B_GFX = 1 << 5,
        B_SDMA = 1 << 6, B_VCN = 1 << 7, B_JPEG = 1 << 8, B_MES = 1 << MES_SLOT, B_VPE = 1 << 10,
-       /* GC 9: the same order up to SDMA, then VCN and JPEG; no MES, so its bit must not be asked for */
-       B_GC9 = B_COMMON | B_GMC | B_IH | B_PSP | B_SMU | B_GFX | B_SDMA };
+       /* GC 9 and 10.3.6 use the first seven slots through SDMA. Do not select the RDNA3 MES slot. */
+       B_THROUGH_SDMA = B_COMMON | B_GMC | B_IH | B_PSP | B_SMU | B_GFX | B_SDMA };
 
 struct stage {
 	const char *name;
@@ -69,9 +72,9 @@ static const struct stage stages[] = {
 	{ "gmc", B_COMMON | B_GMC | B_IH, 0,
 	  "+ hw_init of COMMON (NBIO), IH (interrupt ring, MSI) and GMC (GART, MMHUB/GFXHUB); no firmware" },
 	{ "psp", B_COMMON | B_GMC | B_IH | B_PSP, 0, "+ PSP: TOC and TA through the PSP ring" },
-	{ "smu", B_COMMON | B_GMC | B_IH | B_PSP | B_SMU, 0, "+ SMU (14.0.4, 14.0.0; Vega: 10, 12), firmware from the BIOS" },
-	{ "gfx", B_COMMON | B_GMC | B_IH | B_PSP | B_SMU | B_GFX | B_MES, 0, "+ GFX (11.5.2, 11.5.0 with MES; Vega: 9): ring tests" },
-	{ "sdma", B_COMMON | B_GMC | B_IH | B_PSP | B_SMU | B_GFX | B_MES | B_SDMA, 0, "+ SDMA (6.1.2, 6.1.0; Vega: 4): ring test" },
+	{ "smu", B_COMMON | B_GMC | B_IH | B_PSP | B_SMU, 0, "+ SMU (14.0.4, 14.0.0, 13.0.5; Vega: 10, 12), firmware from the BIOS" },
+	{ "gfx", B_COMMON | B_GMC | B_IH | B_PSP | B_SMU | B_GFX | B_MES, 0, "+ GFX (11.5.2, 11.5.0 with MES; 10.3.6; Vega: 9): ring tests" },
+	{ "sdma", B_COMMON | B_GMC | B_IH | B_PSP | B_SMU | B_GFX | B_MES | B_SDMA, 0, "+ SDMA (6.1.2, 6.1.0, 5.2.6; Vega: 4): ring test" },
 	{ "vcn", B_COMMON | B_GMC | B_IH | B_PSP | B_SMU | B_GFX | B_MES | B_SDMA | B_VCN, 0,
 	  "+ Strix Point VCN 4.0.5 unified video ring" },
 	{ NULL, 0, 0, NULL }
@@ -143,7 +146,7 @@ forbid_chip_reset(struct amdgpu_device *adev)
 {
 	static struct amdgpu_asic_funcs f;
 
-	if ((xkpi_chip->gc != XKPI_GC9 && xkpi_chip->gc != XKPI_GC110) || adev->asic_funcs == NULL || adev->asic_funcs == &f)
+	if ((xkpi_chip->gc != XKPI_GC9 && xkpi_chip->gc != XKPI_GC103 && xkpi_chip->gc != XKPI_GC110) || adev->asic_funcs == NULL || adev->asic_funcs == &f)
 		return;
 	f = *adev->asic_funcs;
 	f.reset = no_chip_reset;
@@ -345,8 +348,8 @@ xkpi_main(void *dev, const char *mode)
 	xkpi_sched_ops_setup();
 	amdgpu_pp_feature_mask &= ~PP_GFXOFF_MASK;
 	mask = s->ip_block_mask;
-	if (xkpi_chip->gc == XKPI_GC9)
-		mask &= B_GC9;
+	if (xkpi_chip->gc == XKPI_GC9 || xkpi_chip->gc == XKPI_GC103)
+		mask &= B_THROUGH_SDMA;
 	amdgpu_ip_block_mask = mask;
 	if (!s->stop_after_discovery && (r = xkpi_steps_start(before_park)) != 0)
 		return (r);

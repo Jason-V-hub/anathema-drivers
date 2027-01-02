@@ -41,9 +41,21 @@ static inline bool radeonC8Display(uint16_t vendor, uint16_t device)
 	return false;
 #endif
 }
+static inline bool radeonGraniteDisplay(uint16_t vendor, uint16_t device)
+{
+#if defined(KERNEL) && defined(ANATHEMA_GRANITE)
+	uint32_t output = 0;
+	return vendor == 0x1002 && device == 0x13c0 &&
+	    PE_parse_boot_argn("r610display", &output, sizeof(output)) && output == 1;
+#else
+	(void)vendor;
+	(void)device;
+	return false;
+#endif
+}
 static inline bool radeonPanelChip(uint16_t vendor, uint16_t device)
 {
-	return radeonLaptopPanel(vendor, device) || radeonC8Display(vendor, device);
+	return radeonLaptopPanel(vendor, device) || radeonC8Display(vendor, device) || radeonGraniteDisplay(vendor, device);
 }
 // What AnathemaRadeon's probe leaves alone even when radeon= names a stage
 static inline bool radeonLeftAlone(uint16_t vendor, uint16_t device) { return radeonBarcelo(vendor, device) && !radeonBarceloAsked(); }
@@ -52,6 +64,9 @@ static inline bool radeonLeftAlone(uint16_t vendor, uint16_t device) { return ra
 // argument and the board before asking whether WindowServer should wait.
 static inline bool radeonAppsOnlyChip(uint16_t vendor, uint16_t device)
 {
+#ifdef ANATHEMA_GRANITE
+	if (vendor == 0x1002 && device == 0x13c0) return true;
+#endif
 #ifdef ANATHEMA_C8_DESKTOP
 	if (vendor == 0x1002 && device == 0x744c) return true;
 #endif

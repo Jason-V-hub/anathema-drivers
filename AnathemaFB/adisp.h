@@ -29,7 +29,8 @@ struct ADisp {
 	uint64_t shown;           // asked for last
 	bool taken;               // adTakeOver went well
 	bool dead;                // gone, or doesn't do what it is told: no more writes
-	bool dcn32;               // external display, no laptop power sequencer
+	bool dcn32, dcn315;       // external display, no laptop power sequencer
+	bool external() const { return dcn32 || dcn315; }
 };
 
 enum ADResult { kADOk = 0, kADGone, kADNoPicture, kADNotPlain, kADStuck, kADBusy, kADBadArg };

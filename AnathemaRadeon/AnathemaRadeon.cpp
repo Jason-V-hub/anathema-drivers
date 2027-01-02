@@ -10,6 +10,7 @@
 #include "../shared/anx_off.h"
 #include "../shared/radeon_desk.h"
 #include "../shared/radeon_c8.h"
+#include "../shared/radeon_granite.h"
 #include <IOKit/IOWorkLoop.h>
 #include <IOKit/IOUserClient.h>
 #include <IOKit/IOLocks.h>
@@ -222,6 +223,10 @@ AnathemaRadeon::probe(IOService *provider, SInt32 *score)
 	}
 	if (strcmp(mode, "off") == 0 || anxOff("radeon"))
 		return NULL;
+#ifdef ANATHEMA_GRANITE
+	if (!radeonGraniteBoard(pci))
+		return NULL;
+#endif
 #ifdef ANATHEMA_C8_DESKTOP
 	uint32_t desktop = 0;
 	if (!PE_parse_boot_argn("c8desktop", &desktop, sizeof(desktop)) || desktop != 1 ||
