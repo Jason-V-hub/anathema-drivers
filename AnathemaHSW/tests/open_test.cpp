@@ -107,7 +107,8 @@ int mk_thread_start(mk_thread_fn *fn, void *arg) { std::thread([=] { fn(arg); })
 IOReturn scan_twin(const void *, uint32_t, uint32_t, nvc_accel_conn *, uint64_t, uint64_t, uint32_t, uint64_t *) { return kIOReturnUnsupported; }        // as gpu.cpp
 void scan_twin_gone(const void *) {}
 static std::atomic<uint64_t> marks;
-IOReturn scan_busy(const void *task, uint32_t sid, uint64_t seq, bool) { if (!task || !sid || !seq) { printf("FAIL: a mark without a task, a surface or a number\n"); abort(); } marks++; return kIOReturnNotPrivileged; }
+IOReturn scan_busy(const void *task, uint32_t sid, uint64_t seq, bool, uint64_t, uint64_t *) { if (!task || !sid || !seq) { printf("FAIL: a mark without a task, a surface or a number\n"); abort(); } marks++; return kIOReturnNotPrivileged; }
+IOReturn scan_feeds(const void *task, uint32_t sid, uint32_t target) { if (!task || !sid || !target || sid == target) { printf("FAIL: a feeder without a task or a surface\n"); abort(); } return kIOReturnNotPrivileged; }
 void program_id(uint8_t id[20], uint64_t *process) { memset(id, 0, 20); *process = 0; }
 bool nvc_desktop_card(void) { return false; }
 extern "C" int mk_desktop_offered(void) { return 1; }

@@ -211,13 +211,16 @@ static void lateBoth(IOLock *l)
 }
 static void lateBack(IOLock *l) { if (starveWho == 3 && driverThread) lateBoth(l); else if (starveOften && driverThread) { pthread_mutex_unlock(&l->m); starve(); pthread_mutex_lock(&l->m); } }
 static std::atomic<pthread_t> signalled{};       // this thread has a signal: a sleep that can be interrupted ends at once
+static thread_local std::atomic<bool> *tellAsleep;      // set when this thread goes to sleep in the driver
 int IOLockSleep(IOLock *l, void *, int how)
 {
+    if (tellAsleep) *tellAsleep = true;
     if (how == THREAD_ABORTSAFE && signalled.load() == pthread_self()) return THREAD_INTERRUPTED;
     CHECK(held == 1); leaving(l); pthread_cond_wait(&l->c, &l->m); lateBack(l); taken(l); return THREAD_AWAKENED;
 }
 int IOLockSleepDeadline(IOLock *l, void *, uint64_t d, int how)
 {
+    if (tellAsleep) *tellAsleep = true;
     if (how == THREAD_ABORTSAFE && signalled.load() == pthread_self()) return THREAD_INTERRUPTED;
     CHECK(held == 1);
     leaving(l);
@@ -366,8 +369,14 @@ uint64_t mk_now_ns(void) { return now(); }
 // the display pipe is not part of this check
 extern "C++" IOReturn scan_twin(const void *, uint32_t, uint32_t, nvc_accel_conn *, uint64_t, uint64_t, uint32_t, uint64_t *state) { *state = 0; return kIOReturnNotPrivileged; }
 extern "C++" void scan_twin_gone(const void *) {}
-static int busyAsked;
-extern "C++" IOReturn scan_busy(const void *, uint32_t, uint64_t, bool) { busyAsked++; return kIOReturnNotPrivileged; }
+static int busyAsked; static uint64_t busyHow; static uint32_t fedSid, fedTarget;
+extern "C++" IOReturn scan_busy(const void *, uint32_t sid, uint64_t, bool, uint64_t how, uint64_t *state)
+{
+    busyAsked++; busyHow = how;
+    if (sid == 77) { *state = AGPU_TWIN_SOURCE; return kIOReturnSuccess; }
+    return kIOReturnNotPrivileged;
+}
+extern "C++" IOReturn scan_feeds(const void *, uint32_t sid, uint32_t target) { fedSid = sid; fedTarget = target; return kIOReturnNotFound; }
 static bool desktopCard;                // the card draws the desktop
 static bool desktopTaken;               // ... and it was taken back
 extern "C" int mk_desktop_offered(void) { return desktopCard && !desktopTaken; }
@@ -1141,9 +1150,19 @@ static void busyMarks(int)
     const int before = busyAsked;
     for (t.op = AGPU_TWIN_BUSY; t.op <= AGPU_TWIN_IDLE; t.op++)
         CHECK(IOConnectCallMethod(c, AGPU_SURFACE_TWIN, nullptr, 0, &t, sizeof t, &state, &n, nullptr, nullptr) == kIOReturnNotPrivileged);
-    CHECK(busyAsked == before + 2);
+    CHECK(busyAsked == before + 2 && !busyHow);
+    // what the caller says in size and what the display answers
+    t.op = AGPU_TWIN_BUSY; t.surface_id = 77; t.size = AGPU_TWIN_KNOWS;
+    CHECK(IOConnectCallMethod(c, AGPU_SURFACE_TWIN, nullptr, 0, &t, sizeof t, &state, &n, nullptr, nullptr) == kIOReturnSuccess);
+    CHECK(busyHow == AGPU_TWIN_KNOWS && n == 1 && state == AGPU_TWIN_SOURCE && busyAsked == before + 3);
+    t.surface_id = 1; t.size = 0;
+    // FEEDS: two surfaces, neither 0, not the same one, ids of 32 bits
+    auto feeds = [&](uint64_t target) { t.op = AGPU_TWIN_FEEDS; t.va = target; fedSid = fedTarget = 0; return IOConnectCallMethod(c, AGPU_SURFACE_TWIN, nullptr, 0, &t, sizeof t, &state, &n, nullptr, nullptr); };
+    CHECK(feeds(7) == kIOReturnNotFound && fedSid == 1 && fedTarget == 7);
+    for (uint64_t bad : {0ull, 1ull, 7ull | 1ull << 32}) CHECK(feeds(bad) == kIOReturnBadArgument && !fedSid);
+    t.op = AGPU_TWIN_FEEDS + 1; t.va = 7;
     CHECK(IOConnectCallMethod(c, AGPU_SURFACE_TWIN, nullptr, 0, &t, sizeof t, &state, &n, nullptr, nullptr) == kIOReturnBadArgument);
-    CHECK(busyAsked == before + 2 && !IOServiceClose(c));
+    CHECK(busyAsked == before + 3 && !IOServiceClose(c));
 }
 // a chain of 6,000 objects with 64 transfers from each to the next: one signal, then the end of the program
 static void longChain(int)
@@ -1295,19 +1314,18 @@ static void lateUnmap(int)
 }
 // EXEC asleep in a wait while another thread frees the channel
 static int32_t raceCh;
-static std::atomic<bool> asksExec{false};       // its call must be on the way before the channel goes, else it finds the next one under the same handle
-static void *execWaits(void *rc) { asksExec = true; agpu_sync w = { AGPU_SYNC_TIMELINE, 1, 1 }; *(uint32_t *)rc = execN((uint32_t)raceCh, nullptr, 0, &w, 1, nullptr, 0); return nullptr; }
+static std::atomic<bool> execSleeps{false};     // it must sleep in its wait before the channel goes, else it finds the next one under the same handle
+static void *execWaits(void *rc) { tellAsleep = &execSleeps; agpu_sync w = { AGPU_SYNC_TIMELINE, 1, 1 }; *(uint32_t *)rc = execN((uint32_t)raceCh, nullptr, 0, &w, 1, nullptr, 0); return nullptr; }
 static void execAndFree(int)
 {
-    asksExec = false;
+    execSleeps = false;
     uint32_t h = 0, rc = 0;
     int32_t next = 0;
     pthread_t th;
     openVm();
     CHECK(!chanNew(&raceCh) && !syncNew(&h) && h == 1);
     CHECK(!pthread_create(&th, nullptr, execWaits, &rc));
-    while (!asksExec) usleep(1000);
-    usleep(50000 * patience());
+    while (!execSleeps) usleep(1000);       // no fixed time: on a full computer 50 ms were too short. One that never sleeps ends by the alarm
     CHECK(!chanEnd((uint64_t)raceCh));
     CHECK(chanEnd((uint64_t)raceCh) == (uint32_t)kIOReturnNotFound);
     CHECK(!chanNew(&next) && next == raceCh);       // the handle is free for another one, which EXEC must not touch
