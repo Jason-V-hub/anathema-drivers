@@ -185,7 +185,7 @@ static uint32_t limitIs;        // the same, but only once RM has done it
 static Strikes strikes;         // pollLock
 static volatile bool anyOut;    // some program is out: only then EXEC looks
 static void outLocked(void);
-static bool shareRunning;
+static bool shareRunning;       // pollLock
 static int shareEvent;
 // The shorter limit for the jobs of one program alone. It takes the gates and the thread that opens them
 static bool ownLimit(void) { return shareRunning && nvc_accel_rule(NVC_RULE_OWN) && nvc_accel_rule(NVC_RULE_NEW) && nvc_accel_rule(NVC_RULE_ACCOUNT) && nvc_accel_rule(NVC_RULE_LIMIT); }
@@ -833,7 +833,12 @@ static bool pollInit(void)
         IOLockUnlock(pollLock);
         return false;
     }
-    if (start && nvc_accel_rule(NVC_RULE_SHARE) && !shareRunning) shareRunning = !mk_thread_start(shareThread, nullptr);     // without it the time limit has to do
+    if (start && nvc_accel_rule(NVC_RULE_SHARE)) {
+        const bool runs = !mk_thread_start(shareThread, nullptr);       // without it the time limit has to do
+        IOLockLock(pollLock);
+        shareRunning = runs;        // the poller is up already and looks at it
+        IOLockUnlock(pollLock);
+    }
     return true;
 }
 

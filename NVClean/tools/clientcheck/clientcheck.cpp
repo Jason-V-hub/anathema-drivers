@@ -44,7 +44,7 @@ static int keepPages(void) { return deviceStuck || nvc_accel_keep_pages(); }
 static int deviceReady(void) { return !deviceStuck && nvc_accel_ready(); }
 static bool bindSync(GSync *s, uint64_t point, GFenceCtx *c, uint64_t seq) { return !noBind && gsync_bind(s, point, c, seq); }
 // a job that ends just after the poller has looked, and the channel is lost before it looks again: the driver sees no job end until it has seen the loss
-static bool endsUnseen;
+static std::atomic<bool> endsUnseen{false};      // set here, taken back by any of the driver's threads
 static uint64_t completedSeen(nvc_accel_chan *c) { return endsUnseen ? 0 : nvc_accel_chan_completed(c); }
 static int errorSeen(nvc_accel_chan *c) { const int e = nvc_accel_chan_error(c); if (e) endsUnseen = false; return e; }
 #define nvc_accel_chan_completed completedSeen
