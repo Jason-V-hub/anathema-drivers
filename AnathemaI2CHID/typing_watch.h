@@ -58,7 +58,7 @@ class TYPING_CLASS : public IOService {
         IOLockUnlock(lock);
         if (look) thread_call_cancel_wait(look);
         if (was) keys->close(this);
-        typing.mods = 0;                // their release may never come
+        typing.woke();                  // the release of a key that is down may never come
     }
     static bool builtIn(IOService *s) {
         OSObject *b = s->copyProperty("Built-In"), *t = s->copyProperty("Transport"), *p = s->copyProperty("PrimaryUsagePage"), *u = s->copyProperty("PrimaryUsage");

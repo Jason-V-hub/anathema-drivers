@@ -302,6 +302,10 @@ int main(int argc, char **argv) {
       one(7, 0, 0); CHECK(!r.t()->touched());
       r.say(real({{3, 3, -1400, 3100, 280}, {4, 3, 1390, 3100, 140}})); r.say(real({{3, 4, -1400, 3100, 280}, {4, 5, 1390, 3100, 60}}));
       CHECK(r.fingers() == 2 && byte(0, 4) > 2 * byte(1, 4) && byte(0, 3) >> 5 == 4 && byte(1, 3) >> 5 == 5); r.say(real({})); r.finish(false); }
+    part("Command was let go while the machine slept: a letter after it is typing again");
+    { Rig r; CHECK(make(r)); typing = {}; typing.key(7, 0xe3, true, nowTicks()); typing.key(7, 4, true, nowTicks()); CHECK(!typing.active(nowTicks()));
+      news(kIOMessageSystemWillSleep); typing.key(7, 4, true, nowTicks()); CHECK(!typing.active(nowTicks())); news(kIOMessageSystemHasPoweredOn); r.pass(400);
+      typing.key(7, 4, true, nowTicks()); CHECK(typing.active(nowTicks())); typing = {}; r.finish(false); }
     part("a palm while somebody types is no touch, a press is one, and a pad that starts anew forgets it");
     { Rig r; CHECK(make(r)); r.multitouch(true); auto palm = [&](bool b = false) { r.say(real({{5, 4, 100, 1000, 150}}, b)); }; auto key = [] { typing.key(7, 4, true, nowTicks()); typing.key(7, 4, false, nowTicks()); };
       palm(); CHECK(r.fingers() == 1); r.say(real({}));

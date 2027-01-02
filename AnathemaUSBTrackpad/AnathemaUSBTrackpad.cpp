@@ -259,6 +259,7 @@ class AnathemaUSBTrackpad : public IOService {
             me->asleep = true;
             me->letUp();
         } else if (type == kIOMessageSystemHasPoweredOn) {
+            typing.woke();
             me->broken = true;                  // the read that was on its way, and the switch: it may have lost its power
             me->tries = 0;
             me->asleep = false;

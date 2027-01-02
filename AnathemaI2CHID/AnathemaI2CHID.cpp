@@ -944,6 +944,7 @@ public:
             AnathemaI2CHID *self = (AnathemaI2CHID *)me;
             if (self->over || !self->asleep) return kIOReturnSuccess;
             self->asleep = false;
+            typing.woke();
             self->waking = true;            // not here: a bus that hangs would hold up the whole wake
             self->timer->setTimeoutMS(1);
             return kIOReturnSuccess;

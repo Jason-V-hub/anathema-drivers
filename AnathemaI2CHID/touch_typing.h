@@ -54,6 +54,8 @@ struct Typing {
         last = now;
         span = run ? kRun : kOnce;
     }
+    // After a sleep: Command let go while the keyboard had no power was never told, and would count as held until it is pressed again
+    void woke() { mods = 0; }
     // kLate: the pad's thread read its clock just before the key was noted
     enum : uint32_t { kLate = 100 };
     bool active(uint32_t now) const { return span && now - last + kLate < span + kLate; }

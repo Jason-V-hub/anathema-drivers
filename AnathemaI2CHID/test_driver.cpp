@@ -496,6 +496,17 @@ int main(int argc, char **) {
         m.d->setPowerState(1, nullptr); m.tick();
         check(pad.commands == had, "told to be awake once more, it changes nothing");
     }
+    puts("Command was let go while the machine slept");
+    {
+        Machine m;
+        m.wire(); m.multitouch(true);
+        typing = {}; typing.key(7, 0xe3, true, nowTicks()); typing.key(7, 4, true, nowTicks());
+        check(!typing.active(nowTicks()), "a shortcut is no typing");
+        m.d->setPowerState(0, nullptr); m.d->setPowerState(1, nullptr); m.tick();
+        typing.key(7, 4, true, nowTicks());
+        check(typing.active(nowTicks()), "a letter after the sleep is typing");
+        typing = {};
+    }
     puts("the driver is unloaded while it wakes");
     {
         Machine m; Other o;

@@ -22,6 +22,7 @@ M = [
  ('no letting go on an error', '        letUp();\n        if (errors++', '        if (errors++'),
  ('no letting go before sleep', '            me->asleep = true;\n            me->letUp();', '            me->asleep = true;'),
  ('reads on in sleep', 'const bool go = !over && !asleep &&', 'const bool go = !over &&'),
+ ('Command stays down over a sleep', '            typing.woke();\n', ''),
  ('not switched again after sleep', '            me->fingers = false;        // who', '            // who'),
  ('the read is not begun again after sleep', '            me->broken = true;                  // the', '            // the'),
  ('odd reports are never too many', 'const bool lost = me->odd >= kOddOnes;', 'const bool lost = false;'),
