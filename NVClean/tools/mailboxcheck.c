@@ -25,6 +25,7 @@ typedef struct {
     NvU32 gone_after;       /* config reads until it goes, 0: it stays */
     NvU32 commands, polls;
     NvU64 sent;
+    NvU32 slow;             /* ms for each answer, 0: 2 */
 } card_t;
 typedef struct { card_t *c; nvc_gpu_desc desc; nvc_mailbox_keep keep; nv_state_t nv; nv_priv_t priv; OBJGPU *gpu; } drv_t;
 
@@ -45,7 +46,7 @@ static NvU32 rd(card_t *c, NvU32 off, int w)
         const int how = c->gsp ? STUCK : c->early;
         v = get(c->cfg, 0xb8);
         c->polls++;
-        if (clock_ns - c->sent >= 2000000) {
+        if (clock_ns - c->sent >= (c->slow ? c->slow : 2) * 1000000ull) {
             if (how == STUCK) v = (v & ~0xffu) | 1;
             else if (how != BUSY) v = (v & 0x7fffff00u) | 1;
             put(c->cfg, 0xb8, v);
@@ -172,11 +173,11 @@ int main(void)
     uuid_off = 0;
 
     row = "no UUID there, said at once"; d = attach(c = card(NO_UUID, 1));
-    start(d); CHECK(last.ok && last.same && last.before <= 3 && last.after == 0 && d->keep.kept && FREE(c)); CHECK(says("no UUID") && says("the first in this boot") && !says("LONGER"));
+    start(d); CHECK(last.ok && last.same && last.before <= 3 && last.after == 0 && d->keep.kept && FREE(c)); CHECK(says("no UUID") && says("the first in this boot") && !says("GAVE NOTHING"));
     for (i = 0; i < 6; i++) { start(d); CHECK(last.ok && last.same && !last.before && !last.after && !c->commands && says("not asked") && says("from the GSP") && says("the same as")); }
 
     row = "stuck before the GSP too"; d = attach(c = card(STUCK, 1));
-    start(d); CHECK(last.ok && last.same && last.before == 1300 && last.after == 0 && says("after 1300 ms") && says("0x80100001") && says("LONGER") && says("kept for this card"));
+    start(d); CHECK(last.ok && last.same && last.before == 1300 && last.after == 0 && says("after 1300 ms") && says("0x80100001") && says("THE CARD GAVE NOTHING FOR THIS TIME") && says("kept for this card"));
     for (i = 0; i < 6; i++) { start(d); CHECK(last.ok && last.same && !last.before && !last.after && !c->commands); }
 
     row = "the answer never comes"; d = attach(c = card(BUSY, 1));
@@ -185,6 +186,8 @@ int main(void)
     row = "the UUID is there"; d = attach(c = card(UUID, 1)); set_uuids = 0;
     for (i = 0; i < 3; i++) { start(d); CHECK(last.ok && last.same && last.before < 20 && !last.after && c->commands == 5 && !d->keep.kept && says("from the mailbox") && FREE(c)); }
     CHECK(set_uuids == 3);
+    /* an rtx 3070 took 169 to 191 ms at its wakes, which were 1.45 s shorter all the same: no word of a loss */
+    c->slow = 40; start(d); CHECK(last.ok && last.same && last.before >= 160 && !last.after && !says("LONGER") && !says("GAVE NOTHING") && says("RM does not ask again")); c->slow = 0;
     row = "the UUID was there, stuck at a wake";
     c->early = STUCK; start(d); CHECK(last.ok && last.same && last.before == 1300 && says("from the GSP") && says("the same as")); start(d); CHECK(last.ok && last.same && !last.before);
 

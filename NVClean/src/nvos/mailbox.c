@@ -105,7 +105,7 @@ void nvc_mailbox_ask(nv_state_t *nv, const nvc_gpu_desc *desc)
         k->card = m; k->status = st; k->kept = 1;
     }
     mk_log("mailbox: asked before the GSP starts: %s (0x%x) after %u ms, %u polls, last word 0x%08x%s%s", st == NV_OK ? "a UUID" : "no UUID", st, ms,
-           now.polls, now.word, k->kept ? "; kept for this card" : "", ms >= 100 ? "; THE START IS LONGER BY THIS" : "");
+           now.polls, now.word, st == NV_OK ? "; RM does not ask again" : k->kept ? "; kept for this card" : "", st != NV_OK && ms >= 100 ? "; THE CARD GAVE NOTHING FOR THIS TIME" : "");
     now.polls = now.word = 0;
 }
 
