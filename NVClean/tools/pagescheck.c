@@ -16,28 +16,45 @@ static const char *now = "";
 #define CHECK(c) do { if (!(c)) { printf("pagescheck: FAILED %s (line %d, %s)\n", #c, __LINE__, now); fails++; } } while (0)
 
 /* ---- the kernel ---- */
-struct mk_dma { NvU64 pages; int contig; NvU64 first; NvU8 *va; };
-static NvU64 taken, next_page = 0x100000;       /* pages */
+struct mk_dma { NvU64 pages; int contig; NvU64 first; NvU8 *va; struct mk_dma *next; };
+static mk_dma *all_dma;
+static NvU64 taken, most, next_page = 0x100000;       /* pages */
 static NvU64 room = ~0ull;                      /* pages free for single ones */
+static int fewer, no_range;       /* so many large pieces and then none; no 54 MB of single pages, once */
 static int fragmented, empty, searches, aliases, dmas, refused;
+static NvU64 largest;                           /* fragmented: pages in the largest piece that can still be had, 0: none */
 static NvU64 clock;                             /* ns */
 enum { SEARCH_MS = 300 };                       /* what a search in vain costs */
 static mk_dma *dma(NvU64 size, int contig, NvU64 align)
 {
     mk_dma *d;
-    if (contig && size > 4096) { searches++; if (fragmented) { clock += SEARCH_MS * 1000000ull; return NULL; } }
+    if (contig && size > 4096) { searches++; if (fragmented && size / 4096 > largest) { clock += SEARCH_MS * 1000000ull; return NULL; } }
+    if (contig && fewer && size / 4096 == largest && !--fewer) largest /= 2;
+    if (!contig && no_range && size / 4096 == 13733) { no_range = 0; refused++; return NULL; }
     if (empty || size / 4096 > room) { refused++; return NULL; }
+    if (room != ~0ull && contig && size > 4096) room -= size / 4096;
     d = calloc(1, sizeof(*d));
     d->pages = size / 4096; d->contig = contig; d->va = calloc(1, size);
     next_page = (next_page + align / 4096 - 1) & ~(align / 4096 - 1);
     d->first = next_page; next_page += 2 * d->pages + 1;
-    taken += d->pages; dmas++;
+    taken += d->pages; dmas++; if (taken > most) most = taken;
+    d->next = all_dma; all_dma = d;
     return d;
 }
 mk_dma *mk_dma_alloc(uint64_t size, int contig, int cache, unsigned bits) { return dma(size, contig, 4096); }
 mk_dma *mk_dma_alloc_aligned(uint64_t size, uint64_t align, int cache, unsigned bits) { return dma(size, 1, align); }
-void mk_dma_free(mk_dma *d) { taken -= d->pages; dmas--; free(d->va); free(d); }
+void mk_dma_free(mk_dma *d) { mk_dma **p = &all_dma; while (*p != d) p = &(*p)->next; *p = d->next; taken -= d->pages; dmas--; free(d->va); free(d); }
 void *mk_dma_va(mk_dma *d) { return d->va; }
+/* what the card reads at a device address: the memory that lies there, whatever mapping the processor wrote through */
+static const NvU32 *card_reads(NvU64 at)
+{
+    const mk_dma *d;
+    for (d = all_dma; d; d = d->next) {
+        const NvU64 o = at / 4096 - d->first;
+        if (at / 4096 >= d->first && o < (d->contig ? d->pages : 2 * d->pages) && (d->contig || !(o & 1))) return (const NvU32 *)(d->va + (d->contig ? o : o / 2) * 4096);
+    }
+    return NULL;
+}
 uint64_t mk_dma_page(mk_dma *d, uint64_t i) { CHECK(i < d->pages); return (d->first + (d->contig ? i : 2 * i)) * 4096; }
 void *mk_map_pages(const uint64_t *phys, uint64_t n, int cache) { aliases += (int)n; return calloc(n, 4096); }
 void mk_unmap(void *va) { free(va); }
@@ -45,6 +62,7 @@ static int small;       /* nv.c's own notes of its buffers */
 void *mk_alloc(size_t n) { small++; return calloc(1, n); }
 void mk_free(void *p, size_t n) { if (p) small--; free(p); }
 void *mk_memset(void *d, int c, size_t n) { return __builtin_memset(d, c, n); }
+void *mk_memcpy(void *d, const void *s, size_t n) { return __builtin_memcpy(d, s, n); }
 static int locked;
 mk_mutex *mk_mutex_alloc(void) { return (mk_mutex *)&locked; }
 void mk_mutex_lock(mk_mutex *m) { CHECK(!locked); locked = 1; }
@@ -73,6 +91,7 @@ static const buf wanted[] = {
 enum { N = sizeof(wanted) / sizeof(wanted[0]) };
 static buf has[N];
 enum { BINDATA = 1 };
+static NvU32 written;         /* different at every start: what a sleep left behind is not taken for it */
 static int fell[N], late;     /* asked again with single pages; late: starts that fail after all memory was there */
 
 static void give_back(buf *b)
@@ -102,7 +121,12 @@ static int get(buf *b, const buf *w)
     for (i = 0; i < (b->contig ? 1 : b->pages); i++) CHECK(b->pte[i] && !(b->pte[i] & 4095));
     if (b->page_size > 4096)        /* one piece inside every 2 MB */
         for (i = 1; i < b->pages; i++) if (i % 512 && b->pte[i] != b->pte[i - 1] + 4096) { CHECK(!"a hole in a large page"); break; }
-    __builtin_memset(b->va, 0xa5, (NvU64)b->pages * 4096);
+    for (i = 0; i < (NvU64)b->pages * 1024; i++) ((NvU32 *)b->va)[i] = (NvU32)i * 2654435761u + written;
+    if (b->page_size == HUGE || w->page_size == HUGE) {     /* kgspCreateRadix3: written once, and the mapping goes before the card reads it */
+        nv_free_kernel_mapping(NULL, b->priv, b->va, b->map); b->va = b->map = NULL;
+        for (i = 0; i < (NvU64)b->pages * 1024; i++) { const NvU32 *c = card_reads(b->pte[i / 1024]); if (!c || c[i % 1024] != (NvU32)i * 2654435761u + written) { CHECK(!"the card reads something else"); break; } }
+    }
+    written++;
     return 1;
 }
 static void stop(void) { int i; for (i = N - 1; i >= 0; i--) give_back(&has[i]); }
@@ -114,7 +138,7 @@ static int start(void)
     give_back(&has[BINDATA]);
     return 1;
 }
-static void fresh(void) { stop(); nvc_pages_keep(0); CHECK(!taken && !dmas && !small); fragmented = empty = searches = aliases = refused = late = 0; room = ~0ull; __builtin_memset(fell, 0, sizeof(fell)); }
+static void fresh(void) { stop(); nvc_pages_keep(0); CHECK(!taken && !dmas && !small); fragmented = empty = searches = aliases = refused = late = 0; largest = most = 0; __builtin_memset(&gone, 0, sizeof(gone)); room = ~0ull; __builtin_memset(fell, 0, sizeof(fell)); }
 /* only the largest one had to be asked for again, n times */
 static int fell_back(int n) { int i; for (i = 0; i < N; i++) if (fell[i] != (i == BINDATA ? n : 0)) return 0; return 1; }
 
@@ -143,13 +167,60 @@ int main(void)
     now = "sleeps";
     CHECK(start());
     for (i = 0; i < 5; i++) {
-        nvc_pages_keep(1); stop(); CHECK(taken <= full && taken + 1 >= full);
-        fragmented = 1; searches = 0; __builtin_memset(fell, 0, sizeof(fell));
+        fragmented = 1; nvc_pages_keep(1); stop(); CHECK(taken <= full && taken + 1 >= full);
+        searches = 0; __builtin_memset(fell, 0, sizeof(fell));
         said[0] = 0;
         CHECK(start() && fell_back(1) && !searches && !aliases);        /* the largest one in single pages at once */
         CHECK(strstr(said, "13733 pages: at a wake without a search, RM asks for single pages"));
         said[0] = 0; nvc_pages_keep(0); CHECK(taken == full && strstr(said, "given back: 13733 pages that only this start needed, 0 pages kept"));
     }
+    fresh();
+
+    now = "the firmware's buffer laid ready before the sleep";
+    CHECK(start()); fragmented = 1; largest = 512;
+    for (i = 0; i < 4; i++) {
+        said[0] = 0; nvc_pages_keep(1); CHECK(taken == full + 13733 && strstr(said, "13733 pages laid ready for the wake in 27 pieces"));
+        nvc_pages_keep(1); CHECK(taken == full + 13733);            /* asked twice: one is enough */
+        stop(); largest = 0; searches = refused = 0; said[0] = 0; most = 0; __builtin_memset(fell, 0, sizeof(fell));
+        CHECK(start() && fell_back(1) && !searches && !aliases && strstr(said, "13733 pages for the firmware in 27 pieces"));
+        CHECK(most == full - 1 + 2 * 13733);                           /* the range RM writes into is there only until it has written */
+        CHECK(taken == full + 13733); nvc_pages_keep(0); CHECK(taken == full && strstr(said, "given back: 13733 pages that only this start needed, 0 pages kept"));
+        largest = 512;
+    }
+    now = "another buffer, smaller, was given back since";
+    { buf b; CHECK(get(&b, &(buf){ 2000, NV_MEMORY_CACHED, 4096, 0, 1 })); give_back(&b); }
+    said[0] = 0; nvc_pages_keep(1); CHECK(strstr(said, "13733 pages laid ready for the wake in 27 pieces")); stop(); CHECK(start()); nvc_pages_keep(0); CHECK(taken == full);
+    now = "smaller pieces before the sleep";
+    largest = 64; said[0] = 0; nvc_pages_keep(1); CHECK(strstr(said, "laid ready for the wake in 215 pieces")); stop(); largest = 0; CHECK(start()); nvc_pages_keep(0); CHECK(taken == full);
+    now = "the large pieces run out on the way";
+    largest = 512; fewer = 20; said[0] = 0; nvc_pages_keep(1); CHECK(strstr(said, "laid ready for the wake in 34 pieces")); stop(); CHECK(start()); nvc_pages_keep(0); CHECK(taken == full); fewer = 0;
+    now = "no pieces before the sleep: as without";
+    largest = 8; said[0] = 0; searches = 0; nvc_pages_keep(1); CHECK(taken == full && searches <= 8 && strstr(said, "13733 pages could not be laid ready")); stop(); searches = 0;
+    CHECK(start() && !searches && strstr(said, "in 13733 pieces")); nvc_pages_keep(0); CHECK(taken == full);
+    now = "nearly no memory before the sleep";
+    largest = 512; room = 300; said[0] = 0; nvc_pages_keep(1); CHECK(taken == full && strstr(said, "could not be laid ready")); room = ~0ull; stop(); CHECK(start()); nvc_pages_keep(0); CHECK(taken == full);
+    now = "no memory for the range RM writes into: the pieces are given back for single pages";
+    nvc_pages_keep(1); stop(); largest = 0; no_range = 1; said[0] = 0; CHECK(start() && strstr(said, "in 13733 pieces")); CHECK(taken == full + 13733); nvc_pages_keep(0); CHECK(taken == full && !no_range);
+    now = "starts that fail late with it";
+    largest = 512; nvc_pages_keep(1); stop(); largest = 0; late = 3; for (i = 0; i < 3; i++) { CHECK(!start() && taken + 1 >= full + 13733 && taken <= full + 13733); }
+    said[0] = 0; CHECK(start() && strstr(said, "in 27 pieces")); nvc_pages_keep(0); CHECK(taken == full);
+    now = "the sleep is broken off before the card was stopped";
+    largest = 512; nvc_pages_keep(1); nvc_pages_keep(0); CHECK(taken == full);
+    now = "the next sleep before the wake is over";
+    nvc_pages_keep(1); stop(); CHECK(start()); nvc_pages_keep(1); CHECK(taken == full + 13733); stop(); CHECK(start() && strstr(said, "in 27 pieces")); nvc_pages_keep(0); CHECK(taken == full);
+    now = "let go while asleep";        /* the driver is stopped: NVCleanFB::stop */
+    nvc_pages_keep(1); stop(); nvc_pages_keep(0); CHECK(!taken && !dmas && !small);
+    now = "RM gives it back with its mapping still there";
+    CHECK(start()); nvc_pages_keep(1); stop();
+    { buf a = { 13733, NV_MEMORY_CACHED, 4096, 0, 1 }; a.pte = calloc(a.pages, sizeof(NvU64));
+      CHECK(nv_alloc_pages(NULL, a.pages, 4096, 0, a.cache, NV_TRUE, NV_FALSE, -1, a.pte, &a.priv) == NV_OK);
+      CHECK(!nv_alloc_kernel_mapping(NULL, a.priv, 5, 0, 40 * 4096, &a.map) && !nv_alloc_kernel_mapping(NULL, a.priv, 0, 0, 13732 * 4096, &a.map));      /* only as a whole */
+      a.va = nv_alloc_kernel_mapping(NULL, a.priv, 0, 0, 13733ull * 4096, &a.map); CHECK(a.va);
+      nv_free_pages(NULL, a.pages, 0, a.cache, a.priv); free(a.pte); CHECK(taken <= full + 13733); }
+    CHECK(start() && strstr(said, "in 27 pieces")); nvc_pages_keep(0); CHECK(taken == full);
+    now = "switched off, and every second sleep, to compare";
+    onepage = 2; nvc_pages_keep(1); CHECK(taken == full); stop(); CHECK(start()); nvc_pages_keep(0); CHECK(taken == full);
+    onepage = 3; { int had = 0, last = -1; for (i = 0; i < 6; i++) { int h; nvc_pages_keep(1); h = taken > full; CHECK(h != last); last = h; had += h; stop(); CHECK(start()); nvc_pages_keep(0); CHECK(taken == full); } CHECK(had == 3); } onepage = 0;
     fresh();
 
     now = "started with single pages, then sleeps";
@@ -166,7 +237,7 @@ int main(void)
     fresh();
 
     now = "a start fails late: the next one has the largest one too";
-    CHECK(start()); nvc_pages_keep(1); stop(); fragmented = 1; late = 1; CHECK(!start()); searches = 0; room = 0;
+    CHECK(start()); fragmented = 1; nvc_pages_keep(1); stop(); late = 1; CHECK(!start()); searches = 0; room = 0;
     { const int n = refused; CHECK(taken + 1 >= full + wanted[BINDATA].pages); room = 1; CHECK(start() && !searches && refused == n); }
     nvc_pages_keep(0); CHECK(taken == full);
     fresh();
@@ -197,7 +268,7 @@ int main(void)
 
     now = "in how many pieces";
     said[0] = 0; CHECK(start() && strstr(said, "4458 pages for the firmware in 1 pieces") && strstr(said, "13733 pages for the firmware in 1 pieces") && !strstr(said, " 130 pages"));
-    nvc_pages_keep(1); stop(); said[0] = 0; CHECK(start() && strstr(said, "4458 pages for the firmware in 1 pieces") && strstr(said, "13733 pages for the firmware in 13733 pieces"));
+    fragmented = 1; nvc_pages_keep(1); stop(); said[0] = 0; CHECK(start() && strstr(said, "4458 pages for the firmware in 1 pieces") && strstr(said, "13733 pages for the firmware in 13733 pieces"));
     fresh();
     now = "single pages at the first start, when asked to";
     onepage = 1; said[0] = 0;

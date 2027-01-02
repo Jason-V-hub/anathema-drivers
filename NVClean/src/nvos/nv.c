@@ -24,6 +24,9 @@ typedef struct nvc_alloc {
     NvU64 page_size;            /* as RM asked for it */
     struct nvc_alloc *next;     /* in kept */
     unsigned wake;              /* the wake RM last asked for it in, 0: before the first sleep */
+    int apart;                  /* laid ready before a sleep: chunks of any length, and no kernel mapping of the whole */
+    NvU32 *len;                 /* apart: pages in each chunk */
+    mk_dma *stage;              /* apart: the range RM writes into, copied into the chunks when RM lets go of it */
 } nvc_alloc;
 
 static int mk_cache_of(NvU32 t) { return t == NV_MEMORY_CACHED ? MK_CACHE_DEFAULT : t == NV_MEMORY_WRITECOMBINED ? MK_CACHE_WC : MK_CACHE_UNCACHED; }
@@ -47,10 +50,12 @@ static nvc_alloc *alloc_new(NvU64 pages)
 static void alloc_free(nvc_alloc *a)
 {
     NvU64 i;
+    if (a->stage) mk_dma_free(a->stage);
     if (a->chunks) {
         for (i = 0; i < a->nchunks; i++) if (a->chunks[i]) mk_dma_free(a->chunks[i]);
         mk_free(a->chunks, a->nchunks * sizeof(mk_dma *));
     }
+    if (a->len) mk_free(a->len, a->nchunks * sizeof(NvU32));
     mk_free(a->phys, a->num_pages * sizeof(NvU64));
     mk_free(a, sizeof(*a));
 }
@@ -101,10 +106,61 @@ static int waking(void)
     return yes;
 }
 
+/* ---- the firmware's largest buffer, laid ready before the sleep ----
+ * The GSP reads the 54 MB (pExternalBindata) itself while it starts. In memory that was in use they lie in 5,200 to 9,800 pieces, and
+ * every piece costs it 0.07 to 0.08 ms with the screen dark (rtx 3070, 2027-01-01). NVIDIA's Linux driver takes such a buffer in pieces as
+ * large as it gets them (nv_alloc_system_pages, nv-vm.c), anew at every start, and RM gives it back once the card has started. Here the
+ * search is made while the machine goes to sleep, when nobody waits for a picture: the buffer is ours during the sleep only, never while
+ * the card runs.
+ * A second mapping of all its pages is not to be had (MAP_AGAIN_MAX), so RM writes into an ordinary range that is there only until it has
+ * written. Everything in the pieces is therefore written after the wake; nothing that lay in memory during the sleep is read. */
+enum { PIECE_MAX = 512, PIECE_MIN = 16 };       /* pages: 2 MB, 64 KB */
+static struct { NvU64 pages; NvU32 cache; } gone;       /* the largest buffer RM gave back while the card ran: the next start asks for it again */
+
+static nvc_alloc *lay_ready(NvU64 pages, NvU32 cache)
+{
+    const unsigned bits = nvc_the_dev && nvc_the_dev->dma_bits ? nvc_the_dev->dma_bits : 64;
+    const NvU64 from = mk_now_ns();
+    NvU64 at = 0, size = PIECE_MAX, used = 0, j;
+    nvc_alloc *a = alloc_new(pages);
+    if (!a) return NULL;
+    a->cache = cache; a->page_size = 4096; a->apart = 1;
+    a->nchunks = (pages + PIECE_MIN - 1) / PIECE_MIN;
+    a->chunks = mk_alloc(a->nchunks * sizeof(mk_dma *));
+    a->len = mk_alloc(a->nchunks * sizeof(NvU32));
+    while (a->chunks && a->len && at < pages && size >= PIECE_MIN) {
+        const NvU64 n = pages - at < size ? pages - at : size;
+        mk_dma *d = mk_dma_alloc_aligned(n * 4096, size * 4096, mk_cache_of(cache), bits);
+        if (!d) { size /= 2; continue; }
+        a->len[used] = (NvU32)n;
+        a->chunks[used++] = d;
+        for (j = 0; j < n; j++) a->phys[at++] = mk_dma_page(d, j);
+    }
+    if (at == pages) mk_log("system memory: %llu pages laid ready for the wake in %llu pieces, %llu ms", (unsigned long long)pages, (unsigned long long)used,
+                            (unsigned long long)(mk_now_ns() - from) / 1000000);
+    else {
+        mk_log("system memory: %llu pages could not be laid ready for the wake (%llu found, %llu ms): it takes single pages", (unsigned long long)pages,
+               (unsigned long long)at, (unsigned long long)(mk_now_ns() - from) / 1000000);
+        alloc_free(a);
+        a = NULL;
+    }
+    return a;
+}
+
+/* RM has written: into the pieces with it, and the range is free again */
+static void stage_done(nvc_alloc *a)
+{
+    NvU64 i, at = 0;
+    for (i = 0; at < a->num_pages; at += a->len[i++]) mk_memcpy(mk_dma_va(a->chunks[i]), (NvU8 *)mk_dma_va(a->stage) + at * 4096, a->len[i] * 4096ull);
+    mk_dma_free(a->stage);
+    a->stage = NULL;
+}
+
 void nvc_pages_keep(int on)
 {
     nvc_alloc *a;
     NvU64 used = 0, unused = 0;
+    unsigned how;
     if (!kept_lock) {
         mk_mutex *m = on ? mk_mutex_alloc() : NULL;
         if (!m) return;
@@ -116,6 +172,9 @@ void nvc_pages_keep(int on)
     a = on ? NULL : kept;
     if (!on) kept = NULL;
     mk_mutex_unlock(kept_lock);
+    /* nvc_onepage, to compare: 2: nothing is laid ready, 3: for every second sleep */
+    how = on && gone.pages && !kept_find(gone.pages, 4096, 0, gone.cache, 0) ? (unsigned)mk_boot_arg("nvc_onepage", 0) : 2;
+    if (how != 2 && !(how == 3 && wakes % 2) && (a = lay_ready(gone.pages, gone.cache)) && keep(a)) a = NULL;
     while (a) {
         nvc_alloc *n = a->next;
         *(a->wake == wakes ? &used : &unused) += a->num_pages;
@@ -147,6 +206,12 @@ static NV_STATUS alloc_pages(nv_state_t *nv, NvU32 page_count, NvU64 page_size, 
     mk_trace("nv_alloc_pages %u x %llu %s cache %u", page_count, (unsigned long long)page_size,
              contiguous ? "contig" : "scattered", cache_type);
     a = kept_find(page_count, page_size, contiguous, cache_type, 1);
+    if (a && a->apart && !(a->stage = mk_dma_alloc(a->num_pages * 4096, 0, mk_cache_of(cache_type), bits))) {
+        mk_log("system memory: %u pages: no range to write them through: what was laid ready is given back for single pages", page_count);
+        alloc_free(a);
+        a = NULL;
+    }
+    if (a && a->apart) goto have;
     if (a) {
         for (i = 0; i < a->nchunks; i++)
             mk_memset(mk_dma_va(a->chunks[i]), 0, (i == a->nchunks - 1 ? page_count - i * a->chunk_pages : a->chunk_pages) * 4096);
@@ -223,7 +288,10 @@ NV_STATUS NV_API_CALL nv_free_pages(nv_state_t *nv, NvU32 page_count, NvBool con
 {
     nvc_alloc *a = priv;
     if (!a) return NV_OK;
-    if (__atomic_sub_fetch(&a->refs, 1, __ATOMIC_ACQ_REL) == 0 && !keep(a)) alloc_free(a);
+    if (__atomic_sub_fetch(&a->refs, 1, __ATOMIC_ACQ_REL)) return NV_OK;
+    if (a->stage) { mk_dma_free(a->stage); a->stage = NULL; }
+    if (a->num_pages > MAP_AGAIN_MAX && a->num_pages > gone.pages && !a->contig && !waking()) { gone.pages = a->num_pages; gone.cache = a->cache; }
+    if (!keep(a)) alloc_free(a);
     return NV_OK;
 }
 
@@ -237,6 +305,11 @@ void *NV_API_CALL nv_alloc_kernel_mapping(nv_state_t *nv, void *priv, NvU64 page
     *pPrivate = NULL;
     if (page >= a->num_pages) return NULL;
     pages = (offset + size + 4095) / 4096;
+    if (a->apart) {     /* kgspCreateRadix3 maps it once, as a whole */
+        if (a->stage && !page && !offset && pages == a->num_pages) return mk_dma_va(a->stage);
+        mk_log("system memory: no mapping of %llu pages from page %llu on: only all %llu at once, once", (unsigned long long)pages, (unsigned long long)page, (unsigned long long)a->num_pages);
+        return NULL;
+    }
     /* inside one of our buffers: its own kernel mapping */
     if (!a->physical && a->chunks && (page % a->chunk_pages) + pages <= a->chunk_pages)
         return (NvU8 *)mk_dma_va(a->chunks[chunk]) + (page % a->chunk_pages) * 4096 + offset;
@@ -256,7 +329,9 @@ void *NV_API_CALL nv_alloc_kernel_mapping(nv_state_t *nv, void *priv, NvU64 page
 
 void NV_API_CALL nv_free_kernel_mapping(nv_state_t *nv, void *priv, void *address, void *pPrivate)
 {
-    if (pPrivate) mk_unmap(pPrivate);
+    nvc_alloc *a = priv;
+    if (a && a->apart && a->stage && address == mk_dma_va(a->stage)) stage_done(a);
+    else if (pPrivate) mk_unmap(pPrivate);
 }
 
 NV_STATUS NV_API_CALL nv_register_phys_pages(nv_state_t *nv, NvU64 *phys, NvU64 count, NvU32 cache, void **priv)

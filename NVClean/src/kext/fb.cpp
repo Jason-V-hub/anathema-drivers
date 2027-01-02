@@ -1297,6 +1297,7 @@ void NVCleanFB::stop(IOService *provider)
     if (s) card->stopped = true;
     if (s && s->cur != kBootMode) nvc_display_leave();    // plugWatch lets go of this object at once, or the kext could not be unloaded for a while
     if (s && card->gpu) { card->gpu->end(); card->gpu->detach(provider); OSSafeReleaseNULL(card->gpu); }
+    if (s) nvc_pages_keep(0);       // stopped while asleep, or after a wake that failed: no start comes that would take them
     IOFramebuffer::stop(provider);
 }
 
