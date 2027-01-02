@@ -8,6 +8,7 @@
 #include <IOKit/IOLocks.h>
 #include <IOKit/IOWorkLoop.h>
 #include <IOKit/IOFilterInterruptEventSource.h>
+#include "../shared/twin_room.h"
 
 namespace vgpu {
 // command and response types (5.7.6.7)
@@ -149,7 +150,7 @@ struct VGPU {
 	uint64_t flipSeq;                // display flips sent (each one's flush is fenced)
 	// ANVGPU_SURFACE_TWIN, under lock: surfaces the host takes from a host blob (res, from offset, stride bytes a row).
 	// stale: the twin is over, but the surface's pages do not hold the picture yet. shownSids: what the pipe showed lately
-	struct VTwin { uint32_t sid, res, stride; uint64_t offset, need; bool stale; } twins[4];
+	struct VTwin { uint32_t sid, res, stride; uint64_t offset, need; bool stale; } twins[kTwinPlaces];
 	struct { uint32_t sid; uint64_t at; } shownSids[8];
 	uint32_t shownNext;
 	bool twinsOff;                   // the host refused one: none on this boot

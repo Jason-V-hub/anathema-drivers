@@ -1683,7 +1683,8 @@ void virtioServer(FBHW *h, const void *task)
 	if (!h->virt) return;
 	VGPU *g = (VGPU *)h->virt;
 	IOLockLock(g->lock);
-	g->busy.reset();      // a new server: the old one's marks mean nothing
+	g->busy.reset();      // a new server: the old one's marks mean nothing, and nobody will ever clear its twins
+	if (g->server != task) bzero(g->twins, sizeof g->twins), bzero(g->shownSids, sizeof g->shownSids);
 	g->server = task;
 	IOLockUnlock(g->lock);
 }

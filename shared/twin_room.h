@@ -6,6 +6,9 @@
 // But while kTwinsLayer others are on the screen, one more would only push one of them out, at every frame: then there is no room.
 #pragma once
 #include <stdint.h>
+#ifdef KERNEL
+#include <kern/clock.h>
+#endif
 enum : uint32_t { kTwinsLayer = 4, kTwinPlaces = 8 };
 enum : uint64_t { kTwinLiveNs = 1000000000 };            // shown this recently: on the screen
 
