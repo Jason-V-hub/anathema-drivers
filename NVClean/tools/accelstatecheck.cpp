@@ -189,6 +189,21 @@ int main()
         for (int i = 0; i < 20; i++) CHECK(!accelServerGone(lives, (i & 1 ? then : first) * second, accelLoggedOut(e.left, e.piped, e.drew)));
         CHECK(!lives);
     }
+    CHECK(taken({crash, {600, true, true, true}, crash}) == 0);      // a long one in between that was logged out ends the row as one that crashed does
+    // every history of up to eight ends: never off where the rule that didn't ask for log outs (it took each short life for a crash) left the
+    // card on, and always off at the second crash with no long life since the first
+    for (int len = 1; len <= 8; len++) for (int h = 0; h < 1 << 2 * len; h++) {
+        uint32_t lives = 0, before = 0, crashes = 0;
+        bool wasOff = false;
+        for (int i = 0; i < len; i++) {
+            const bool brief = h >> 2 * i & 1, left = h >> 2 * i & 2;
+            before = brief ? before + 1 : 0, wasOff |= before >= 2;
+            crashes = !brief ? 0 : left ? crashes : crashes + 1;
+            const bool off = accelServerGone(lives, (brief ? 5 : 600) * second, accelLoggedOut(left, true, true));
+            if (off != (crashes >= 2) || (off && !wasOff)) { CHECK(!"a history of ends"); len = 9; h = 1 << 30; break; }
+            if (off) break;
+        }
+    }
     // the wait for the first picture: twice the time to WindowServer's first open, 45 s at least, never without an end
     CHECK(accelPictureLimitNs(0) == 45 * second && accelPictureLimitNs(20 * second) == 45 * second && accelPictureLimitNs(22 * second) == 45 * second);
     CHECK(accelPictureLimitNs(91 * second) == 182 * second && accelPictureLimitNs(149 * second) == 298 * second && accelPictureLimitNs(150 * second) == 300 * second);

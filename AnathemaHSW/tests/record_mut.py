@@ -23,7 +23,7 @@ M = [
     (S, "return *t ? 0 : n;", "return n;"),
     (S, "    r.again--;\n", ""),
     (S, "r.again < 2 || r.bad", "r.bad"),
-    (S, "    if (loggedOut) return false;\n", ""),                                            # log outs are failures
+    (S, "else if (!loggedOut) shortLives++;", "else shortLives++;"),                          # log outs are failures
     (S, "return left && (drew || !piped);", "return true;"),                                   # no crash is one
     (S, "if (r.step > counted) r.bad = kAccelBadMax;", ""),                                   # a lost card is tried although it had failed
     (S, "r.step > counted", "r.step"),

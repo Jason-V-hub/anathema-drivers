@@ -86,6 +86,14 @@ static void loops()
 		assert(s.other(4) != kDeskLoops); s.run(5, true); s.close(); s.run(2, false);
 		assert(s.other(5) == kDeskLoops && s.off && fails(r) == 1);
 	}
+	{	// one that has lived for long and was logged out is a long one between two short ones, too
+		AccelRecord r; Start s(r);
+		s.other(1); s.run(5, true); s.close(); s.run(2, false);
+		s.other(2); s.run(200, true); s.d.leftPid = 2; s.close(); s.run(2, false);
+		s.other(3); s.run(5, true); s.close(); s.run(2, false);
+		assert(s.other(4) != kDeskLoops && !s.off); s.run(5, true); s.close(); s.run(2, false);
+		assert(s.other(5) == kDeskLoops && s.off && fails(r) == 1);
+	}
 	{	// logged in from afar without a monitor: a pipe, and no picture on it
 		AccelRecord r; Start s(r); s.now.dark = 1;
 		for (int pid = 1; pid < 11; pid++) { assert(s.other(pid) != kDeskLoops); s.run(20, false); s.d.leftPid = pid; s.close(); s.run(2, false); }

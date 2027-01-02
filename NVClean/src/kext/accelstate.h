@@ -183,6 +183,7 @@ static inline bool accelServerThere(AccelRecord &r, bool there, bool some)
 
 // WindowServer opened the display again: did the one before live so briefly that it must have crashed? The second such end in
 // a row switches acceleration off for this start. A log out ends it too, however soon and however often, and is not counted.
+// One that has lived longer ends the row, whether it crashed then or was logged out.
 static const uint64_t kAccelShortLifeNs = 90000000000ULL;
 static const uint32_t kAccelShortLives = 2;
 // left: it took its picture off the display pipe itself ("from accelerated"), as at a log out. One that crashes is gone without that word (seen twice
@@ -191,8 +192,8 @@ static const uint32_t kAccelShortLives = 2;
 static inline bool accelLoggedOut(bool left, bool piped, bool drew) { return left && (drew || !piped); }
 static inline bool accelServerGone(uint32_t &shortLives, uint64_t lifeNs, bool loggedOut)
 {
-    if (loggedOut) return false;
-    shortLives = lifeNs < kAccelShortLifeNs ? shortLives + 1 : 0;
+    if (lifeNs >= kAccelShortLifeNs) shortLives = 0;
+    else if (!loggedOut) shortLives++;
     return shortLives >= kAccelShortLives;
 }
 // From WindowServer's opening the display pipe to its first picture. Seen: 9 s on an RTX 3070, up to 19 s on a busy machine with a CPU for a card.
