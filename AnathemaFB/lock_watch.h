@@ -119,7 +119,6 @@ bool svgaWake(FBHW *) { return true; }
 
 struct LockTimer { void setTimeoutMS(uint32_t) {} void cancelTimeout() {} };
 struct LockColours { void setAwake(bool) {} void setLit(bool) {} };
-static int panelLightAgain(void *) { return 0; }
 static uint64_t uptimeNS() { lockLook("a look at the clock"); return lockNow(); }
 static uint64_t uptimeMS() { return lockNow() / 1000000; }
 struct AnathemaFB {
@@ -134,6 +133,7 @@ struct AnathemaFB {
 	bool cardAnswers() { return true; }
 	void monitorSeen(bool) {}
 	void darkWakeOver(const char *) { darkWake = false; }
+	void lightOff() {} void lightOn() {}       // the light held until a new picture would hide a mistake: what is behind it counts
 	void hardwareSleep();
 	void hardwareWake(bool lit = true);
 	void dropPicture(const char *when);
