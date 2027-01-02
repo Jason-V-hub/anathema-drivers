@@ -118,6 +118,11 @@ timeout -k 2s 30s "$out/chip/ih6"
 timeout -k 2s 30s "$out/chip/ih6" reverse
 
 rm -f "$out"/*.failed
+echo "== PSP 13.0.0 runtime policy in RAM, before the first buffer allocation"
+for policy in unknown unknown-gecc no-boot zero-boot gecc two-stage disabled error unknown-boot replay; do
+  "$out/chip/psp-policy" "$policy"
+done
+
 echo "== PSP 13.0.0 boot staging and KM failure cleanup in RAM"
 for stage in kdb spl sys sos pre km alloc toc tmr status; do
   "$out/chip/psp-test" "$stage"
