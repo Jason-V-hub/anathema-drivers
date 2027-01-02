@@ -85,6 +85,20 @@ plants = [
  ("nobody's program counts as the same", "(!owner.pid || h->only.pid != owner.pid", "(h->only.pid != owner.pid", "one"),
  ("the user isn't compared", "h->only.uid != owner.uid", "false", "one"),
  ("the code isn't compared", "__builtin_memcmp(h->only.code, owner.code, sizeof owner.code)))", "false))", "one"),
+ # the engine's stop; hsw: seen by Haswell's tests
+ ("stop: without the idle bit it's a hang", "if (!came || !l.empty || !l.told) return false;", "if (!came || !l.empty || !l.idle || !l.told) return false;"),
+ ("stop: whoever had it is to blame", "!quiet() && (!l.came || l.thread)) {", "!quiet()) {"),
+ ("stop: only one stop", "while (l.tries++, !(l.zero = ringOff(h)) && came && h->ops.now(h->ops.ctx) < end)", "while (l.tries++, !(l.zero = ringOff(h)) && false)"),
+ ("stop: a ring that isn't empty will do", "if (!came || !l.empty || !l.told) return false;", "if (!came || !l.told) return false;"),
+ ("stop: a hang isn't looked for", "const bool there = came(h, 50000, patient);", "came(h, 50000, patient); const bool there = true;"),
+ ("stop: no reset for a head that stays", "		l.zero = resetEngine(h) && forcewake(h, true);\n", "		l.zero = false;\n"),
+ ("stop: a head that stays is no matter", "	if (!l.zero) {\n		if (h->st.headStuck", "	if (!l.zero) l.zero = true;\n	if (false) {\n		if (h->st.headStuck"),
+ ("stop: whoever was cleared behind is to blame", "!h->clearOdd && !quiet()", "!quiet()"),
+ ("stop: without the idle bit it's a hang, hsw", "if (!came || !l.empty || !l.told) return false;", "if (!came || !l.empty || !l.idle || !l.told) return false;", "hsw"),
+ ("stop: whoever had it is to blame, hsw", "!quiet() && (!l.came || l.thread)) {", "!quiet()) {", "hsw"),
+ ("stop: only one stop, hsw", "while (l.tries++, !(l.zero = ringOff(h)) && came && h->ops.now(h->ops.ctx) < end)", "while (l.tries++, !(l.zero = ringOff(h)) && false)", "hsw"),
+ ("stop: a bare reset after a client, hsw", "		if (h->cur && h->cur->idx) return false;\n", "", "hsw"),
+ ("the thread that hasn't started, hsw", "h->stand.thread = true;", "", "hsw"),
  # the test build: the driver's own marks
  ("marks: no clearing between two clients", "if (other && !clearEU", "if (false && !clearEU", "marks"),
  ("marks: units numbered 0 to 7", "i < 1024 && (i >> 7 & 3) < 3 && !(i >> 3 & 4) && (i & 7) < 7", "i < 1024 && (i >> 7 & 3) < 3 && (i >> 3 & 15) < 8 && (i & 7) < 7", "hgt_eu.h", "marks"),
@@ -105,11 +119,13 @@ def run(i):
 		for n in os.listdir(here + "/../" + d):
 			if n.endswith((".h", ".cpp")): shutil.copyfile(here + "/../" + d + n, tree + "/" + d + n)
 	open(tree + "/" + file, "w").write(text)
-	c = subprocess.run(["nice", "-n", "39", "c++", "-std=gnu++17", "-g", "-O1", "-w", "-DHGT_GEN=8", "-DHGT_CLEAR_PROVEN=%d" % (not one and not marks), *(["-DREAL_CHECKER", "-DHGT_MARKS_TEST_NEVER_SHIP", "-DHGT_MARKS_UNTIL=0", tree + "/hgt_parse.cpp"] if marks else []), "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", tree + "/tests/bdw_test.cpp", tree + "/hgt.cpp", tree + "/hgt_eu.cpp", "-o", exe], capture_output=True, text=True)
+	hsw = "hsw" in more
+	if hsw: c = subprocess.run(["nice", "-n", "39", "c++", "-std=gnu++17", "-g", "-O1", "-w", "-I" + tree, tree + "/tests/hgt_test.cpp", tree + "/hgt.cpp", tree + "/hgt_eu.cpp", tree + "/hgt_parse.cpp", "-o", exe], capture_output=True, text=True)
+	else: c = subprocess.run(["nice", "-n", "39", "c++", "-std=gnu++17", "-g", "-O1", "-w", "-DHGT_GEN=8", "-DHGT_CLEAR_PROVEN=%d" % (not one and not marks), *(["-DREAL_CHECKER", "-DHGT_MARKS_TEST_NEVER_SHIP", "-DHGT_MARKS_UNTIL=0", tree + "/hgt_parse.cpp"] if marks else []), "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", tree + "/tests/bdw_test.cpp", tree + "/hgt.cpp", tree + "/hgt_eu.cpp", "-o", exe], capture_output=True, text=True)
 	if c.returncode: return name, "NOT BUILT " + c.stderr[:300]
-	try: r = subprocess.run([exe] + (["parking"] if name.startswith("park:") else []), capture_output=True, text=True, timeout=1800, env=dict(os.environ, FIRST="1", ASAN_OPTIONS="quarantine_size_mb=8"))
+	try: r = subprocess.run([exe] + (["parking"] if name.startswith("park:") else ["stops"] if name.startswith("stop:") else []), capture_output=True, text=True, timeout=1800, env=dict(os.environ, FIRST="1", ASAN_OPTIONS="quarantine_size_mb=8"))
 	except subprocess.TimeoutExpired: return name, "NOT CAUGHT: never ends, no check said so"
-	line = next((l for l in (r.stdout + r.stderr).splitlines() if "FAILED" in l or "ERROR" in l or "runtime error" in l), "")
+	line = next((l for l in (r.stdout + r.stderr).splitlines() if "FAIL" in l or "ERROR" in l or "runtime error" in l), "")
 	return name, "caught: " + line[:110] if r.returncode else "MISSED"
 missed = 0
 if len(sys.argv) > 1: plants = [p for p in plants if any(w in p[0] for w in sys.argv[1:])]          # words of the names wanted

@@ -123,6 +123,7 @@ bool unpark(Hgt *h)
 	const bool ok = forcewake(h, true);
 	const uint64_t took = h->ops.now(h->ops.ctx) - t;
 	h->st.unparkNs += took;
+	h->wokeNs = t + took;
 	if (took > h->st.unparkNsMax) h->st.unparkNsMax = took;
 	if (!ok) { h->st.unparkFails++; h->noPark = true; LOG(h, "the engine doesn't wake (ack %x threads %x): it isn't let sleep any more", rd(h, FORCEWAKE_ACK), rd(h, THREAD_STATUS)); }
 	// Its ring is off: the firmware keeps no memory for the engine's registers. A job put there now would never run, and its program would be stopped for it after 10 s: hgtPump starts the engine anew
@@ -263,17 +264,21 @@ void sleepStates(Hgt *h)
 	LOG(h, "the engine's sleep was off (%x): on (%x)", is, rd(h, RC_CONTROL));
 }
 
-bool stopEngine(Hgt *h)
+bool ringOff(Hgt *h)                                    // the ring has to be empty before it is turned off. False: its head didn't go to 0
 {
-	wr(h, RING_MI_MODE, mEn(STOP_RING));
-	bool idle = until(h, RING_MI_MODE, MODE_IDLE, MODE_IDLE, 2000);
 	wr(h, RING_HEAD, steady(h, RING_TAIL));
 	rd(h, RING_HEAD);
 	wr(h, RING_CTL, 0);
 	rd(h, RING_CTL);
 	wr(h, RING_HEAD, 0);
 	wr(h, RING_TAIL, 0);
-	return until(h, RING_HEAD, HEAD_ADDR, 0, 200) && idle;
+	return until(h, RING_HEAD, HEAD_ADDR, 0, 200);
+}
+bool stopEngine(Hgt *h)
+{
+	wr(h, RING_MI_MODE, mEn(STOP_RING));
+	bool idle = until(h, RING_MI_MODE, MODE_IDLE, MODE_IDLE, 2000);
+	return ringOff(h) && idle;
 }
 
 // The ring is disabled: loads s's directory and starts from an empty ring. Gen8 has its directories from the ring: `load` comes first there
@@ -437,8 +442,6 @@ __attribute__((always_inline)) inline Dir storedDir(Hgt *h, uint32_t dw) { const
 #else
 __attribute__((always_inline)) inline Dir storedDir(Hgt *h, uint32_t dw) { return stored(h, dw); }
 #endif
-bool ringEmpty(Hgt *h) { return until(h, RING_MI_MODE, MODE_IDLE, MODE_IDLE, 2000) && until(h, RING_HEAD, HEAD_ADDR, h->tail, 200); }
-
 // Everything after a reset, up to an engine running in the kernel's own space
 bool bringUp(Hgt *h)
 {
@@ -558,6 +561,62 @@ bool came(Hgt *h, uint32_t us, bool patient = true)     // the last crumb. patie
 		if (!hear(h) || (n == h->silences && !unknown(h))) return false;
 		if (unknown(h)) sendAgain(h);
 	}
+}
+
+// Everything on the ring has been handed over, `came`: its last number is there. Stops the engine with the ring off; true: it stands and may be started again without a reset.
+// Two things of real chips are no hang. i915 knows both (intel_engine_stop_cs, reset_prepare), and a MacBookAir7,2 lost WindowServer over one of them (2027-01-01):
+// - the idle bit stays away although the ring is empty. Behind the last number there are only an interrupt and a dword of nothing to read, far less than a microsecond: whoever has head == tail
+//   and the number after 2 ms has nothing left to do, whatever the bit says;
+// - the head doesn't go to 0 when that is written. The whole stop again, for up to 20 ms (i915's measured bound); then only a reset helps, and nothing is lost by it: all that the
+//   ring was given has ended and been written to memory. In the kernel's own space it is done here. After a client the answer is false and enter() does the whole of it: the kernel's own register
+//   image was last written with that client's directory in it, and only reset() makes it anew (Haswell).
+// Everything that tells why, each time something wasn't as it should be: read before anything was written, for the writes change it
+void stood(Hgt *h, const char *what)
+{
+	const HgtStand &l = h->stand;
+	const HgtSpace *s = h->cur;
+	const uint64_t t = h->ops.now(h->ops.ctx);
+	auto ago = [t](uint64_t at) { return at ? (long long)((t - at) / 1000) : -1ll; };
+	char name[32] = "?";
+	if (h->ops.name && s && s->owner.pid) h->ops.name(h->ops.ctx, s->owner.pid, name, sizeof name);
+	LOG(h, "client %u (program %u, %s): %s", s ? s->idx : 0, s ? s->owner.pid : 0, name, what);
+	LOG(h, "  before the stop: crumb %s head %x tail %x (written %x) mode %x ctl %x ipehr %x acthd %x", l.came ? "there" : "missing", l.head, l.tail, l.want, l.mode, l.ctl, l.ipehr, l.acthd);
+	LOG(h, "  stopped %u times, now head %x mode %x ipehr %x; us since it came %lld, a reset %lld, the engine woke %lld", l.tries, rd(h, RING_HEAD), rd(h, RING_MI_MODE), rd(h, RING_IPEHR), ago(h->sliceNs), ago(h->resetNs), ago(h->wokeNs));
+}
+bool atRest(Hgt *h, bool came, bool patient)
+{
+	HgtStand &l = h->stand;
+	l = HgtStand{};
+	l.came = came;
+	l.want = h->tail;
+	for (uint32_t i = 0, n = h->silences; came; i++) {
+		l.empty = until(h, RING_HEAD, HEAD_ADDR, h->tail, 200);
+		l.idle = l.empty && until(h, RING_MI_MODE, MODE_IDLE, MODE_IDLE, 2000);
+		if (l.idle || i || !patient || !hear(h) || (l.empty && n == h->silences)) break;
+	}
+	l.head = rd(h, RING_HEAD); l.tail = rd(h, RING_TAIL); l.mode = rd(h, RING_MI_MODE);
+	l.ctl = rd(h, RING_CTL); l.ipehr = rd(h, RING_IPEHR); l.acthd = rd(h, RING_ACTHD);
+	wr(h, RING_MI_MODE, mEn(STOP_RING));
+	const bool idle = (l.idle || !came) && until(h, RING_MI_MODE, MODE_IDLE, MODE_IDLE, 2000);
+	const uint64_t end = h->ops.now(h->ops.ctx) + 20000000;
+	while (l.tries++, !(l.zero = ringOff(h)) && came && h->ops.now(h->ops.ctx) < end) wr(h, RING_MI_MODE, mEn(STOP_RING));
+	l.told = true;
+	if (!l.zero || !idle) {                                 // not even told to: nobody heard it
+		l.told = steady(h, RING_MI_MODE) & STOP_RING && !(steady(h, RING_CTL) & RING_VALID);
+		if (!l.told) { h->silences++; if (patient && hear(h)) l.told = l.zero = stopEngine(h); }
+	}
+	enum { LINES = 20 };                                    // of each kind: the numbers are counted for good
+	if (!came) h->st.noEnd++;
+	if (!came || !l.empty || !l.told) return false;
+	if (!l.idle && h->st.noIdle++ < LINES) stood(h, "the engine doesn't say that it's idle, but its ring is empty: goes on");
+	if (l.zero && l.tries > 1 && h->st.headAgain++ < LINES) stood(h, "the head went to 0 only after more than one stop: goes on");
+	if (!l.zero) {
+		if (h->st.headStuck++ < LINES) stood(h, "the head doesn't go to 0: a reset, with nothing lost");
+		if (h->cur && h->cur->idx) return false;
+		l.zero = resetEngine(h) && forcewake(h, true);
+		if (l.zero) { h->resetNs = h->ops.now(h->ops.ctx); ((volatile uint32_t *)h->hws.cpu)[HGT_HWS_CRUMB] = h->crumb; workarounds(h); }
+	}
+	return l.zero;
 }
 
 HgtJob &at(Hgt *h, uint32_t i) { return h->job[h->order[i % HGT_JOBS]]; }
@@ -713,19 +772,15 @@ bool leave(Hgt *h, bool patient)
 	invalidate(o);
 	crumb(o, ++h->crumb);
 	end(h, o);
-	bool ended = came(h, 50000, patient) && (ringEmpty(h) || (patient && hear(h) && ringEmpty(h)));
+	const bool there = came(h, 50000, patient);
 	part(h, 0);
-	if (!stopEngine(h)) {                                   // not even told to: nobody heard it
-		const bool told = steady(h, RING_MI_MODE) & STOP_RING && !(steady(h, RING_CTL) & RING_VALID);
-		if (!told) h->silences++;
-		if (told || !patient || !hear(h) || !stopEngine(h)) ended = false;
-	}
+	bool ended = atRest(h, there, patient);
 #if HGT_GEN != 8                                            // no manual of Broadwell's names this bit: enter() resets the engine instead
 	// A shader may have asked for a thread that hasn't started: then no thread is there for the clearing to miss, and it would start in the next client's time. One bit tells: on the HD 4600
 	// it said "busy" in all of 1.28 million readings between and during the links of a relay, half of them with no thread at all, and "at rest" in all of a resting engine (relaybits, 2026-12-23)
 	if (!(rd(h, RING_INSTDONE) & INSTDONE_SPAWNER)) {
 		h->st.spawnWaits++;
-		if (!until(h, RING_INSTDONE, INSTDONE_SPAWNER, INSTDONE_SPAWNER, 2000)) { h->st.spawns++; LOG(h, "client %u: a thread it asked for hasn't started yet (instdone %x)", h->cur ? h->cur->idx : 0, rd(h, RING_INSTDONE)); ended = false; }
+		if (!until(h, RING_INSTDONE, INSTDONE_SPAWNER, INSTDONE_SPAWNER, 2000)) { h->st.spawns++; LOG(h, "client %u: a thread it asked for hasn't started yet (instdone %x)", h->cur ? h->cur->idx : 0, rd(h, RING_INSTDONE)); h->stand.thread = true; ended = false; }
 	}
 #endif
 	part(h, 1);
@@ -777,9 +832,10 @@ bool clearEU(Hgt *h, uint32_t tries)
 #endif
 		__builtin_memset(h->eu.cpu, 0, EU_PAGES * 4096);
 		const uint32_t bytes = hgtClearJob((uint32_t *)h->euBatch.cpu, (uint32_t *)h->eu.cpu, h->euVa, h->mark, h->looks << i * 2, h->rest, (uint32_t)(r >> 20));
+		h->clearOdd = false;
 		if (bytes > 4096) return false;
 		barrier();
-		if (!startEngine(h, &h->space[0])) return false;
+		if (!startEngine(h, &h->space[0])) { h->clearOdd = true; return false; }
 		part(h, 2);
 		Out o = begin(h, JOB_DW);
 #if HGT_GEN == 8
@@ -799,9 +855,10 @@ bool clearEU(Hgt *h, uint32_t tries)
 		invalidate(o);
 		crumb(o, ++h->crumb);
 		end(h, o);
-		bool ended = came(h, 100000) && ringEmpty(h);
+		const bool ended = came(h, 100000);
 		part(h, 3);
-		if (!ended || !stopEngine(h)) {
+		if (!atRest(h, ended, true)) {
+			h->clearOdd = ended;                             // all of it was done, the engine only doesn't stop
 			seen = hgtClearSeen((const volatile uint32_t *)h->eu.cpu, h->mark);
 			LOG(h, "clearing the execution units: no end, %u threads and %u local memories seen%s (acthd %x ipehr %x instdone %x)", seen & 0xffff, seen >> 16 & 0x7fff, seen & EU_ODD ? ", and one at a place that this chip doesn't have" : "", rd(h, RING_ACTHD), rd(h, RING_IPEHR), rd(h, RING_INSTDONE));
 			where(h);
@@ -842,8 +899,11 @@ bool enter(Hgt *h, HgtSpace *s)
 	bool fresh = false;                                     // just reset
 	if (h->cur && !leave(h)) {
 		if (h->lost) return false;
-		LOG(h, "client %u: the engine didn't come to rest (head %x tail %x ipehr %x)", h->cur->idx, rd(h, RING_HEAD), h->tail, rd(h, RING_IPEHR));
-		if (h->cur->idx && !quiet()) { h->cur->dead = true; h->cur->hangs++; blame(h, h->cur->prog ? h->cur->prog->user : nullptr, h->ops.now(h->ops.ctx) - t); }
+		const HgtStand &l = h->stand;
+		if (!l.came || !l.empty || !l.told || l.zero) stood(h, !l.came ? "the engine didn't come to rest: the way out of it has no end" : !l.told ? "the engine didn't come to rest: it didn't hear that it should" : !l.empty ? "the engine didn't come to rest: its ring isn't read to the end" :
+		                                                              "the engine didn't come to rest: a thread hasn't started");       // the head has been told of
+		// Behind the last number nothing of it runs and its registers are saved: with that there nobody is to blame
+		if (h->cur->idx && !quiet() && (!l.came || l.thread)) { h->st.endedFor++; h->cur->dead = true; h->cur->hangs++; blame(h, h->cur->prog ? h->cur->prog->user : nullptr, h->ops.now(h->ops.ctx) - t); }
 		if (!reset(h, true)) return false;
 		fresh = true;
 	}
@@ -862,11 +922,11 @@ bool enter(Hgt *h, HgtSpace *s)
 #endif
 	if (other && !clearEU(h, 1)) {  // once more after a reset, then nobody gets the engine
 		if (h->lost) return false;
-		if (h->residue != HGT_NOBODY && !quiet()) { LOG(h, "client %u (program %u) left something running", h->residue->idx, h->residue->owner.pid); h->residue->dead = true; h->residue->hangs++; blame(h, h->residue->prog ? h->residue->prog->user : nullptr, h->ops.now(h->ops.ctx) - t); }
+		if (h->residue != HGT_NOBODY && !h->clearOdd && !quiet()) { LOG(h, "client %u (program %u) left something running", h->residue->idx, h->residue->owner.pid); h->residue->dead = true; h->residue->hangs++; blame(h, h->residue->prog ? h->residue->prog->user : nullptr, h->ops.now(h->ops.ctx) - t); }
 		if (!reset(h, true)) return false;
 		for (uint32_t m = h->silences, i = 0; !clearEU(h, 4); m = h->silences) {
 			if (h->lost) return false;
-			if ((m == h->silences && !silent(h) && !babbles(h)) || i++ == 3) return lose(h);
+			if ((m == h->silences && !h->clearOdd && !silent(h) && !babbles(h)) || i++ == 3) return lose(h);
 			if (!reset(h, true)) return false;
 		}
 		h->cur = nullptr;

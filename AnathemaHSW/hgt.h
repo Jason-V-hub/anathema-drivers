@@ -35,6 +35,7 @@ struct HgtOps {
 	uint64_t (*random)(void *ctx);
 	void (*log)(void *ctx, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 	bool (*step)(void *ctx, uint32_t stage, const char *what) = nullptr;    // first starts on a new chip: asked before each stage, false = not this one. None: all of them
+	void (*name)(void *ctx, uint32_t pid, char *to, uint32_t n) = nullptr;      // a program's, for the log
 };
 
 enum {
@@ -168,7 +169,10 @@ struct HgtPart {                        // of a job, on the ring
 
 // parts of a change of client: old one off the ring; engine stopped; started for the clearing; clearing; stopped; started; new one's registers
 enum { HGT_PARTS = 7 };
-struct HgtStats { uint64_t desk[6], between, jobs, switches, switchNs, switchNsMax, resets, hangs, badDir, asleep, clears, clearNs, reclears, partNs[HGT_PARTS], reined, wrongRuns, oddDir, parts, cuts, spawns, spawnWaits, kept, refused, copied, parseNs, parks, unparkNs, unparkNsMax, unparkFails; };     // between: resets of Gen8 before another client comes in, none of them a fault. desk: WindowServer's jobs by the time from the end of its last one, below 0.1, 0.3, 1, 4 ms, more; and those sent while it had others; parts: of jobs; cuts: jobs that others came in between of, or a sleep; reined: jobs stopped sooner because of their user's account; wrongRuns: jobs that ran, or may have, with a wrong directory; oddDir: only its lowest bits read differently; spawns: changes of client at which a thread was still to start, and the engine was reset; spawnWaits: at which that had to be asked more than once; asleep: refused register accesses; reclears: clears that had missed a thread or a half slice; kept: jobs taken before older ones of others
+struct HgtStats { uint64_t desk[6], between, jobs, switches, switchNs, switchNsMax, resets, hangs, badDir, asleep, clears, clearNs, reclears, partNs[HGT_PARTS], reined, wrongRuns, oddDir, parts, cuts, spawns, spawnWaits, kept, refused, copied, parseNs, parks, unparkNs, unparkNsMax, unparkFails, noIdle, headAgain, headStuck, noEnd, endedFor; };     // between: resets of Gen8 before another client comes in, none of them a fault. desk: WindowServer's jobs by the time from the end of its last one, below 0.1, 0.3, 1, 4 ms, more; and those sent while it had others; parts: of jobs; cuts: jobs that others came in between of, or a sleep; reined: jobs stopped sooner because of their user's account; wrongRuns: jobs that ran, or may have, with a wrong directory; oddDir: only its lowest bits read differently; spawns: changes of client at which a thread was still to start, and the engine was reset; spawnWaits: at which that had to be asked more than once; asleep: refused register accesses; reclears: clears that had missed a thread or a half slice; kept: jobs taken before older ones of others
+
+// How the engine stood when it was last asked to stop, read before anything was written to it, and how far that got (atRest)
+struct HgtStand { bool came, empty, idle, zero, told, thread; uint32_t head, tail, want, mode, ctl, ipehr, acthd, tries; };     // came: the last number. thread: one that was asked for hasn't started (Gen7)
 
 // A job's batches being copied and checked, which needs no lock: the parser reads only the client's pages, which stay while its space is `checking`
 struct HgtCheck {
@@ -254,6 +258,9 @@ struct Hgt {
 	uint32_t sliceUs;                   // so long a client may go on with its own jobs while another waits
 	uint64_t sliceNs;                   // when the current one got the engine
 	uint64_t resetNs, wakeNs;           // the last reset and the last wake from a system sleep, 0: none
+	uint64_t wokeNs;                    // when it was last taken out of its rest
+	HgtStand stand;
+	bool clearOdd;                      // the last clearing failed, but not by anything that a client can do
 	uint64_t partAt;
 	uint32_t goldenDirs, goldenDir[HGT_DIR_PLACES];  // where the register image holds the directory's address
 	HgtStats st;
