@@ -91,6 +91,8 @@ struct SleepIo {
 	void away() { LOCK_BAD("the card is away"); }
 	void failed() { LOCK_BAD("the card didn't start"); }
 	void lost() { LOCK_BAD("the card is lost"); }
+	// what was laid ready for the wake goes only with a card that is lost or a driver that is stopped: neither happens here
+	static void drop() { LOCK_BAD("what was kept for the wake is given back"); }
 	void ms(unsigned n) { clockNS += n * 1000000ull; }
 };
 #include "lock_nv.inc"
