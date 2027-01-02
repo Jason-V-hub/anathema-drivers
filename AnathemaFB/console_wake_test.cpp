@@ -43,8 +43,9 @@ static void IOLockLock(IOLock *l) { CHECK(!stopped && !l->held); l->held = true;
 static void IOLockUnlock(IOLock *l) { l->held = false; }
 struct OSSymbol { const char *s; const char *getCStringNoCopy() const { return s; } };
 struct OSObject {};
-struct IOTimerEventSource { uint64_t at = 0; void setTimeoutMS(uint32_t v) { at = now + v * 1000000ull; } void cancelTimeout() { at = 0; } };
-struct IOService : OSObject {
+class IOTimerEventSource { public: uint64_t at = 0; void setTimeoutMS(uint32_t v) { at = now + v * 1000000ull; } void cancelTimeout() { at = 0; } };
+class IOService : public OSObject {
+public:
 	virtual ~IOService() {}
 	virtual void free() {}
 	bool init() { return true; }
