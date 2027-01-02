@@ -81,6 +81,27 @@ compute jobs stayed at zero. These results establish rendering and
 Vulkan readback. They do not measure frame rate or establish the use
 of a dedicated SDMA queue for the Vulkan copy.
 
+## Transfer queue
+
+A second run requested a queue with the transfer bit and neither
+the graphics nor the compute bit. The client fails if no such queue
+is available. With the library from the same bundle, run
+
+```sh
+RADV_EXPERIMENTAL=transfer_queue ./vktest --610m --transfer-only --library "$lib"
+```
+
+RADV selected queue 0 of family 2 (one queue, flags `0xc`). Both the
+fill and the copy passed readback over 65,536 words each (256 KiB).
+The driver's graphics count stayed at 3,038 and its compute count
+at zero. Mesa 26.3.1 maps this RADV transfer family to AMD_IP_SDMA.
+The queue choice and data are observable here. The ring's hardware
+pointers and fences were not sampled independently.
+
+Later, WindowServer exited after 448 seconds for an unknown reason.
+Its replacement rendered on the same GPU. The final capture recorded
+13,574 graphics jobs in all, with no hangs, abandoned jobs or resets.
+
 ## Limits
 
 The separate `r610display=1` path requires a single protected
@@ -89,3 +110,9 @@ earliest-in-use pair begins at 0x625, one dword above DCN 3.2's.
 This path has not driven a physical monitor here. The driver does
 not train a new display link. Native boot, sleep, repeated assignment,
 other boards and 144 Hz output are unverified.
+
+A later HDMI experiment tried to initialize a display in guest UEFI.
+It never reached Anathema. During this run the host reported losing
+its discrete GPU from the PCI bus and had to be restarted. The cause
+is unresolved. The firmware experiment is disabled and is not part
+of this driver or the windowed setup.
