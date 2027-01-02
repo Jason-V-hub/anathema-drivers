@@ -6,7 +6,7 @@ here = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location('ids', os.path.join(here, '../AnathemaBTFirmware/ids.py'))
 ids = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ids)
-ID, VERSION = 'net.summyt.anathema.btvirt', '0.2.0'
+ID, VERSION = 'net.summyt.anathema.btvirt', '0.2.1'
 d = ids.plist()
 rows = {'Real ' + k: {**v, 'CFBundleIdentifier': ID, 'IOClass': 'AnathemaBTVReal', 'IOProbeScore': 300000} for k, v in d['IOKitPersonalities'].items()}
 rows['AnathemaBTVirt'] = {'CFBundleIdentifier': ID, 'IOClass': 'AnathemaBTVirt', 'IOMatchCategory': 'AnathemaBTVirt', 'IOProviderClass': 'IOResources', 'IOResourceMatch': 'IOKit'}

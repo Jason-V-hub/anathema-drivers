@@ -12,6 +12,9 @@ c msbc.c test_msbc.c "${S[@]}" -lm -o "$o/ms" && "$o/ms" "${1:-300}" || exit 1
 c "${SRC:-btv.c}" test_btv.c msbc.c "${S[@]}" -o "$o/t" && "$o/t" "${1:-300}" || exit 1
 c test_bac.c -o "$o/a" && "$o/a" "${1:-300}" || exit 1
 c test_gone.c -o "$o/g" && "$o/g" || exit 1
+for f in $F/AnathemaBTFirmware.cpp ../../AnathemaBTVirt/AnathemaBTVirt.cpp; do  # both drivers start from the same value and ask once
+	[ "$(grep -B9 'PE_parse_boot_argn("anbtvirt"' $f | grep -cE '^\s*uint32_t (virt|on) = BTWAY_DEFAULT;')" = 1 ] && [ "$(grep -c 'PE_parse_boot_argn("anbtvirt"' $f)" = 1 ] || { echo "FAILED: $f and BTWAY_DEFAULT"; exit 1; }
+done
 c test_way.c -o "$o/w" && "$o/w" && python3 mutants_way.py || exit 1
 c test_sound.c -o "$o/s" && "$o/s" || exit 1
 c -I$F btv_up.c test_up.c -o "$o/up" && "$o/up" || exit 1

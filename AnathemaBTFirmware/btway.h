@@ -7,7 +7,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/* the boot argument anbtvirt. An unknown value is off: a typing mistake must not change which driver runs */
+/* the boot argument anbtvirt. An unknown value is off: a typing mistake must not change which driver runs. Without the argument it is
+ * BTWAY_DEFAULT, for both drivers: if only one of them had it, an adapter would belong to both or to nobody */
+#define BTWAY_DEFAULT 2u
 enum btway_mode { BTWAY_OFF, BTWAY_ALL, BTWAY_AUTO };
 static inline enum btway_mode btway_mode(uint32_t arg) { return arg == 1 ? BTWAY_ALL : arg == 2 ? BTWAY_AUTO : BTWAY_OFF; }
 

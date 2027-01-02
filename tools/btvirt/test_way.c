@@ -56,6 +56,7 @@ static int choice(void)
 	static const uint32_t args[] = { 0, 1, 2, 3, 4, 10, 0x80000000u, 0xffffffffu };
 	for (unsigned i = 0; i < sizeof args / sizeof *args; i++)
 		OK(btway_mode(args[i]) == (args[i] == 1 ? BTWAY_ALL : args[i] == 2 ? BTWAY_AUTO : BTWAY_OFF));
+	OK(btway_mode(BTWAY_DEFAULT) == BTWAY_AUTO);    // without the argument
 	for (unsigned f = 0; f < BTWAY_FAMILIES; f++) {
 		const struct btway_line *l = &btway_lines[f];
 		OK(l->why && strlen(l->why) > 20);

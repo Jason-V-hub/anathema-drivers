@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
-// AnathemaBTVirt.cpp: matches once on the PC itself and publishes our Bluetooth adapter. Off unless the boot argument anbtvirt=1 is there
+// AnathemaBTVirt.cpp: matches once on the PC itself and publishes our Bluetooth adapter. anbtvirt=0 switches it off, 1 takes every adapter,
+// 2 (what it does without the argument) only those that need it, btway.h
 // (a test build with the file always_on beside build.sh is always on). anbtlook=1 chooses the look with which macOS advertises, 0 the plain one; automatic has 0x98 without it (file: maker_on).
 #include "mid.h"
 #include <pexpert/pexpert.h>
@@ -15,7 +16,7 @@ OSDefineMetaClassAndStructors(AnathemaBTVirt, IOService)
 
 enum btway_mode virtMode()
 {
-	uint32_t on = 0;
+	uint32_t on = BTWAY_DEFAULT;
 #ifdef VIRT_ALWAYS
 	on = 1;
 #endif
