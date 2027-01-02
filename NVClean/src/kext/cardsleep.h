@@ -132,7 +132,7 @@ template <class Io> struct CardSleep {
         return false;
     }
 
-    // The driver is stopped, perhaps while the machine sleeps or after a wake that failed: no start comes that takes what down() laid aside,
+    // The driver is stopped, perhaps while the machine sleeps or after a wake that failed: no start comes that takes what was kept for it,
     // and a sleep or a wake that macOS still announces does nothing with the card
     void end() { state = kCardLost; Io::drop(); }
 

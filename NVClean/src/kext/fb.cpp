@@ -437,6 +437,7 @@ bool NVCleanFB::start(IOService *provider)
                    card->desc.bars_ok && !mk_boot_arg("nvc_gsponly", 0) && sfr_init();
     mk_log("desktop on the card: %s", card->offerPipe ? "yes, if it works out (nvc_accel=0 turns it off)" : "no");
     card->sleeps = sleepAllowed({mk_boot_arg("nvc_sleep", 0) == 1 || nvc_pm_on(), card->offerPipe, mk_boot_arg("nvc_gputest", 0) || mk_boot_arg("nvc_gsponly", 0), nvc_pm_on() != 0});
+    if (card->sleeps && !nvc_pm_on()) nvc_pages_hold(1);      // before the card's start; nvc_sleep=2 starts no card anew
     if (card->sleeps) {        // for a card that is already gone at the first sleep
         card->sleepBoot0 = nvc_card_look(&card->desc);
         anaPCIBack(&card->back, card->pci, kIOPCIConfigBaseAddress0, card->sleepBoot0 != 0xffffffff);
@@ -522,6 +523,7 @@ void NVCleanFB::gpuUp(void *ctx, bool up)
     const auto over = [fb](bool ok) { if (!lateSeen && !cardLeft) persist_accel_card(false, ok || !fb->card->offerPipe); };   // !ok: accelOff writes it
     if (!up) {
         over(false);
+        nvc_pages_hold(0);              // no sleep stops a card that isn't lit (SleepIo::lit)
         fb->accelOff("the card did not start", true);
         screen_start_pending(false);    // nvc_gpu_start put the boot screen back
     } else if (mk_boot_arg("nvc_gsponly", 0)) {
@@ -567,6 +569,7 @@ void NVCleanFB::gpuUp(void *ctx, bool up)
         }
     } else {
         over(false);
+        nvc_pages_hold(0);
         fb->accelOff("the card's display did not start", true);
         screen_start_pending(false);    // nvc_display_start put the boot screen back
         mk_console("nvclean: the card started but no display could be lit; going on with the firmware's display (its picture may be cleared)");
@@ -1588,7 +1591,7 @@ struct SleepIo {
     void hold() { mk_screen_hold_asleep(); }
     void release() { mk_screen_release(); }
     void displayOff() { nvc_pages_keep(1); nvc_display_stop(); }
-    static void drop() { nvc_pages_keep(0); }
+    static void drop() { nvc_pages_keep(0); nvc_pages_hold(0); }
     void cardStop() { card->gpu->rest(); }
     bool looks() { if (nvc_mock_injected("pm_answer")) return false; const uint32_t v = keeps() ? nvc_card_peek(&card->desc) : nvc_card_look(&card->desc); return v != 0xffffffff && v == boot0; }
     // macOS gives a card up that was away when it wanted to write the addresses back, at this wake and all later ones

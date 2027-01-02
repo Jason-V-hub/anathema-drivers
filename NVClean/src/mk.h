@@ -295,6 +295,8 @@ int nvc_gpu_start(const nvc_gpu_desc *desc, nvc_progress_fn *cb, void *ctx);
 void nvc_gpu_stop(void);
 /* 1: what RM gives back of the computer's memory from here on is kept for the next start. 0: the rest of it is given back. */
 void nvc_pages_keep(int on);
+/* 1, before the first start: the firmware's largest buffer stays taken for the wakes. 0: no wake comes any more, it is given back. */
+void nvc_pages_hold(int on);
 int nvc_start_late(void);               /* 1: the start's time limit passed; what is stuck may still use the card */
 /* From the panic callback only (gpu.c, kms.c): the start's state, BAR1's two mode registers as found and now. */
 typedef struct nvc_panic_state { uint32_t vf, bus, vf_now, bus_now; int virt; } nvc_panic_state;

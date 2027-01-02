@@ -20,19 +20,14 @@ struct mk_dma { NvU64 pages; int contig; NvU64 first; NvU8 *va; struct mk_dma *n
 static mk_dma *all_dma;
 static NvU64 taken, most, next_page = 0x100000;       /* pages */
 static NvU64 room = ~0ull;                      /* pages free for single ones */
-static int fewer, no_range;       /* so many large pieces and then none; no 54 MB of single pages, once */
 static int fragmented, empty, searches, aliases, dmas, refused;
-static NvU64 largest;                           /* fragmented: pages in the largest piece that can still be had, 0: none */
 static NvU64 clock;                             /* ns */
-static int search_ms = 300;                     /* what a search in vain costs */
+enum { SEARCH_MS = 300 };                      /* what a search in vain costs */
 static mk_dma *dma(NvU64 size, int contig, NvU64 align)
 {
     mk_dma *d;
-    if (contig && size > 4096) { searches++; if (fragmented && size / 4096 > largest) { clock += search_ms * 1000000ull; return NULL; } }
-    if (contig && fewer && size / 4096 == largest && !--fewer) largest /= 2;
-    if (!contig && no_range && size / 4096 == 13733) { no_range = 0; refused++; return NULL; }
+    if (contig && size > 4096) { searches++; if (fragmented) { clock += SEARCH_MS * 1000000ull; return NULL; } }
     if (empty || size / 4096 > room) { refused++; return NULL; }
-    if (room != ~0ull && contig && size > 4096) room -= size / 4096;
     d = calloc(1, sizeof(*d));
     d->pages = size / 4096; d->contig = contig; d->va = calloc(1, size);
     next_page = (next_page + align / 4096 - 1) & ~(align / 4096 - 1);
@@ -62,7 +57,6 @@ static int small;       /* nv.c's own notes of its buffers */
 void *mk_alloc(size_t n) { small++; return calloc(1, n); }
 void mk_free(void *p, size_t n) { if (p) small--; free(p); }
 void *mk_memset(void *d, int c, size_t n) { return __builtin_memset(d, c, n); }
-void *mk_memcpy(void *d, const void *s, size_t n) { return __builtin_memcpy(d, s, n); }
 static int locked;
 mk_mutex *mk_mutex_alloc(void) { return (mk_mutex *)&locked; }
 void mk_mutex_lock(mk_mutex *m) { CHECK(!locked); locked = 1; }
@@ -138,7 +132,7 @@ static int start(void)
     give_back(&has[BINDATA]);
     return 1;
 }
-static void fresh(void) { stop(); nvc_pages_keep(0); CHECK(!taken && !dmas && !small); fragmented = empty = searches = aliases = refused = late = 0; largest = most = 0; __builtin_memset(&gone, 0, sizeof(gone)); room = ~0ull; __builtin_memset(fell, 0, sizeof(fell)); }
+static void fresh(void) { stop(); nvc_pages_keep(0); nvc_pages_hold(0); CHECK(!taken && !dmas && !small && !held && held_taken == held_back); fragmented = empty = searches = aliases = refused = late = 0; most = 0; wakes = 0; room = ~0ull; __builtin_memset(fell, 0, sizeof(fell)); }
 /* only the largest one had to be asked for again, n times */
 static int fell_back(int n) { int i; for (i = 0; i < N; i++) if (fell[i] != (i == BINDATA ? n : 0)) return 0; return 1; }
 
@@ -176,56 +170,56 @@ int main(void)
     }
     fresh();
 
-    now = "the firmware's buffer laid ready before the sleep";
-    CHECK(start()); fragmented = 1; largest = 512;
-    for (i = 0; i < 4; i++) {
-        said[0] = 0; nvc_pages_keep(1); CHECK(taken == full + 13733 && strstr(said, "13733 pages laid ready for the wake in 27 pieces"));
-        nvc_pages_keep(1); CHECK(taken == full + 13733);            /* asked twice: one is enough */
-        stop(); largest = 0; searches = refused = 0; said[0] = 0; most = 0; __builtin_memset(fell, 0, sizeof(fell));
-        CHECK(start() && fell_back(1) && !searches && !aliases && strstr(said, "13733 pages for the firmware in 27 pieces"));
-        CHECK(most == full - 1 + 2 * 13733);                           /* the range RM writes into is there only until it has written */
-        CHECK(taken == full + 13733); nvc_pages_keep(0); CHECK(taken == full && strstr(said, "given back: 13733 pages that only this start needed, 0 pages kept"));
-        largest = 512;
-    }
-    search_ms = 10;
-    now = "another buffer, smaller, was given back since";
-    { buf b; CHECK(get(&b, &(buf){ 2000, NV_MEMORY_CACHED, 4096, 0, 1 })); give_back(&b); }
-    said[0] = 0; nvc_pages_keep(1); CHECK(strstr(said, "13733 pages laid ready for the wake in 27 pieces")); stop(); CHECK(start()); nvc_pages_keep(0); CHECK(taken == full);
-    now = "smaller pieces before the sleep";
-    largest = 64; said[0] = 0; nvc_pages_keep(1); CHECK(strstr(said, "laid ready for the wake in 215 pieces, 30 ms; of 2048 KB and smaller: 0 0 0 215 0 0")); stop(); largest = 0; CHECK(start()); nvc_pages_keep(0); CHECK(taken == full);
-    now = "the large pieces run out on the way";
-    largest = 512; fewer = 20; said[0] = 0; nvc_pages_keep(1); CHECK(strstr(said, "laid ready for the wake in 34 pieces") && strstr(said, "smaller: 20 14 0 0 0 0")); stop(); CHECK(start()); nvc_pages_keep(0); CHECK(taken == full); fewer = 0;
-    now = "no time before the sleep: given up after 100 ms, and what was found is given back";
-    largest = 512; fewer = 20; search_ms = 100; said[0] = 0; searches = 0; nvc_pages_keep(1); CHECK(taken == full && searches == 21 && strstr(said, "could not be laid ready") && strstr(said, "(10240 found, 100 ms, no more time)"));
-    fewer = 0; search_ms = 10; stop(); said[0] = 0; CHECK(start() && strstr(said, "in 13733 pieces")); nvc_pages_keep(0); CHECK(taken == full);
-    now = "no pieces before the sleep: as without";
-    largest = 8; said[0] = 0; searches = 0; nvc_pages_keep(1); CHECK(taken == full && searches <= 8 && strstr(said, "13733 pages could not be laid ready")); stop(); searches = 0;
-    CHECK(start() && !searches && strstr(said, "in 13733 pieces")); nvc_pages_keep(0); CHECK(taken == full);
-    now = "nearly no memory before the sleep";
-    largest = 512; room = 300; said[0] = 0; nvc_pages_keep(1); CHECK(taken == full && strstr(said, "could not be laid ready")); room = ~0ull; stop(); CHECK(start()); nvc_pages_keep(0); CHECK(taken == full);
-    now = "no memory for the range RM writes into: the pieces are given back for single pages";
-    nvc_pages_keep(1); stop(); largest = 0; no_range = 1; said[0] = 0; CHECK(start() && strstr(said, "in 13733 pieces")); CHECK(taken == full + 13733); nvc_pages_keep(0); CHECK(taken == full && !no_range);
-    now = "starts that fail late with it";
-    largest = 512; nvc_pages_keep(1); stop(); largest = 0; late = 3; for (i = 0; i < 3; i++) { CHECK(!start() && taken + 1 >= full + 13733 && taken <= full + 13733); }
-    said[0] = 0; CHECK(start() && strstr(said, "in 27 pieces")); nvc_pages_keep(0); CHECK(taken == full);
-    now = "the sleep is broken off before the card was stopped";
-    largest = 512; nvc_pages_keep(1); nvc_pages_keep(0); CHECK(taken == full);
-    now = "the next sleep before the wake is over";
-    nvc_pages_keep(1); stop(); CHECK(start()); nvc_pages_keep(1); CHECK(taken == full + 13733); stop(); CHECK(start() && strstr(said, "in 27 pieces")); nvc_pages_keep(0); CHECK(taken == full);
-    now = "let go while asleep";        /* the driver is stopped: NVCleanFB::stop */
-    nvc_pages_keep(1); stop(); nvc_pages_keep(0); CHECK(!taken && !dmas && !small);
-    now = "RM gives it back with its mapping still there";
-    CHECK(start()); nvc_pages_keep(1); stop();
-    { buf a = { 13733, NV_MEMORY_CACHED, 4096, 0, 1 }; a.pte = calloc(a.pages, sizeof(NvU64));
-      CHECK(nv_alloc_pages(NULL, a.pages, 4096, 0, a.cache, NV_TRUE, NV_FALSE, -1, a.pte, &a.priv) == NV_OK);
-      CHECK(!nv_alloc_kernel_mapping(NULL, a.priv, 5, 0, 40 * 4096, &a.map) && !nv_alloc_kernel_mapping(NULL, a.priv, 0, 0, 13732 * 4096, &a.map));      /* only as a whole */
-      a.va = nv_alloc_kernel_mapping(NULL, a.priv, 0, 0, 13733ull * 4096, &a.map); CHECK(a.va);
-      nv_free_pages(NULL, a.pages, 0, a.cache, a.priv); free(a.pte); CHECK(taken <= full + 13733); }
-    CHECK(start() && strstr(said, "in 27 pieces")); nvc_pages_keep(0); CHECK(taken == full);
-    now = "switched off, and every second sleep, to compare";
-    onepage = 2; nvc_pages_keep(1); CHECK(taken == full); stop(); CHECK(start()); nvc_pages_keep(0); CHECK(taken == full);
-    onepage = 3; { int had = 0, last = -1; for (i = 0; i < 6; i++) { int h; nvc_pages_keep(1); h = taken > full; CHECK(h != last); last = h; had += h; stop(); CHECK(start()); nvc_pages_keep(0); CHECK(taken == full); } CHECK(had == 3); } onepage = 0;
+    now = "nothing is held without nvc_sleep=1";
+    CHECK(!held && !held_taken);
+    now = "the firmware's largest buffer stays, from the first start on";
+    nvc_pages_hold(1); said[0] = 0; CHECK(start() && taken == full + 13733 && strstr(said, "13733 pages in one piece stay held for the wakes"));
+    { const NvU64 all = taken; const int had = dmas; fragmented = 1; searches = 0;
+      for (i = 0; i < 5; i++) {
+          most = 0; nvc_pages_keep(1); CHECK(taken == all && !searches); stop(); CHECK(taken + 1 >= all && dmas + 1 >= had);
+          said[0] = 0; __builtin_memset(fell, 0, sizeof(fell)); room = 1;                 /* there is only the single page to be had */
+          CHECK(start() && fell_back(0) && !searches && !aliases && !refused && most <= all && strstr(said, "13733 pages for the firmware in 1 pieces (held since the first start)"));
+          room = ~0ull; said[0] = 0; nvc_pages_keep(0); CHECK(taken == all && dmas == had && !said[0]);
+      }
+      now = "a sleep broken off before the card was stopped";
+      nvc_pages_keep(1); nvc_pages_keep(0); CHECK(taken == all && held);
+      now = "the next sleep before the wake is over";
+      nvc_pages_keep(1); stop(); CHECK(start()); nvc_pages_keep(1); stop(); CHECK(start() && !searches && fell_back(0)); nvc_pages_keep(0); CHECK(taken == all);
+      now = "starts at a wake that fail late with it";
+      nvc_pages_keep(1); stop(); late = 3; for (i = 0; i < 3; i++) CHECK(!start() && taken + 1 >= all && taken <= all); CHECK(start() && !searches && fell_back(0)); nvc_pages_keep(0); CHECK(taken == all);
+      now = "no memory at all at a wake, with it";
+      nvc_pages_keep(1); stop(); empty = 1; for (i = 0; i < 20; i++) CHECK(!start() && taken + 1 >= all && taken <= all); empty = 0; CHECK(start() && !searches && fell_back(0)); nvc_pages_keep(0); CHECK(taken == all);
+      now = "one that only looks like it is not given it";
+      { buf a; CHECK(get(&a, &(buf){ 13733, NV_MEMORY_UNCACHED, HUGE, 0, 1 }) && held); give_back(&a); CHECK(get(&a, &(buf){ 13732, NV_MEMORY_CACHED, HUGE, 0, 1 }) && held); give_back(&a); CHECK(get(&a, &(buf){ 13733, NV_MEMORY_CACHED, 4096, 0, 1 }) && held); give_back(&a);
+        CHECK(get(&a, &(buf){ 13732, NV_MEMORY_CACHED, 4096, 0, 1 }) && held); give_back(&a); CHECK(taken == all); }
+      now = "the driver is stopped";
+      stop(); CHECK(taken == 13733); said[0] = 0; nvc_pages_hold(0); CHECK(!taken && !dmas && !small && held_taken == 1 && held_back == 1 && strstr(said, "13733 pages held for the wakes given back"));
+      nvc_pages_hold(0); CHECK(held_back == 1);
+      fragmented = 0; CHECK(start() && taken == full); }                  /* nothing is held any more */
     fresh();
+    now = "the driver is stopped while the card has it";
+    { const NvU32 was = held_back; nvc_pages_hold(1); CHECK(get(&has[BINDATA], &wanted[BINDATA])); nvc_pages_hold(0); CHECK(taken == 13733 && held_back == was); give_back(&has[BINDATA]); CHECK(!taken && held_back == was + 1); }
+    fresh();
+    now = "two of them wanted at once: one is held";
+    { buf a, b; nvc_pages_hold(1); CHECK(get(&a, &wanted[BINDATA]) && get(&b, &wanted[BINDATA])); give_back(&b); CHECK(held); give_back(&a); CHECK(held && taken == 13733 && held_taken == held_back + 1); nvc_pages_hold(0); CHECK(!taken); }
+    fresh();
+    now = "the driver is stopped while asleep";
+    nvc_pages_hold(1); CHECK(start()); nvc_pages_keep(1); stop(); nvc_pages_keep(0); CHECK(taken == 13733); nvc_pages_hold(0); CHECK(!taken); fresh();
+    now = "the first start fails late: tried again with it, or given up";
+    nvc_pages_hold(1); late = 1; CHECK(!start() && taken == 13733); fragmented = 1; searches = 0; CHECK(!late && get(&has[BINDATA], &wanted[BINDATA]) && !searches); give_back(&has[BINDATA]);
+    nvc_pages_hold(0); CHECK(!taken); fresh();
+    now = "the first start found none in one piece: nothing is held, and a wake is as without";
+    { const NvU32 was = held_taken; fragmented = 1; nvc_pages_hold(1); CHECK(get(&has[BINDATA], &wanted[BINDATA]) && has[BINDATA].page_size == 4096); give_back(&has[BINDATA]); CHECK(!taken && !held && held_taken == was);
+      nvc_pages_keep(1); said[0] = 0; searches = 0; CHECK(get(&has[BINDATA], &wanted[BINDATA]) && !searches && strstr(said, "RM asks for single pages (none is held from the first start)")); give_back(&has[BINDATA]);
+      fragmented = 0; nvc_pages_keep(0); CHECK(!taken); CHECK(start() && !held && held_taken == was); }                  /* only the first start's */
+    fresh();
+    now = "no memory for its notes at the first start";
+    nvc_pages_hold(1); empty = 1; CHECK(!start() && !taken && !held); empty = 0; CHECK(start() && held); fresh();
+    now = "to compare: not at every second wake, and never";
+    onepage = 3; nvc_pages_hold(1); CHECK(start()); { const NvU64 all = taken; int last = -1, had = 0; fragmented = 1;
+      for (i = 0; i < 6; i++) { int h; nvc_pages_keep(1); stop(); said[0] = 0; searches = 0; CHECK(start() && !searches); h = !!strstr(said, "held since the first start"); CHECK(h != last && (h || strstr(said, "what is held is left out, to compare")));
+          last = h; had += h; nvc_pages_keep(0); CHECK(taken == all && held); } CHECK(had == 3); } fresh();
+    onepage = 2; nvc_pages_hold(1); CHECK(start() && !held && taken == full); nvc_pages_keep(1); stop(); CHECK(start()); nvc_pages_keep(0); CHECK(taken == full); onepage = 0; fresh();
 
     now = "started with single pages, then sleeps";
     fragmented = 1;
@@ -262,23 +256,18 @@ int main(void)
     }
     fresh();
 
-    search_ms = 10;
-    now = "what was laid aside comes back, however the sleep ends";
-#define BACK CHECK(taken == full && laid == returned && laid > was)
-    { NvU32 was = 0; int i2;
-      fresh(); pc_anew(); CHECK(start()); full = taken; fragmented = 1; largest = 512; laid = returned = 0; said[0] = 0;
-      CHECK(pc_part('d') && taken > 13733 && laid == 27 && !returned); CHECK(pc_part('u')); BACK; CHECK(strstr(said, "laid ready for wakes: 27 taken, 27 given back"));      /* an ordinary one */
-      was = laid; CHECK(pc_part('d') && !pc_part('d') && laid == was + 27); CHECK(pc_part('u')); BACK;      /* asked to sleep twice */
-      for (i2 = 0; i2 < 4; i2++) { was = laid; CHECK(pc_part('d')); CHECK(pc_part('u')); BACK; }            /* one after the other */
-      was = laid; nvc_pages_keep(1); CHECK(laid == was + 27); nvc_pages_keep(0); BACK;                      /* broken off before the card was stopped */
-      was = laid; CHECK(pc_part('d')); late = 1; CHECK(pc_part('u') && !late); BACK;                        /* the first of the wake's two tries fails */
-      was = laid; CHECK(pc_part('d')); late = 2; CHECK(!pc_part('u') && !pc_part('d') && pc_part('u')); BACK;       /* the wake fails; the next sleep finds the card stopped, and its wake lights it */
-      was = laid; CHECK(pc_part('d')); pc_part('e'); CHECK(!taken && laid == returned && laid == was + 27);  /* the driver is stopped while asleep */
-      CHECK(!pc_part('u') && !pc_part('d') && !taken && laid == was + 27);                                    /* a wake and a sleep after that */
-      pc_anew(); CHECK(start()); was = laid; CHECK(pc_part('d')); late = 2; CHECK(!pc_part('u') && taken); pc_part('e'); CHECK(!taken && laid == returned && laid > was);      /* and after a failed wake */
-      pc_anew(); CHECK(start()); was = laid; CHECK(pc_part('d')); late = 1; CHECK(!pc_part('l') && !taken && laid == returned && laid > was);      /* lost for good */
-      pc_anew(); fresh(); }
-    search_ms = 300;
+    now = "what is held comes back, however the sleeps end";
+#define OPEN (held_taken - held_back)
+    { NvU64 all;
+      pc_anew(); nvc_pages_hold(1); CHECK(start()); all = taken; fragmented = 1; CHECK(all == full + 13733 && OPEN == 1);
+      for (i = 0; i < 4; i++) { CHECK(pc_part('d') && !pc_part('d') && taken + 1 >= all); CHECK(pc_part('u') && taken == all && OPEN == 1); }      /* one after the other, asked twice */
+      CHECK(pc_part('d')); late = 1; CHECK(pc_part('u') && !late && taken == all && OPEN == 1);                 /* the first of the wake's two tries fails */
+      CHECK(pc_part('d')); late = 2; CHECK(!pc_part('u') && !pc_part('d') && pc_part('u') && taken == all);    /* the wake fails; the next sleep finds the card stopped, and its wake lights it */
+      CHECK(pc_part('d')); pc_part('e'); CHECK(!taken && !OPEN); fragmented = 0; CHECK(!pc_part('u') && !pc_part('d') && !taken);      /* the driver is stopped while asleep; a wake and a sleep after that */
+      fresh(); pc_anew(); nvc_pages_hold(1); CHECK(start() && OPEN == 1); CHECK(pc_part('d')); late = 2; CHECK(!pc_part('u') && taken); pc_part('e'); CHECK(!taken && !OPEN);      /* and after a failed wake */
+      fresh(); pc_anew(); nvc_pages_hold(1); CHECK(start() && OPEN == 1); CHECK(pc_part('d')); late = 1; CHECK(!pc_part('l') && !taken && !OPEN);      /* lost for good */
+      fresh(); pc_anew(); nvc_pages_hold(1); CHECK(start() && OPEN == 1); stop(); pc_part('e'); CHECK(!taken && !OPEN);      /* stopped while awake: fb.cpp stop() */
+      fresh(); pc_anew(); }
     now = "the first start searches, and so does one after the card was lit again";
     fragmented = 1; __builtin_memset(fell, 0, sizeof(fell)); CHECK(get(&has[1], &wanted[1]) && searches == 2 && fell[1] == 1); fresh();
     CHECK(get(&has[1], &wanted[1]) && searches == 1 && !fell[1] && has[1].page_size == HUGE); fresh();
