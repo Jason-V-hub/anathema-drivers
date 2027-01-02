@@ -298,7 +298,10 @@ After a successful setup the test reuses the same buffers for the
 caller even if the PMFW data has already been copied. The retry must
 fetch both inputs again. It checks the complete raw reply, the SKU
 from PMFW and the replacement board from the mock ATOM provider using
-different byte patterns. The boot selector stays at 3900 throughout.
+different byte patterns. The board pattern varies by position and attempt.
+The test saves the input before each call, checks that its header and
+payload stayed unchanged, and compares successful copies with the saved
+bytes. The boot selector stays at 3900 throughout.
 
 Behavior references in the MIT-licensed AMD files at drm-kmod a6dd136b:
 [PSP preparation](https://github.com/freebsd/drm-kmod/blob/a6dd136bda189c218af82fb446a7f3f7b1ae32ab/drivers/gpu/drm/amd/pm/swsmu/smu13/smu_v13_0.c#L186-L215),
