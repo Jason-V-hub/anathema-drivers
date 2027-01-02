@@ -4,6 +4,7 @@
 // (a test build with the file always_on beside build.sh is always on). anbtlook=1 chooses the look with which macOS advertises, 0 the plain one; automatic has 0x98 without it (file: maker_on).
 #include "mid.h"
 #include <pexpert/pexpert.h>
+#include "../shared/anx_off.h"
 
 class AnathemaBTVirt : public IOService {
 	OSDeclareDefaultStructors(AnathemaBTVirt)
@@ -16,6 +17,8 @@ OSDefineMetaClassAndStructors(AnathemaBTVirt, IOService)
 
 enum btway_mode virtMode()
 {
+	if (anxOff("btvirt"))           /* AnathemaBTFirmware asks that, too, and takes every adapter itself */
+		return BTWAY_OFF;
 	uint32_t on = BTWAY_DEFAULT;
 #ifdef VIRT_ALWAYS
 	on = 1;

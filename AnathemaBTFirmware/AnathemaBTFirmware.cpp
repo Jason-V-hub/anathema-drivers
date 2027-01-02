@@ -964,7 +964,7 @@ IOService *AnathemaBTFirmware::probe(IOService *provider, SInt32 *score)
 		return nullptr;
 	uint32_t virt = BTWAY_DEFAULT;  /* what AnathemaBTVirt takes, and shows macOS an adapter of its own for (btway.h) */
 	PE_parse_boot_argn("anbtvirt", &virt, sizeof virt);
-	if (btway_virtual(btway_mode(virt), btway_family(OSSwapLittleToHostInt16(dd->idVendor), getProperty("AnathemaUntested") || getProperty("AnathemaAsk"),
+	if (!anxOff("btvirt") && btway_virtual(btway_mode(virt), btway_family(OSSwapLittleToHostInt16(dd->idVendor), getProperty("AnathemaUntested") || getProperty("AnathemaAsk"),
 	    getProperty("AnathemaRuns"), getProperty("AnathemaQualcomm"), getProperty("AnathemaMediaTek"))))
 		return nullptr;
 	if (gPastLock) {
