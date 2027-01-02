@@ -33,6 +33,9 @@ struct pci_dev *xkpi_pci_attached(void);
  * discovery table, amdgpu knows their blocks by heart; Renoir to Barcelo (PSP and SMU 12, DCN 2.1) have one.
  * Of the Vega ones only Cezanne has run on the hardware. Barcelo differs from it in nothing but the PCI id, as far as amdgpu knows. */
 static const struct xkpi_chip chips[] = {
+#ifdef ANATHEMA_C8_DESKTOP
+	{ 0x744C, XKPI_GC110, "Navi 31 (Radeon RX 7900 XTX)", &xkpi_regs_dcn32, NULL },
+#endif
 	{ 0x1114, XKPI_GC115, "Krackan (Radeon 860M)", &xkpi_regs_dcn35, NULL },
 	{ 0x150E, XKPI_GC115, "Strix Point (Radeon 880M/890M)", &xkpi_regs_dcn35, NULL },	/* Zenbook S16: 1043:1df3 */
 	{ 0x15DD, XKPI_GC9, "Raven (Vega 8/11)", &xkpi_regs_dcn10, xkpi_smu10_rules },	/* and Raven2, by revision */
@@ -137,7 +140,7 @@ forbid_chip_reset(struct amdgpu_device *adev)
 {
 	static struct amdgpu_asic_funcs f;
 
-	if (xkpi_chip->gc != XKPI_GC9 || adev->asic_funcs == NULL || adev->asic_funcs == &f)
+	if ((xkpi_chip->gc != XKPI_GC9 && xkpi_chip->gc != XKPI_GC110) || adev->asic_funcs == NULL || adev->asic_funcs == &f)
 		return;
 	f = *adev->asic_funcs;
 	f.reset = no_chip_reset;
@@ -186,7 +189,7 @@ xkpi_testenv_gate(const char *name)
 		    active->name);
 		return (1);
 	}
-	if (xkpi_chip->gc == XKPI_GC115 && (active->ip_block_mask & B_MES)) {
+	if (xkpi_chip->gc >= XKPI_GC110 && (active->ip_block_mask & B_MES)) {
 		/* The mask selects by position. If discovery left out VCN or JPEG, MES can move up. */
 		struct amdgpu_device *adev = drm_to_adev(ddev);
 		const struct amdgpu_ip_block *mes = adev->num_ip_blocks > MES_SLOT ? &adev->ip_blocks[MES_SLOT] : NULL;

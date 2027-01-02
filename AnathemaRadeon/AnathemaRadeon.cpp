@@ -221,6 +221,17 @@ AnathemaRadeon::probe(IOService *provider, SInt32 *score)
 	}
 	if (strcmp(mode, "off") == 0 || anxOff("radeon"))
 		return NULL;
+#ifdef ANATHEMA_C8_DESKTOP
+	// Only the secondary XFX board with the full VRAM aperture in the lab guest.
+	uint32_t desktop = 0;
+	if (!pci || !PE_parse_boot_argn("c8desktop", &desktop, sizeof(desktop)) || desktop != 1 ||
+	    strcmp(mode, "sdma") || pci->getBusNumber() != 1 || pci->getDeviceNumber() || pci->getFunctionNumber() ||
+	    pci->configRead32(0) != 0x744c1002 || pci->configRead32(8) != 0x030000c8 ||
+	    pci->configRead32(0x2c) != 0x79011eae || pci->configRead32(0x14) != 0x20 ||
+	    (pci->configRead32(0x10) & ~0xfu) || pci->configRead32(0x1c) != 0x28 ||
+	    (pci->configRead32(0x18) & ~0xfu) || pci->configRead32(0x24) != 0x81000000)
+		return NULL;
+#endif
 	IOService *s = IOService::probe(provider, score);
 	uint32_t apps = xkpi_apps_default = ours;
 	// WindowServer's open waits from here on, or it would find the desktop's screen before the GPU
@@ -241,6 +252,13 @@ AnathemaRadeon::start(IOService *provider)
 		return false;
 	}
 	device.pci = OSDynamicCast(IOPCIDevice, provider);
+#ifdef ANATHEMA_C8_DESKTOP
+	if (!device.pci || (device.pci->configRead16(kIOPCIConfigCommand) & ~2u))
+		return false;
+	device.pci->IOPCIDevice::setMemoryEnable(true);
+	if (device.pci->configRead16(kIOPCIConfigCommand) != 2)
+		return false;
+#endif
 	device.workLoop = IOWorkLoop::workLoop();
 	device.maps = OSArray::withCapacity(4);
 	if (device.pci == NULL || device.workLoop == NULL || device.maps == NULL) {

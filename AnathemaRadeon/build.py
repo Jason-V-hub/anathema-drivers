@@ -49,6 +49,10 @@ OWN_HEADERS = {'drivers/gpu/drm/amd/amdgpu/amdgpu_vkms.h': 'amdgpu_vkms.h',
 C8_LOCAL = os.environ.get('RADEON_C8_LOCAL') == '1'
 XTX_C8 = os.environ.get('RADEON_CHIPS') == 'navi31_c8'
 C8_BUILD = C8_LOCAL or XTX_C8
+C8_DESKTOP = os.environ.get('RADEON_C8_DESKTOP') == '1'
+if C8_DESKTOP and not XTX_C8:
+    sys.exit('RADEON_C8_DESKTOP requires RADEON_CHIPS=navi31_c8')
+C8_RING_LAB = XTX_C8 and not C8_DESKTOP
 LOCAL_ABI = {
     'drivers/gpu/drm/amd/amdgpu/amdgpu_trace_freebsd.h': 'amdgpu_trace_freebsd.h',
     'drivers/gpu/drm/drm_os_freebsd.h': 'drm_os_freebsd.h',
@@ -145,7 +149,7 @@ C8_UNITS = {'amdgpu_ttm.c': 'TTM', 'soc21.c': 'SOC', 'amdgpu_device.c': 'WB', 'm
 def edited(src, obj):
     """src, or the changed copy of it in obj"""
     ttm = C8_LOCAL and os.path.basename(src) == 'amdgpu_ttm.c'
-    unit = C8_UNITS.get(os.path.basename(src)) if XTX_C8 else None
+    unit = C8_UNITS.get(os.path.basename(src)) if C8_RING_LAB else None
     if not unit and not ttm and os.path.basename(src) not in EDITS:
         return src
     t = open(src).read()
@@ -258,12 +262,12 @@ def compile_all(jobs, flags_of, out_tag, outdir, njobs):
     import glob
     ours = max(os.path.getmtime(h) for h in glob.glob(os.path.join(HERE, '*', '*.h')) + glob.glob(os.path.join(HERE, '*.h')))
 
-    c8_deps = list((Path(HERE) / 'sdma6').glob('*.inc')) if XTX_C8 else []
+    c8_deps = list((Path(HERE) / 'sdma6').glob('*.inc')) if C8_RING_LAB else []
 
     def one(j):
         src, o, extra = j
         dep = max(os.path.getmtime(src), ours if src.startswith(HERE) else 0)
-        if XTX_C8 and (os.path.basename(src) in C8_UNITS or os.path.basename(src) == 'xkpi_c8.c'):
+        if C8_RING_LAB and (os.path.basename(src) in C8_UNITS or os.path.basename(src) == 'xkpi_c8.c'):
             dep = max(dep, *(inc.stat().st_mtime for inc in c8_deps))
         if C8_LOCAL and os.path.basename(src) == 'amdgpu_ttm.c':
             # The generated AMD source includes this file by name. Editing its
@@ -309,17 +313,19 @@ def drmkmod_jobs(drm, sysdir, obj_root):
                 extra += [e for e in v.replace('${FPUFLAGS}', '').split() if '${' not in e and e != '-msse']
             if mod in ('amd/amdgpu', 'drm', 'ttm'):
                 extra += [f'-D{a}={b}' for a, b in RENAMES.get(os.path.basename(s), {}).items()]
-                if XTX_C8 and os.path.basename(s) == 'amdgpu_psp.c':
+                if C8_RING_LAB and os.path.basename(s) == 'amdgpu_psp.c':
                     extra.append('-Damdgpu_device_vram_access=xkpi_c8_psp_vram')
                 if os.path.basename(s) in FIRST:
                     extra += ['-include', os.path.join(HERE, FIRST[os.path.basename(s)])]
             jobs.append((mod, edited(src, obj), os.path.join(obj, s[:-2] + '.o'), fl + extra))
-        if XTX_C8 and mod == 'amd/amdgpu':
+        if C8_DESKTOP and mod == 'amd/amdgpu':
+            fl = fl + ['-DANATHEMA_C8_DESKTOP=1']
+        if C8_RING_LAB and mod == 'amd/amdgpu':
             fl = fl + ['-DANATHEMA_SDMA6=1']
         # ours, built like the module they look into
         for src in {'drm': ['tests/selftest_drm.c'] + (['own/drm_os_freebsd.c'] if C8_BUILD else []), 'amd/amdgpu': ['xkpi_amdgpu.c', 'xkpi_guard.c', 'xkpi_trace.c', 'xkpi_gate.c', 'xkpi_apps.c', 'xkpi_bomem.c', 'xkpi_sched.c', 'xkpi_block.c', 'xkpi_wipe.c', 'xkpi_present.c', 'xkpi_sleep.c',
                                                                          'xkpi_absent.c', 'xkpi_regs_dcn35.c', 'xkpi_regs_dcn21.c',
-                                                                         'xkpi_regs_dcn10.c'] + (['sdma6/xkpi_c8.c'] if XTX_C8 else ['xkpi_c8.c'] if C8_LOCAL else [])}.get(mod, []):
+                                                                         'xkpi_regs_dcn10.c'] + (['xkpi_regs_dcn32.c'] if C8_DESKTOP else ['sdma6/xkpi_c8.c'] if C8_RING_LAB else ['xkpi_c8.c'] if C8_LOCAL else [])}.get(mod, []):
             jobs.append((mod, os.path.join(HERE, src), os.path.join(obj, 'x_' + os.path.basename(src)[:-2] + '.o'), fl))
     return jobs
 
@@ -703,7 +709,7 @@ if C8_LOCAL:
     if any(os.environ.get(v) for v in ('FIRMWARE', 'REQUIRE_FIRMWARE', 'RADEON_CHIPS')):
         sys.exit('Unset FIRMWARE, REQUIRE_FIRMWARE and RADEON_CHIPS for the firmware-free C8 variant')
     XNU_SRCS += ['probe/radeon_probe.c', 'probe/AnathemaRadeonC8.cpp']
-if XTX_C8:
+if C8_RING_LAB:
     XNU_SRCS += ['probe/radeon_probe.c', 'probe/AnathemaRadeonSDMA.cpp']
 FW_FILES = [] if C8_LOCAL else fw_files()
 
@@ -811,7 +817,9 @@ def link_kext(out, fbsd_objs, njobs):
         src = os.path.normpath(os.path.join(HERE, f))
         o = os.path.join(xdir, os.path.basename(f) + '.o')
         opts = ['-DRADEON_P0_XTX_ONLY=1', '-DRADEON_P0_APERTURE_ONLY=1'] if C8_BUILD and f.startswith('probe/') else []
-        if XTX_C8 and f == 'xb/xb_xnu.cpp':
+        if C8_DESKTOP and f == 'AnathemaRadeon.cpp':
+            opts.append('-DANATHEMA_C8_DESKTOP=1')
+        if C8_RING_LAB and f == 'xb/xb_xnu.cpp':
             opts.append('-DANATHEMA_SDMA6=1')
         rc, txt = run((cxx if f.endswith('.cpp') else c) + opts + [src, '-o', o])
         if rc:
@@ -862,7 +870,7 @@ def link_kext(out, fbsd_objs, njobs):
         import plistlib
         with open(info, 'rb') as src:
             plist = plistlib.load(src)
-        driver = 'AnathemaRadeonC8'
+        driver = 'AnathemaRadeon' if C8_DESKTOP else 'AnathemaRadeonC8'
         plist['IOKitPersonalities'] = {driver: dict(
             CFBundleIdentifier=plist['CFBundleIdentifier'], IOClass=driver, IOMatchCategory=driver,
             IOPCIMatch='0x744c1002', IOPCIClassMatch='0x03000000&0xff000000',
