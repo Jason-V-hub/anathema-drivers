@@ -962,7 +962,7 @@ cez_run(struct cez *c)
 {
 	int i, n, s, more = 0, wait = 0, hung = 0;
 
-	if (c->how & (CEZ_GONE | CEZ_DEAF))
+	if (c->gone || (c->how & CEZ_DEAF))
 		return (0);
 	for (i = 0; i < NRING; i++) {
 		for (n = 0; n < 64 && (s = step(c, &c->ring[i])) == 1; n++)

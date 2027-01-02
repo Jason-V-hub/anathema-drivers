@@ -545,7 +545,7 @@ def link_chip(out, hdir, drm, hobjs, nstubs, name='cez'):
     cez = os.path.join(HERE, 'tests', 'cez')
     exe = os.path.join(out, name)
     rc, txt = run(['clang', '-O1', '-g', '-Wall', '-Wno-unused-function', '-fno-pic', '-no-pie', '-I' + os.path.join(HERE, 'xb'), '-I' + cez, '-I' + HERE, '-I' + hdir,
-                   '-D__user=', '-idirafter', os.path.join(drm, 'include/uapi/drm'),                    '-o', exe] + [os.path.join(cez, f) for f in ('cez.c', 'cez_cp.c', 'cez_host.c', 'cez_vbios.c', 'cez_progs.c', 'cez_test.c')] + hobjs + ['-lpthread', '-Wl,--wrap=dma_fence_init,--wrap=dma_fence_add_callback',
+                   '-D__user=', '-idirafter', os.path.join(drm, 'include/uapi/drm'),                    '-o', exe] + [os.path.join(cez, f) for f in ('cez.c', 'cez_cp.c', 'cez_dcn.c', 'cez_out.c', 'cez_i2c.c', 'cez_two.c', 'cez_dig.c', 'cez_host.c', 'cez_vbios.c', 'cez_progs.c', 'cez_test.c')] + hobjs + ['-lpthread', '-Wl,--wrap=dma_fence_init,--wrap=dma_fence_add_callback',
                    '-Wl,--wrap=xkpi_soft_recovery,--wrap=linux_queue_work_on'])
     if rc:
         sys.exit(txt)

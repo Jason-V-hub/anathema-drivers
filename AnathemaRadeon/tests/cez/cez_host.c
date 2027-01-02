@@ -28,7 +28,9 @@
 #define xb_copyin	theirs_copyin
 #define xb_copyout	theirs_copyout
 #define xb_backtrace	theirs_backtrace
+#define xb_log xb_host_log
 #include "../../xb/xb_host.c"
+#undef xb_log
 #undef xb_pages_alloc
 #undef xb_pages_free
 #undef xb_vtophys
@@ -603,7 +605,8 @@ chip_irq(void *ctx)
 static void
 chip_error(void *ctx, const char *text)
 {
-	if (nerr++ < 60) {
+	nerr++;
+	if (chip == NULL || cez_stats(chip)->same <= 20) {	/* of each kind: a flood of one does not hide another */
 		printf("CHIP ERROR: %s\n", text);
 		if (at_pc != 0)
 			frames(at_pc, at_bp);
@@ -612,6 +615,7 @@ chip_error(void *ctx, const char *text)
 		abort();
 }
 
+static void chip_note(void *ctx, const char *text) { printf("chip: %s\n", text); }
 static void chip_kick(void *ctx) { kicked = 1; pthread_cond_signal(&chip_cv); }
 static uint64_t chip_now(void *ctx) { return (xb_uptime_ns()); }
 
@@ -622,13 +626,24 @@ chip_thread(void *arg)
 
 	pthread_mutex_lock(&chip_lock);
 	for (;;) {
-		if (r == 0 && !kicked) {
+		uint64_t next = r == 0 && !kicked ? cez_panel_next(chip) : 0, now = chip_now(NULL);
+
+		if (r == 0 && !kicked && next > now) {	/* ~0: nothing but a ring. Else the display's next interrupt, and a ring may want us before */
 			parked = 1;
 			pthread_cond_signal(&idle_cv);
-			pthread_cond_wait(&chip_cv, &chip_lock);
+			if (next == ~0ull)
+				pthread_cond_wait(&chip_cv, &chip_lock);
+			else {
+				pthread_mutex_unlock(&chip_lock);
+				usleep(next - now > 50000 ? 50 : (next - now) / 1000 + 1);
+				pthread_mutex_lock(&chip_lock);
+			}
 			parked = 0;
+			if (next != ~0ull && !kicked)
+				continue;
 		}
 		kicked = 0;
+		cez_panel_tick(chip);
 		r = cez_run(chip);
 		if (r != 0) {		/* let the processor at the registers in between */
 			pthread_mutex_unlock(&chip_lock);
@@ -747,7 +762,7 @@ where(int sig, siginfo_t *si, void *uc)
 	greg_t *g = ((ucontext_t *)uc)->uc_mcontext.gregs;
 
 	uintptr_t *sp = (uintptr_t *)g[REG_RSP], me = (uintptr_t)xb_thread_id();
-	char s[600];
+	char s[800];
 	int i, k, n;
 
 	/* the C library keeps no frame pointers: every address on the stack that looks like code of ours */
@@ -776,6 +791,30 @@ cez_host_wait_idle(void)
 		if (pthread_cond_clockwait(&idle_cv, &chip_lock, CLOCK_MONOTONIC, &until) != 0)
 			return (parked && !kicked);
 	return (1);
+}
+
+/* the driver's log; the line that names its screens tells the model where flips may go */
+void
+xb_log(const char *text, size_t len)
+{
+	static __thread char line[400];
+	static __thread size_t n;
+	size_t i;
+
+	xb_host_log(text, len);
+	for (i = 0; i < len; i++) {
+		if (n < sizeof(line) - 1)
+			line[n++] = text[i];
+		if (text[i] != '\n')
+			continue;
+		line[n] = 0;
+		n = 0;
+		if (chip != NULL && strstr(line, "guard: ") != NULL) {
+			pthread_mutex_lock(&chip_lock);
+			cez_panel_screens(chip, line);
+			pthread_mutex_unlock(&chip_lock);
+		}
+	}
 }
 
 void cez_host_lock(void) { pthread_mutex_lock(&chip_lock); }
@@ -809,7 +848,7 @@ chip_id(const char *env, uint16_t otherwise)
 void
 cez_host_start(void)
 {
-	static const struct cez_ops ops = { chip_dma, chip_irq, chip_error, chip_kick, chip_now };
+	static const struct cez_ops ops = { chip_dma, chip_irq, chip_error, chip_kick, chip_now, chip_note };
 	struct sigaction sa = { .sa_sigaction = trap, .sa_flags = SA_SIGINFO | SA_NODEFER };
 	pthread_t t;
 	uint16_t id;
@@ -825,6 +864,7 @@ cez_host_start(void)
 	fixed(BAR2, CEZ_DOORBELL, PROT_NONE, -1);
 	fixed(BAR5, CEZ_MMIO, PROT_NONE, -1);
 	chip = cez_new(&ops, NULL, (uint8_t *)(uintptr_t)VRAM, VRAM);
+	cez_firmware_picture(chip);
 	sigaction(SIGSEGV, &sa, NULL);
 	sa.sa_sigaction = where;
 	sigaction(SIGUSR1, &sa, NULL);
@@ -883,12 +923,17 @@ void xb_irq_free(void *irq) { irq_on = 0; irq_fn = NULL; }
 int
 xb_boot_fb(uint64_t *phys, uint64_t *size, uint32_t *w, uint32_t *h, uint32_t *row, uint32_t *depth)
 {
+	struct cez_panel p;
+
+	pthread_mutex_lock(&chip_lock);
+	cez_panel(chip, &p);
+	pthread_mutex_unlock(&chip_lock);
 	*phys = BAR0;
-	*w = 1920;
-	*h = 1080;
-	*row = 1920 * 4;
+	*w = p.width;
+	*h = p.height;
+	*row = p.stride;
 	*depth = 32;
-	*size = 1920 * 1080 * 4;
+	*size = (uint64_t)p.stride * p.height;
 	return (0);
 }
 
