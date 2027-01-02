@@ -216,10 +216,10 @@ settle
 start waits CEZ_SECS=10 "$P" sdma wait	# measures waiting times: alone
 settle
 for k in 1 2; do start endless30s$k CEZ_CASE=$k "$P" sdma wait; done	# the two whose first ten seconds say little
-# a new program after one, two, three others hung, or the same one twice: it goes at once. Every rule for it taken away once must fail: below
+# a new program after one, two others hung, or the same one twice: it goes at once. Every rule for it taken away once must fail: below
 start innocent "$P" sdma innocent; start innocentsame CEZ_K=1 "$P" sdma innocent; start innocentquiet CEZ_K=2 "$P" sdma innocent
 settle
-start nofirst CEZ_NEW=0 "$P" sdma innocent; start nosecond CEZ_NEW=1 "$P" sdma innocent; start nothirdfree CEZ_NEW=2 "$P" sdma innocent
+start nofirst CEZ_NEW=0 "$P" sdma innocent; start nosecond CEZ_NEW=1 "$P" sdma innocent; start heldlate CEZ_NEW=3 "$P" sdma innocent
 start neverheld CEZ_NEW=99 "$P" sdma innocent; start notknown CEZ_K=1 CEZ_NOKNOWN=1 "$P" sdma innocent
 settle
 # a harmless program opened beside one hostile program, four, and one with eight connections; and that the test sees it when a rule for it is off
@@ -244,7 +244,7 @@ for n in nowipeleftover nowipeapart nowipeaparthung1 nowipeaparthung2 nowipeapar
   if [ -e "$out/$n.failed" ] && grep -q "524288 of 524288 words are the other's marks\|still runs: .* found: vector registers 131072 of" "$out/$n.log"; then rm "$out/$n.failed"; echo "ok      $n fails, as it must"
   else echo "$n.log: this run must find the other program's marks" >>"$out/$n.log"; touch "$out/$n.failed"; fi
 done
-for n in "nofirst FAILED.*after_hang.0. <= 1000" "nosecond FAILED.*after_hang.1. <= 1000" "nothirdfree FAILED.*after_hang.2. <= 1000" "neverheld FAILED.*after_hang.HANGS - 1. >= 1500" "notknown FAILED.*hung_for.1. >= 3000" \
+for n in "nofirst FAILED.*after_hang.0. <= 1000" "nosecond FAILED.*after_hang.1. <= 1000" "heldlate FAILED.*after_hang.HANGS - 1. >= 1500" "neverheld FAILED.*after_hang.HANGS - 1. >= 1500" "notknown FAILED.*hung_for.1. >= 3000" \
     "nowalkreach FAILED.*vm_faults" "reusealias FAILED.*hit == 0" "deskalways FAILED.*rest == UNITWORDS" "brimkept FAILED.*i < 100" "brimswap FAILED.*round for ever" "biosother Unable to locate a BIOS ROM" \
     "anyprogram FAILED.*FIND(2, VA(2)" "anyconnection FAILED.*FIND(0, VA(8)" "anybody FAILED.*== EPERM" "pastend FAILED.*VA(10), ROOM" "noreference fault at" "nofence FAILED.*n == 0" \
     "remembered FAILED.*tw_wrong(2" "remembereddead FAILED.*again) == ENOENT"; do

@@ -136,10 +136,10 @@ others_work(struct amdgpu_ring *ring)
  * between two of them. So after a job that ran for W while others waited, its program gets nothing onto the units for 4 x W (several that
  * follow each other add up, six seconds at most), and then one job
  * at a time, when nobody else has them. A submission for both queues at once waits for the pause's end, too, but takes normal turns then.
- * Programs opened since the trouble began count as such too, once more than three programs (FREE), old or new, have had a long job: else one
- * would just come back as another for ever. Not before: the program somebody opens after two or three others hung has done nothing, and amdgpu
+ * Programs opened since the trouble began count as such too, once more than two programs (FREE), old or new, have had a long job: else one
+ * would just come back as another for ever. Not before: the program somebody opens after one or two others hung has done nothing, and amdgpu
  * too refuses the guilty context only (amdgpu_cs_parser_init). What that costs the desktop: one that does come back as another for ever takes
- * 42 % of the first ten seconds rather than 26, over half a minute 27 rather than 22 (made-up chip). And only until a job of theirs has gone by that wasn't long: else a harmless program opened
+ * 36 % of the first ten seconds rather than 26, over half a minute 24 rather than 22 (made-up chip). And only until a job of theirs has gone by that wasn't long: else a harmless program opened
  * beside a hostile one would draw one picture per pause for as long as that one runs.
  * A program is a process, with all its connections (xkpi_app_new). Many that were there before, or have shown a short job, could take a
  * long one each, one after another: from the fourth on, all but the desktop stand back. It is over ten seconds after the last such job. */
@@ -147,7 +147,7 @@ others_work(struct amdgpu_ring *ring)
 #define SHARE		4
 #define LONGEST		6000000000ull
 #define MANY		4
-#define FREE		3		/* each costs the desktop up to a second: the next one makes it four in a row, as many as MANY allows those from before */
+#define FREE		2		/* each costs the desktop up to a second: the next one makes it three in a row; with four it stood still for 43 % of ten seconds */
 #define SHOWN		300000000ull	/* ns, by then xkpi_sched.c has reported a long job (LONG, and its look every 50 ms) */
 #define STARVED		2000000000ull	/* held back for so long after a pause, by programs that never leave the units free: it takes turns again */
 int xkpi_wipe_shown = 1;		/* the tests switch it off */

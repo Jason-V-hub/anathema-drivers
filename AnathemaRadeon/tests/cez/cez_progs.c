@@ -3464,10 +3464,10 @@ guest_run(void *v)
 
 /* Programs hang one after another beside the desktop, each once. How long does the first job of a harmless one take that is opened right after?
  * Not longer than anybody's: it has done nothing. CEZ_K=0: another program each time, 1: the same process again, which opens a new connection.
- * It is only held back once four have hung: somebody comes back again and again. Ten quiet seconds later
+ * It is only held back once three have hung: somebody comes back again and again. Ten quiet seconds later
  * that is forgotten (CEZ_K=2). CEZ_NEW=0: every newcomer waits, from the first hang on; 1: from the second on */
 extern int xkpi_wipe_new, xkpi_wipe_known;
-enum { HANGS = 4 };
+enum { HANGS = 3 };
 static unsigned int after_hang[HANGS + 1], hung_for[HANGS + 1], hung_n;
 static void *
 innocent_run(void *v)
@@ -3536,10 +3536,8 @@ t_innocent(void)
 	CHECK(after_hang[1] <= 1000);
 	if (same)
 		CHECK(hung_for[1] >= 3000);	/* its own pause first: a new connection is no way out of it */
-	else {
-		CHECK(after_hang[2] <= 1000);
+	else
 		CHECK(after_hang[HANGS - 1] >= 1500);	/* or nothing held it back, and the other numbers say nothing */
-	}
 	if (kind == 2)
 		CHECK(after_hang[HANGS] <= 1000);
 	CHECK(d.worst <= 2u * xkpi_patience + 300);
@@ -3634,8 +3632,8 @@ t_wait(void)
 		if (xkpi_wipe_pauses)
 			/* case 5, one program's jobs for both queues: 29 lies between what was measured, 40 s each at load 28 to 127: 21 to 24 % as it
 			 * is (9 runs), 31 to 37 % when jobs side by side aren't added up (13 runs). Shorter runs scatter more */
-			/* cases 1 and 2, jobs that never end: the first four may follow each other without a pause (FREE). In the first ten seconds that
-			 * is 42 to 46 % (12 runs each), later it evens out: 27 to 33 % of 30 s */
+			/* cases 1 and 2, jobs that never end: the first three may follow each other without a pause (FREE). In the first ten seconds that
+			 * is 35 to 38 % (20 runs of case 1), later it evens out: 24 to 25 % of 30 s. Undecided: this 50 is the bound of the rule with four */
 			CHECK(d.still <= ((c == 1 || c == 2) && secs < 30 ? 50u : c == 5 && secs >= 30 ? 29u : 35u));
 	}
 	xkpi_gate_close(desk.p.cl);
