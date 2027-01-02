@@ -169,15 +169,21 @@ for t in fuzz work; do start $t CEZ_SEED=1 CEZ_CALLS=2000 "$P" sdma $t; done
 wait
 start waits CEZ_SECS=10 "$P" sdma wait	# measures waiting times: alone
 wait
-start innocent "$P" sdma innocent; wait; start nofirst CEZ_NOFIRST=1 "$P" sdma innocent; wait	# a new program after somebody else's hang; the second must fail: below
+for k in 1 2; do start endless30s$k CEZ_CASE=$k "$P" sdma wait; done	# the two whose first ten seconds say little
+# a new program after one, two, three others hung, or the same one twice: it goes at once. Every rule for it taken away once must fail: below
+start innocent "$P" sdma innocent; start innocentsame CEZ_K=1 "$P" sdma innocent; start innocentquiet CEZ_K=2 "$P" sdma innocent
+wait
+start nofirst CEZ_NEW=0 "$P" sdma innocent; start nosecond CEZ_NEW=1 "$P" sdma innocent; start nothirdfree CEZ_NEW=2 "$P" sdma innocent
+start neverheld CEZ_NEW=99 "$P" sdma innocent; start notknown CEZ_K=1 CEZ_NOKNOWN=1 "$P" sdma innocent
+wait
 # a harmless program opened beside one hostile program, four, and one with eight connections; and that the test sees it when a rule for it is off
 for k in 3 4 7; do start newcomer$k CEZ_GUEST=1 CEZ_SECS=40 CEZ_CASE=$k "$P" sdma wait; done
 wait
-# the rules for newcomers that are held back: here from the first hang on (CEZ_NOFIRST), or beside one hostile program none would be
-for k in 3 7; do start heldback$k CEZ_GUEST=1 CEZ_NOFIRST=1 CEZ_SECS=40 CEZ_CASE=$k "$P" sdma wait; done
-start noshown CEZ_GUEST=1 CEZ_NOFIRST=1 CEZ_NOSHOWN=1 CEZ_SECS=40 CEZ_CASE=3 "$P" sdma wait
+# the rules for newcomers that are held back: here from the first hang on (CEZ_NEW=0), or beside one hostile program none would be
+for k in 3 7; do start heldback$k CEZ_GUEST=1 CEZ_NEW=0 CEZ_SECS=40 CEZ_CASE=$k "$P" sdma wait; done
+start noshown CEZ_GUEST=1 CEZ_NEW=0 CEZ_NOSHOWN=1 CEZ_SECS=40 CEZ_CASE=3 "$P" sdma wait
 # without its place of its own the newcomer is lucky in about two runs of five (12-29: 38, 39, 51, 68, 76 % still): one bad run of six is enough
-start nothird CEZ_GUEST=1 CEZ_NOFIRST=1 CEZ_NOTHIRD=1 CEZ_SECS=40 CEZ_CASE=7 bash -c 'for i in 1 2 3 4 5 6; do "$0" sdma wait || exit 1; done' "$P"
+start nothird CEZ_GUEST=1 CEZ_NEW=0 CEZ_NOTHIRD=1 CEZ_SECS=40 CEZ_CASE=7 bash -c 'for i in 1 2 3 4 5 6; do "$0" sdma wait || exit 1; done' "$P"
 start noline CEZ_GUEST=1 CEZ_NOLINE=1 CEZ_SECS=40 CEZ_CASE=4 "$P" sdma wait
 wait
 for n in noshown nothird noline; do
@@ -192,7 +198,8 @@ for n in nowipeleftover nowipeapart nowipeaparthung1 nowipeaparthung2 nowipeapar
   if [ -e "$out/$n.failed" ] && grep -q "524288 of 524288 words are the other's marks\|still runs: .* found: vector registers 131072 of" "$out/$n.log"; then rm "$out/$n.failed"; echo "ok      $n fails, as it must"
   else echo "$n.log: this run must find the other program's marks" >>"$out/$n.log"; touch "$out/$n.failed"; fi
 done
-for n in "nofirst FAILED.*after_hang.0. <= 1000" "nowalkreach FAILED.*vm_faults" "reusealias FAILED.*hit == 0" "deskalways FAILED.*rest == UNITWORDS" "brimkept FAILED.*i < 100" "brimswap FAILED.*round for ever" "biosother Unable to locate a BIOS ROM" \
+for n in "nofirst FAILED.*after_hang.0. <= 1000" "nosecond FAILED.*after_hang.1. <= 1000" "nothirdfree FAILED.*after_hang.2. <= 1000" "neverheld FAILED.*after_hang.HANGS - 1. >= 1500" "notknown FAILED.*hung_for.1. >= 3000" \
+    "nowalkreach FAILED.*vm_faults" "reusealias FAILED.*hit == 0" "deskalways FAILED.*rest == UNITWORDS" "brimkept FAILED.*i < 100" "brimswap FAILED.*round for ever" "biosother Unable to locate a BIOS ROM" \
     "anyprogram FAILED.*FIND(2, VA(2)" "anyconnection FAILED.*FIND(0, VA(8)" "anybody FAILED.*== EPERM" "pastend FAILED.*VA(10), ROOM" "noreference fault at" "nofence FAILED.*n == 0" \
     "remembered FAILED.*tw_wrong(2" "remembereddead FAILED.*again) == ENOENT"; do
   t=${n#* } n=${n%% *}

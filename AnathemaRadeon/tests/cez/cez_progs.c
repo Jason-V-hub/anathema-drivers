@@ -3462,25 +3462,31 @@ guest_run(void *v)
 	return (NULL);
 }
 
-/* One program hangs, once, beside the desktop. How long does the first job of a harmless one take that is opened right after? Not longer than
- * anybody's: it has done nothing. When a program opened since then hangs too, somebody comes back again and again, and the next one waits for
- * the pause. CEZ_NOFIRST=1: every newcomer waits, from the first hang on */
-extern int xkpi_wipe_first;
-static unsigned int after_hang[2];
+/* Programs hang one after another beside the desktop, each once. How long does the first job of a harmless one take that is opened right after?
+ * Not longer than anybody's: it has done nothing. CEZ_K=0: another program each time, 1: the same process again, which opens a new connection.
+ * It is only held back once four have hung: somebody comes back again and again. Ten quiet seconds later
+ * that is forgotten (CEZ_K=2). CEZ_NEW=0: every newcomer waits, from the first hang on; 1: from the second on */
+extern int xkpi_wipe_new, xkpi_wipe_known;
+enum { HANGS = 4 };
+static unsigned int after_hang[HANGS + 1], hung_for[HANGS + 1], hung_n;
 static void *
 innocent_run(void *v)
 {
-	static struct hog h[2];
+	static struct hog h;
+	const int kind = (int)(intptr_t)v, same = kind == 1;
 	struct sh s;
-	unsigned int i;
 	uint64_t t;
 	int r;
 
-	for (i = 0; i < 2; i++) {
-		memset(&h[i], 0, sizeof(h[i]));
-		h[i].hold = ~0u, h[i].once = 1;
-		hog_run(&h[i]);
-		CHECK(h[i].outs == 1 && h[i].odd == 0);
+	for (hung_n = 0; hung_n < (unsigned int)(same ? 2 : HANGS + (kind == 2)); hung_n++) {	/* the same one a third time: refused (xkpi_apps.c, STRIKES) */
+		if (hung_n == HANGS)
+			sleep(13);	/* TROUBLE is 10 s from its last long job */
+		memset(&h, 0, sizeof(h));
+		h.hold = ~0u, h.once = 1, h.pid = same ? 90100 : 0;
+		t = ms();
+		hog_run(&h);
+		hung_for[hung_n] = (unsigned int)(ms() - t);
+		CHECK(h.outs == 1 && h.odd == 0);
 		pthread_mutex_lock(&hogs_lock);
 		r = sh_open(&s);
 		pthread_mutex_unlock(&hogs_lock);
@@ -3488,7 +3494,7 @@ innocent_run(void *v)
 			break;
 		t = ms();
 		CHECK(sh_send(&s, GFX, 0) == 0 && wait_for(&s.p, GFX, 0, s.seq[0], 120000) == 0);
-		after_hang[i] = (unsigned int)(ms() - t);
+		after_hang[hung_n] = (unsigned int)(ms() - t);
 		xkpi_gate_close(s.p.cl);
 	}
 	hogs_stop = 1;
@@ -3498,13 +3504,18 @@ innocent_run(void *v)
 static void
 t_innocent(void)
 {
+	const int kind = getenv("CEZ_K") != NULL ? atoi(getenv("CEZ_K")) : 0, same = kind == 1;
 	pthread_attr_t at;
 	pthread_t th;
 	struct sh desk;
 	struct seen d;
+	unsigned int i;
 	int r;
 
-	xkpi_wipe_first = getenv("CEZ_NOFIRST") == NULL;
+	if (getenv("CEZ_NEW") != NULL)
+		xkpi_wipe_new = atoi(getenv("CEZ_NEW"));
+	if (getenv("CEZ_NOKNOWN") != NULL)
+		xkpi_wipe_known = 0;
 	next_system = 1;
 	r = sh_open(&desk);
 	next_system = 0;
@@ -3512,13 +3523,25 @@ t_innocent(void)
 		return;
 	cez_prog_memory(flood_stack, sizeof(flood_stack));
 	hogs_stop = 0;
-	CHECK(pthread_attr_init(&at) == 0 && pthread_attr_setstack(&at, flood_stack[0], sizeof(flood_stack[0])) == 0 && pthread_create(&th, &at, innocent_run, NULL) == 0);
-	d = desk_sees(&desk, 14);
+	CHECK(pthread_attr_init(&at) == 0 && pthread_attr_setstack(&at, flood_stack[0], sizeof(flood_stack[0])) == 0 &&
+	    pthread_create(&th, &at, innocent_run, (void *)(intptr_t)kind) == 0);
+	d = desk_sees(&desk, kind == 0 ? 16 : same ? 12 : 33);
 	CHECK(hogs_stop);	/* it was through: the desktop drew all the time */
 	pthread_join(th, NULL);
-	printf("innocent: a new program's first job after one hang %u ms, after a second program's %u ms; the desktop's worst %u ms\n", after_hang[0], after_hang[1], d.worst);
+	for (i = 0; i < hung_n; i++)
+		printf("innocent: %s hung, cut off after %u ms; a new program's first job then %u ms\n", same ? "the same program" : "another program", hung_for[i], after_hang[i]);
+	printf("innocent: the desktop's worst %u ms\n", d.worst);
+	CHECK(hung_n == (unsigned int)(same ? 2 : HANGS + (kind == 2)));
 	CHECK(after_hang[0] <= 1000);
-	CHECK(after_hang[1] >= 1500);	/* or nothing held it back, and the first number says nothing */
+	CHECK(after_hang[1] <= 1000);
+	if (same)
+		CHECK(hung_for[1] >= 3000);	/* its own pause first: a new connection is no way out of it */
+	else {
+		CHECK(after_hang[2] <= 1000);
+		CHECK(after_hang[HANGS - 1] >= 1500);	/* or nothing held it back, and the other numbers say nothing */
+	}
+	if (kind == 2)
+		CHECK(after_hang[HANGS] <= 1000);
 	CHECK(d.worst <= 2u * xkpi_patience + 300);
 	xkpi_gate_close(desk.p.cl);
 }
@@ -3550,8 +3573,8 @@ t_wait(void)
 		xkpi_patience = atoi(getenv("CEZ_LIMIT"));
 	if (getenv("CEZ_NOPAUSE") != NULL)
 		xkpi_wipe_pauses = 0;
-	if (getenv("CEZ_NOFIRST") != NULL)
-		xkpi_wipe_first = 0;
+	if (getenv("CEZ_NEW") != NULL)
+		xkpi_wipe_new = atoi(getenv("CEZ_NEW"));
 	if (getenv("CEZ_NOHOLDERS") != NULL)
 		xkpi_wipe_holders = 0;
 	if (getenv("CEZ_NOYIELD") != NULL)
@@ -3611,7 +3634,9 @@ t_wait(void)
 		if (xkpi_wipe_pauses)
 			/* case 5, one program's jobs for both queues: 29 lies between what was measured, 40 s each at load 28 to 127: 21 to 24 % as it
 			 * is (9 runs), 31 to 37 % when jobs side by side aren't added up (13 runs). Shorter runs scatter more */
-			CHECK(d.still <= (c == 5 && secs >= 30 ? 29u : 35u));
+			/* cases 1 and 2, jobs that never end: the first four may follow each other without a pause (FREE). In the first ten seconds that
+			 * is 42 to 46 % (12 runs each), later it evens out: 27 to 33 % of 30 s */
+			CHECK(d.still <= ((c == 1 || c == 2) && secs < 30 ? 50u : c == 5 && secs >= 30 ? 29u : 35u));
 	}
 	xkpi_gate_close(desk.p.cl);
 }
