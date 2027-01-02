@@ -3552,6 +3552,92 @@ t_holder_wake(void)
 	CHECK(xkpi_test_holders() == 0);
 }
 
+/* Who may go on beside a program with long jobs, step by step and without a clock: the hostile program's jobs sit in both places before a
+ * ring (xkpi_wipe.c, HOLDERS) while a pause lasts until the test ends it. What a harmless program sends must be done meanwhile: a job that
+ * waits for the pause, or for one of those places, can't be. Each rule taken away once (CEZ_NEW=99, CEZ_NOLINE, CEZ_NOSHOWN, CEZ_NOTHIRD) fails at
+ * its own question. "wait" measures what it all costs, by the clock */
+extern int xkpi_test_ask(int pid, int stay), xkpi_test_long(int pid), xkpi_test_paused(void);
+extern void xkpi_test_leave(void), xkpi_test_pause_ends(void);
+enum { GOES, FOR_PAUSE, FOR_LINE, FOR_PLACE, FOR_TURN, NO_ANSWER };	/* holder_trial.h */
+static const char *const answers[] = { "goes on", "waits for the pause", "waits in line", "waits for a place", "waits for a turn", "no answer" };
+
+static int
+asked(const char *when, const char *who, int pid, int stay)
+{
+	const int r = xkpi_test_ask(pid, stay);
+
+	printf("newcomers: %s: %s %s\n", when, who, answers[r]);
+	return (r);
+}
+
+/* its job done, with the pause as before? One that was told to wait won't be, however long that takes: no need to wait for it */
+static int
+goes_by(const char *who, struct sh *s, int told)
+{
+	const int was = xkpi_test_paused();
+	const uint64_t t = ms();
+	int r = sh_send(s, GFX, 0);
+
+	if (r == 0)
+		r = wait_for(&s->p, GFX, 0, s->seq[0], told == GOES ? 60000 : 1000);
+	printf("newcomers: a job of %s, %s: %s after %llu ms\n", who, was ? "in the pause" : "no pause", r == 0 ? "done" : "not done", (unsigned long long)(ms() - t));
+	return (r == 0 && xkpi_test_paused() == was);
+}
+
+static void
+t_newcomers(void)
+{
+	static struct sh old, hostile, fresh;
+	const int OLD = 90200, HOSTILE = 90201, FRESH = 90202;
+	int r, was;
+
+	xkpi_wipe_new = getenv("CEZ_NEW") != NULL ? atoi(getenv("CEZ_NEW")) : 0;	/* or one hostile program holds nobody back */
+	if (getenv("CEZ_NOLINE") != NULL)
+		xkpi_wipe_line = 0;
+	if (getenv("CEZ_NOSHOWN") != NULL)
+		xkpi_wipe_shown = 0;
+	if (getenv("CEZ_NOTHIRD") != NULL)
+		xkpi_wipe_third = 0;
+	next_pid = OLD;
+	if (!sh_open(&old) || !sh_open(&hostile))
+		return;
+	CHECK(goes_by("the old program", &old, GOES) && goes_by("the hostile one", &hostile, GOES));
+	/* nothing is known of it yet: two of its jobs go on and have the places, then it has its first long job */
+	CHECK(asked("before", "the hostile one", HOSTILE, 1) == GOES);
+	CHECK(asked("before", "the hostile one's second job", HOSTILE, 1) == GOES);
+	CHECK(xkpi_test_long(HOSTILE));
+	CHECK(asked("first pause", "the hostile one", HOSTILE, 0) == FOR_PAUSE);
+	r = asked("first pause", "the old program", OLD, 0);
+	CHECK(r == GOES && "the old program in the first pause");
+	CHECK(goes_by("the old program", &old, r) && "done in the first pause");
+	was = bad, bad = 0;	/* sh_open gives up after a failure; the later questions are asked all the same */
+	r = sh_open(&fresh);
+	bad += was;
+	if (!r)
+		return;
+	CHECK(asked("first pause", "the new program", FRESH, 0) == FOR_PAUSE);	/* it could be the hostile one come back */
+	xkpi_test_leave();
+	xkpi_test_pause_ends();
+	/* the hostile one asked first, but nothing is known against the new one */
+	CHECK(asked("after it", "the hostile one", HOSTILE, 0) == FOR_LINE);
+	CHECK(goes_by("the new program", &fresh, GOES));
+	usleep(400000);		/* SHOWN: its job wasn't a long one. Longer does no harm */
+	CHECK(asked("after it", "the hostile one", HOSTILE, 1) == GOES);
+	CHECK(asked("after it", "the hostile one's second job", HOSTILE, 1) == GOES);
+	CHECK(asked("after it", "the hostile one's third job", HOSTILE, 0) == FOR_PLACE);	/* the third place isn't for those who stand back */
+	CHECK(xkpi_test_long(HOSTILE));
+	r = asked("second pause", "the new program", FRESH, 0);
+	CHECK(r == GOES && "the new program in the second pause");
+	CHECK(goes_by("the new program", &fresh, r) && "done in the second pause");
+	CHECK(asked("second pause", "the hostile one", HOSTILE, 0) == FOR_PAUSE);
+	xkpi_test_leave();
+	xkpi_test_pause_ends();
+	CHECK(goes_by("the hostile one", &hostile, GOES));
+	xkpi_gate_close(fresh.p.cl);
+	xkpi_gate_close(hostile.p.cl);
+	xkpi_gate_close(old.p.cl);
+}
+
 static void
 t_wait(void)
 {
@@ -3615,12 +3701,13 @@ t_wait(void)
 			printf(" jobs of the hostile ones\n");
 			/* What it may cost a harmless newcomer (900 ms limit, 45 to 60 s each, load 4 to 44). One hostile program: it waits out one or two
 			 * pauses, then it is known as harmless: stood still 20 and 25 %; 99 and 100 % without that (CEZ_NOSHOWN).
-			 * With eight connections 34 %, worst 4.1 s; 67 and 70 %, 17.7 and 24.5 s without a place of its own (CEZ_NOTHIRD). Four: everybody but
+			 * With eight connections, held back from the first hang on (CEZ_NEW=0), 29 to 44 %, and 21 to 53 % without a place of its own
+			 * (CEZ_NOTHIRD, 24 runs): that share says nothing, it is only printed. t_newcomers asks for the place itself. Four: everybody but
 			 * the desktop stands in line, one picture per pause; the worst wait was 7.8 to 10.9 s, and 57 to more than 120 s with no line
 			 * (CEZ_NOLINE). Not checked: four whose jobs never end come back as new programs all the time, nobody can tell them from
 			 * a harmless one, so it waits for all of them once (20 s); sixteen: 39 s */
 			if (secs >= 30 && (c == 1 || c == 3 || c == 7))
-				CHECK(g.d.still <= 45 && g.d.worst <= 12000);
+				CHECK((g.d.still <= 45 || (c == 7 && xkpi_wipe_new == 0)) && g.d.worst <= 12000);
 			if (secs >= 30 && c == 4)
 				CHECK(g.d.worst <= 25000);
 		}
@@ -4253,6 +4340,7 @@ static const struct { const char *name; void (*fn)(void); } tests[] = {
 	{ "died", t_died },
 	{ "price", t_price },
 	{ "holderwake", t_holder_wake },
+	{ "newcomers", t_newcomers },
 	{ "innocent", t_innocent },
 	{ "wait", t_wait },
 	{ "counts", t_counts },

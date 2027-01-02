@@ -335,3 +335,146 @@ xkpi_test_holders(void)
 				return (r);
 	return (0);
 }
+
+/* Who may go on, asked step by step (cez_progs.c, t_newcomers). Two places held by jobs that stand back are a matter of two queues'
+ * threads meeting: left to chance that came about in few runs, and a missing rule passed unseen in two of three. So the test takes
+ * the places itself, with jobs that never reach a ring, and a pause lasts until the test ends it. What it asks is before_vmid, as the
+ * scheduler does, about real programs; real jobs of theirs go by meanwhile. */
+enum { GOES, FOR_PAUSE, FOR_LINE, FOR_PLACE, FOR_TURN, NO_ANSWER };	/* as in cez_progs.c */
+static const char *seat_name(struct dma_fence *f) { return ("seat"); }
+static const struct dma_fence_ops seat_ops = { .get_driver_name = seat_name, .get_timeline_name = seat_name };
+static struct dma_fence *seats[HOLDERS + 1];	/* the asked jobs that went on, and stay before the ring */
+
+/* Trouble, once there, is over ten seconds after the last long job. Not because the test was kept from the processor */
+static void
+trouble_lasts(void)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&lock, flags);
+	if (trouble_last != 0)
+		trouble_last = xb_uptime_ns();
+	spin_unlock_irqrestore(&lock, flags);
+}
+
+/* what a job of this program would be told now. One that goes on keeps its place if it is to stay */
+int xkpi_test_ask(int pid, int stay);
+int
+xkpi_test_ask(int pid, int stay)
+{
+	struct amdgpu_job job = {0};
+	struct drm_sched_fence *sf;
+	struct xkpi_app *a;
+	struct dma_fence *dep;
+	unsigned long flags;
+	int i, r;
+
+	if (the_adev == NULL || bo == NULL)
+		return (NO_ANSWER);
+	spin_lock_irqsave(&xkpi_apps_lock, flags);
+	list_for_each_entry(a, &xkpi_apps, link)
+		if (a->fpriv != NULL && a->pid == pid)
+			job.pasid = a->fpriv->vm.pasid;
+	spin_unlock_irqrestore(&xkpi_apps_lock, flags);
+	for (i = 0; i < ARRAY_SIZE(seats) && seats[i] != NULL; i++)
+		;
+	if (job.pasid == 0 || i == ARRAY_SIZE(seats))
+		return (NO_ANSWER);
+	job.vm = kzalloc(sizeof(*job.vm), GFP_KERNEL);
+	sf = kzalloc(sizeof(*sf), GFP_KERNEL);
+	if (job.vm == NULL || sf == NULL) {
+		kfree(job.vm);
+		kfree(sf);
+		return (NO_ANSWER);
+	}
+	dma_fence_init(&sf->scheduled, &seat_ops, &pause_lock, dma_fence_context_alloc(1), 1);
+	job.vm->pasid = job.pasid;
+	job.base.s_fence = sf;
+	trouble_lasts();
+	dep = before_vmid(&job.base, &the_adev->gfx.gfx_ring[0]);
+	if (dep == NULL)
+		r = GOES;
+	else if (dep->ops == &pause_ops)
+		r = FOR_PAUSE;
+	else if (dep->ops == &line_ops)
+		r = FOR_LINE;
+	else if (dep->ops == &seat_ops || dma_fence_is_array(dep))
+		r = FOR_PLACE;
+	else
+		r = FOR_TURN;	/* or for what is on the chip: nothing should be */
+	dma_fence_put(dep);
+	if (r == GOES && stay)
+		seats[i] = &sf->scheduled;
+	else {
+		dma_fence_signal(&sf->scheduled);
+		dma_fence_put(&sf->scheduled);
+	}
+	kfree(job.vm);
+	return (r);
+}
+
+/* those that stayed are on their way: their places are free */
+void xkpi_test_leave(void);
+void
+xkpi_test_leave(void)
+{
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(seats); i++)
+		if (seats[i] != NULL) {
+			dma_fence_signal(seats[i]);
+			dma_fence_put(seats[i]);
+			seats[i] = NULL;
+		}
+}
+
+/* a job of this program took long while others waited, as xkpi_sched.c reports it. The pause for it ends with xkpi_test_pause_ends */
+int xkpi_test_long(int pid);
+int
+xkpi_test_long(int pid)
+{
+	struct xkpi_app *a;
+	unsigned long flags;
+	u32 pasid = 0;
+	int r;
+
+	spin_lock_irqsave(&xkpi_apps_lock, flags);
+	list_for_each_entry(a, &xkpi_apps, link)
+		if (a->fpriv != NULL && a->pid == pid)
+			pasid = a->fpriv->vm.pasid;
+	spin_unlock_irqrestore(&xkpi_apps_lock, flags);
+	if (pasid == 0)
+		return (0);
+	trouble_lasts();
+	xkpi_wipe_long(pasid, 2000);	/* eight seconds, six at most: the next lines come long before */
+	spin_lock_irqsave(&lock, flags);
+	r = pause_now != NULL;
+	pause_until = xb_uptime_ns() + 3600000000000ull;
+	spin_unlock_irqrestore(&lock, flags);
+	return (r);
+}
+
+int xkpi_test_paused(void);
+int
+xkpi_test_paused(void)
+{
+	unsigned long flags;
+	int r;
+
+	spin_lock_irqsave(&lock, flags);
+	r = pause_now != NULL;
+	spin_unlock_irqrestore(&lock, flags);
+	return (r);
+}
+
+void xkpi_test_pause_ends(void);
+void
+xkpi_test_pause_ends(void)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&lock, flags);
+	pause_until = 0;
+	spin_unlock_irqrestore(&lock, flags);
+	pause_over(NULL);
+}
