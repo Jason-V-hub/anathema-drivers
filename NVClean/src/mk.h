@@ -304,6 +304,7 @@ enum { NVC_PANIC_BEFORE, NVC_PANIC_STARTING, NVC_PANIC_DONE, NVC_PANIC_LATE };
 int nvc_panic(nvc_panic_state *s);
 void nvc_panic_bar1(int physical, nvc_panic_state *s);      /* 0: as found */
 int nvc_panic_lands(volatile void *px, uint64_t phys);      /* a write to px is at that video memory: 1, 0, -1 unknown */
+int nvc_panic_gone(uint64_t phys);      /* 1: the card answers nothing, and phys is in its memory (0: whichever): nothing to draw on */
 void *nvc_panic_surface(uint32_t *pitch, uint32_t *width, uint32_t *height);    /* NULL: not mapped */
 int nvc_gpu_interrupt(void);            /* from the kext's interrupt thread; 1 if the GPU raised it */
 void nvc_stack_report(const char *when);           /* stack use of the other threads, into the record */
