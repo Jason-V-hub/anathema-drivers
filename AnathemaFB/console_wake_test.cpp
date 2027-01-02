@@ -64,7 +64,7 @@ struct IOPCIDevice : IOPCIBridge { int getBusNumber() { return 0; } int getDevic
 struct FBHW {
 	uint8_t *picture = nullptr;
 	FBKind kind = kFBIntelHSW;
-	bool bdw = true, staysLit = true;
+	bool bdw = true, staysLit = true, textOnly = false;
 	IOPCIDevice *pci = nullptr;
 	uint32_t head = 0, trans = 3;
 	void *intel = this;
@@ -110,6 +110,8 @@ static uint64_t intelFlipFrames(FBHW *) { return flip.seq; }
 NOTHING(virtioSleep) NOTHING(virtioWake) NOTHING(svgaSleep) NOTHING(svgaWake) NOTHING(bochsSleep) NOTHING(bochsWake) NOTHING(amdRest)
 NOTHING(amdRise) NOTHING(amdSleep) NOTHING(amdWake) NOTHING(amdPower) NOTHING(virtioPipeRelease) NOTHING(amdFlipServer)
 
+static bool gen12FlipRestore(FBHW *) { return true; }
+
 struct Colours { void setLit(bool) {} void setAwake(bool) {} void setFrames(bool) {} };
 struct Mirror { void inMirror(uint32_t) {} } noMirror;
 struct IOFramebuffer : IOService {
@@ -118,16 +120,22 @@ struct IOFramebuffer : IOService {
 	void close() {}
 	void handleEvent(int, void * = nullptr) {}
 	void setProperty(const char *, unsigned long long, int) {}
+	OSObject *getProperty(const char *) { return nullptr; }
+	void removeProperty(const char *) {}
 };
+struct OSNumber : OSObject { uint32_t unsigned32BitValue() { return 0; } };
+#define kIntelDeskLeft "left"
 struct AnathemaFB : IOFramebuffer {
 	FBHW hw;
 	Colours *colours = nullptr;
 	AnathemaPanelPWM *light = nullptr;
-	IOTimerEventSource *lightTimer = nullptr, *plugTimer = nullptr, *darkTimer = nullptr, *wakeLook = nullptr;
+	IOTimerEventSource *lightTimer = nullptr, *plugTimer = nullptr, *darkTimer = nullptr, *wakeLook = nullptr, *refreshTimer = nullptr;
 	bool poweredOff = false, displayOn = false, oldPicture = false, darkWake = false, flipsIn = false;
 	uint64_t darkAt = 0, deskAt = 0, darkWakeAt = 0;
 	uint32_t darkLooks = 0, darkLit = 0, wsaa = 0;
 	task_t deskTask = nullptr;
+	int deskPid = 0;
+	bool managed = true;
 	bool metalOn() { return true; }
 	bool cardAnswers() { return true; }
 	void monitorSeen(bool) {}
