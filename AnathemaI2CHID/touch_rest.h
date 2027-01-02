@@ -4,7 +4,8 @@
  *     lower: it is a thumb, unless both came within 100 ms or lie close to a level line (two fingers of one hand);
  *   - OpenBSD wstpad(4), sys/dev/wscons/wstpad.c: contacts that rest in the lower part are left out while others move.
  * So a contact is left out from the moment another one that came more than 100 ms later has moved 4 mm while it did not move 1.5 mm
- * itself. It stays out until it is lifted, or is alone and moves 4 mm. Never while a button is held: a thumb that holds the button
+ * itself. It stays out until it is lifted, or is alone and moves 4 mm, or moves 1.5 mm against the only other one: that is a pinch whose
+ * lower finger gives way slowly, and macOS zooms with it. Never while a button is held: a thumb that holds the button
  * belongs to the drag. anx_off=resting leaves the rule out. Written from these descriptions, no code taken. No kernel dependencies: test_touchpad.cpp. */
 #pragma once
 #include "touchpad.h"
@@ -32,16 +33,19 @@ struct RestGuard {
             at[n++] = i;
         }
         const bool others = old != count || old != n;
-        int64_t way[Touchpad::kSlots];
+        int64_t way[Touchpad::kSlots], mx[Touchpad::kSlots], my[Touchpad::kSlots];
         for (unsigned i = 0; i < n; i++) {
             const auto &t = f.finger[at[i]];
             if (others) { now[i].x = t.x; now[i].y = t.y; }
             const int64_t dx = ((int64_t)t.x - now[i].x) * p.width / w, dy = ((int64_t)t.y - now[i].y) * p.height / h;
+            mx[i] = dx;
+            my[i] = dy;
             way[i] = dx * dx + dy * dy;
         }
         for (unsigned i = 0; i < n; i++) {
             if (now[i].out) {
-                if (n == 1 && way[i] >= (int64_t)kMoved * kMoved) now[i].out = false;
+                const bool against = n == 2 && mx[0] * mx[1] + my[0] * my[1] < 0;
+                if ((n == 1 && way[i] >= (int64_t)kMoved * kMoved) || (against && way[i] >= (int64_t)kStill * kStill)) now[i].out = false;
                 continue;
             }
             if (f.button || way[i] >= (int64_t)kStill * kStill) continue;

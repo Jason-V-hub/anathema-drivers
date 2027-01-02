@@ -409,6 +409,13 @@ static void resting(const Touchpad &t) {
     assert(play({{0, kAll, 50, 5, 66, 12, 0}, {520, kAll, 60, 40, 90, 70, 530}}) == 1);           // it moved before, and rests since the other came
     assert(play({{0, kAll, 50, 10, 75, 30, 450}, {150, kAll, 50, 50, 120, 75, 160}}) == 1);       // moves later, beside the other: still out
     assert(play({{0, kAll, 50, 10, 56, 10, 350}, {150, 600, 50, 50, 80, 70, 160}}) == 0);         // what it crept before it was alone does not count
+    // a pinch whose lower finger came first and gives way slowly: left out until it has moved against the other one, then back
+    const W apart = {300, kAll, 62, 32, 87, 58, 350}, thumb2 = {0, kAll, 52, 20, 50, 18, 350}, thumb8 = {0, kAll, 52, 20, 46, 14, 350};
+    assert(play({thumb8, apart}) == 2);
+    assert(play({thumb2, apart}) == 2);
+    assert(play({{0, kAll, 52, 20, 51.3, 19.3, 350}, apart}) == 1);                               // 1 mm is a palm that wobbles
+    assert(play({{0, kAll, 52, 20, 58, 26, 350}, apart}) == 1);                                   // goes along with the finger: no pinch
+    assert(play({{0, kAll, 50, 10, 46, 4, 300}, up, up2}) == 2);                                  // beside two that scroll
     // what belongs to a gesture stays
     assert(play({{0, kAll, 15, 60, 15, 60, 0}, {250, kAll, 80, 20, 80, 45, 300}}) == 2);          // to the side and higher up: no palm lies there
     assert(play({{0, kAll, 66, 10, 66, 10, 0}, {250, kAll, 60, 40, 80, 60, 300, true}}) == 1);    // a palm that is left out already moves nothing
