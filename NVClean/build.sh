@@ -34,7 +34,10 @@ if [ "${NVC_NO_FIRMWARE:-0}" = 1 ]; then
 else
 	{ [ -f "$W/fw/gsp_tu10x.bin" ] && [ -f "$W/fw/ucodes_ga10x.bin" ]; } || "$HERE/tools/fetch_firmware.sh" "$W/fw"
 fi
+# no object of another version, compiler or switch gets into this build
+bash "$HERE/tools/fresh.sh" "$W"
 # (one command a line: set -e does not see a failure before &&)
+bash "$HERE/tools/freshcheck.sh" "$W"
 # host checks: the family and register tables, and the page-table decoding, on this machine before anything is built
 cc -O1 -Wall -o "$W/hostcheck" "$HERE/tools/hostcheck.c"
 "$W/hostcheck"
@@ -58,6 +61,7 @@ c++ -std=gnu++17 -O1 -Wall -Wextra -o "$W/bootpiccheck" "$HERE/tools/bootpicchec
 c++ -std=gnu++17 -O1 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -o "$W/keepcheck" "$HERE/tools/keepcheck.cpp"
 "$W/keepcheck"
 bash "$HERE/tools/faultcheck/run.sh" "$W"
+bash "$HERE/tools/panicwait/run.sh" "$W"
 bash "$HERE/tools/queuecheck/run.sh" "$W"
 bash "$HERE/tools/histcheck/run.sh" "$W"
 c++ -std=gnu++17 -O1 -Wall -Wextra -o "$W/cutaddrcheck" "$HERE/tools/cutaddrcheck.cpp"
