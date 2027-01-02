@@ -28,7 +28,7 @@ static inline void touch_put(uint8_t *p, size_t n, TouchField f, uint32_t v) {
 }
 
 struct Touchpad {
-    enum { kSlots = 10, kSettings = 3 };
+    enum { kSlots = 15, kSettings = 3 };
     struct Slot { TouchField tip, confidence, id, x, y; };
     uint8_t report;                 /* the input report with the fingers */
     uint16_t bytes;                 /* its length with the ID */

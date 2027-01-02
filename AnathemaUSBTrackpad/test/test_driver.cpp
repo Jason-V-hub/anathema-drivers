@@ -239,7 +239,8 @@ int main(int argc, char **argv) {
       CHECK(r.fingers() == 2 && r.t()->track.mask == 3); r.say(real({{3, 7, -1000, 2100, 0}, {4, 4, 900, 2200, 150}})); CHECK(r.fingers() >= 1 && r.t()->track.mask == 2);
       r.say(real({{4, 4, 900, 2200, 200}}, true)); CHECK(r.button() && r.pressed()); r.say(real({{4, 0, 900, 2200, 0}})); CHECK(!r.button() && !r.pressed() && !r.t()->touched());
       std::vector<Finger> all; for (uint8_t i = 1; i <= 16; i++) all.push_back({i, 4, -4000 + 500 * i, 3000, 150});
-      r.say(real(all)); CHECK(r.t()->track.down() && !r.d->strange); r.say({2, 0}); r.say({2, 1, 5, 5, 0, 0, 0, 0}); CHECK(r.t()->track.down()); r.say(real({})); CHECK(!r.t()->track.down());
+      for (const size_t n : {10, 11, 15, 16}) { r.say(real(std::vector<Finger>(all.begin(), all.begin() + n))); CHECK(r.t()->track.down() && !r.d->strange && r.fingers() == (int)std::min<size_t>(n, 15)); }     // as many as macOS counts
+      for (const size_t n : {15, 11, 10}) { r.say(real(std::vector<Finger>(all.begin(), all.begin() + n))); CHECK(__builtin_popcount(r.t()->track.mask) == (int)n); } r.say(real(all)); r.say({2, 0}); r.say({2, 1, 5, 5, 0, 0, 0, 0}); CHECK(r.t()->track.down()); r.say(real({})); CHECK(!r.t()->track.down());
       IOUSBHostInterface *u = r.u; u->retain(); r.finish(false); CHECK(!u->requests); u->release(); }
     part("a pad that says what it is: macOS hears its own numbers, and a finger is where it is");
     {   // made-up numbers, no real pad's: 104 x 75.5 mm, 10 rows of 18, one region

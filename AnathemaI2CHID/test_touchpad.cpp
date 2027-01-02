@@ -152,16 +152,16 @@ static void places(const Touchpad &t) {
     c.take(frameOf({{41, 2000, 900}, {42, 500, 900}, {43, 100, 900}}, ms += 8));
     assert(finger(r, 0, 0).state == 3 && s.down == 0xe);
     c.take(frameOf({}, ms += 8));
-    // ten go in the frame in which ten others come: these begin one frame later
-    TouchFrame ten = frameOf({}, ms += 8), other = frameOf({}, ms += 8);
-    for (unsigned i = 0; i < 10; i++) {
-        ten.finger[ten.count++] = {i, true, false, 100 + 200 * (int)i, 500};
-        other.finger[other.count++] = {20 + i, true, false, 100 + 200 * (int)i, 500};
+    // as many as there are places go in the frame in which as many others come: these begin one frame later
+    TouchFrame all = frameOf({}, ms += 8), other = frameOf({}, ms += 8);
+    for (unsigned i = 0; i < TouchTrack::kPlaces; i++) {
+        all.finger[all.count++] = {i, true, false, 100 + 200 * (int)i, 500};
+        other.finger[other.count++] = {30 + i, true, false, 100 + 200 * (int)i, 500};
     }
-    c.take(ten); assert(s.down == 0x7fe);
+    c.take(all); assert(s.down == 0xfffe);
     c.take(other); assert(!s.down);
     other.scan = (uint16_t)((ms += 8) * 10); other.clock = ms * 10;
-    c.take(other); assert(s.down == 0x7fe);
+    c.take(other); assert(s.down == 0xfffe);
     c.take(frameOf({}, ms += 8)); assert(!s.down && s.starts == s.stops);
 }
 

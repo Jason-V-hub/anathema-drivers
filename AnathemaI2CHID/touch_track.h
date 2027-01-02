@@ -1,6 +1,6 @@
 /* Between a precision touchpad's frames and whoever makes something of them: frames that can be relied on, whatever the pad.
  *  - time: ours where the pad's scan time stands still or only counts its reports, and it never goes back;
- *  - fingers: numbered 0 to 9, the lowest that is free, whatever contact IDs the pad gives (the specification leaves them
+ *  - fingers: numbered 0 to 14, the lowest that is free, whatever contact IDs the pad gives (the specification leaves them
  *    open, some pads count up for ever);
  *  - rest: a pad may say nothing while fingers rest, or repeat its last report. Both keep the fingers and the button down.
  * From the HID usage tables and Microsoft's description of precision touchpads. No kernel dependencies: test_touchpad.cpp. */
@@ -8,7 +8,7 @@
 #include "touchpad.h"
 
 struct TouchTrack {
-    enum { kPlaces = 10 };
+    enum { kPlaces = Touchpad::kSlots };      // macOS counts up to 15: a contact has 4 bits, and the 16th of them it never showed
     enum : uint32_t {                       // 100 us
         kGap = 2000,                        // the longest step told while something is down
         kKeep = 1500,                       // so often a resting finger is told again
