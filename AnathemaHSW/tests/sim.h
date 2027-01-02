@@ -106,6 +106,7 @@ struct Sim {
 		audit("directory loaded");
 	}
 	bool idle() { return dead || t < tailUntil ? false : (!(reg[RING_CTL] & 1) || (!inBatch && reg[RING_HEAD] == reg[RING_TAIL])); }
+	int saveStuck = 0, loadStuck = 0;               // so many times it hangs while a client's registers are saved (half of the image is written) or loaded
 	void image(uint32_t page, bool save)
 	{
 		uint32_t *d = gg(page << 12);
@@ -214,8 +215,10 @@ struct Sim {
 		case OP_SET_CONTEXT:
 			a = next();
 			if (user) { privileged++; break; }
+			if (saveStuck && ctx && a & MI_RESTORE_INHIBIT && ctx != a >> 12) { saveStuck--; acted++; image(ctx, true); gg(ctx << 12)[0] = 0; gg(ctx << 12)[10] = 0xdeadbeef; dead = true; break; }
 			if (ctx) image(ctx, true);
 			ctx = a >> 12;
+			if (loadStuck && !(a & MI_RESTORE_INHIBIT)) { loadStuck--; acted++; dead = true; break; }
 			if (!(a & MI_RESTORE_INHIBIT)) image(ctx, false); else { surfBase = dynBase = insBase = desc = curbe = 0xbad00000; vfe = media = false; }       // nobody may count on what was there
 			break;
 		default: printf("  unknown command %08x\n", c); dead = true;

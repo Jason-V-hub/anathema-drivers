@@ -14,6 +14,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <unistd.h>
 #include <vector>
 
 enum : uint32_t { BORDER = 65536, GPR = 0x2600, OP_SPIN = 0x7e, OP_WORK = 0x7d, OP_LOOK = 0x7c, IMAGE_AT = 0x90 };       // OP_SPIN: never ends. OP_WORK: us in the next dword. OP_LOOK: GPR = what is at that address
@@ -30,6 +31,7 @@ struct Sim {
 	// again helps. It doesn't always hold them (starts A, B and 7b), so what a driver may count on is neither the old entry nor the new one: here it always gets the old one. fresh: always the new one
 	uint64_t dirs[4][512] = {}; bool fresh = false;
 	uint32_t gpr = 0, ctx = 0;
+	uint64_t latest = 0;                                    // a driver that is still trying then never comes back
 	uint64_t t = 0, busyUntil = 0, nextBus = 0xfff00000ull, nextDir = 0;
 	bool roIgnored = false;                                  // the chip lets clients write to read-only pages
 	bool skip = false;                                       // clients' drawing and dispatches are passed over (bdw_skip.h), for programs in tests/qemu; off, they are refused as ever
@@ -49,6 +51,8 @@ struct Sim {
 	int behind = 0; bool left = false;                       // so many times it stops for good behind the last number of a client's way out
 	int behindClear = 0; bool cleared = false;              // the same behind the clearing's
 	int flushStuck = 0;                                     // so many times what a client still has under way never ends: the first flush of its way out
+	int saveStuck = 0, loadStuck = 0, kernelStuck = 0;      // so many times it hangs while a client's registers are written to memory (half of the image is), read from there, or the kernel's read
+	uint32_t cantTake = 0;                                  // registers that no engine can take: each loading of them hangs
 	bool kernels(uint32_t c1) const { return drv && (c1 & ~0xfffu) == drv->space[0].ctxGGTT << 12; }
 	bool clients() const { return drv && ctx && ctx != drv->space[0].ctxGGTT << 12; }
 	int mute = 0; bool muteLate = false;            // so many batches from now on get no answer (the clearing jobs aren't batches); late: when all of their commands are done
@@ -220,7 +224,7 @@ struct Sim {
 			const uint32_t r = i == 10 ? (uint32_t)L3CNTLREG : i == 9 ? (uint32_t)CACHE_MODE_1 : i == 8 ? (uint32_t)GPR : 0x2270 + (7 - i) * 4;
 			if (save) { *gg(at) = r; *gg(at + 4) = i == 8 ? gpr : reg[r]; }
 			else if (*gg(at) != r) { bad("register image without its form", a); }
-			else if (i == 8) gpr = *gg(at + 4); else { reg[r] = *gg(at + 4); holdDirs(r); }
+			else if (i == 8) { gpr = *gg(at + 4); if (gpr == 0xdeadbeef) bad("half of a register image is loaded", a); if (cantTake && gpr == cantTake) { hung = true; acted++; return; } } else { reg[r] = *gg(at + 4); holdDirs(r); }
 		}
 	}
 	void lri(const uint32_t *c, bool priv) { for (uint32_t i = 1; i + 1 < len(c[0]); i += 2) if (c[i] == GPR) gpr = c[i + 1]; else if (!priv) { if (c[i] == CACHE_MODE_1) masked(c[i], c[i + 1]); } else if (c[i] == L3CNTLREG) { if (l3 != 3) bad("the level 3 cache's split changes while it holds something"); reg[c[i]] = c[i + 1]; } else if (c[i] >= 0x2270 && c[i] < 0x2290) { reg[c[i]] = c[i + 1]; holdDirs(c[i]); } else masked(c[i], c[i + 1]); }
@@ -346,8 +350,10 @@ struct Sim {
 			case OP_SET_CONTEXT: {
 				size(c[0], 2);
 				left = clients();
+				if (saveStuck && clients() && kernels(c[1])) { saveStuck--; acted++; hung = true; const uint32_t keep = gpr; gpr = 0xdeadbeef; image(ctx, true); gpr = keep; return; }
 				if (ctx) image(ctx, true);
 				ctx = c[1] & ~0xfffu;
+				if (int &n = clients() ? loadStuck : kernelStuck; n && !(c[1] & MI_RESTORE_INHIBIT)) { n--; acted++; hung = true; return; }
 				if (!(c[1] & MI_RESTORE_INHIBIT)) image(ctx, false); else for (uint32_t i = 0; i < 8; i++) reg[0x2270 + i * 4] = 0;       // forgotten
 				break;
 			}
@@ -447,7 +453,7 @@ struct Sim {
 		o.rd = [](void *c, uint32_t r) { return ((Sim *)c)->rd(r); };
 		o.wr = [](void *c, uint32_t r, uint32_t v) { ((Sim *)c)->wr(r, v); };
 		o.now = [](void *c) { return ((Sim *)c)->t += 20; };
-		o.delay = [](void *c, uint32_t us) { Sim *s = (Sim *)c; s->t += us * 1000ull; if (!s->ones) s->run(); };
+		o.delay = [](void *c, uint32_t us) { Sim *s = (Sim *)c; s->t += us * 1000ull; if (s->latest && s->t > s->latest) { printf("FAIL: the driver tries for ever\n"); fflush(stdout); _exit(1); } if (!s->ones) s->run(); };
 		o.alloc = [](void *c, uint32_t n, HgtMem *m) { return ((Sim *)c)->alloc(n, m); };
 		o.free = [](void *c, HgtMem *m) { ((Sim *)c)->free(m); };
 		o.read = [](void *c, uint64_t b, void *to) { uint32_t *p = ((Sim *)c)->page(b); if (p) memcpy(to, p, 4096); return p != nullptr; };

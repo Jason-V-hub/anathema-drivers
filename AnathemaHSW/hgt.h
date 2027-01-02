@@ -99,6 +99,10 @@ struct HgtSpace {
 	uint32_t idx;
 	uint32_t pdPage;                    // GGTT entry where its 512 directory entries sit
 	uint32_t ctxGGTT;                   // its register image
+	HgtMem kept;                        // its image as it once went in, HGT_KEPT_NS before it last did at most: what counts if the next saving is cut off
+	uint64_t keptNs, keptJob;           // when that was, behind which of its jobs
+	bool torn;                          // that happened: what lies in ctx is no image any more
+	uint64_t odd[2];                    // when the engine last had to be reset for it though no job of it hung: see tooOften()
 	HgtMem ctx, scratch, scratchPT;     // a scratch page of its own: a shared one would be a window between clients
 	HgtMem pt[HGT_PTS];
 #if HGT_GEN == 8
@@ -128,6 +132,10 @@ struct HgtSpace {
 static const uint64_t HGT_SLOW_NS = 50000000;                 // idle for so long: the lowest clock step
 static const uint64_t HGT_ASK_NS = 100000000;                 // nothing comes of what is on the ring for so long: does the chip answer at all?
 static const uint64_t HGT_USUAL_NS = 100000000, HGT_LOST_FREE = 6ull * 1000000000, HGT_LOST_MOST = 9ull * 1000000000;       // two jobs stopped at the limit; it never grows over the second
+static const uint64_t HGT_ODD_NS = 120ull * 1000000000;        // i915 takes a context off for the third hang within 120 s (CONTEXT_FAST_HANG_JIFFIES); so do resets for a client none of whose jobs hung
+// The copy of a client's registers costs 15 to 80 us when it isn't in the cache. Vulkan's command buffers set what they need; only what the device's creation set has to live on. So the copy follows each
+// of the first jobs and then once a second, which no longer shows at any number of changes. i915 has no copy and runs on with what is there
+static const uint64_t HGT_KEPT_NS = 1000000000, HGT_KEPT_JOBS = 16;
 enum { HGT_LOST_WEARS = 30, HGT_JOB_MS = 3000, HGT_JOB_ALONE_MS = 10000, HGT_LEAVE_MS = 3000, HGT_RING_JOBS = 4,
 	HGT_BACK_MS = 20000, HGT_BACK_POWER_MS = 5000 };          // an engine that doesn't come back from a reset is asked for so long       // of a job alone; of one whose program is gone, alone; what is on the ring can't be taken back
 
@@ -169,10 +177,10 @@ struct HgtPart {                        // of a job, on the ring
 
 // parts of a change of client: old one off the ring; engine stopped; started for the clearing; clearing; stopped; started; new one's registers
 enum { HGT_PARTS = 7 };
-struct HgtStats { uint64_t desk[6], between, jobs, switches, switchNs, switchNsMax, resets, hangs, badDir, asleep, clears, clearNs, reclears, partNs[HGT_PARTS], reined, wrongRuns, oddDir, parts, cuts, spawns, spawnWaits, kept, refused, copied, parseNs, parks, unparkNs, unparkNsMax, unparkFails, noIdle, headAgain, headStuck, noEnd, endedFor; };     // between: resets of Gen8 before another client comes in, none of them a fault. desk: WindowServer's jobs by the time from the end of its last one, below 0.1, 0.3, 1, 4 ms, more; and those sent while it had others; parts: of jobs; cuts: jobs that others came in between of, or a sleep; reined: jobs stopped sooner because of their user's account; wrongRuns: jobs that ran, or may have, with a wrong directory; oddDir: only its lowest bits read differently; spawns: changes of client at which a thread was still to start, and the engine was reset; spawnWaits: at which that had to be asked more than once; asleep: refused register accesses; reclears: clears that had missed a thread or a half slice; kept: jobs taken before older ones of others
+struct HgtStats { uint64_t desk[6], between, jobs, switches, switchNs, switchNsMax, resets, hangs, badDir, asleep, clears, clearNs, reclears, partNs[HGT_PARTS], reined, wrongRuns, oddDir, parts, cuts, spawns, spawnWaits, kept, refused, copied, parseNs, parks, unparkNs, unparkNsMax, unparkFails, noIdle, headAgain, headStuck, noEnd, endedFor, outKept, putBack, loadAgain, secondImages; };     // between: resets of Gen8 before another client comes in, none of them a fault. desk: WindowServer's jobs by the time from the end of its last one, below 0.1, 0.3, 1, 4 ms, more; and those sent while it had others; parts: of jobs; cuts: jobs that others came in between of, or a sleep; reined: jobs stopped sooner because of their user's account; wrongRuns: jobs that ran, or may have, with a wrong directory; oddDir: only its lowest bits read differently; spawns: changes of client at which a thread was still to start, and the engine was reset; spawnWaits: at which that had to be asked more than once; asleep: refused register accesses; reclears: clears that had missed a thread or a half slice; kept: jobs taken before older ones of others
 
 // How the engine stood when it was last asked to stop, read before anything was written to it, and how far that got (atRest)
-struct HgtStand { bool came, empty, idle, zero, told, thread; uint32_t head, tail, want, mode, ctl, ipehr, acthd, tries; };     // came: the last number. thread: one that was asked for hasn't started (Gen7)
+struct HgtStand { bool came, empty, idle, zero, told, thread, quiet, saved; uint32_t head, tail, want, mode, ctl, ipehr, acthd, tries; };     // came: the last number. quiet, saved: how far its way out got without that (HGT_HWS_QUIET). thread: one that was asked for hasn't started (Gen7)
 
 // A job's batches being copied and checked, which needs no lock: the parser reads only the client's pages, which stay while its space is `checking`
 struct HgtCheck {
@@ -308,6 +316,6 @@ enum { HGT_RO_COMMAND = 1, HGT_RO_COMMAND_RW = 2, HGT_RO_UNITS = 4, HGT_RO_UNITS
 uint32_t hgtReadOnly(Hgt *h);               // Broadwell: are read-only pages read-only? HGT_RO_GOOD, or nobody may have the engine
 int hgtRunRing(Hgt *h, const uint32_t *dw, uint32_t n);
 uint32_t hgtHwsRead(Hgt *h, uint32_t dword);
-enum { HGT_HWS_CRUMB = 0x40, HGT_HWS_DIR = 0x42, HGT_HWS_TEST = 0x80, HGT_HWS_JOBS = 0x100 };    // dwords in the status page
+enum { HGT_HWS_CRUMB = 0x40, HGT_HWS_DIR = 0x42, HGT_HWS_QUIET = 0x44, HGT_HWS_SAVED = 0x46, HGT_HWS_TEST = 0x80, HGT_HWS_JOBS = 0x100 };    // dwords in the status page
 uint32_t hgtHwsGGTT(const Hgt *h);
 uint32_t hgtLeftovers(Hgt *h);                          // GGTT entries and memory that belong to no client but are in use: 0

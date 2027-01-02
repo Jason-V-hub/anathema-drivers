@@ -44,6 +44,25 @@ int main(int argc, char **argv)
 		for (uint32_t i = 0; i < clients; i++) hgtClose(h, c[i]);
 		hgtStop(h); CHECK(!r.s.allocs && !r.s.violations);
 	}
+	// It hangs while a client's registers are saved (half of the image is written then) or loaded. Nobody has an unfinished job: everybody keeps its device and comes back with registers of its own
+	for (int load = 0; load < 2; load++) for (int times : {1, load ? 2 : 3, 1 << 30}) for (int sleeps = 0; sleeps < 2; sleeps++) for (int n = 2; n <= 3; n++) {
+		Rig r(v); Hgt *h = r.h.get(); uint64_t q; r.s.verbose = false; HgtSpace *c[3] = {}; const int was = fails; const bool all = load && times > 3;
+		for (int i = 0; i < n; i++) c[i] = open(r);
+		{ std::unique_ptr<Buf> b[3]; for (int i = 0; i < n; i++) b[i].reset(new Buf(r, c[i], 0x10000, 1));
+		  for (int k = 0; k < 2; k++) for (int i = 0; i < n; i++) { b[i]->store(0x10800, 1); b[i]->go(&q); r.run(); if (!k) r.s.gpr[2] = 0x100 + i; }
+		  const HgtStats st = h->st; const uint64_t from = r.s.t; int &left = load ? r.s.loadStuck : r.s.saveStuck; left = times;
+		  for (uint32_t k = 0; k < 4; k++) { for (int i = 0; i < n; i++) { b[i]->store(0x10800, 10 * k + i); b[i]->put({MI(OP_SRM, 1), 0x2608, 0x10804}); b[i]->go(&q); r.run(); if (!all) CHECK(b[i]->p()[512] == 10 * k + i && b[i]->p()[513] == 0x100u + i); }
+		    if (sleeps && k % 2) { hgtSleep(h); CHECK(hgtWake(h) == HGT_OK); } }
+		  const unsigned met = times - left, asleep = sleeps ? 2 : 0; left = 0;
+		  CHECK(met && (times > 3 || met == (unsigned)times));
+		  if (load) CHECK(h->st.loadAgain - st.loadAgain == met);
+		  else CHECK(h->st.outKept - st.outKept <= met && h->st.outKept - st.outKept + asleep >= met && h->st.putBack - st.putBack <= met && h->st.putBack - st.putBack + n >= met);
+		  for (int i = 0; i < n; i++) CHECK(all ? c[i]->dead || h->lost : !c[i]->dead && !c[i]->hangs);
+		  if (!all) CHECK(!h->st.hangs && !h->st.endedFor && !h->lost); else CHECK(r.s.t - from < 6000000000); }
+		for (int i = 0; i < n; i++) hgtClose(h, c[i]);
+		hgtStop(h); CHECK(!r.s.allocs && !r.s.violations);
+		if (fails != was) printf("  ^ %s hangs %d times, %s, %d clients\n", load ? "the loading" : "the saving", times, sleeps ? "asleep between" : "awake", n);
+	}
 	if (argc > 1 && !strcmp(argv[1], "stops")) { puts(fails ? "FAIL" : "stops ok"); return fails != 0; }
 	{   // bring-up, the ring's own store, and nothing left behind
 		Rig r(v);

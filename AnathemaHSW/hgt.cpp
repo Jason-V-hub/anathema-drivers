@@ -628,6 +628,26 @@ HgtJob *begun(Hgt *h)                                   // the job of which a pa
 	HgtJob &j = at(h, h->issued - 1);
 	return j.progDone < j.progLen ? &j : nullptr;
 }
+// A reset was needed for s though no job of it hung: which one within HGT_ODD_NS is it, up to the third? That one is too many
+uint32_t tooOften(HgtSpace *s, uint64_t t)
+{
+	const uint32_t n = 1 + (s->odd[1] && t - s->odd[1] < HGT_ODD_NS) + (s->odd[0] && t - s->odd[0] < HGT_ODD_NS);
+	s->odd[0] = s->odd[1]; s->odd[1] = t;
+	return n;
+}
+
+bool keepNow(HgtSpace *s, uint64_t t)                   // is its second image too old? The first time there is none
+{
+	if (s->keptNs && (s->keptJob == s->completed || (s->completed > HGT_KEPT_JOBS && t - s->keptNs < HGT_KEPT_NS))) return false;
+	s->keptNs = t; s->keptJob = s->completed;
+	return true;
+}
+
+bool halfDone(Hgt *h, const HgtSpace *s)                // a part of a job of s has run and the rest hasn't, on the ring or waiting again: it counts on the registers the part left
+{
+	for (uint32_t i = h->done; i != h->put; i++) { const HgtJob &j = at(h, i); if (j.s == s && j.progDone && j.progDone < j.progLen) return true; }
+	return false;
+}
 
 bool othersWait(Hgt *h)
 {
@@ -764,17 +784,21 @@ void where(Hgt *h)
 // the directory's address: saved later it would hold the next client's), then the engine stops with the ring disabled.
 bool leave(Hgt *h, bool patient)
 {
+	const uint32_t n = ++h->crumb;
 	Out o = begin(h, JOB_DW);
-	flush(o);
+	pipe(o, FLUSH, o.hws + HGT_HWS_QUIET * 4, n);           // nothing of the client is under way any more
 	setContext(o, h->space[0].ctxGGTT, MI_RESTORE_INHIBIT);
 	load(o, &h->space[0]);                                  // the client's tables are out of reach before anything of them can go back
-	flush(o);
+	pipe(o, FLUSH, o.hws + HGT_HWS_SAVED * 4, n);           // its image is whole
 	invalidate(o);
-	crumb(o, ++h->crumb);
+	crumb(o, n);
 	end(h, o);
 	const bool there = came(h, 50000, patient);
 	part(h, 0);
 	bool ended = atRest(h, there, patient);
+	h->stand.saved = there || hws(h, HGT_HWS_SAVED) == n;
+	h->stand.quiet = h->stand.saved || hws(h, HGT_HWS_QUIET) == n;
+	if (h->cur) h->cur->torn = h->cur->idx && !h->stand.saved;      // enter() puts the one from before in its place
 #if HGT_GEN != 8                                            // no manual of Broadwell's names this bit: enter() resets the engine instead
 	// A shader may have asked for a thread that hasn't started: then no thread is there for the clearing to miss, and it would start in the next client's time. One bit tells: on the HD 4600
 	// it said "busy" in all of 1.28 million readings between and during the links of a relay, half of them with no thread at all, and "at rest" in all of a resting engine (relaybits, 2026-12-23)
@@ -902,8 +926,18 @@ bool enter(Hgt *h, HgtSpace *s)
 		const HgtStand &l = h->stand;
 		if (!l.came || !l.empty || !l.told || l.zero) stood(h, !l.came ? "the engine didn't come to rest: the way out of it has no end" : !l.told ? "the engine didn't come to rest: it didn't hear that it should" : !l.empty ? "the engine didn't come to rest: its ring isn't read to the end" :
 		                                                              "the engine didn't come to rest: a thread hasn't started");       // the head has been told of
-		// Behind the last number nothing of it runs and its registers are saved: with that there nobody is to blame
-		if (h->cur->idx && !quiet() && (!l.came || l.thread)) { h->st.endedFor++; h->cur->dead = true; h->cur->hangs++; blame(h, h->cur->prog ? h->cur->prog->user : nullptr, h->ops.now(h->ops.ctx) - t); }
+		if (h->cur->idx && !quiet()) {
+			// Nothing was on the ring but its way out: every job that went there has ended. So it goes on behind the reset, except
+			// - half of a long job is still to come: that counts on the registers it left (one whose saving was cut off);
+			// - what it had under way didn't end, or its registers didn't go in, a third time within two minutes, see tooOften();
+			// - a thread it asked for hasn't started
+			HgtSpace *out = h->cur;
+			const uint64_t now = h->ops.now(h->ops.ctx);
+			const bool again = !l.quiet && tooOften(out, now) == 3;
+			if (l.thread || again || (!l.saved && halfDone(h, out))) { h->st.endedFor++; out->dead = true; out->hangs++; blame(h, out->prog ? out->prog->user : nullptr, now - t); }
+			else if (!l.came) { if (h->st.outKept++ < 20) LOG(h, "client %u goes on behind a reset, its registers %s", out->idx, l.saved ? "are saved" : "are those it last came with"); }
+			if (!l.came) { charge(out->prog, now - t); t = now; }        // not for whoever comes next
+		}
 		if (!reset(h, true)) return false;
 		fresh = true;
 	}
@@ -933,6 +967,7 @@ bool enter(Hgt *h, HgtSpace *s)
 	}
 	if (s->idx) h->residue = s;
 	s->stale = false;
+	if (s->torn) { copy(s->ctx.cpu, s->kept.cpu, HGT_CTX_PAGES * 4096); barrier(); s->torn = false; h->st.putBack++; }
 	for (int i = 0; !startEngine(h, s); i++) {
 		LOG(h, "client %u: ring doesn't start", s->idx);
 		if (i == 3) return lose(h);
@@ -952,20 +987,32 @@ bool enter(Hgt *h, HgtSpace *s)
 	crumb(o, ++h->crumb);
 	end(h, o);
 	h->cur = s;
+	if (s->idx && keepNow(s, h->ops.now(h->ops.ctx))) { copy(s->kept.cpu, s->ctx.cpu, HGT_CTX_PAGES * 4096); h->st.secondImages++; }      // while the engine reads it, too: nothing is written there before its way out
 	// Nothing of the client runs before the chip has said that it uses the client's own directory
-	if (!came(h, 50000) || storedDir(h, HGT_HWS_DIR) != ppDir(s)) {
+	const bool in = came(h, 50000);
+	if (!in || storedDir(h, HGT_HWS_DIR) != ppDir(s)) {
 		if (h->lost) return false;
 		// The ring itself has read it, after the restore of the client's registers, on an engine that was stopped when the directory was written
 		LOG(h, "client %u: directory %x instead of %x, head %x tail %x ipehr %x", s->idx, hws(h, HGT_HWS_DIR), (uint32_t)ppDir(s), rd(h, RING_HEAD), h->tail, rd(h, RING_IPEHR));
 		wrongDir(h, s);
 		h->st.badDir++;
 		const bool nobody = quiet();
-		if (h->twice == s && !nobody) s->dead = true;       // its image is as it was, and it has done nothing wrong: once more, from a reset
-		if (!nobody) h->twice = s;
-		if (reset(h) && !s->idx && !nobody) lose(h);
+		bool out = false;
+		if (nobody) ;
+		else if (in) { out = h->twice == s; h->twice = s; }  // its image is as it was, and it has done nothing wrong: once more, from a reset
+		else {
+			// Its registers didn't get in. None of its jobs was there, so it may try again, twice
+			h->st.loadAgain++;
+			out = tooOften(s, h->ops.now(h->ops.ctx)) == 3;
+			charge(pays, h->ops.now(h->ops.ctx) - t);
+			if (out && s->idx) h->st.endedFor++;
+		}
+		if (out && s->idx) s->dead = true;
+		if (reset(h) && !s->idx && (in ? !nobody : out)) lose(h);
 		return false;
 	}
 	h->twice = nullptr;
+	if (!s->idx) s->odd[0] = s->odd[1] = 0;                 // without the kernel's own there is no engine: only three in a row end it
 	part(h, 6);
 	h->st.switches++;
 	h->sliceNs = h->ops.now(h->ops.ctx);
@@ -1223,6 +1270,7 @@ void dropSpace(Hgt *h, HgtSpace *s)
 	drop(h, &s->scratchPT);
 	drop(h, &s->scratch);
 	drop(h, &s->ctx);
+	drop(h, &s->kept);
 	__builtin_memset((void *)s, 0, sizeof *s);              // 16 KB: a temporary would be the whole of a kernel stack
 }
 
@@ -1284,7 +1332,7 @@ int newSpace(Hgt *h, uint32_t i)
 	s->idx = i;
 	s->pdPage = h->border + P_PD + i * 512;
 	s->ctxGGTT = h->border + P_CTX + i * 32;
-	if (!alloc(h, HGT_CTX_PAGES, &s->ctx) || !alloc(h, 1, &s->scratch) || !alloc(h, 1, &s->scratchPT)
+	if (!alloc(h, HGT_CTX_PAGES, &s->ctx) || (i && !alloc(h, HGT_CTX_PAGES, &s->kept)) || !alloc(h, 1, &s->scratch) || !alloc(h, 1, &s->scratchPT)
 #if HGT_GEN == 8
 	    || !alloc(h, 4, &s->pd)
 #endif

@@ -570,8 +570,8 @@ void AnathemaHSW::worker(void *arg, wait_result_t)
 			         s.parks, s.unparkNs / 1000, s.unparkNsMax / 1000, s.unparkFails, me->h->slow ? "lowest" : "highest", (int)!me->h->noPark);
 			me->setProperty("AnathemaGPURest", t);
 			// how often the engine didn't stop as the books have it, without anybody noticing
-			char o[256];
-			snprintf(o, sizeof o, "of %llu changes: %llu without the idle bit, %llu with more than one stop, %llu that needed a reset, %llu without an end, %llu clients ended for it", s.switches, s.noIdle, s.headAgain, s.headStuck, s.noEnd, s.endedFor);
+			char o[400];
+			snprintf(o, sizeof o, "of %llu changes: %llu without the idle bit, %llu with more than one stop, %llu that needed a reset, %llu without an end, %llu clients ended for it; %llu went on behind a reset, %llu with their last registers; registers didn't go in %llu times; copied %llu times", s.switches, s.noIdle, s.headAgain, s.headStuck, s.noEnd, s.endedFor, s.outKept, s.putBack, s.loadAgain, s.secondImages);
 			me->setProperty("AnathemaGPUStops", o);
 		}
 		if (gSlept) continue;
