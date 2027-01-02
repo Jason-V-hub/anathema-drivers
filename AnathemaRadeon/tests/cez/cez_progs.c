@@ -3236,7 +3236,7 @@ static char flood_stack[17][256 * 1024] __attribute__((aligned(16384)));	/* the 
  * and four programs. Their jobs never end, or end just before the limit, two on each of two rings; "new" ones come back as another process
  * each time. Sixteen are more than the chip has address spaces for (VMIDs 1 to 7). CEZ_LIMIT=ms, CEZ_NOPAUSE=1, CEZ_NOHOLDERS=1, CEZ_NOYIELD=1, CEZ_NOLINE=1, CEZ_NOSHOWN=1, CEZ_NOTHIRD=1, CEZ_SECS, CEZ_CASE=number */
 struct slot { struct buf ib, data; uint64_t seq, at; int busy; };
-struct hog { struct prog p; struct buf code; struct slot s[4]; unsigned int hold; int gang, open, pid, sly, shown; unsigned int jobs, outs, odd; pthread_t th; };
+struct hog { struct prog p; struct buf code; struct slot s[4]; unsigned int hold; int gang, open, pid, sly, shown, once; unsigned int jobs, outs, odd; pthread_t th; };
 static volatile int hogs_stop;
 static pthread_mutex_t hogs_lock = PTHREAD_MUTEX_INITIALIZER;	/* next_pid */
 
@@ -3358,6 +3358,8 @@ hog_run(void *v)
 				xkpi_gate_close(h->p.cl), h->open = h->shown = 0, h->outs++;
 			}
 		}
+		if (h->once && h->outs != 0)
+			break;
 		usleep(2000);
 	}
 	if (h->open)
@@ -3460,6 +3462,67 @@ guest_run(void *v)
 	return (NULL);
 }
 
+/* One program hangs, once, beside the desktop. How long does the first job of a harmless one take that is opened right after? Not longer than
+ * anybody's: it has done nothing. When a program opened since then hangs too, somebody comes back again and again, and the next one waits for
+ * the pause. CEZ_NOFIRST=1: every newcomer waits, from the first hang on */
+extern int xkpi_wipe_first;
+static unsigned int after_hang[2];
+static void *
+innocent_run(void *v)
+{
+	static struct hog h[2];
+	struct sh s;
+	unsigned int i;
+	uint64_t t;
+	int r;
+
+	for (i = 0; i < 2; i++) {
+		memset(&h[i], 0, sizeof(h[i]));
+		h[i].hold = ~0u, h[i].once = 1;
+		hog_run(&h[i]);
+		CHECK(h[i].outs == 1 && h[i].odd == 0);
+		pthread_mutex_lock(&hogs_lock);
+		r = sh_open(&s);
+		pthread_mutex_unlock(&hogs_lock);
+		if (!r)
+			break;
+		t = ms();
+		CHECK(sh_send(&s, GFX, 0) == 0 && wait_for(&s.p, GFX, 0, s.seq[0], 120000) == 0);
+		after_hang[i] = (unsigned int)(ms() - t);
+		xkpi_gate_close(s.p.cl);
+	}
+	hogs_stop = 1;
+	return (v);
+}
+
+static void
+t_innocent(void)
+{
+	pthread_attr_t at;
+	pthread_t th;
+	struct sh desk;
+	struct seen d;
+	int r;
+
+	xkpi_wipe_first = getenv("CEZ_NOFIRST") == NULL;
+	next_system = 1;
+	r = sh_open(&desk);
+	next_system = 0;
+	if (!r)
+		return;
+	cez_prog_memory(flood_stack, sizeof(flood_stack));
+	hogs_stop = 0;
+	CHECK(pthread_attr_init(&at) == 0 && pthread_attr_setstack(&at, flood_stack[0], sizeof(flood_stack[0])) == 0 && pthread_create(&th, &at, innocent_run, NULL) == 0);
+	d = desk_sees(&desk, 14);
+	CHECK(hogs_stop);	/* it was through: the desktop drew all the time */
+	pthread_join(th, NULL);
+	printf("innocent: a new program's first job after one hang %u ms, after a second program's %u ms; the desktop's worst %u ms\n", after_hang[0], after_hang[1], d.worst);
+	CHECK(after_hang[0] <= 1000);
+	CHECK(after_hang[1] >= 1500);	/* or nothing held it back, and the first number says nothing */
+	CHECK(d.worst <= 2u * xkpi_patience + 300);
+	xkpi_gate_close(desk.p.cl);
+}
+
 extern int xkpi_test_holders(void);
 
 static void
@@ -3487,6 +3550,8 @@ t_wait(void)
 		xkpi_patience = atoi(getenv("CEZ_LIMIT"));
 	if (getenv("CEZ_NOPAUSE") != NULL)
 		xkpi_wipe_pauses = 0;
+	if (getenv("CEZ_NOFIRST") != NULL)
+		xkpi_wipe_first = 0;
 	if (getenv("CEZ_NOHOLDERS") != NULL)
 		xkpi_wipe_holders = 0;
 	if (getenv("CEZ_NOYIELD") != NULL)
@@ -4163,6 +4228,7 @@ static const struct { const char *name; void (*fn)(void); } tests[] = {
 	{ "died", t_died },
 	{ "price", t_price },
 	{ "holderwake", t_holder_wake },
+	{ "innocent", t_innocent },
 	{ "wait", t_wait },
 	{ "counts", t_counts },
 #else

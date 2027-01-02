@@ -136,8 +136,9 @@ others_work(struct amdgpu_ring *ring)
  * between two of them. So after a job that ran for W while others waited, its program gets nothing onto the units for 4 x W (several that
  * follow each other add up, six seconds at most), and then one job
  * at a time, when nobody else has them. A submission for both queues at once waits for the pause's end, too, but takes normal turns then.
- * Programs opened since the trouble began count as such too: else one would just come back as another. But only until a job of theirs has gone
- * by that wasn't long: else a harmless program opened beside a hostile one would draw one picture per pause for as long as that one runs.
+ * Programs opened since the trouble began count as such too, once one of them has had a long job itself: else one would just come back as
+ * another. Not before: the program somebody opens after one that hung once has done nothing, and amdgpu too refuses the guilty context only
+ * (amdgpu_cs_parser_init). And only until a job of theirs has gone by that wasn't long: else a harmless program opened beside a hostile one would draw one picture per pause for as long as that one runs.
  * A program is a process, with all its connections (xkpi_app_new). Many that were there before, or have shown a short job, could take a
  * long one each, one after another: from the fourth on, all but the desktop stand back. It is over ten seconds after the last such job. */
 #define TROUBLE		10000000000ull	/* ns */
@@ -148,9 +149,11 @@ others_work(struct amdgpu_ring *ring)
 #define STARVED		2000000000ull	/* held back for so long after a pause, by programs that never leave the units free: it takes turns again */
 int xkpi_wipe_shown = 1;		/* the tests switch it off */
 int xkpi_wipe_pauses = 1;		/* the tests switch it off */
+int xkpi_wipe_first = 1;		/* newcomers go free after the first one's long job; the tests switch it off */
 static u64 trouble_from, trouble_last, pause_until;	/* under lock */
 static u64 paid_to;				/* the time up to here is in pause_until: jobs side by side count once */
 static int trouble_by;				/* so many programs from before it had long jobs. Under xkpi_apps_lock */
+static int trouble_new;				/* one that came since has had one, too. Under xkpi_apps_lock */
 static struct dma_fence *pause_now;		/* signaled when it is over */
 static DEFINE_SPINLOCK(pause_lock);
 static const char *pause_name(struct dma_fence *f) { return ("pause"); }
@@ -199,10 +202,10 @@ xkpi_wipe_long(u32 pasid, u64 ms)
 	spin_unlock_irqrestore(&lock, flags);
 	spin_lock_irqsave(&xkpi_apps_lock, flags);
 	if (begins)
-		trouble_by = 0;
+		trouble_by = trouble_new = 0;
 	list_for_each_entry(a, &xkpi_apps, link)
 		if (a->fpriv != NULL && a->fpriv->vm.pasid == pasid)
-			found = 1, pid = a->pid, first = a->long_at < from && (a->born < from || a->shown);
+			found = 1, pid = a->pid, first = a->long_at < from && (a->born < from || a->shown), trouble_new |= a->born >= from;
 	list_for_each_entry(a, &xkpi_apps, link)
 		if (found && !a->system && a->pid == pid)
 			a->long_at = t;
@@ -244,7 +247,7 @@ stands_back(u32 pasid, int *starved)
 		if (a->fpriv != NULL && a->fpriv->vm.pasid == pasid) {
 			if (xkpi_wipe_shown && a->went != 0 && t > a->went + SHOWN && a->long_at < a->went)
 				a->shown = 1;
-			r = !a->system && (a->long_at >= from || (a->born >= from && !a->shown) || trouble_by >= MANY);
+			r = !a->system && (a->long_at >= from || (a->born >= from && !a->shown && (trouble_new || !xkpi_wipe_first)) || trouble_by >= MANY);
 			if (r && a->asked == 0)
 				a->asked = t;
 			a->called = 0;
