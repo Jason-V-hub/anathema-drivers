@@ -335,6 +335,7 @@ public:
 	void deskWait();
 	volatile uint64_t deskAt;      // when WindowServer opened this screen, 0: it doesn't have it (Intel)
 	int deskPid;
+	uint32_t deskLeft;             // kIntelDeskLeft
 	task_t deskTask;               // compared only
 	IOReturn setAttributeForConnection(IOIndex index, IOSelect attribute, uintptr_t value) override;
 	IOReturn getAppleSense(IOIndex index, UInt32 *senseType, UInt32 *primary, UInt32 *extended,
@@ -592,6 +593,7 @@ bool AnathemaFB::start(IOService *provider)
 		snprintf(place, sizeof place, "%x", (unsigned)hw.head);
 		setLocation(place);
 	}
+	if (hw.kind == kFBIntelHSW) setProperty(kIntelDeskLeft, 0ull, 32);         // WindowServer hasn't the screen yet: AnathemaHSW finds the word or none
 	if (hw.intel) light = panelLightStart(this, &hw, intelPanelIO(&hw));       // before the family asks for "backlight"
 	hw.powerGoes = radeonMaySleep() && radeonSleepsOff();
 	hw.powerStays = radeonMaySleep() && !hw.powerGoes;
@@ -1624,11 +1626,10 @@ IOReturn AnathemaFB::setAttribute(IOSelect attribute, uintptr_t value)
 		FB_LOG("output %u: WindowServer %s%s (wsrv 0x%x, was 0x%x): %s", hw.head, st <= 5 ? names[st] : "?",
 		       (v & kIOWSAA_Transactional) ? ", transactional" : "", v, wsaa,
 		       take ? "accepted" : "left to IOFramebuffer (Metal off)");
-		// by its pid, as the next one may be here before anyone asks
-		if (st == kIOWSAA_From_Accelerated) setProperty(kIntelDeskLeft, (unsigned long long)deskPid, 32);
-		else if (st == kIOWSAA_Accelerated || st == kIOWSAA_To_Accelerated) {
-			OSNumber *left = OSDynamicCast(OSNumber, getProperty(kIntelDeskLeft));
-			if (left && left->unsigned32BitValue() == (UInt32)deskPid) removeProperty(kIntelDeskLeft);
+		if (hw.kind == kFBIntelHSW) {
+			static_assert(kIOWSAA_Accelerated == 1 && kIOWSAA_From_Accelerated == 2 && kIOWSAA_To_Accelerated == 3, "intelDeskLeft's numbers");
+			const uint32_t left = intelDeskLeft(deskLeft, st, deskPid);
+			if (left != deskLeft) setProperty(kIntelDeskLeft, (unsigned long long)(deskLeft = left), 32);
 		}
 		if (colours) colours->setFrames(take && (st == kIOWSAA_Accelerated || st == kIOWSAA_To_Accelerated));      // without Metal it says accelerated too
 		if (!take) return IOFramebuffer::setAttribute(attribute, value);

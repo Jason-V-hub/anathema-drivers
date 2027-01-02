@@ -80,6 +80,10 @@ template <class F> static inline int hswDeskMarkAll(uint32_t n, bool start, int 
 	return r;
 }
 
+// What the end of WindowServer `pid` counts as when AnathemaFB can't tell (it is from another build): as before the two had a word for it. On Broadwell
+// every one that lived briefly counts, on Haswell none that had shown a picture: counted, two log outs took the desktop off an HD 4600
+static inline int hswDeskLeft(IntelEnd end, int pid) { return end == kIntelEndItself || (end == kIntelEndUnknown && HGT_GEN != 8) ? pid : 0; }
+
 // WindowServer that ends again and again within seconds never comes to the limit for its first picture, as each one's wait begins anew: the
 // person would see a black screen for good. The rule is NVClean's (accelServerGone). It is asked when another one opens: the same one may
 // close and open, and the last one of a shutdown has no next. One that draws in software doesn't end because of the chip, and a log out

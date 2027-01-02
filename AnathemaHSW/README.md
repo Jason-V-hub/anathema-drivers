@@ -51,7 +51,8 @@ the render engine's registers. It never touches 0x44000-0x4403f outside the func
 - The start itself died on the chip (hang, panic, reset, power cut): the next one is in software, the one after tries once more. A second one, or one together with a failure of the first kind, turns the chip off until another build
   of the driver, another card, or "Try Again" in the companion app, which deletes the file: a try could cost a start each time.
 - A WindowServer that is gone within 90 s, twice in a row, is a failure of the first kind. A log out is not, however quick and however often: WindowServer gives up the display pipe itself before it goes
-  ("from accelerated", `kIntelDeskLeft` in `../shared/intel_desk.h`), which one that crashes does not.
+  ("from accelerated", `kIntelDeskLeft` in `../shared/intel_desk.h`), which one that crashes does not. An AnathemaFB of another build may not
+  have that word: the log says so once, and every end counts as before the two kexts had it (Broadwell: each short life, Haswell: none that had shown a picture).
 - The log has one line on it: `desktop: software in this start (WHY): off after 2 failures, tried again after 3 good starts in software`.
 
 Host test: `tests/record.sh` (each start a process of its own, the file all they share); `tests/record_mut.py` takes the rules out one by one.

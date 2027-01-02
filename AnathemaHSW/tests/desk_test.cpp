@@ -122,6 +122,60 @@ static void loops()
 	puts("desk: a WindowServer that ends again and again gets a plain display");
 }
 
+// What WindowServer told the three screens of a real HD 4600 (serial log, 2027-01-01): F "from accelerated", u "unaccelerated", t "to accelerated",
+// A "accelerated", and the screen's number. u is the family's: when a WindowServer's connection goes, and again when the next one opens. First a
+// start and nine forced log outs, then six times kill -9. Looked at after every word, or late: only when the next one draws.
+// word: AnathemaFB has kIntelDeskLeft; without it, it is from another build. Returns how many WindowServers had ended when the chip was given up, 0: never
+#define OPENS "u0u1u2t0t1t2A0A1A2 "
+#define LEAVES "F0F1F2u2u1u0"
+static const char *const kLogOuts = OPENS LEAVES OPENS LEAVES OPENS LEAVES OPENS LEAVES OPENS LEAVES OPENS LEAVES OPENS LEAVES OPENS LEAVES OPENS LEAVES OPENS;
+static const char *const kKills = "u1u2u0" OPENS "u0u1u2" OPENS "u0u2u1" OPENS "u1u2u0" OPENS "u1u0u2" OPENS "u0u2u1" OPENS;
+static uint32_t play(std::initializer_list<const char *> logs, bool word, uint64_t lives, bool late = false)
+{
+	AccelRecord r; Start s(r); Screens c(s, 3);
+	uint32_t left[3] = {}, ended = 0; int pid = 100;
+	auto look = [&] {                                                                                       // as desk.cpp does
+		IntelDesk now = {};
+		for (const IntelDesk &o : c.one) hswDeskAdd(&now, o);
+		const int was = s.d.openPid;
+		if (was && now.serverAt && now.pid != was) {
+			IntelEnd end = kIntelEndUnknown;
+			for (uint32_t k = 0; k < 3; k++) end = intelDeskEnd(end, word, left[k], was);
+			s.d.leftPid = hswDeskLeft(end, was);
+		}
+		return c.look() == kDeskLoops;
+	};
+	for (const char *log : logs) for (const char *p = log; *p; p++) {
+		if (*p == ' ') { if (look()) return ended; c.run(lives, 7); continue; }
+		const char says = *p++; const uint32_t i = (uint32_t)(*p - '0');
+		if (says == 'u' && c.one[i].serverAt) {
+			c.close(i);
+			if (!c.one[0].serverAt && !c.one[1].serverAt && !c.one[2].serverAt) ended++, pid++;
+		} else if (says == 'u') c.open(i, false, false, pid);
+		if (says == 't') c.one[i].pipe = 1;
+		left[i] = intelDeskLeft(left[i], says == 'A' ? 1 : says == 'F' ? 2 : says == 't' ? 3 : 0, c.one[i].pid);
+		if (!late && look()) return ended;
+		assert(!s.off);
+	}
+	return 0;
+}
+static void played()
+{
+	for (bool late : {false, true}) for (uint64_t lives : {2, 20, 80}) {
+		auto after = [&](std::initializer_list<const char *> logs, bool word = true) { return play(logs, word, lives, late); };
+		assert(!after({kLogOuts}) && !after({kLogOuts, kLogOuts + sizeof OPENS - 1}));
+		assert(after({kLogOuts, kKills}) == 11);                                                // the second of them, in spite of nine log outs before
+		assert(after({OPENS, kKills}) == 2);
+		assert(after({OPENS LEAVES OPENS "u1u2u0" OPENS LEAVES OPENS, kKills}) == 4);
+		assert(after({kLogOuts, kKills}, false) == (g8 ? 2u : 0u));                             // two kexts of two builds
+		// not seen so far: it takes the pipe again after it gave it up, and crashes then; and only one screen had the word
+		assert(after({OPENS "F0F1F2t0t1t2A0A1A2" "u1u2u0" OPENS "F0F1F2t0t1t2A0A1A2" "u1u2u0" OPENS}) == 2);
+		for (const char *one : {OPENS "F0u2u1u0", OPENS "F1u2u1u0", OPENS "F2u2u1u0"}) assert(!after({one, one, one, OPENS}));
+	}
+	assert(!play({kLogOuts, kKills}, true, 200));
+	puts("desk: the log outs and crashes of a real HD 4600");
+}
+
 // how long the screen may be black, by what the chip finished and what WindowServer gave to the screen. The counts are those of the HD 4600 (12-30)
 static void black()
 {
@@ -187,6 +241,7 @@ static void screens()
 int main()
 {
 	loops();
+	played();
 	if (g8) black();
 	screens();
 	AccelRecord r;
