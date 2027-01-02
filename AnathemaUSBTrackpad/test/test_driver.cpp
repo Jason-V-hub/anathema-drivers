@@ -264,6 +264,13 @@ int main(int argc, char **argv) {
         for (const Odd &o : std::vector<Odd>{{0, {0}}, {2, {0, 0}}, {2, {0xff, 0xff}}, {5, {0}}, {10, {0}}, {10, {200}}, {11, {0}}, {11, {255}}, {24, {2}}, {24, {0}}, {26, {1}}, {27, {0}}, {27, {11}}, {30, {0}}, {30, {19}}, {44, {0, 0}}, {44, {0xff, 0xff}}, {44, {0xa0, 0x28, 1}}, {46, {0, 0x80}},
                  {48, {0, 0}}, {48, {0xff, 0x7f}}, {50, {0, 0x80}}, {52, {0, 0}}, {52, {0, 0x80}}, {52, {0xff, 0x7f}}, {54, {0, 0x80}}, {56, {0, 0}}, {56, {0xff, 0xff}}, {58, {0, 0}}, {58, {0xff, 0x7f}}, {43, {0xd3}}}) {
             auto w = word; for (size_t k = 0; k < o.is.size(); k++) w[o.at + k] = o.is[k]; CHECK(usual(told(w))); if (!usual(told(w))) printf("    odd value at %d\n", o.at); }
+        { auto w = word; w[10] = w[27] = 3; CHECK(usual(told(w))); w = word; w[11] = w[30] = 3; CHECK(usual(told(w))); }      // a sensor of 3 rows, of 3 columns
+        struct Part { int at, n; };     // each part taken out, and each a second time
+        for (const Part &o : {Part{2, 4}, Part{6, 15}, Part{21, 11}, Part{32, 9}, Part{41, 19}}) {
+            auto w = word; w.erase(w.begin() + o.at, w.begin() + o.at + o.n); CHECK(usual(told(w)));
+            w = word; w.insert(w.end(), word.begin() + o.at, word.begin() + o.at + o.n); CHECK(usual(told(w)));
+            w = word; w[o.at]++; w.insert(w.begin() + o.at + o.n, 0); CHECK(usual(told(w)));         // a byte too long, a byte too short
+            w = word; w[o.at]--; w.erase(w.begin() + o.at + o.n - 1); CHECK(usual(told(w))); }
         srand(7); for (int n = 0; n < 3000; n++) { auto w = word; for (int k = rand() % 4; k >= 0; k--) w[rand() % w.size()] = (uint8_t)rand(); const Told t = told(w); CHECK(usual(t) || (t.learned && t.x == good.x && t.y == good.y && t.db.size() <= 75)); }
         { Rig r; r.u->word = word; int n = 0; r.u->pipe->during = [&] { if (++n == 3) { Loop l; r.d->willTerminate(r.u, 0); r.u->pipe->dead = true; } }; CHECK(!make(r)); r.u->pipe->during = nullptr; r.finish(false); }     // pulled while it speaks
     }

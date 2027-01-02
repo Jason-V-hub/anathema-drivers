@@ -144,7 +144,7 @@ struct AppleTrackpad {
     bool learn(const uint8_t *b, size_t n) {
         learned = false;
         if (n < 2 || b[0] != 0xdb) return false;
-        unsigned have = 0;
+        for (uint8_t &l : partLength) l = 0;
         for (size_t at = 2; at < n;) {
             if (n - at < 3) return false;
             const size_t len = b[at] | (size_t)b[at + 1] << 8;
@@ -152,14 +152,13 @@ struct AppleTrackpad {
             if (!len || len > n - at) return false;
             const int k = partOf(b[at]);
             if (k >= 0) {
-                if (len > kPartMost || have >> k & 1) return false;
+                if (len > kPartMost || partLength[k]) return false;
                 for (size_t i = 0; i < len; i++) part[k][i] = b[at + i];
                 partLength[k] = (uint8_t)len;
-                have |= 1u << k;
             }
             at += len;
         }
-        if (have != (1u << kParts) - 1 || partLength[0] != 2 || partLength[1] != 13 || partLength[3] != 7 || partLength[4] != 17) return false;
+        if (partLength[0] != 2 || partLength[1] != 13 || partLength[3] != 7 || partLength[4] != 17) return false;
         const uint8_t *d3 = part[1], *d0 = part[2], *d9 = part[4];
         const unsigned rows = d3[2], columns = d3[3];
         if (!part[0][1] || rows < 4 || rows > 64 || columns < 4 || columns > 64) return false;
