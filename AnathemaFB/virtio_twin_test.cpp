@@ -26,7 +26,7 @@ struct anvgpu_surface_twin { uint32_t surface_id, op; uint64_t address, size; ui
 struct VScanout { uint32_t res, width, height, format, stride, offset; };
 struct VPipeFrame { uint64_t pa, need; uint32_t sid, w, h; };
 struct VGPU {
-	IOLock *lock; task_t server; bool usable = true; uint32_t blobAtN = 64; struct { uint64_t off, len; uint32_t res; } blobAt[64];
+	IOLock *lock; task_t server; int serverPid; bool usable = true; uint32_t blobAtN = 64; struct { uint64_t off, len; uint32_t res; } blobAt[64];
 #include "vg_table.inc"
 	uint32_t shownNext;
 	struct { void reset() {} } busy;
@@ -41,7 +41,7 @@ static bool vgPipeLookup(VGPU *, const VPipeFrame &f, VScanout *s) { s->res = (u
 static VGPU g;
 static const int kServers[8] = {};
 static const int *server = kServers;
-static int sets;
+static int sets, pid = 100;
 static uint32_t ask(uint32_t op, uint32_t sid)
 {
 	anvgpu_surface_twin t = {sid, op, op == ANVGPU_TWIN_SET ? (uint64_t)sid << 24 : 0, op == ANVGPU_TWIN_SET ? 7680u * 1080 : 0, op == ANVGPU_TWIN_SET ? 7680u : 0, 0};
@@ -74,7 +74,7 @@ int main()
 {
 	g.lock = new IOLock();
 	FBHW h = {&g};
-	virtioServer(&h, server);
+	virtioServer(&h, server, pid);
 	for (uint32_t i = 0; i < 64; i++) g.blobAt[i].res = i;
 	static Surface s[64] = {};
 	for (uint32_t i = 0; i < 64; i++) s[i].sid = i + 1;
@@ -97,10 +97,19 @@ int main()
 		for (auto &x : s) x.twinSet = false;
 		server++;
 		for (int screen = 0; screen < 2; screen++) {
-			virtioServer(&h, server);
+			virtioServer(&h, server, pid);
 			for (int i = 0; i < 5; i++) for (int k = 0; k < 4; k++) frame(s[round * 4 + k]);
 			for (int k = 0; k < 4; k++) CHECK(s[round * 4 + k].twinSet);
 		}
+	}
+	// the same, and each new server's task lies where the old one's was: the old twins are nobody's all the same
+	for (int round = 0; round < 7; round++) {
+		kept.clear();
+		for (auto &x : s) x.twinSet = false;
+		pid++;
+		virtioServer(&h, server, pid);
+		for (int i = 0; i < 5; i++) for (int k = 0; k < 4; k++) frame(s[round * 4 + k]);
+		for (int k = 0; k < 4; k++) CHECK(s[round * 4 + k].twinSet);
 	}
 	delete g.lock;
 	printf("virtio twins: ok\n");

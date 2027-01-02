@@ -1584,7 +1584,7 @@ IOReturn AnathemaFB::newUserClient(task_t task, void *security, UInt32 type, IOU
 	if (desk || (type == kIOFBServerConnectType && hw.kind == kFBAmd)) deskWait();
 	const IOReturn rc = IOFramebuffer::newUserClient(task, security, type, client);
 	if (desk && rc == kIOReturnSuccess) { deskPid = proc_selfpid(); deskTask = task; intelMarksReset(&hw); intelFlipAsked(&hw, true); deskAt = uptimeNS(); }
-	if (rc == kIOReturnSuccess && type == kIOFBServerConnectType && hw.kind == kFBVirtio) virtioServer(&hw, task);
+	if (rc == kIOReturnSuccess && type == kIOFBServerConnectType && hw.kind == kFBVirtio) virtioServer(&hw, task, proc_selfpid());
 	if (rc == kIOReturnSuccess && type == kIOFBServerConnectType && hw.kind == kFBSvga) svgaServer(&hw, task);
 	return rc;
 }

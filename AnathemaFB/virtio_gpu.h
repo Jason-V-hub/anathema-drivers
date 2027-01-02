@@ -156,6 +156,7 @@ struct VGPU {
 	bool twinsOff;                   // the host refused one: none on this boot
 	AnaBusyMarks busy;               // ANVGPU_TWIN_BUSY marks (under lock)
 	const void *volatile server;     // the task that has the framebuffer open
+	int serverPid;                   // its process number, under lock
 	IOService *marks;                // AnathemaDisplayMarks, without a 3D side
 	bool flipsOff;                   // the host left a flip unanswered (vgPipeDone): the pipe copies on this boot
 	bool stuck;                      // the queue is full and nothing comes back (vgPost; cleared by any answer)
