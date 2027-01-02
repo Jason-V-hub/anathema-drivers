@@ -105,15 +105,50 @@ echo "== SOC21 doorbell indices and NBIO 4.3 routing in RAM"
 "$out/chip/nbio"
 
 # one run of the program: log name, then settings and arguments
-cez() {
-  local n=$1
-  shift
+one() {	# NAME TRY ...
+  local n=$1 i=$2
+  shift 2
   if env XB_FIRMWARE_DIR="$src/linux-firmware" radeontrace=0 radeonapps=1 "$@" >"$out/$n.log" 2>&1; then
     echo "ok      $n"
-  else
-    echo "FAILED  $n"
-    touch "$out/$n.failed"
+    return
   fi
+  # The pretend chip got no processor while the driver waited by the clock (cez_host.c): says nothing, once more, alone. Without that line it counts.
+  # Void three times is no result either: red at the end, also for a planted mistake that seems to be caught
+  if grep -aq "^HOST STALL:" "$out/$n.log"; then
+    echo "VOID    $n, try $i: $(grep -a -m1 "^HOST STALL:" "$out/$n.log")"
+    if [ "$i" -lt 3 ]; then
+      mv "$out/$n.log" "$out/$n.void$i.log"
+      printf '%q ' "$@" >"$out/$n.again"
+      return
+    fi
+    touch "$out/$n.voided"
+  fi
+  echo "FAILED  $n"
+  touch "$out/$n.failed"
+}
+cez() { local n=$1; shift; one "$n" 1 "$@"; }
+# waits for the runs started so far, then repeats the void ones one after another
+settle() {
+  local i f n
+  wait
+  for i in 2 3; do
+    for f in "$out"/*.again; do
+      [ -e "$f" ] || continue
+      n=$(basename "$f" .again)
+      eval "set -- $(cat "$f")"
+      rm "$f"
+      one "$n" $i "$@"
+    done
+  done
+}
+voided() { # RUN...: the ones void three times become red, whatever was said about them before
+  local n
+  for n in "$@"; do
+    [ -e "$out/$n.voided" ] || continue
+    echo "$n.log: void three times, the computer is too busy: no result" >>"$out/$n.log"
+    echo "FAILED  $n: void three times, no result"
+    touch "$out/$n.failed"
+  done
 }
 ulimit -c 0
 echo "== SDMA trap controls through startup and shutdown in RAM"
@@ -123,7 +158,18 @@ echo "== IH6 and two pending SDMA fences in RAM"
 timeout -k 2s 30s "$out/chip/ih6"
 timeout -k 2s 30s "$out/chip/ih6" reverse
 
-rm -f "$out"/*.failed
+rm -f "$out"/*.failed "$out"/*.voided "$out"/*.again
+# the rule itself: a run that is always void ends red, one that is void once and then fine doesn't
+(
+  out=$out/voidrule
+  rm -rf "$out" && mkdir "$out"
+  cez always bash -c 'echo "HOST STALL: made up"; echo "FAILED as expected"; exit 1'
+  cez onlyonce bash -c '[ -e "$0" ] || { touch "$0"; echo "HOST STALL: made up"; exit 1; }' "$out/been"
+  settle
+  rm "$out/always.failed"	# as if its mistake had been caught
+  voided always onlyonce
+  [ -e "$out/always.failed" ] && [ ! -e "$out/onlyonce.failed" ] && [ -e "$out/always.void2.log" ]
+) >"$out/voidrule.txt" 2>&1 || { cat "$out/voidrule.txt"; echo "the rule for void runs is broken"; exit 1; }
 echo "== PSP 13.0.0 boot staging and KM failure cleanup in RAM"
 for stage in kdb spl sys sos pre km alloc toc tmr status; do
   "$out/chip/psp-test" "$stage"
@@ -146,6 +192,7 @@ for t in sleep sleepbusy sleepdesk sleephung sleepwait sleepdoor sleeplost sleep
 for t in sleeptwin offtwin; do for k in 0 1; do start $t$k CEZ_TWINS=$k "$P" sdma $t; done; done	# the same sleeps without and with pictures in the chip's memory
 for t in sleeptwo offtwo; do for k in 0 1 2 3 4; do start $t$k CEZ_K=$k "$P" sdma $t; done; done
 start killfine CEZ_FINE=1 "$P" sdma killnext
+start nottold "$out/chip/mistake-nottold" sdma killnext	# the job that hung is cut off and its program not told: must fail, below
 for k in 0 1 2 3 4 5; do start nonsense$k CEZ_K=$k "$P" sdma nonsense; done
 start holderwake "$P" sdma holderwake
 for t in wipeonce wipehang; do start $t "$P" sdma $t; done
@@ -166,17 +213,29 @@ start remembered CEZ_K=1 "$out/chip/mistake-remembered" sdma twincopy; start rem
 start noreport radeonprivint=0 "$P" sdma reggfx
 start barcelo CEZ_DEVICE=15e7 "$P" sdma prog; start biosother CEZ_DEVICE=15e7 CEZ_VFCT=1638 "$P" sdma prog	# the sister chip; its BIOS tables for another chip: must fail
 for t in fuzz work; do start $t CEZ_SEED=1 CEZ_CALLS=2000 "$P" sdma $t; done
-wait
+settle
 start waits CEZ_SECS=10 "$P" sdma wait	# measures waiting times: alone
-wait
+settle
+# a fourth hang without a pause costs the desktop too much: must fail, below. Red in 64 runs of 66 (cez_progs.c, t_wait): one bad run of three is enough
+start fourfree CEZ_NEW=3 CEZ_CASE=1 CEZ_SECS=10 bash -c 'for i in 1 2 3; do "$0" sdma wait || exit 1; done' "$P"
+settle
+for k in 1 2; do start endless30s$k CEZ_CASE=$k "$P" sdma wait; done	# the two whose first ten seconds say little
+# a new program after one, two others hung, or the same one twice: it goes at once. Every rule for it taken away once must fail: below
+start innocent "$P" sdma innocent; start innocentsame CEZ_K=1 "$P" sdma innocent; start innocentquiet CEZ_K=2 "$P" sdma innocent
+settle
+start nofirst CEZ_NEW=0 "$P" sdma innocent; start nosecond CEZ_NEW=1 "$P" sdma innocent; start heldlate CEZ_NEW=3 "$P" sdma innocent
+start neverheld CEZ_NEW=99 "$P" sdma innocent; start notknown CEZ_K=1 CEZ_NOKNOWN=1 "$P" sdma innocent
+settle
 # a harmless program opened beside one hostile program, four, and one with eight connections; and that the test sees it when a rule for it is off
 for k in 3 4 7; do start newcomer$k CEZ_GUEST=1 CEZ_SECS=40 CEZ_CASE=$k "$P" sdma wait; done
-wait
-start noshown CEZ_GUEST=1 CEZ_NOSHOWN=1 CEZ_SECS=40 CEZ_CASE=3 "$P" sdma wait
+settle
+# the rules for newcomers that are held back: here from the first hang on (CEZ_NEW=0), or beside one hostile program none would be
+for k in 3 7; do start heldback$k CEZ_GUEST=1 CEZ_NEW=0 CEZ_SECS=40 CEZ_CASE=$k "$P" sdma wait; done
+start noshown CEZ_GUEST=1 CEZ_NEW=0 CEZ_NOSHOWN=1 CEZ_SECS=40 CEZ_CASE=3 "$P" sdma wait
 # without its place of its own the newcomer is lucky in about two runs of five (12-29: 38, 39, 51, 68, 76 % still): one bad run of six is enough
-start nothird CEZ_GUEST=1 CEZ_NOTHIRD=1 CEZ_SECS=40 CEZ_CASE=7 bash -c 'for i in 1 2 3 4 5 6; do "$0" sdma wait || exit 1; done' "$P"
+start nothird CEZ_GUEST=1 CEZ_NEW=0 CEZ_NOTHIRD=1 CEZ_SECS=40 CEZ_CASE=7 bash -c 'for i in 1 2 3 4 5 6; do "$0" sdma wait || exit 1; done' "$P"
 start noline CEZ_GUEST=1 CEZ_NOLINE=1 CEZ_SECS=40 CEZ_CASE=4 "$P" sdma wait
-wait
+settle
 for n in noshown nothird noline; do
   if [ -e "$out/$n.failed" ] && grep -q "FAILED.*g\.d\.\|FAILED.*wait_for" "$out/$n.log"; then rm "$out/$n.failed"; echo "ok      $n fails, as it must"
   else echo "$n.log: this run must fail at the newcomer's bound" >>"$out/$n.log"; touch "$out/$n.failed"; fi
@@ -189,7 +248,8 @@ for n in nowipeleftover nowipeapart nowipeaparthung1 nowipeaparthung2 nowipeapar
   if [ -e "$out/$n.failed" ] && grep -q "524288 of 524288 words are the other's marks\|still runs: .* found: vector registers 131072 of" "$out/$n.log"; then rm "$out/$n.failed"; echo "ok      $n fails, as it must"
   else echo "$n.log: this run must find the other program's marks" >>"$out/$n.log"; touch "$out/$n.failed"; fi
 done
-for n in "nowalkreach FAILED.*vm_faults" "reusealias FAILED.*hit == 0" "deskalways FAILED.*rest == UNITWORDS" "brimkept FAILED.*i < 100" "brimswap FAILED.*round for ever" "biosother Unable to locate a BIOS ROM" \
+for n in "nofirst FAILED.*after_hang.0. <= 1000" "nosecond FAILED.*after_hang.1. <= 1000" "fourfree FAILED.*d.still <=" "nottold FAILED.*fine ? ran" "heldlate FAILED.*after_hang.HANGS - 1. >= 1500" "neverheld FAILED.*after_hang.HANGS - 1. >= 1500" "notknown FAILED.*hung_for.1. >= 3000" \
+    "nowalkreach FAILED.*vm_faults" "reusealias FAILED.*hit == 0" "deskalways FAILED.*rest == UNITWORDS" "brimkept FAILED.*i < 100" "brimswap FAILED.*round for ever" "biosother Unable to locate a BIOS ROM" \
     "anyprogram FAILED.*FIND(2, VA(2)" "anyconnection FAILED.*FIND(0, VA(8)" "anybody FAILED.*== EPERM" "pastend FAILED.*VA(10), ROOM" "noreference fault at" "nofence FAILED.*n == 0" \
     "remembered FAILED.*tw_wrong(2" "remembereddead FAILED.*again) == ENOENT"; do
   t=${n#* } n=${n%% *}
@@ -231,6 +291,7 @@ same() { sed -E 's/15e7|1638/ID/gI; s/Barcelo|Cezanne/CHIP/g; s/0x[0-9a-f]{9,}/A
 if ! grep -q 1002:15e7 "$out/barcelo.log" || ! diff <(same prog) <(same barcelo) >"$out/barcelo.diff"; then
   { echo "barcelo.log differs from prog.log by more than the chip's id and name:"; head -20 "$out/barcelo.diff"; } >>"$out/barcelo.log"; touch "$out/barcelo.failed"
 fi
+voided "${runs[@]}"
 bad=0
 for n in "${runs[@]}"; do
   [ -e "$out/$n.failed" ] || continue

@@ -3236,7 +3236,7 @@ static char flood_stack[17][256 * 1024] __attribute__((aligned(16384)));	/* the 
  * and four programs. Their jobs never end, or end just before the limit, two on each of two rings; "new" ones come back as another process
  * each time. Sixteen are more than the chip has address spaces for (VMIDs 1 to 7). CEZ_LIMIT=ms, CEZ_NOPAUSE=1, CEZ_NOHOLDERS=1, CEZ_NOYIELD=1, CEZ_NOLINE=1, CEZ_NOSHOWN=1, CEZ_NOTHIRD=1, CEZ_SECS, CEZ_CASE=number */
 struct slot { struct buf ib, data; uint64_t seq, at; int busy; };
-struct hog { struct prog p; struct buf code; struct slot s[4]; unsigned int hold; int gang, open, pid, sly, shown; unsigned int jobs, outs, odd; pthread_t th; };
+struct hog { struct prog p; struct buf code; struct slot s[4]; unsigned int hold; int gang, open, pid, sly, shown, once; unsigned int jobs, outs, odd; pthread_t th; };
 static volatile int hogs_stop;
 static pthread_mutex_t hogs_lock = PTHREAD_MUTEX_INITIALIZER;	/* next_pid */
 
@@ -3358,6 +3358,8 @@ hog_run(void *v)
 				xkpi_gate_close(h->p.cl), h->open = h->shown = 0, h->outs++;
 			}
 		}
+		if (h->once && h->outs != 0)
+			break;
 		usleep(2000);
 	}
 	if (h->open)
@@ -3460,6 +3462,88 @@ guest_run(void *v)
 	return (NULL);
 }
 
+/* Programs hang one after another beside the desktop, each once. How long does the first job of a harmless one take that is opened right after?
+ * Not longer than anybody's: it has done nothing. CEZ_K=0: another program each time, 1: the same process again, which opens a new connection.
+ * It is only held back once three have hung: somebody comes back again and again. Ten quiet seconds later
+ * that is forgotten (CEZ_K=2). CEZ_NEW=0: every newcomer waits, from the first hang on; 1: from the second on */
+extern int xkpi_wipe_new, xkpi_wipe_known;
+enum { HANGS = 3 };
+static unsigned int after_hang[HANGS + 1], hung_for[HANGS + 1], hung_n;
+static void *
+innocent_run(void *v)
+{
+	static struct hog h;
+	const int kind = (int)(intptr_t)v, same = kind == 1;
+	struct sh s;
+	uint64_t t;
+	int r;
+
+	for (hung_n = 0; hung_n < (unsigned int)(same ? 2 : HANGS + (kind == 2)); hung_n++) {	/* the same one a third time: refused (xkpi_apps.c, STRIKES) */
+		if (hung_n == HANGS)
+			sleep(13);	/* TROUBLE is 10 s from its last long job */
+		memset(&h, 0, sizeof(h));
+		h.hold = ~0u, h.once = 1, h.pid = same ? 90100 : 0;
+		t = ms();
+		hog_run(&h);
+		hung_for[hung_n] = (unsigned int)(ms() - t);
+		CHECK(h.outs == 1 && h.odd == 0);
+		pthread_mutex_lock(&hogs_lock);
+		r = sh_open(&s);
+		pthread_mutex_unlock(&hogs_lock);
+		if (!r)
+			break;
+		t = ms();
+		CHECK(sh_send(&s, GFX, 0) == 0 && wait_for(&s.p, GFX, 0, s.seq[0], 120000) == 0);
+		after_hang[hung_n] = (unsigned int)(ms() - t);
+		xkpi_gate_close(s.p.cl);
+	}
+	hogs_stop = 1;
+	return (v);
+}
+
+static void
+t_innocent(void)
+{
+	const int kind = getenv("CEZ_K") != NULL ? atoi(getenv("CEZ_K")) : 0, same = kind == 1;
+	pthread_attr_t at;
+	pthread_t th;
+	struct sh desk;
+	struct seen d;
+	unsigned int i;
+	int r;
+
+	if (getenv("CEZ_NEW") != NULL)
+		xkpi_wipe_new = atoi(getenv("CEZ_NEW"));
+	if (getenv("CEZ_NOKNOWN") != NULL)
+		xkpi_wipe_known = 0;
+	next_system = 1;
+	r = sh_open(&desk);
+	next_system = 0;
+	if (!r)
+		return;
+	cez_prog_memory(flood_stack, sizeof(flood_stack));
+	hogs_stop = 0;
+	CHECK(pthread_attr_init(&at) == 0 && pthread_attr_setstack(&at, flood_stack[0], sizeof(flood_stack[0])) == 0 &&
+	    pthread_create(&th, &at, innocent_run, (void *)(intptr_t)kind) == 0);
+	d = desk_sees(&desk, kind == 0 ? 16 : same ? 12 : 33);
+	CHECK(hogs_stop);	/* it was through: the desktop drew all the time */
+	pthread_join(th, NULL);
+	for (i = 0; i < hung_n; i++)
+		printf("innocent: %s hung, cut off after %u ms; a new program's first job then %u ms\n", same ? "the same program" : "another program", hung_for[i], after_hang[i]);
+	printf("innocent: the desktop's worst %u ms\n", d.worst);
+	CHECK(hung_n == (unsigned int)(same ? 2 : HANGS + (kind == 2)));
+	CHECK(after_hang[0] <= 1000);
+	CHECK(after_hang[1] <= 1000);
+	if (same)
+		CHECK(hung_for[1] >= 3000);	/* its own pause first: a new connection is no way out of it */
+	else
+		CHECK(after_hang[HANGS - 1] >= 1500);	/* or nothing held it back, and the other numbers say nothing */
+	if (kind == 2)
+		CHECK(after_hang[HANGS] <= 1000);
+	CHECK(d.worst <= 2u * xkpi_patience + 300);
+	xkpi_gate_close(desk.p.cl);
+}
+
 extern int xkpi_test_holders(void);
 
 static void
@@ -3487,6 +3571,8 @@ t_wait(void)
 		xkpi_patience = atoi(getenv("CEZ_LIMIT"));
 	if (getenv("CEZ_NOPAUSE") != NULL)
 		xkpi_wipe_pauses = 0;
+	if (getenv("CEZ_NEW") != NULL)
+		xkpi_wipe_new = atoi(getenv("CEZ_NEW"));
 	if (getenv("CEZ_NOHOLDERS") != NULL)
 		xkpi_wipe_holders = 0;
 	if (getenv("CEZ_NOYIELD") != NULL)
@@ -3546,7 +3632,10 @@ t_wait(void)
 		if (xkpi_wipe_pauses)
 			/* case 5, one program's jobs for both queues: 29 lies between what was measured, 40 s each at load 28 to 127: 21 to 24 % as it
 			 * is (9 runs), 31 to 37 % when jobs side by side aren't added up (13 runs). Shorter runs scatter more */
-			CHECK(d.still <= (c == 5 && secs >= 30 ? 29u : 35u));
+			/* cases 1 and 2, jobs that never end: the first three may follow each other without a pause (FREE). In the first ten seconds that
+			 * is 35 to 38 % (66 runs of case 1, load 3 to 51). With a fourth (CEZ_NEW=3) it is 42 to 44 %, but 38 in 2 of 66: its fifth
+			 * hang begins just as the ten seconds end, and on a busy PC after them. Later it evens out: 24 to 25 % of 30 s */
+			CHECK(d.still <= ((c == 1 || c == 2) && secs < 30 ? 40u : c == 5 && secs >= 30 ? 29u : 35u));
 	}
 	xkpi_gate_close(desk.p.cl);
 }
@@ -3942,8 +4031,9 @@ kinds(void *arg)
 			a[k] = v % 3 == 0 ? v % 7 : v % 3 == 1 ? 1u << (v >> 8) % 32 : v;
 		}
 		__atomic_add_fetch(&kinds_go[i], 1, __ATOMIC_SEQ_CST);
-		while (__atomic_load_n(&kinds_go[i], __ATOMIC_SEQ_CST) < 8 && !bad)
-			;
+		for (k = 0; __atomic_load_n(&kinds_go[i], __ATOMIC_SEQ_CST) < 8 && !bad; k++)
+			if (k > 20000)	/* some of the eight have no processor: give them this one, or each meeting costs a whole time slice */
+				sched_yield();
 		n += xkpi_gate_ioctl(p.cl, 0xc0006400u | (uint32_t)cmds[c].size << 16 | cmds[c].nr, a) != 0;
 	}
 	__atomic_add_fetch(&kinds_seen, n, __ATOMIC_SEQ_CST);
@@ -4163,6 +4253,7 @@ static const struct { const char *name; void (*fn)(void); } tests[] = {
 	{ "died", t_died },
 	{ "price", t_price },
 	{ "holderwake", t_holder_wake },
+	{ "innocent", t_innocent },
 	{ "wait", t_wait },
 	{ "counts", t_counts },
 #else

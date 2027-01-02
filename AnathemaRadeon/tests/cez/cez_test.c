@@ -137,6 +137,7 @@ main(int argc, char **argv)
 		bad = 1;
 	}
 	printf("cez %s %s: %s\n", argv[1], argc > 2 ? argv[2] : "", r == 0 && !bad ? "ok" : "FAILED");
+	cez_host_stalled();
 	fflush(stdout);
 	_exit(r != 0 || bad);
 }
