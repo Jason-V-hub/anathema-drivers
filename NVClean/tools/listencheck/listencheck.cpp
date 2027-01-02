@@ -27,10 +27,11 @@ struct IOFramebuffer : OSObject {
     virtual IOReturn unregisterInterrupt(void *) { family++; return kIOReturnUnsupported; }
     virtual IOReturn setInterruptState(void *, UInt32) { family++; return kIOReturnUnsupported; }
 };
+static std::function<void()> gotLock;      // a thread has just got the lock and loses its processor right there
 extern "C" {
 mk_mutex *mk_mutex_alloc(void) { return (mk_mutex *)new std::mutex; }
 void mk_mutex_free(mk_mutex *m) { delete (std::mutex *)m; }
-void mk_mutex_lock(mk_mutex *m) { ((std::mutex *)m)->lock(); }
+void mk_mutex_lock(mk_mutex *m) { ((std::mutex *)m)->lock(); if (gotLock) gotLock(); }
 int mk_mutex_trylock(mk_mutex *m) { return ((std::mutex *)m)->try_lock(); }
 void mk_mutex_unlock(mk_mutex *m) { ((std::mutex *)m)->unlock(); }
 uint64_t mk_thread_id(void) { static std::atomic<uint64_t> last; static thread_local uint64_t id = ++last; return id; }
@@ -149,6 +150,33 @@ static void itself()
     CHECK(deep.in == 4 && deep.out == 4, "nested calls: %d in, %d out", (int)deep.in, (int)deep.out);
 }
 
+// Whoever had the lock last has no right to it any more, not even before the next one has put its number there
+static void last()
+{
+    NVCleanFB fb;
+    Target t;
+    void *ref = put(fb, t);
+    fb.displayChanged();                    // this thread had it last
+    std::atomic<bool> has{false}, back{false};
+    bool early = false;
+    const pthread_t here = pthread_self();
+    gotLock = [&] {
+        if (pthread_equal(pthread_self(), here)) return;
+        has = true;
+        for (int ms = 0; !back && ms < 1000; ms++) usleep(1000);
+        early = back;
+    };
+    std::thread caller([&] { fb.displayChanged(); });
+#ifdef AFTER
+    until([&] { return has.load(); });
+#endif
+    fb.unregisterInterrupt(ref);
+    back = true;
+    caller.join();
+    gotLock = nullptr;
+    CHECK(!early, "taken off while another thread had the lock");
+}
+
 static void switched()
 {
     NVCleanFB fb;
@@ -217,6 +245,7 @@ int main()
     starved();
     CHECK(!deadCalls, "%d of 8 times the handler was in memory that had been freed", (int)deadCalls);
     itself();
+    last();
     if (!bad) storm();          // it would end in the freed memory
     if (bad) return 1;
     printf("listencheck: ok\n");

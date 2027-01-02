@@ -50,7 +50,7 @@ ran='still ran when it had been taken off'
 wrong listener.h 'mk_mutex_lock(lock);' 'if (!mk_mutex_trylock(lock)) { mk_sleep_ms(10); go(); return; }' "$ran"
 wrong listener.h 'if (mine(me)) { go(); return; }' '' 'wait for each other'
 wrong listener.h 'if (mine(me)) { go(); return; }' 'if (!mine(0)) { go(); return; }' "$ran"
-wrong listener.h 'hold(0);' '' '.'
+wrong listener.h 'hold(0);' '' 'while another thread had the lock'
 # called after the lock, as it was; called although switched off; registered but not switched on; not taken off; not switched
 wrong listener.h 'locked([&] { if (proc && on) proc(target, ref); });' 'IOFBInterruptProc p = nullptr; OSObject *t = nullptr; void *r = nullptr; locked([&] { if (on) { p = proc; t = target; r = ref; } }); if (p) p(t, r);' "$ran"
 wrong listener.h 'if (proc && on) proc' 'if (proc) proc' 'while switched off'
