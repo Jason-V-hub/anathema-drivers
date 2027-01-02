@@ -232,11 +232,15 @@ settle
 # the rules for newcomers that are held back: here from the first hang on (CEZ_NEW=0), or beside one hostile program none would be
 for k in 3 7; do start heldback$k CEZ_GUEST=1 CEZ_NEW=0 CEZ_SECS=40 CEZ_CASE=$k "$P" sdma wait; done
 start noshown CEZ_GUEST=1 CEZ_NEW=0 CEZ_NOSHOWN=1 CEZ_SECS=40 CEZ_CASE=3 "$P" sdma wait
-# without its place of its own the newcomer is lucky in about two runs of five (12-29: 38, 39, 51, 68, 76 % still): one bad run of six is enough
-start nothird CEZ_GUEST=1 CEZ_NEW=0 CEZ_NOTHIRD=1 CEZ_SECS=40 CEZ_CASE=7 bash -c 'for i in 1 2 3 4 5 6; do "$0" sdma wait || exit 1; done' "$P"
 start noline CEZ_GUEST=1 CEZ_NOLINE=1 CEZ_SECS=40 CEZ_CASE=4 "$P" sdma wait
 settle
-for n in noshown nothird noline; do
+# who goes on and who waits, asked step by step instead of measured: each rule taken away once must fail at its own question, below.
+# nothird only here: by the share of time stood still two runs of three with that mistake looked like the healthy driver (cez_progs.c, t_wait)
+start newcomers "$P" sdma newcomers
+start nothird CEZ_NOTHIRD=1 "$P" sdma newcomers; start asknoshown CEZ_NOSHOWN=1 "$P" sdma newcomers
+start asknoline CEZ_NOLINE=1 "$P" sdma newcomers; start asknotback CEZ_NEW=99 "$P" sdma newcomers
+settle
+for n in noshown noline; do
   if [ -e "$out/$n.failed" ] && grep -q "FAILED.*g\.d\.\|FAILED.*wait_for" "$out/$n.log"; then rm "$out/$n.failed"; echo "ok      $n fails, as it must"
   else echo "$n.log: this run must fail at the newcomer's bound" >>"$out/$n.log"; touch "$out/$n.failed"; fi
 done
@@ -248,7 +252,8 @@ for n in nowipeleftover nowipeapart nowipeaparthung1 nowipeaparthung2 nowipeapar
   if [ -e "$out/$n.failed" ] && grep -q "524288 of 524288 words are the other's marks\|still runs: .* found: vector registers 131072 of" "$out/$n.log"; then rm "$out/$n.failed"; echo "ok      $n fails, as it must"
   else echo "$n.log: this run must find the other program's marks" >>"$out/$n.log"; touch "$out/$n.failed"; fi
 done
-for n in "nofirst FAILED.*after_hang.0. <= 1000" "nosecond FAILED.*after_hang.1. <= 1000" "fourfree FAILED.*d.still <=" "nottold FAILED.*fine ? ran" "heldlate FAILED.*after_hang.HANGS - 1. >= 1500" "neverheld FAILED.*after_hang.HANGS - 1. >= 1500" "notknown FAILED.*hung_for.1. >= 3000" \
+for n in "nothird ^newcomers: second pause: the new program waits for a place" "asknoshown ^newcomers: second pause: the new program waits for the pause" \
+    "asknoline FAILED.*== FOR_LINE" "asknotback FAILED.*FRESH, 0) == FOR_PAUSE" "nofirst FAILED.*after_hang.0. <= 1000" "nosecond FAILED.*after_hang.1. <= 1000" "fourfree FAILED.*d.still <=" "nottold FAILED.*fine ? ran" "heldlate FAILED.*after_hang.HANGS - 1. >= 1500" "neverheld FAILED.*after_hang.HANGS - 1. >= 1500" "notknown FAILED.*hung_for.1. >= 3000" \
     "nowalkreach FAILED.*vm_faults" "reusealias FAILED.*hit == 0" "deskalways FAILED.*rest == UNITWORDS" "brimkept FAILED.*i < 100" "brimswap FAILED.*round for ever" "biosother Unable to locate a BIOS ROM" \
     "anyprogram FAILED.*FIND(2, VA(2)" "anyconnection FAILED.*FIND(0, VA(8)" "anybody FAILED.*== EPERM" "pastend FAILED.*VA(10), ROOM" "noreference fault at" "nofence FAILED.*n == 0" \
     "remembered FAILED.*tw_wrong(2" "remembereddead FAILED.*again) == ENOENT"; do
