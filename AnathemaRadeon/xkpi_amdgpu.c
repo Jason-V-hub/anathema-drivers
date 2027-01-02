@@ -324,6 +324,10 @@ xkpi_main(void *dev, const char *mode)
 	if ((s->ip_block_mask & B_VCN) && (i.vendor != 0x1002 || i.device != 0x150e))
 		return (-ENODEV);
 	/* as amdgpu.dc=0 amdgpu.runpm=0 amdgpu.aspm=0 amdgpu.gpu_recovery=0 amdgpu.ppfeaturemask=<no GFXOFF> */
+	/* Keep the physical BAR and total VRAM intact. XNU cannot reserve
+	 * a kernel virtual mapping for the entire 24 GiB at once. */
+	if (xkpi_chip->gc == XKPI_GC110)
+		amdgpu_vis_vram_limit = 512;
 	amdgpu_dc = 0;
 	amdgpu_runtime_pm = 0;
 	amdgpu_aspm = 0;
