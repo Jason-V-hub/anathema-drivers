@@ -31,6 +31,7 @@
 #include "cardlost.h"
 #include "cardsleep.h"
 #include "displaysleep.h"
+#include "listener.h"
 #include "../../../AnathemaFB/paint_limit.h"
 #include "../../../shared/pci_back.h"
 #include "colour.h"
@@ -159,10 +160,7 @@ class NVCleanFB : public IOFramebuffer {
     bool sharp(IODisplayModeID id) const { const nvc_listed *l = listed(id); return l && l->sharp; }
     void modeAgain(const Shown &was);
     // IOFramebuffer's connection-change handler, which it hands us through registerForInterruptType
-    IOFBInterruptProc connectProc;
-    OSObject *connectTarget;
-    void *connectRef;
-    bool connectOn;
+    Listener connect;
     static void gpuUp(void *ctx, bool up);
     bool several() const { return card->heads > 1; }
     // The graphics family's gate, or null before the first open (enableController sets the bit): until then the framebuffer has no
@@ -407,6 +405,7 @@ static void sleepBegin(void);
 
 bool NVCleanFB::start(IOService *provider)
 {
+    if (!connect.init()) return false;
     if (card) return startHead(provider);
     IOPCIDevice *pci = OSDynamicCast(IOPCIDevice, provider);
     if (!pci) return false;
@@ -1293,7 +1292,7 @@ IOReturn NVCleanFB::callPlatformFunction(const OSSymbol *name, bool wait, void *
 // again, and WindowServer follows. One that opens later finds the native mode.
 void NVCleanFB::displayChanged()
 {
-    if (connectProc && connectOn) connectProc(connectTarget, connectRef);
+    connect.call();
 }
 
 void NVCleanFB::stop(IOService *provider)
@@ -1317,6 +1316,7 @@ void NVCleanFB::free()
     }
     if (card && OSDecrementAtomic(&card->users) == 1) IOFree(card, sizeof(Card));
     card = nullptr;
+    connect.destroy();
     IOFramebuffer::free();
 }
 
@@ -1879,25 +1879,22 @@ IOReturn NVCleanFB::registerForInterruptType(IOSelect type, IOFBInterruptProc pr
                                              void **interruptRef)
 {
     if (type != kIOFBConnectInterruptType) return IOFramebuffer::registerForInterruptType(type, proc, target, ref, interruptRef);
-    connectProc = proc;
-    connectTarget = target;
-    connectRef = ref;
-    connectOn = true;
-    if (interruptRef) *interruptRef = &connectProc;
+    connect.set(proc, target, ref);
+    if (interruptRef) *interruptRef = &connect;
     return kIOReturnSuccess;
 }
 
+// Only IOFramebuffer::stop calls it, with its two gates held: waits for a call on its way
 IOReturn NVCleanFB::unregisterInterrupt(void *interruptRef)
 {
-    if (interruptRef != &connectProc) return IOFramebuffer::unregisterInterrupt(interruptRef);
-    connectProc = nullptr;
-    connectOn = false;
+    if (interruptRef != &connect) return IOFramebuffer::unregisterInterrupt(interruptRef);
+    connect.off();
     return kIOReturnSuccess;
 }
 
 IOReturn NVCleanFB::setInterruptState(void *interruptRef, UInt32 state)
 {
-    if (interruptRef != &connectProc) return IOFramebuffer::setInterruptState(interruptRef, state);
-    connectOn = state != 0;
+    if (interruptRef != &connect) return IOFramebuffer::setInterruptState(interruptRef, state);
+    connect.state(state != 0);
     return kIOReturnSuccess;
 }

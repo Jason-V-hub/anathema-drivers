@@ -61,6 +61,7 @@ c++ -std=gnu++17 -O1 -Wall -Wextra -o "$W/bootpiccheck" "$HERE/tools/bootpicchec
 c++ -std=gnu++17 -O1 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -o "$W/keepcheck" "$HERE/tools/keepcheck.cpp"
 "$W/keepcheck"
 bash "$HERE/tools/faultcheck/run.sh" "$W"
+bash "$HERE/tools/listencheck/run.sh" "$W"
 bash "$HERE/tools/panicwait/run.sh" "$W"
 bash "$HERE/tools/queuecheck/run.sh" "$W"
 bash "$HERE/tools/histcheck/run.sh" "$W"
